@@ -10,6 +10,7 @@
 
 #include <QCoreApplication>
 #include <QSet>
+#include <QStandardPaths>
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QFile>
@@ -264,48 +265,43 @@ TEST_F(TestMachinery, documentInfoClassificationFollowsTheCarriedPolicy) {
     EXPECT_EQ(plain.format(), QStringLiteral("mp4"));
 }
 
-// ScriptManager's blocking path used to swallow a failed start behind a
-// misspelled qDebug ("Unable not run") while the caller waited on a process
-// that would never run — the detached path announced failures, this one
-// did not.
-
-// ScriptManager's blocking path used to swallow a failed start behind a
-// misspelled qDebug ("Unable not run") while the caller waited on a process
-// that would never run — the detached path announced failures, this one
-// did not.
-TEST_F(TestMachinery, scriptBlockingFailureIsAnnounced) {
+// A script whose program cannot start says so, naming the program. The old
+// blocking path swallowed this behind a misspelled qDebug ("Unable not run");
+// the detached start, now the only one, announces it.
+TEST_F(TestMachinery, scriptStartFailureIsAnnounced) {
     auto sm = ScriptManager::getInstance();
     QSignalSpy errored(sm, &ScriptManager::error);
     EXPECT_TRUE(errored.isValid());
-    sm->addScript("no-such-tool", Script("qimgv-no-such-binary-42 --flag", true));
+    sm->addScript("no-such-tool", Script("qimgv-no-such-binary-42 --flag"));
     sm->runScript("no-such-tool", nullptr);
     ASSERT_TRY_EQ_TIMEOUT(errored.count(), 1, 5000);
     EXPECT_TRUE(errored.at(0).at(0).toString().contains("qimgv-no-such-binary-42"));
     sm->removeScript("no-such-tool");
 }
 
-TEST_F(TestMachinery, scriptBlockingRunCompletesWithoutError) {
+// A script is started and left to run: runScript returns once the program is
+// launched. The "Wait to finish" option used to hold the UI thread in
+// waitForFinished for up to 10 s and then did nothing with the result - no
+// reload, no status - so the wait bought a frozen window and nothing else. A
+// file the script changes reaches the view through the engine's watcher.
+TEST_F(TestMachinery, scriptRunReturnsWithoutWaitingForTheProgram) {
     auto sm = ScriptManager::getInstance();
     QSignalSpy errored(sm, &ScriptManager::error);
     EXPECT_TRUE(errored.isValid());
-    // /bin/true is a POSIX face of "a command that exits 0"; the always-
-    // present Windows spelling is cmd /c exit. The spelling is probed, not
-    // assumed — the same shape the thumbnailer's process-spawn tests use.
-    {
-        QProcess probe;
-        probe.start(QStringLiteral("/bin/true"));
-        const QString exitedZero =
-            probe.waitForStarted(2000) ? QStringLiteral("/bin/true") : QStringLiteral("cmd /c exit 0");
-        probe.kill();
-        probe.waitForFinished(1000);
-        sm->addScript("true-bin", Script(exitedZero, true));
-    }
-    sm->runScript("true-bin", nullptr);
-    // runScript blocks internally, so nothing is pending: drain rather than
-    // sleep, and the assertion means "the queue had nothing in it"
+    // a program that runs for about three seconds, spelled per platform and
+    // probed rather than assumed
+    const QString sleeper = !QStandardPaths::findExecutable(QStringLiteral("sleep")).isEmpty()
+                                ? QStringLiteral("sleep 3")
+                                : QStringLiteral("ping -n 4 127.0.0.1");
+    sm->addScript("sleeper", Script(sleeper));
+    QElapsedTimer t;
+    t.start();
+    sm->runScript("sleeper", nullptr);
+    const qint64 ms = t.elapsed();
+    sm->removeScript("sleeper");
+    EXPECT_LT(ms, 1500) << "runScript waited " << ms << " ms for the program";
     coretest::drainEvents();
-    EXPECT_EQ(errored.count(), 0);
-    sm->removeScript("true-bin");
+    EXPECT_EQ(errored.count(), 0) << "the sleeper failed to start - this pin would pass vacuously";
 }
 
 TEST_F(TestMachinery, splitCommandLineKeepsQuotedArguments) {

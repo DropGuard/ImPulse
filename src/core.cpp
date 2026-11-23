@@ -466,8 +466,8 @@ void Core::setWallpaper() {
     SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, const_cast<LPWSTR>(wall.c_str()),
                           SPIF_UPDATEINIFILE | SPIF_SENDWININICHANGE);
 #else
-    // detached, not ScriptManager::runCommand: the blocking variant froze the
-    // UI thread for up to two seconds on a value nobody reads
+    // detached: waiting for the command froze the UI thread for up to two
+    // seconds on a value nobody reads
     const QString session = qgetenv("DESKTOP_SESSION").toLower();
     auto [program, args] = wallpaperCommand(session, m_selection.selectedPath());
     if(program.isEmpty()) {

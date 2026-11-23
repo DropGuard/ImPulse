@@ -310,7 +310,7 @@ TEST_F(TestShortcutScope, invokeActionReportsAndReachesForEveryKindOfName) {
     EXPECT_EQ(runScript.count(), 0);
 
     // and one that does exist emits runScript with the prefix stripped
-    scriptManager->addScript(QStringLiteral("qtest-ping"), Script(QStringLiteral("/bin/true"), false));
+    scriptManager->addScript(QStringLiteral("qtest-ping"), Script(QStringLiteral("/bin/true")));
     EXPECT_TRUE(scriptManager->scriptExists(QStringLiteral("qtest-ping")));
     EXPECT_TRUE(actionManager->invokeAction(QStringLiteral("s:qtest-ping")));
     EXPECT_EQ(runScript.count(), 1);
@@ -1346,7 +1346,7 @@ TEST_F(TestShortcutScope, thePoolIsSizedByTheHardware) {
 TEST_F(TestShortcutScope, deletingAScriptUnbindsItFromEveryScope) {
     const QString scriptName = QStringLiteral("scope-pin-script");
     const QString action = QStringLiteral("s:") + scriptName;
-    scriptManager->addScript(scriptName, Script(QStringLiteral("/bin/true"), false));
+    scriptManager->addScript(scriptName, Script(QStringLiteral("/bin/true")));
 
     for(Scope scope : kAllScopes) {
         // one distinct key per scope so the bindings cannot collide

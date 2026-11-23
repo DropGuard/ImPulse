@@ -5,7 +5,6 @@
 class Script {
   public:
     Script();
-    Script(QString _path, bool _blocking);
+    explicit Script(const QString &cmd);
     QString command;
-    bool blocking;
 };

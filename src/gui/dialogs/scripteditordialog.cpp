@@ -19,7 +19,6 @@ ScriptEditorDialog::ScriptEditorDialog(const QString &name, const Script &script
     connect(m_ui->nameLineEdit, &QLineEdit::textChanged, this, &ScriptEditorDialog::onNameChanged);
     m_ui->nameLineEdit->setText(name);
     m_ui->pathLineEdit->setText(script.command);
-    m_ui->blockingCheckBox->setChecked(script.blocking);
     this->onNameChanged(m_ui->nameLineEdit->text());
 }
 
@@ -32,7 +31,7 @@ QString ScriptEditorDialog::scriptName() {
 }
 
 Script ScriptEditorDialog::script() {
-    return Script(m_ui->pathLineEdit->text(), m_ui->blockingCheckBox->isChecked());
+    return Script(m_ui->pathLineEdit->text());
 }
 
 void ScriptEditorDialog::onNameChanged(const QString &name) {

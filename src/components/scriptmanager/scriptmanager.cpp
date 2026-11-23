@@ -20,58 +20,34 @@ ScriptManager *ScriptManager::getInstance() {
     return scriptManager;
 }
 
+// A script is started and left to run: nothing here waits for it. The "Wait
+// to finish" option used to hold the UI thread in waitForFinished for up to
+// 10 s and then did nothing with the result; a file the script changes reaches
+// the view through the engine's watcher, which needs no wait.
 void ScriptManager::runScript(const QString &scriptName, std::shared_ptr<Image> img) {
     if(m_scripts.contains(scriptName)) {
         Script script = m_scripts.value(scriptName);
         if(script.command.isEmpty())
             return;
-        QProcess exec(this);
 
         auto arguments = splitCommandLine(script.command);
         processArguments(arguments, std::move(img));
         QString program = arguments.takeAt(0);
 
-        if(script.blocking) {
-            exec.start(program, arguments);
-            if(!exec.waitForStarted()) {
-                // the failed start used to hide behind a misspelled qDebug
-                // while the caller waited on a process that would never run
-                QString errorString =
-                    "Error: unable to run application/script: " + program + ". Make sure it is an executable.";
-                emit error(errorString);
-                qWarning() << errorString;
-                return;
-            }
-            exec.waitForFinished(10000);
-        } else {
-            if(!exec.startDetached(program, arguments)) {
-                QFileInfo fi(program);
-                QString errorString;
-                if(fi.isFile() && !fi.isExecutable())
-                    errorString = "Error: " + program + " is not an executable.";
-                else
-                    errorString =
-                        "Error: unable to run application/script: " + program + ". See README for working examples.";
-                emit error(errorString);
-                qWarning() << errorString;
-            }
+        if(!QProcess::startDetached(program, arguments)) {
+            QFileInfo fi(program);
+            QString errorString;
+            if(fi.isFile() && !fi.isExecutable())
+                errorString = "Error: " + program + " is not an executable.";
+            else
+                errorString =
+                    "Error: unable to run application/script: " + program + ". See README for working examples.";
+            emit error(errorString);
+            qWarning() << errorString;
         }
     } else {
         qDebug() << "[ScriptManager] File " << scriptName << " does not exist.";
     }
-}
-
-QString ScriptManager::runCommand(const QString &cmd) {
-    QProcess exec;
-    QStringList cmdSplit = ScriptManager::splitCommandLine(cmd);
-    exec.start(cmdSplit.takeAt(0), cmdSplit);
-    exec.waitForFinished(2000);
-    return exec.readAllStandardOutput();
-}
-
-void ScriptManager::runCommandDetached(const QString &cmd) {
-    QStringList cmdSplit = ScriptManager::splitCommandLine(cmd);
-    QProcess::startDetached(cmdSplit.takeAt(0), cmdSplit);
 }
 
 // TODO: what if filename contains one of the tags?

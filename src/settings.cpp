@@ -16,7 +16,6 @@ namespace {
 QString scriptToJson(const Script &s) {
     QJsonObject obj;
     obj.insert(QStringLiteral("command"), s.command);
-    obj.insert(QStringLiteral("blocking"), s.blocking);
     return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
 }
 
@@ -32,7 +31,6 @@ Script scriptFromStoredValue(const QVariant &value) {
     if(err.error != QJsonParseError::NoError)
         return s;
     s.command = obj.value(QStringLiteral("command")).toString();
-    s.blocking = obj.value(QStringLiteral("blocking")).toBool();
     return s;
 }
 template <class T> constexpr SettingDesc::Kind kindOf();
@@ -693,7 +691,6 @@ void Settings::readScripts(QMap<QString, Script> &scripts) {
             continue;
         Script s;
         s.command = m_settingsConf->value(k).toString();
-        s.blocking = m_settingsConf->value(parts.at(0) + "/blocking").toBool();
         legacy.insert(idx, s);
     }
 

@@ -454,13 +454,12 @@ TEST_F(TestSettingsTable, freshSettingsGuardIsolatesConfigState) {
 TEST_F(TestSettingsTable, scriptsRoundTripAsJsonNotMetatypeShells) {
     FreshSettings fresh;
     QMap<QString, Script> in;
-    in.insert(QStringLiteral("Favorite"), Script(QStringLiteral("/usr/local/bin/fav a b %file%"), true));
+    in.insert(QStringLiteral("Favorite"), Script(QStringLiteral("/usr/local/bin/fav a b %file%")));
     settings->saveScripts(in);
     QMap<QString, Script> out;
     settings->readScripts(out);
     EXPECT_EQ(out.size(), 1);
     EXPECT_EQ(out.value("Favorite").command, QStringLiteral("/usr/local/bin/fav a b %file%"));
-    EXPECT_EQ(out.value("Favorite").blocking, true);
     // the stored form must be a JSON string, not a @Variant(...) shell.
     // The probe must read the SAME backend saveScripts wrote: portable
     // mode keeps the conf in the redirected ini, and the org/app mapping
@@ -471,6 +470,7 @@ TEST_F(TestSettingsTable, scriptsRoundTripAsJsonNotMetatypeShells) {
     probe.endGroup();
     EXPECT_EQ(raw.typeId(), QMetaType::QString);
     EXPECT_TRUE(raw.toString().startsWith('{'));
+    EXPECT_FALSE(raw.toString().contains(QStringLiteral("blocking"))) << "the retired option is still written";
 }
 
 TEST_F(TestSettingsTable, scriptsFallBackToPreJsonPlainKeys) {
