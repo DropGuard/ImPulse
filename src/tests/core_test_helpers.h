@@ -439,6 +439,7 @@ class RecordingView : public ICoreView {
   public:
     int showImageCalls = 0;
     QSize lastImageSize;
+    QImage::Format lastImageFormat = QImage::Format_Invalid;
     int showAnimationCalls = 0;
     int showVideoCalls = 0;
     int closeImageCalls = 0;
@@ -449,6 +450,7 @@ class RecordingView : public ICoreView {
     void showImage(std::shared_ptr<const QImage> image) override {
         showImageCalls++;
         lastImageSize = image ? image->size() : QSize();
+        lastImageFormat = image ? image->format() : QImage::Format_Invalid;
     }
     void showAnimation(const std::shared_ptr<QMovie> &movie) override {
         Q_UNUSED(movie)

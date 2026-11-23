@@ -28,6 +28,10 @@ class ImageLib {
     static std::unique_ptr<QImage> flippedVRaw(const QImage &src);
     static std::unique_ptr<const QImage> flippedV(const std::shared_ptr<const QImage> &src);
 
+    // the image in a format QPixmap::fromImage takes without a conversion pass
+    // (RGB32 opaque, ARGB32_Premultiplied with alpha); `source` itself when
+    // it already is one, so a free format costs no second buffer
+    static std::shared_ptr<const QImage> displayFormOf(const std::shared_ptr<const QImage> &source);
     static std::unique_ptr<QImage> scaled(const std::shared_ptr<const QImage> &source, QSize destSize,
                                           ScalingFilter filter);
 

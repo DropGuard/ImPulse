@@ -149,6 +149,16 @@ QImage *ImageLib::cropped(QRect newRect, QRect targetRes, bool upscaled) {
 }
 */
 
+std::shared_ptr<const QImage> ImageLib::displayFormOf(const std::shared_ptr<const QImage> &source) {
+    if(!source || source->isNull())
+        return source;
+    const auto fmt = source->format();
+    if(fmt == QImage::Format_RGB32 || fmt == QImage::Format_ARGB32_Premultiplied)
+        return source;
+    return std::make_shared<const QImage>(source->convertToFormat(
+        source->hasAlphaChannel() ? QImage::Format_ARGB32_Premultiplied : QImage::Format_RGB32));
+}
+
 std::unique_ptr<QImage> ImageLib::scaled(const std::shared_ptr<const QImage> &source, QSize destSize,
                                          ScalingFilter filter) {
     if(!source)

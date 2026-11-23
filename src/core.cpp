@@ -553,7 +553,12 @@ void Core::guiSetImage(std::shared_ptr<Image> img) {
     }
     DocumentType type = img->type();
     if(type == STATIC) {
-        m_view->showImage(img->getImage());
+        // the display form, prepared on the worker: getImage()'s own format
+        // may cost QPixmap::fromImage a full conversion pass on this thread
+        if(auto still = std::dynamic_pointer_cast<ImageStatic>(img))
+            m_view->showImage(still->displayImage());
+        else
+            m_view->showImage(img->getImage());
     } else if(type == ANIMATED) {
         auto animated = dynamic_cast<ImageAnimated *>(img.get());
         m_view->showAnimation(animated->getMovie());

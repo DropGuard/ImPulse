@@ -16,7 +16,8 @@ ImageStatic::~ImageStatic() {
 
 ImageStatic::ImageStatic(const ImageStatic &source, const QString &path, std::shared_ptr<const QImage> pixels)
     : Image(source.m_docInfo->atPath(path)), m_originalSize(source.m_originalSize),
-      m_allocationLimitMb(source.m_allocationLimitMb), m_image(source.m_image), m_imageEdited(std::move(pixels)) {
+      m_allocationLimitMb(source.m_allocationLimitMb), m_image(source.m_image), m_imageEdited(std::move(pixels)),
+      m_display(source.m_display) {
     m_loadAttempted = true;
     m_edited = true;
 }
@@ -86,6 +87,7 @@ void ImageStatic::loadGeneric() {
         // set image
         m_image = std::move(img);
     }
+    m_display = ImageLib::displayFormOf(m_image);
     m_loadAttempted = true;
 }
 
@@ -101,6 +103,7 @@ void ImageStatic::loadICO() {
     QPixmap iconPix = icon.pixmap(maxSize);
     std::unique_ptr<const QImage> img(new QImage(iconPix.toImage()));
     m_image = std::move(img);
+    m_display = ImageLib::displayFormOf(m_image);
     m_loadAttempted = true;
 }
 
@@ -134,6 +137,12 @@ std::shared_ptr<const QImage> ImageStatic::getSourceImage() {
 
 std::shared_ptr<const QImage> ImageStatic::getImage() {
     return isEdited() ? m_imageEdited : m_image;
+}
+
+std::shared_ptr<const QImage> ImageStatic::displayImage() {
+    if(isEdited())
+        return m_imageEdited;
+    return m_display ? m_display : m_image;
 }
 
 int ImageStatic::height() {

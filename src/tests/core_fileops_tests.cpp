@@ -533,6 +533,34 @@ TEST_F(TestCoreFileOps, removingAnUndecodableFileOnScreenRemovesIt) {
     EXPECT_EQ(m_ui.confirmCalls, 1);
 }
 
+// QPixmap::fromImage is free only for RGB32 and ARGB32_Premultiplied; every
+// other format is converted on the UI thread at show time (measured on a
+// 48 MP image: Indexed8 ~56 ms, RGB888 ~51 ms, RGBA64 ~67 ms). The worker
+// now prepares a display copy in a free format, and the original pixels stay
+// what the file decoded to: Save As of an unedited image re-encodes from
+// them, and a palette PNG must not come back out as 32-bit color.
+TEST_F(TestCoreFileOps, thePaletteImageReachesTheViewReadyToPaintAndStaysPaletteInTheCache) {
+    const QString dir = uniqueDir("palette");
+    const QString file = QDir(dir).filePath("pal.png");
+    {
+        QImage rgb(16, 8, QImage::Format_RGB32);
+        rgb.fill(Qt::red);
+        const QImage pal = rgb.convertToFormat(QImage::Format_Indexed8);
+        ASSERT_EQ(pal.format(), QImage::Format_Indexed8);
+        ASSERT_TRUE(pal.save(file, "png"));
+    }
+    ASSERT_TRUE(core().loadPath(file));
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled() && core().currentFilePath() == file, 10000);
+    ASSERT_GE(m_view.showImageCalls, 1);
+    EXPECT_TRUE(m_view.lastImageFormat == QImage::Format_RGB32 ||
+                m_view.lastImageFormat == QImage::Format_ARGB32_Premultiplied)
+        << "the view received format " << int(m_view.lastImageFormat) << "; fromImage converts it on the UI thread";
+    EXPECT_EQ(m_view.lastImageSize, QSize(16, 8));
+    const auto held = core().directoryModel()->cachedImage(file);
+    ASSERT_TRUE(held);
+    EXPECT_EQ(held->getImage()->format(), QImage::Format_Indexed8) << "the cached original lost its palette";
+}
+
 // The dialog and overlay seams are replaceable after construction
 // (Core::setUserInteractions / setOverlayHost), and the file operations now
 // live in a controller Core builds in its constructor. A controller that
