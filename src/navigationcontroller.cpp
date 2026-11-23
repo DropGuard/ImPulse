@@ -546,9 +546,13 @@ void NavigationController::nextImageSlideshow() {
 
 void NavigationController::startSlideshowTimer() {
     // start timer only for static images or single frame gifs
-    // for proper gifs and video we get a playbackFinished() signal
-    auto img = m_model->getImage(m_state->currentFilePath);
-    if(img->type() == STATIC) {
+    // for proper gifs and video we get a playbackFinished() signal.
+    // The tick has already loaded the file, so the model holds it or it did
+    // not decode; asking getImage() decoded a broken file a second time and
+    // dereferenced the null. Nothing held plays nothing, so the clock keeps
+    // the show moving past it, like a still image.
+    auto img = m_model->cachedImage(m_state->currentFilePath);
+    if(!img || img->type() == STATIC) {
         m_slideshowTimer.start();
     } else if(img->type() == ANIMATED) {
         auto anim = dynamic_cast<ImageAnimated *>(img.get());

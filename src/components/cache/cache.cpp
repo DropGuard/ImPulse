@@ -46,7 +46,7 @@ void Cache::clear() {
     }
 }
 
-std::shared_ptr<Image> Cache::get(const QString &path) {
+std::shared_ptr<Image> Cache::get(const QString &path) const {
     if(m_items.contains(path)) {
         CacheItem *item = m_items.value(path);
         return item->getContents();

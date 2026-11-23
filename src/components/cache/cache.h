@@ -19,7 +19,7 @@ class Cache {
     bool insert(std::shared_ptr<Image> img);
     void trimTo(const QStringList &list);
 
-    std::shared_ptr<Image> get(const QString &path);
+    std::shared_ptr<Image> get(const QString &path) const;
     bool release(const QString &path);
     bool reserve(const QString &path);
     // test-only: the cache's contents as keys, so a suite can assert what a

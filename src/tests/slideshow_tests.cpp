@@ -235,6 +235,35 @@ TEST_F(TestSlideshow, editingIsRefusedWhileTheSlideshowRuns) {
     EXPECT_TRUE(afterEdit->isEdited()) << "the edit stayed refused after the clock stopped";
 }
 
+// A file that is listed but does not decode (right extension, junk bytes) is
+// a slideshow stop like any other. The tick's load fails, and the timer arm
+// asked getImage() for the type: a second synchronous decode of the same
+// broken file, a null answer, and a dereference of it. The show must survive
+// the file and keep its clock, so the next tick moves past it.
+TEST_F(TestSlideshow, anUndecodableFileDoesNotStopTheSlideshow) {
+    const QStringList files = slideshowFiles("show7");
+    {
+        QFile broken(files.at(1));
+        ASSERT_TRUE(broken.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_GT(broken.write("this is not a png"), 0);
+    }
+    EXPECT_TRUE(core().loadPath(files.at(0)));
+    EXPECT_TRUE(waitSettled(core()));
+    core().startSlideshow();
+    ASSERT_TRUE(core().slideshowClock().isActive());
+
+    const int decodesBefore = core().directoryModel()->syncDecodeCount();
+    core().nextImageSlideshow();
+    EXPECT_EQ(core().currentFilePath(), files.at(1));
+    EXPECT_LE(core().directoryModel()->syncDecodeCount(), decodesBefore + 1)
+        << "arming the clock decoded the broken file again";
+    EXPECT_TRUE(core().viewState().slideshow);
+    EXPECT_TRUE(core().slideshowClock().isActive()) << "the broken file stopped the clock";
+
+    core().nextImageSlideshow();
+    EXPECT_EQ(core().currentFilePath(), files.at(2)) << "the show did not move past the broken file";
+}
+
 int main(int argc, char **argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);

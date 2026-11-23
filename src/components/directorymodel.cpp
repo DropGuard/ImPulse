@@ -253,6 +253,12 @@ bool DirectoryModel::isLoaded(const QString &filePath) const {
     return m_cache.contains(filePath) || !editAt(filePath).isNull();
 }
 
+std::shared_ptr<Image> DirectoryModel::cachedImage(const QString &filePath) const {
+    if(auto edited = editedImageAt(filePath))
+        return edited;
+    return m_cache.get(filePath);
+}
+
 bool DirectoryModel::hasEdit(const QString &filePath) const {
     return !editAt(filePath).isNull();
 }

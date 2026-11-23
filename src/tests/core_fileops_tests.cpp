@@ -510,6 +510,29 @@ TEST_F(TestCoreFileOps, removePermanentDeletesAfterScriptedConfirmation) {
     EXPECT_EQ(m_ui.confirmCalls, 1);
 }
 
+// Removing the file on screen asked getImage() whether it was animated or a
+// video (those hold the file open, so the view closes first). For a file that
+// does not decode, that was a synchronous decode, a null answer and a
+// dereference of it. A broken file is exactly the kind a user deletes.
+TEST_F(TestCoreFileOps, removingAnUndecodableFileOnScreenRemovesIt) {
+    const QString broken = QDir(m_alpha).filePath("broken.png");
+    {
+        QFile file(broken);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_GT(file.write("this is not a png"), 0);
+    }
+    EXPECT_TRUE(core().loadPath(broken));
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    ASSERT_EQ(core().currentFilePath(), broken);
+    const int before = core().directoryModel()->listing().fileCount();
+
+    core().fileOps().removePermanent();
+
+    ASSERT_TRY_EQ_TIMEOUT(static_cast<int>(core().directoryModel()->listing().fileCount()), before - 1, 10000);
+    EXPECT_FALSE(QFileInfo::exists(broken)) << "the confirmed removal never reached the disk";
+    EXPECT_EQ(m_ui.confirmCalls, 1);
+}
+
 // The dialog and overlay seams are replaceable after construction
 // (Core::setUserInteractions / setOverlayHost), and the file operations now
 // live in a controller Core builds in its constructor. A controller that

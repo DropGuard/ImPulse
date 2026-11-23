@@ -65,6 +65,11 @@ class DirectoryModel : public QObject {
     }
 
     std::shared_ptr<Image> getImageAt(int index);
+    // what the model already holds for the path — the draft, else the cached
+    // image — or null. Never decodes: for questions about the image on
+    // screen (its type, whether it plays) that must not cost a decode, and
+    // whose honest answer for an undecodable file is "nothing is held".
+    std::shared_ptr<Image> cachedImage(const QString &filePath) const;
     std::shared_ptr<Image> getImage(const QString &filePath);
 
     using EditTransform = std::function<std::unique_ptr<const QImage>(std::shared_ptr<const QImage>)>;

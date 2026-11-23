@@ -163,8 +163,11 @@ FileOpResult FileOpsController::removeFile(const QString &filePath, bool trash) 
     bool reopen = false;
     std::shared_ptr<Image> img;
     if(m_state.currentFilePath == filePath) {
-        img = m_model->getImage(filePath);
-        if(img->type() == ANIMATED || img->type() == VIDEO) {
+        // only what is on screen can hold the file open, and what is on screen
+        // came from the model: nothing held (a file that did not decode) means
+        // nothing to close. getImage() here decoded it and dereferenced null.
+        img = m_model->cachedImage(filePath);
+        if(img && (img->type() == ANIMATED || img->type() == VIDEO)) {
             m_view->closeImage();
             reopen = true;
         }
