@@ -56,6 +56,9 @@ class DocumentInfo {
     void refresh();
     void loadExifTags();
     QMap<QString, QString> getExifTags();
+    // EXIF reads (an Exiv2 open + parse of the file) that ran on the GUI
+    // thread since process start: a test can see a foreground metadata read
+    static int guiThreadExifReads();
 
   private:
     QFileInfo m_fileInfo;

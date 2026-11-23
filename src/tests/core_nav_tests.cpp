@@ -746,6 +746,27 @@ TEST_F(TestCoreNav, openingAFileDecodesNothingOnTheUiThread) {
     EXPECT_EQ(core.directoryModel()->syncDecodeCount(), 0) << "the warm open decoded on the UI thread";
 }
 
+// Showing an image hands its EXIF to the info overlay, and the tags were read
+// lazily on that first ask: an Exiv2 open and parse of the file on the UI
+// thread for every image shown, decoded on the pool or not. The read belongs
+// with the decode, on the worker, so the frame arrives with its metadata.
+TEST_F(TestCoreNav, showingAnImageReadsNoExifOnTheUiThread) {
+    const QString dir = uniqueDir("exifoffui");
+    const QString a = QDir(dir).filePath("a.png");
+    const QString b = QDir(dir).filePath("b.png");
+    writeImage(a);
+    writeImage(b);
+    const int before = DocumentInfo::guiThreadExifReads();
+    Core core;
+    ASSERT_TRUE(core.loadPath(a));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    ASSERT_TRUE(core.directoryModel()->isLoaded(a));
+    EXPECT_EQ(DocumentInfo::guiThreadExifReads(), before) << "the cold open read EXIF on the UI thread";
+    ASSERT_TRUE(core.loadPath(b));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && core.currentFilePath() == b, 10000);
+    EXPECT_EQ(DocumentInfo::guiThreadExifReads(), before) << "the next open read EXIF on the UI thread";
+}
+
 // 14a61f7a armed the cold open to the listing landing but left main's
 // unconditional showGui in place: the window appeared empty first and the
 // image arrived after. The reveal belongs to the first ready frame.

@@ -1,5 +1,9 @@
 #include "documentinfo.h"
 
+#include <QCoreApplication>
+#include <QThread>
+#include <atomic>
+
 DocumentInfo::DocumentInfo(QString path, const LoadPolicy &policy)
     : m_documentType(DocumentType::NONE), m_orientation(0), m_format(""), m_exifLoaded(false) {
     m_fileInfo.setFile(path);
@@ -188,10 +192,20 @@ bool DocumentInfo::detectAnimatedAvif() {
     return result;
 }
 
+namespace {
+std::atomic<int> s_guiThreadExifReads{0};
+}
+
+int DocumentInfo::guiThreadExifReads() {
+    return s_guiThreadExifReads.load(std::memory_order_relaxed);
+}
+
 void DocumentInfo::loadExifTags() {
     if(m_exifLoaded)
         return;
     m_exifLoaded = true;
+    if(const auto *app = QCoreApplication::instance(); app && QThread::currentThread() == app->thread())
+        s_guiThreadExifReads.fetch_add(1, std::memory_order_relaxed);
     m_exifTags.clear();
 #ifdef USE_EXIV2
     try {

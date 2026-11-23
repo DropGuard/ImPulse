@@ -19,6 +19,12 @@ void LoaderRunnable::run() {
     QElapsedTimer t;
     t.start();
     auto image = ImageFactory::createImage(m_path, m_scaled, m_policy);
+    // the metadata rides with the pixels: an Exiv2 open and parse of the file
+    // is disk work like the decode, and read lazily it ran on the UI thread
+    // the first time the info overlay asked (every image shown). The queued
+    // finished() hop orders these writes before the UI thread's reads.
+    if(image && (*image)->type() != DocumentType::VIDEO)
+        (*image)->getExifTags();
     // the RESULT decides the tier: only formats with native scaled decode
     // (JPEG) produce a tier-1 image; everything else decodes full here
     bool resultScaled = m_scaled && image.has_value() && (*image)->isScaledResult();
