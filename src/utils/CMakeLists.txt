@@ -11,6 +11,5 @@ target_sources(qimgv_nongui PRIVATE
     script.cpp
     sleep.cpp
     stuff.cpp
-    wallpapersetter.cpp
     fileoperations.cpp
 )

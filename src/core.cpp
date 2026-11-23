@@ -441,8 +441,12 @@ QPair<QString, QStringList> Core::wallpaperCommand(const QString &session, const
 void Core::setWallpaper() {
     if(m_model->listing().isEmpty() || m_selection.selectedPath().isEmpty())
         return;
-    auto img = m_model->getImage(m_selection.selectedPath());
-    if(img->type() != DocumentType::STATIC) {
+    // the type comes from what the model holds, never a decode: a file that
+    // does not decode is held by nothing, which is "not a static image" —
+    // getImage() here decoded a broken file on the UI thread and dereferenced
+    // the null it got back.
+    auto img = m_model->cachedImage(m_selection.selectedPath());
+    if(!img || img->type() != DocumentType::STATIC) {
         m_overlays->showMessage("Set wallpaper: file not supported");
         return;
     }

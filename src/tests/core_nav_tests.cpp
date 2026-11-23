@@ -905,6 +905,36 @@ TEST_F(TestCoreNav, setWallpaperOnAnUnsupportedSessionIsASafeNoOp) {
     qputenv("DESKTOP_SESSION", oldSession);
 }
 
+// Set-as-wallpaper on a file that is listed but does not decode must not
+// crash. It asked getImage() for the type to reject non-static files, which
+// for a broken file decoded on the UI thread, returned null and dereferenced
+// it. The type now comes from what the model holds: nothing held is "not a
+// static image", so the broken file is refused with the message, never
+// reaching wallpaperCommand or a launched process. A matching session
+// (plasma) is forced so the refusal is the type check, not the session.
+TEST_F(TestCoreNav, setWallpaperOnAnUndecodableFileIsASafeRefusal) {
+    FreshSettings fresh;
+    const QByteArray oldSession = qgetenv("DESKTOP_SESSION");
+    qputenv("DESKTOP_SESSION", "plasma");
+
+    const QString wpBase = QDir(m_home.path()).filePath("wpbroken");
+    EXPECT_TRUE(QDir().mkpath(wpBase));
+    const QString broken = QDir(wpBase).filePath("b.png");
+    {
+        QFile file(broken);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_GT(file.write("this is not a png"), 0);
+    }
+
+    Core core;
+    EXPECT_TRUE(core.loadPath(broken));
+    ASSERT_TRY_TRUE_TIMEOUT(core.currentFilePath() == broken, 10000);
+
+    core.setWallpaper(); // must not crash on the undecodable file
+    EXPECT_EQ(core.currentFilePath(), broken);
+    qputenv("DESKTOP_SESSION", oldSession);
+}
+
 // Core's file-operation and directory-navigation members: gcov reports
 // execution_count == 0 for moveCurrentFile, copyCurrentFile, onDropIn,
 // prevDirectory, nextDirectory, loadParentDir and toggleSlideshow. Each is
