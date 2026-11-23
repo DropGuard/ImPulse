@@ -205,6 +205,13 @@ add_test(NAME LINT_CACHE
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/lint_cache_test.py)
 set_tests_properties(LINT_CACHE PROPERTIES ENVIRONMENT "PYTHONPATH=;${TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT 300)
 
+# lint worker count: LINT_JOBS and free memory reach every pass, and every
+# pool in lint.py is sized by lint_workers(). Pure arithmetic plus a source
+# scan, no tools — it never skips.
+add_test(NAME LINT_JOBS
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/lint_jobs_test.py)
+set_tests_properties(LINT_JOBS PROPERTIES ENVIRONMENT "PYTHONPATH=;${TEST_ENV}" TIMEOUT 60)
+
 # The flip-flight instrument: manual measurement, never a gate. Drives real
 # navigation over a large-image directory at keyboard rate and prints
 # stop-point latency plus delivery classification — the numbers the

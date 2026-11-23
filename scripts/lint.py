@@ -33,6 +33,10 @@
 # looks identical to one that works.
 import collections, concurrent.futures, hashlib, json, os, re, shutil, subprocess, sys
 
+# scripts/ is sys.path[0] when this runs as a script; the worker count is
+# its own pure module so the test can import it without running a scan
+from lint_jobs import lint_workers
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = next((a for a in sys.argv[1:] if not a.startswith('-')), os.path.join(ROOT, 'build'))
 GATE = '--gate' in sys.argv
@@ -418,12 +422,9 @@ def gcc_counts(srcs, versions, memo):
             m = DIAG.match(line)
             if m and m.group(3) not in GCC_FROZEN:
                 found[m.group(3)].add((m.group(1), m.group(2)))
-    # LINT_JOBS caps the parallel gcc fan-out (the pass that runs one process
-    # per core by default). Unset means full cores; 0 or an empty value means
-    # the same, so "export LINT_JOBS=8" is the only way in.
-    with concurrent.futures.ThreadPoolExecutor(
-        max_workers=int(os.environ.get("LINT_JOBS") or os.cpu_count())
-    ) as ex:
+    # one gcc process per core by default; LINT_JOBS caps it (scripts/lint_jobs.py).
+    # No memory limit: a syntax-only gcc pass is small next to the AST tools.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=lint_workers()) as ex:
         results = list(ex.map(one, srcs))
     if not NOCACHE:
         cache_gc('gcc', {k for _, k in results if k}, '.out')
@@ -464,11 +465,12 @@ def clazy_counts(srcs, version, memo):
         if unfinished(status_of(out)):
             crashes.append((e['file'], status_of(out), summarize(out)))
         return (hit, key)
-    # 8, not nproc: clazy is clang-tidy and each TU pays for the AST twice
-    # (~411 MiB peak RSS). Measured on 133 TUs: 4 workers 114s, 8 workers 64s,
-    # 16 workers 54s — past 8 the returns flatten (memory-bandwidth/header-I/O
-    # contention), so 8 is the sweet spot.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+    # at most 8, not nproc: clazy is clang-tidy and each TU pays for the AST
+    # twice (~411 MiB peak RSS). Measured on 133 TUs: 4 workers 114s, 8 workers
+    # 64s, 16 workers 54s — past 8 the returns flatten (memory-bandwidth/
+    # header-I/O contention). LINT_JOBS and free memory cap it further
+    # (scripts/lint_jobs.py): 450 MiB is the measured peak plus headroom.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=lint_workers(ceiling=8, per_worker_mib=450)) as ex:
         results = list(ex.map(one, srcs))
     if not NOCACHE:
         cache_gc('clazy', {k for _, k in results if k}, '.out')
@@ -516,7 +518,8 @@ def clang_tidy_counts(srcs, version, memo):
         if unfinished(status_of(out)):
             crashes.append((e['file'], status_of(out), summarize(out)))
         return (hit, key)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+    # the same AST cost and the same limits as clazy
+    with concurrent.futures.ThreadPoolExecutor(max_workers=lint_workers(ceiling=8, per_worker_mib=450)) as ex:
         results = list(ex.map(one, srcs))
     if not NOCACHE:
         cache_gc('clang-tidy', {k for _, k in results if k}, '.out')
