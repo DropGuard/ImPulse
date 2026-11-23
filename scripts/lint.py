@@ -234,7 +234,8 @@ def run_status(cmd, cwd, timeout=1800):
         # zero-finding run (measured: every gcc-family TU read as clean while
         # nothing was compiled and no depfile was written). The db's commands
         # carry no shell syntax beyond quoting, so the split loses nothing;
-        # the list-form tool invocations below already ran this way. posix        # stays off on Windows so native backslash paths survive the split.
+        # the list-form tool invocations below already ran this way. posix
+        # stays off on Windows so native backslash paths survive the split.
         if isinstance(cmd, str):
             cmd = split_argv(cmd)
         p = subprocess.run(cmd, cwd=cwd,
