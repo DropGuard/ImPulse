@@ -77,7 +77,9 @@ void WindowShell::preShowResize(QSize sz) {
         m_window->setGeometry(newGeom);
     else // setGeometry wont work on hidden windows, so we just save for it to be restored later
         settings->setWindowGeometry(newGeom);
-    qApp->processEvents(); // not needed anymore with patched qt?
+    // sets the geometry and returns: the resize arrives as a resizeEvent like
+    // any other. The processEvents this used to end with ran every queued and
+    // input event nested inside the resize.
 }
 
 void WindowShell::showDefault() {
@@ -109,8 +111,10 @@ void WindowShell::showFullScreen() {
         m_window->move(screens.at(m_currentDisplay)->geometry().x(), screens.at(m_currentDisplay)->geometry().y());
     }
     m_window->showFullScreen();
-    // try to repaint sooner
-    qApp->processEvents();
+    // shows and returns: the show schedules its own paint. The processEvents
+    // this used to run ("try to repaint sooner") painted nothing sooner and ran
+    // every queued and input event nested inside the switch, the key-repeat of
+    // the fullscreen shortcut included, which re-entered triggerFullScreen.
     emit fullscreenStateChanged(true);
 }
 
@@ -119,8 +123,7 @@ void WindowShell::showWindowed() {
         m_window->showNormal();
     restoreWindowGeometry();
     m_window->show();
-    // try to repaint sooner
-    qApp->processEvents();
+    // shows and returns, for the same reason as showFullScreen
     emit fullscreenStateChanged(false);
 }
 

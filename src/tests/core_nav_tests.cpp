@@ -52,6 +52,7 @@
 #include "components/scriptmanager/scriptmanager.h"
 #include "gui/dialogs/settingsdialog.h"
 #include "gui/contextmenu.h"
+#include "gui/windowshell.h"
 #include "themestore.h"
 #include "core_test_helpers.h"
 #include "testhelpers.h"
@@ -765,6 +766,45 @@ TEST_F(TestCoreNav, showingAnImageReadsNoExifOnTheUiThread) {
     ASSERT_TRUE(core.loadPath(b));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && core.currentFilePath() == b, 10000);
     EXPECT_EQ(DocumentInfo::guiThreadExifReads(), before) << "the next open read EXIF on the UI thread";
+}
+
+// WindowShell's fullscreen and windowed switches and its pre-show resize each
+// ended in qApp->processEvents(): "try to repaint sooner". It bought no paint
+// (a show schedules its own), only every queued and input event nested inside
+// the switch, including the key-repeat of the very shortcut that toggles
+// fullscreen, which re-entered triggerFullScreen half-way through. Each call
+// now does its work and returns; the probe proves the queued call is real by
+// running once the loop gets control back.
+TEST_F(TestCoreNav, windowShellSwitchesRunNoEventLoopInsideThemselves) {
+    const QString dir = uniqueDir("shellnoloop");
+    writeImage(QDir(dir).filePath("a.png"));
+    Core core;
+    ASSERT_TRUE(core.loadPath(QDir(dir).filePath("a.png")));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && core.mainWindow()->isVisible(), 10000);
+    WindowShell *shell = core.mainWindow()->shell();
+    ASSERT_TRUE(shell);
+    const auto probe = [&](const char *what, const std::function<void()> &call) {
+        int ran = 0;
+        QMetaObject::invokeMethod(
+            core.mainWindow(),
+            [&] {
+                ++ran;
+            },
+            Qt::QueuedConnection);
+        call();
+        EXPECT_EQ(ran, 0) << what << " ran queued work nested inside itself";
+        QCoreApplication::processEvents();
+        EXPECT_EQ(ran, 1) << what << ": the probe's queued call never ran - this pin would pass vacuously";
+    };
+    probe("showFullScreen", [&] {
+        shell->showFullScreen();
+    });
+    probe("showWindowed", [&] {
+        shell->showWindowed();
+    });
+    probe("preShowResize", [&] {
+        shell->preShowResize(QSize(320, 200));
+    });
 }
 
 // 14a61f7a armed the cold open to the listing landing but left main's
