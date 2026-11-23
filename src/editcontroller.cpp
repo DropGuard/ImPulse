@@ -131,13 +131,24 @@ void EditController::edit_template(
         m_nav.refuseEdit();
         return;
     case NavigationController::InteractionState::FolderView:
+        // refused silently: the folder view binds no edit, so a caller that
+        // gets here skipped the keymap (invokeAction checks no scope). A
+        // thumbnail cannot show a transform, and editing the selection meant a
+        // synchronous full decode plus two whole-file digests per selected
+        // file on the UI thread.
+        return;
     case NavigationController::InteractionState::Document: break;
     }
-    const auto selection = m_selection.currentSelection();
-    for(const auto &path : selection)
-        m_model->editImage(path, [&](auto pixels) {
-            return editFunc(std::move(pixels), as...);
-        });
+    // the edit target is the image on screen, never a selection: only that
+    // image can show the result and be saved by Ctrl+S
+    const QString path = m_state.currentFilePath;
+    if(path.isEmpty())
+        return;
+    const bool edited = m_model->editImage(path, [&](auto pixels) {
+        return editFunc(std::move(pixels), as...);
+    });
+    if(!edited)
+        m_overlays->showError(tr("Could not edit this image"));
     m_host->updateInfoString();
 }
 
@@ -155,8 +166,8 @@ void EditController::rotateByDegrees(int degrees) {
 
 void EditController::resize(QSize size) {
     // the command stands on its own: DialogHost::resizeRequested connects
-    // straight here. The folder view is already out of reach — its keymap has
-    // no resize binding — so the only state still to refuse is the clock.
+    // straight here. The clock is refused with feedback here; the folder view
+    // is refused silently by edit_template, like every other edit.
     if(m_nav.interactionState() == NavigationController::InteractionState::Slideshow) {
         m_nav.refuseEdit();
         return;
@@ -164,8 +175,8 @@ void EditController::resize(QSize size) {
     edit_template({ImageLib::scaled}, size, QI_FILTER_BILINEAR);
 }
 
-// No folder-view guard: the crop key and its surface live in the document
-// view's keymap, so the folder view cannot reach this at all.
+// The crop key and its surface live in the document view's keymap; should a
+// caller reach this from the folder view anyway, edit_template refuses it.
 void EditController::crop(QRect rect) {
     edit_template({ImageLib::cropped}, rect);
 }

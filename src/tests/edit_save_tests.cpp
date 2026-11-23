@@ -199,9 +199,9 @@ TEST_F(TestEditSave, resizeBelongsToTheDocumentViewOnly) {
     EXPECT_EQ(m_overlays.messageCalls, messagesBefore);
     EXPECT_EQ(core().directoryModel()->getImage(img)->size(), before);
 
-    // and the command's own entry point has no view-state guard left —
-    // DialogHost::resizeRequested connects straight to it, so a caller
-    // that reaches it still edits. The gate is the binding's existence.
+    // and back in the document view the command's own entry point edits —
+    // DialogHost::resizeRequested connects straight to it. From the folder
+    // view the command itself refuses (folderViewSelectionIsNeverEdited).
     core().toggleFolderView();
     EXPECT_EQ(core().viewState().viewMode.value(), MODE_DOCUMENT);
     EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_R)), QStringLiteral("resize"));
@@ -405,4 +405,41 @@ int main(int argc, char **argv) {
     QApplication app(argc, argv);
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
+}
+
+// The folder view edits nothing, however the command is reached. Its keymap
+// carries no edit binding, but invokeAction checks no scope, and the command
+// used to admit FolderView and loop over the whole multi-selection: every
+// selected file paid a synchronous full decode and two whole-file digests on
+// the UI thread, for a transform no thumbnail can show. The Core is windowed
+// because only a real grid holds a selection: the headless fixture has none,
+// which is why the folder-view half of flipsEditInMemoryOnly passed over an
+// empty loop and pinned nothing.
+TEST_F(TestEditSave, folderViewSelectionIsNeverEdited) {
+    const QString dir = uniqueDir("gridedit");
+    const QString a = QDir(dir).filePath("a.png");
+    const QString b = QDir(dir).filePath("b.png");
+    coretest::writeRectImage(a);
+    coretest::writeRectImage(b);
+
+    Core core;
+    ASSERT_TRUE(core.loadPath(a));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    core.enableFolderView();
+    ASSERT_EQ(core.viewState().viewMode.value(), MODE_FOLDERVIEW);
+    core.folderPresenter().selectAndFocus(0);
+    ASSERT_TRUE(actionManager->invokeAction(QStringLiteral("gridSelectAll")));
+    ASSERT_TRY_EQ_TIMEOUT(core.selection().currentSelection().count(), 2, 10000);
+
+    for(const char *action : {"rotateRight", "rotateLeft", "flipH", "flipV"})
+        EXPECT_TRUE(actionManager->invokeAction(QString::fromLatin1(action))) << action;
+    core.editing().resize(QSize(4, 4));
+    core.editing().crop(QRect(0, 0, 4, 4));
+
+    for(const QString &path : {a, b}) {
+        const auto img = core.directoryModel()->getImage(path);
+        ASSERT_TRUE(img) << qPrintable(path);
+        EXPECT_FALSE(img->isEdited()) << qPrintable(path + QStringLiteral(" carries a draft"));
+        EXPECT_EQ(img->size(), QSize(16, 8)) << qPrintable(path);
+    }
 }
