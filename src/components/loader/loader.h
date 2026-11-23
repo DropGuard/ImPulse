@@ -33,10 +33,16 @@ class Loader : public QObject {
 
     void clearTasks();
     bool isBusy() const;
+    // how many times load() decoded on the calling thread: the synchronous
+    // path is the UI thread's, so a test can see a foreground decode happen
+    int syncLoads() const {
+        return m_syncLoads;
+    }
     bool isLoading(const QString &path) const;
 
   private:
     WorkerPool &m_pool;
+    int m_syncLoads = 0;
     void clearPool();
     // the one submission seam: dedup against the pool's own records (queued
     // and running — the pool tracks what a side index could only chase),

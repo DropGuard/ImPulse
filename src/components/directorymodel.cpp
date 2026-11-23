@@ -253,6 +253,10 @@ bool DirectoryModel::isLoaded(const QString &filePath) const {
     return m_cache.contains(filePath) || !editAt(filePath).isNull();
 }
 
+bool DirectoryModel::hasEdit(const QString &filePath) const {
+    return !editAt(filePath).isNull();
+}
+
 std::shared_ptr<Image> DirectoryModel::getImageAt(int index) {
     return getImage(m_dirManager.filePathAt(index));
 }

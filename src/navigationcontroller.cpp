@@ -242,13 +242,11 @@ bool NavigationController::navigationDenied() {
     // the current image's uncommitted edits — the save prompt may be
     // settings-off, but the work exists regardless of its rendering
     const bool pending = m_overlays->hasPendingSurface() || [&] {
-        // no file under attention yet (the first load): nothing can be edited,
-        // and getImage() would decode whatever path it was handed — an empty
-        // one, which logs "cannot open" on every startup
+        // an edit only exists as a draft, so the drafts answer: no decode.
+        // getImage() here decoded an uncached file on every navigation key.
         if(!m_model || m_state->currentFilePath.value().isEmpty())
             return false;
-        auto img = m_model->getImage(m_state->currentFilePath);
-        return img && img->isEdited();
+        return m_model->hasEdit(m_state->currentFilePath);
     }();
     if(pending) {
         m_overlays->showMessage(tr("Commit or discard your changes first."));

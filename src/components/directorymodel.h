@@ -59,6 +59,10 @@ class DirectoryModel : public QObject {
     void unload(int index);
 
     bool loaderBusy() const;
+    // decodes the loader ran on the calling (UI) thread so far
+    int syncDecodeCount() const {
+        return m_loader.syncLoads();
+    }
 
     std::shared_ptr<Image> getImageAt(int index);
     std::shared_ptr<Image> getImage(const QString &filePath);
@@ -72,6 +76,10 @@ class DirectoryModel : public QObject {
     void unload(const QString &filePath);
     bool isLoaded(int index) const;
     bool isLoaded(const QString &filePath) const;
+    // whether the file carries an uncommitted edit. An edit only exists as a
+    // draft, so this is answered from the drafts and never decodes; asking
+    // getImage()->isEdited() instead decodes an uncached file to read a flag.
+    bool hasEdit(const QString &filePath) const;
     void reload(const QString &filePath);
     void unloadExcept(const QString &filePath, bool keepNearby);
 

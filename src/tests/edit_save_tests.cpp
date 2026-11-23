@@ -407,6 +407,46 @@ int main(int argc, char **argv) {
     return RUN_ALL_TESTS();
 }
 
+// The navigation gate asks one question — does the file on screen carry an
+// uncommitted edit? — and an edit only exists as a draft the model holds.
+// It used to ask by fetching the whole image: when the file on screen was not
+// cached (a fast flight lands on a path whose tier-1 decode is still queued),
+// every navigation key paid a synchronous full decode on the UI thread to
+// read one flag. The answer must come from the drafts, and still refuse
+// when one exists.
+TEST_F(TestEditSave, theNavigationGateAsksTheDraftsNotTheDecoder) {
+    const QString img = QDir(m_alpha).filePath("gate.png");
+    coretest::writeRectImage(img);
+    ASSERT_TRUE(core().loadPath(img));
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->isLoaded(img), 10000);
+
+    // no draft, nothing cached: passing the gate must decode nothing
+    core().directoryModel()->unload(img);
+    ASSERT_FALSE(core().directoryModel()->isLoaded(img));
+    const int before = core().directoryModel()->syncDecodeCount();
+    core().enableFolderView();
+    EXPECT_EQ(core().viewState().viewMode.value(), MODE_FOLDERVIEW);
+    EXPECT_EQ(core().directoryModel()->syncDecodeCount(), before)
+        << "the navigation gate decoded the file on screen to read isEdited()";
+
+    // a draft, nothing cached: the gate still refuses, and still decodes nothing
+    core().toggleFolderView();
+    ASSERT_EQ(core().viewState().viewMode.value(), MODE_DOCUMENT);
+    ASSERT_EQ(core().currentFilePath(), img);
+    core().editing().flipH();
+    ASSERT_TRUE(core().directoryModel()->getImage(img)->isEdited());
+    core().directoryModel()->unload(img);
+    const int withDraft = core().directoryModel()->syncDecodeCount();
+    const int messages = m_overlays.messageCalls;
+    core().enableFolderView();
+    EXPECT_EQ(core().viewState().viewMode.value(), MODE_DOCUMENT) << "the gate let an uncommitted edit leave";
+    EXPECT_EQ(m_overlays.messageCalls, messages + 1);
+    EXPECT_TRUE(m_overlays.lastMessage.contains(QStringLiteral("Commit or discard")))
+        << qPrintable(m_overlays.lastMessage);
+    EXPECT_EQ(core().directoryModel()->syncDecodeCount(), withDraft);
+}
+
 // The folder view edits nothing, however the command is reached. Its keymap
 // carries no edit binding, but invokeAction checks no scope, and the command
 // used to admit FolderView and loop over the whole multi-selection: every

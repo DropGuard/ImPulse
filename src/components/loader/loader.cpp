@@ -38,6 +38,7 @@ bool Loader::isLoading(const QString &path) const {
 
 std::optional<std::shared_ptr<Image>> Loader::load(const QString &path, const LoadPolicy &policy) {
     // sync path (editing fallback): always full quality
+    ++m_syncLoads;
     return ImageFactory::createImage(path, false, policy);
 }
 
