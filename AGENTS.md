@@ -137,8 +137,12 @@ same gate end to end from its Git Bash — and it works from
 any shell because the tests carry their toolchain PATH from configure time
 (TEST_ENV) rather than trusting the invoking shell's. On a machine that must
 stay responsive while commits run, `LINT_JOBS` is the one knob: it caps the
-hook's build fan-out, the lint workers and the ctest fan-out together (unset
-means full cores for the build and lint, 4 for the tests).
+hook's build fan-out, every lint pass's workers and the ctest fan-out together
+(unset means full cores for the build and lint, 4 for the tests). The hook also
+runs itself under `nice -n 19` (`ionice -c3` where the I/O scheduler honours
+it), so a busy desktop wins the CPU without capping an idle one, and
+`scripts/lint_jobs.py` bounds the AST analyzers by free memory, which priority
+cannot reclaim. `QIMGV_HOOK_NICE=0` opts out of the priority drop.
 The lint gate used to be a manual ritual, and the stretch it stayed a
 memory (2026-11-09/10) is what let #636's and #612's findings ride into
 history on green suites alone; it then sat at push time because a full
