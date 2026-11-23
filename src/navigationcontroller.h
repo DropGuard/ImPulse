@@ -75,6 +75,12 @@ class NavigationController : public QObject {
         Slideshow
     };
     InteractionState interactionState() const;
+    // a load for the file on screen was started and neither its frame nor
+    // its failure has arrived yet. Part of Core::isSettled(): the loader can
+    // be idle while the finished job's queued delivery is still in flight.
+    bool framePending() const {
+        return m_framePending;
+    }
 
     // Says why an edit cannot proceed, for the states that refuse one. The
     // decision is the caller's (`interactionState() == Slideshow`); this only
@@ -141,6 +147,10 @@ class NavigationController : public QObject {
 
     // private state
     QTimer m_slideshowTimer;
+    // the tick's file was still decoding when the clock asked its type: the
+    // arm waits for that file's imageReady (or loadFailed) instead of guessing
+    bool m_armClockOnReady = false;
+    bool m_framePending = false;
     Randomizer m_randomizer;
     FolderEndAction m_folderEndAction;
     bool m_loopSlideshow;

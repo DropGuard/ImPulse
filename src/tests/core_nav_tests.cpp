@@ -446,6 +446,9 @@ TEST_F(TestCoreNav, zoomInWorksAndFitSwitchCollapsesFreeZoom) {
         EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("small.png"))
             << (qt_test_held ? "" : "the condition did not hold before the deadline");
     }
+    // the path moving is not the frame landing: navigation is asynchronous,
+    // and isSettled() includes the frame for the file on screen
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     auto *viewer = core.mainWindow()->findChild<ViewerWidget *>();
     ASSERT_TRUE(viewer);
     core.mainWindow()->fitOriginal();
@@ -696,6 +699,51 @@ TEST_F(TestCoreNav, theFullResUpgradeWaitsForTheDwell) {
             10000);
         EXPECT_TRUE(core.isSettled()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
     }
+}
+
+// A cold open whose file does not decode must still show the window. The
+// reveal was owned by the first READY frame alone; a failed load closed the
+// view and announced itself, but never cleared the pending reveal, so the
+// window main deliberately held back stayed hidden with the error in it.
+TEST_F(TestCoreNav, coldOpenOfAnUndecodableFileStillRevealsTheWindow) {
+    const QString dir = uniqueDir("coldbroken");
+    const QString broken = QDir(dir).filePath("broken.png");
+    {
+        QFile file(broken);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_GT(file.write("this is not a png"), 0);
+    }
+    Core core;
+    ASSERT_FALSE(core.mainWindow()->isVisible());
+    ASSERT_TRUE(core.loadPath(broken));
+    ASSERT_TRUE(core.firstFramePending());
+    if(!core.firstFramePending()) // main's tail
+        core.showGui();
+    ASSERT_TRY_TRUE_TIMEOUT(!core.firstFramePending(), 10000);
+    EXPECT_TRUE(core.mainWindow()->isVisible()) << "the failed first load left the window hidden";
+    EXPECT_EQ(core.currentFilePath(), broken);
+}
+
+// Opening a file is a navigation like any other: the tier-1 decode runs on
+// the pool and the frame arrives as imageReady. It used to take the
+// synchronous branch of loadFileIndex, a full-resolution decode on the UI
+// thread for every open from the command line or a file manager.
+TEST_F(TestCoreNav, openingAFileDecodesNothingOnTheUiThread) {
+    const QString dir = uniqueDir("opennosync");
+    const QString a = QDir(dir).filePath("a.png");
+    const QString b = QDir(dir).filePath("b.png");
+    writeImage(a);
+    writeImage(b);
+    Core core;
+    ASSERT_TRUE(core.loadPath(a));
+    ASSERT_TRY_TRUE_TIMEOUT(!core.firstFramePending(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core.directoryModel()->isLoaded(a), 10000);
+    EXPECT_EQ(core.directoryModel()->syncDecodeCount(), 0) << "the cold open decoded on the UI thread";
+    // and a warm open in the same directory
+    ASSERT_TRUE(core.loadPath(b));
+    ASSERT_TRY_TRUE_TIMEOUT(core.directoryModel()->isLoaded(b), 10000);
+    EXPECT_EQ(core.currentFilePath(), b);
+    EXPECT_EQ(core.directoryModel()->syncDecodeCount(), 0) << "the warm open decoded on the UI thread";
 }
 
 // 14a61f7a armed the cold open to the listing landing but left main's

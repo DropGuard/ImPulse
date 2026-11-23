@@ -540,7 +540,9 @@ bool Core::firstFramePending() const {
 }
 
 bool Core::isSettled() const {
-    return m_model && m_model->listing().isSettled() && !m_model->loaderBusy();
+    // the frame leg: an idle loader can still have the finished job's queued
+    // delivery in flight, and until it lands nothing is on screen to act on
+    return m_model && m_model->listing().isSettled() && !m_model->loaderBusy() && !m_nav->framePending();
 }
 
 void Core::guiSetImage(std::shared_ptr<Image> img) {

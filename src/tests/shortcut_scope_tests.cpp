@@ -172,6 +172,9 @@ TEST_F(TestShortcutScope, fitOriginalPersistsAndArrowsStayInInspectMode) {
             return core.currentFilePath() == QDir(m_base).filePath("insA.png");
         },
         10000));
+    // the path moving is not the frame landing: navigation is asynchronous,
+    // and isSettled() includes the frame for the file on screen
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("insA.png"));
     core.mainWindow()->fitOriginal();
     auto *viewer = core.mainWindow()->findChild<ViewerWidget *>();
@@ -189,6 +192,9 @@ TEST_F(TestShortcutScope, fitOriginalPersistsAndArrowsStayInInspectMode) {
             return core.currentFilePath() == QDir(m_base).filePath("insB.png");
         },
         10000));
+    // the path moving is not the frame landing: navigation is asynchronous,
+    // and isSettled() includes the frame for the file on screen
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("insB.png"));
     EXPECT_EQ(viewer->fitMode(), FIT_ORIGINAL);
 

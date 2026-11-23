@@ -53,12 +53,17 @@ TEST_F(TestOverlayKeys, overlayEscDismissesTheSurface) {
         },
         10000));
     EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("esc.png"));
+    // the path moving is not the frame landing: navigation is asynchronous,
+    // and isSettled() includes the frame for the file on screen
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier, 0, 1);
 
     // copy overlay (serves copy and move alike)
     core.mainWindow()->overlays()->triggerCopyOverlay();
     auto *copyOverlay = core.mainWindow()->findChild<CopyOverlay *>();
-    EXPECT_TRUE(copyOverlay && copyOverlay->isVisible());
+    // ASSERT: the lines below dereference it; a missing overlay is a
+    // failure with a name, not a segfault
+    ASSERT_TRUE(copyOverlay && copyOverlay->isVisible());
 
     // a bare Enter is no answer in a digits-answer menu: it must not
     // toggle the folder view behind the overlay
@@ -217,7 +222,9 @@ TEST_F(TestOverlayKeys, surfacesConsumeTheWalkButStillYieldDisplayKeys) {
     // --- the copy menu: Right must not be yielded at all
     core.mainWindow()->overlays()->triggerCopyOverlay();
     auto *copyOverlay = core.mainWindow()->findChild<CopyOverlay *>();
-    EXPECT_TRUE(copyOverlay && copyOverlay->isVisible());
+    // ASSERT: the lines below dereference it; a missing overlay is a
+    // failure with a name, not a segfault
+    ASSERT_TRUE(copyOverlay && copyOverlay->isVisible());
     press(copyOverlay, Qt::Key_Right, "Right");
     EXPECT_EQ(nextImage.count(), 0); // consumed: never reached the action system
     EXPECT_TRUE(copyOverlay->isVisible());
@@ -291,6 +298,9 @@ TEST_F(TestOverlayKeys, loadFailureOfUnviewedFileStaysSilent) {
             return core.currentFilePath() == QDir(m_base).filePath("keep.png");
         },
         10000));
+    // the path moving is not the frame landing: navigation is asynchronous,
+    // and isSettled() includes the frame for the file on screen
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("keep.png"));
     // the constructor's version/first-run message already landed here —
     // baseline it, the way the old FakeInteractions test did

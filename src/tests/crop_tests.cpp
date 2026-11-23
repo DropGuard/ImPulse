@@ -56,6 +56,9 @@ TEST_F(TestCrop, cropEntryRespectsTheUserZoom) {
             return core.currentFilePath() == QDir(m_base).filePath("big.png");
         },
         10000));
+    // the path moving is not the frame landing: navigation is asynchronous,
+    // and isSettled() includes the frame for the file on screen
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("big.png"));
     core.mainWindow()->fitOriginal();
     auto *viewer = core.mainWindow()->findChild<ViewerWidget *>();
@@ -90,6 +93,9 @@ TEST_F(TestCrop, cropEntryPreservesFramedView) {
             return core.currentFilePath() == QDir(m_base).filePath("framed.png");
         },
         10000));
+    // the path moving is not the frame landing: navigation is asynchronous,
+    // and isSettled() includes the frame for the file on screen
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("framed.png"));
     auto *viewer = core.mainWindow()->findChild<ViewerWidget *>();
     ASSERT_TRUE(viewer);
@@ -133,6 +139,9 @@ TEST_F(TestCrop, cropAllowsZoomFineTuning) {
         },
         10000));
     EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("fine.png"));
+    // the path moving is not the frame landing: navigation is asynchronous,
+    // and isSettled() includes the frame for the file on screen
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     auto *viewer = core.mainWindow()->findChild<ViewerWidget *>();
     ASSERT_TRUE(viewer);
     core.mainWindow()->fitOriginal();
@@ -206,6 +215,9 @@ TEST_F(TestCrop, cropOwnsEnterEvenWithoutSelection) {
             return core.currentFilePath() == QDir(m_base).filePath("enter.png");
         },
         10000));
+    // the path moving is not the frame landing: navigation is asynchronous,
+    // and isSettled() includes the frame for the file on screen
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("enter.png"));
     core.mainWindow()->crop()->toggle();
     EXPECT_TRUE(core.mainWindow()->crop()->isActive());

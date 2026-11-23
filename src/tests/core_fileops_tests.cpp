@@ -746,6 +746,9 @@ TEST_F(TestCoreFileOps, renamingTheCurrentFileConvergesTheListingAndLandsOnTheNe
         EXPECT_TRUE(core().currentFilePath() == to)
             << (qt_test_held ? "" : "the condition did not hold before the deadline");
     }
+    // the path moving is not the frame landing: navigation is asynchronous,
+    // and isSettled() includes the frame for the file on screen
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     EXPECT_TRUE(core().directoryModel()->isLoaded(to));    // landed on it, not merely listed
     EXPECT_TRUE(!core().directoryModel()->isLoaded(from)); // and the old name is gone from memory
 }
@@ -787,6 +790,9 @@ TEST_F(TestCoreFileOps, externallyRenamingTheCurrentFileKeepsItTheCurrentFile) {
         EXPECT_TRUE(core().currentFilePath() == to)
             << (qt_test_held ? "" : "the condition did not hold before the deadline");
     }
+    // the path moving is not the frame landing: navigation is asynchronous,
+    // and isSettled() includes the frame for the file on screen
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     EXPECT_TRUE(core().directoryModel()->isLoaded(to)); // on it, not merely pointing at it
     EXPECT_TRUE(!core().directoryModel()->isLoaded(from));
     EXPECT_EQ(core().directoryModel()->listing().fileCount(), 2); // lossless, as under an issued rename
@@ -812,6 +818,11 @@ TEST_F(TestCoreFileOps, externalModificationFollowsTheDiskButNeverClobbersEdits)
         EXPECT_EQ(core().currentFilePath(), file)
             << (qt_test_held ? "" : "the condition did not hold before the deadline");
     }
+    // the first frame must be on screen before the disk changes: navigation is
+    // asynchronous, and a rewrite that lands before the first decode reads the
+    // file is simply the first frame, not an external modification
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    ASSERT_EQ(m_view.showImageCalls, 1);
     // the ctor's first-run message and anything loadPath says are the baseline
     // noise; what the test asserts is that the watcher path below adds nothing
     const int messageBaseline = m_overlays.messageCalls;
@@ -894,6 +905,9 @@ TEST_F(TestCoreFileOps, pendingSurfacesLockFolderEntryAndNavigation) {
         EXPECT_EQ(core().currentFilePath(), a)
             << (qt_test_held ? "" : "the condition did not hold before the deadline");
     }
+    // the path moving is not the frame landing: navigation is asynchronous,
+    // and isSettled() includes the frame for the file on screen
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     // after the Core exists and the load is done: the denials below are what
     // the count is about
     const int messageBaseline = m_overlays.messageCalls;
@@ -933,6 +947,9 @@ TEST_F(TestCoreFileOps, pendingSurfacesLockFolderEntryAndNavigation) {
         EXPECT_EQ(core().currentFilePath(), b)
             << (qt_test_held ? "" : "the condition did not hold before the deadline");
     }
+    // the path moving is not the frame landing: navigation is asynchronous,
+    // and isSettled() includes the frame for the file on screen
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     core().editing().flipH();
     {
         const bool qt_test_held = QTest::qWaitFor(
@@ -1053,6 +1070,9 @@ TEST_F(TestCoreFileOps, scalingResultsAreDeliveredForTheCurrentPathOnly) {
         EXPECT_EQ(core.currentFilePath(), img)
             << (qt_test_held ? "" : "the condition did not hold before the deadline");
     }
+    // the path moving is not the frame landing: navigation is asynchronous,
+    // and isSettled() includes the frame for the file on screen
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
 
     auto image = core.directoryModel()->getImage(img);
     ASSERT_TRUE(image);

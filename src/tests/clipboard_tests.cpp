@@ -108,6 +108,9 @@ TEST_F(TestClipboard, clipboardUrlOpensThatFileAndOtherFormsAreRefused) {
             return core.currentFilePath() == target;
         },
         10000));
+    // the path moving is not the frame landing: navigation is asynchronous,
+    // and isSettled() includes the frame for the file on screen
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     EXPECT_EQ(core.currentFilePath(), target);
 
     // 2. a remote url: toLocalFile() is empty, so nothing is opened and the

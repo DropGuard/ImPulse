@@ -115,6 +115,7 @@ void NavigationController::startSlideshow() {
 void NavigationController::stopSlideshow() {
     if(m_state->slideshow) {
         m_state->slideshow = false;
+        m_armClockOnReady = false;
         m_slideshowTimer.stop();
         m_host->updateInfoString();
     }
@@ -396,20 +397,17 @@ bool NavigationController::loadFileIndex(int index, bool async, bool preload) {
     bool movingForward = (oldIndex == -1) ? true : (index >= oldIndex);
     m_state->currentFilePath = entry.path;
     m_model->unloadExcept(entry.path, preload);
-    if(async) {
-        // the flip window: the stop point promotes over everything the flight
-        // left queued, the direction neighbor survives, the rest dies — a
-        // queued job has not started, so dropping it costs nothing decoded
-        m_model->loadFocused(entry.path, movingForward, preload);
-    } else {
-        m_model->load(entry.path, false);
-        if(preload) {
-            if(movingForward)
-                m_model->preload(m_model->listing().nextOfFile(entry.path));
-            else
-                m_model->preload(m_model->listing().prevOfFile(entry.path));
-        }
-    }
+    // the flip window: the stop point promotes over everything the flight
+    // left queued, the direction neighbor survives, the rest dies — a
+    // queued job has not started, so dropping it costs nothing decoded. A
+    // cached or edited file is shown at once; anything else arrives as
+    // imageReady from the pool. `async` used to choose a synchronous
+    // full-resolution decode on the UI thread instead, and every open from
+    // the command line, every slideshow tick and every rename follow took it.
+    Q_UNUSED(async)
+    // set before the call: a cached file delivers inside it and clears this
+    m_framePending = true;
+    m_model->loadFocused(entry.path, movingForward, preload);
     m_thumbPanelPresenter.selectAndFocus(entry.path);
     m_folderViewPresenter.selectAndFocus(entry.path);
     m_host->updateInfoString();
@@ -552,6 +550,13 @@ void NavigationController::startSlideshowTimer() {
     // dereferenced the null. Nothing held plays nothing, so the clock keeps
     // the show moving past it, like a still image.
     auto img = m_model->cachedImage(m_state->currentFilePath);
+    if(!img && m_model->loaderBusy()) {
+        // still decoding: the type is not known yet, and guessing "still"
+        // would cut an animation short. onModelItemReady / onLoadFailed arm.
+        m_armClockOnReady = true;
+        return;
+    }
+    m_armClockOnReady = false;
     if(!img || img->type() == STATIC) {
         m_slideshowTimer.start();
     } else if(img->type() == ANIMATED) {
@@ -589,12 +594,23 @@ void NavigationController::onLoadFailed(const QString &path) {
         qDebug() << "Load failed (not on screen):" << path;
         return;
     }
+    m_framePending = false;
     m_overlays->showMessage(tr("Load failed: ") + path);
     m_view->closeImage(); // the seam, not the window: headless Core lands here too
+    // the held-back window is revealed by the first frame OR its failure: a
+    // cold open of a broken file must show the window with the error in it
+    if(m_state->delayModel) {
+        m_host->showGui();
+        m_state->delayModel = false;
+    }
+    // a broken slideshow stop plays nothing: the clock moves past it
+    if(m_armClockOnReady && m_state->slideshow)
+        startSlideshowTimer();
 }
 
 void NavigationController::onModelItemReady(std::shared_ptr<Image> img, const QString &path, bool scaled) {
     if(path == m_state->currentFilePath) {
+        m_framePending = false;
         m_host->guiSetImage(img);
         m_host->updateInfoString();
         if(m_state->delayModel) {
@@ -602,6 +618,8 @@ void NavigationController::onModelItemReady(std::shared_ptr<Image> img, const QS
             m_state->delayModel = false;
         }
         m_model->unloadExcept(m_state->currentFilePath, settings->usePreloader());
+        if(m_armClockOnReady && m_state->slideshow)
+            startSlideshowTimer();
         // two-tier: a scaled image on screen schedules the full-res upgrade —
         // but only after the file has held the view for the dwell. Starting it
         // immediately made every intermediate file of a flight queue an
@@ -632,6 +650,7 @@ void NavigationController::onModelSortingChanged(SortingMode mode) {
 }
 
 void NavigationController::reset() {
+    m_framePending = false;
     m_state->hasActiveImage = false;
     m_state->currentFilePath = "";
     if(m_state->pendingListedToken) {
