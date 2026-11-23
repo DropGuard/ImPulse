@@ -15,6 +15,9 @@ class TestImageOps : public ::testing::Test, protected EngineStackFixture {
   protected:
     TestImageOps() : EngineStackFixture("image-ops") {
     }
+    // these tests ARE decoder tests: they decode on the test thread on purpose,
+    // so the UI-decode guard is told so once, for the whole fixture
+    UiDecodePermit m_decodePermit{"TestImageOps: decoder unit tests decode on the test thread by design"};
 };
 
 // tier-1 decodes a large JPEG at screen size via libjpeg DCT scaling, and

@@ -3,6 +3,8 @@
 
 #include <atomic>
 #include "components/workerpool/workerpool.h"
+#include "components/loader/loader.h"
+#include "utils/imagefactory.h"
 
 // Occupies the pool's only worker so Loader jobs stay deterministically
 // queued: the flight window's drop-and-promote is a queue operation, and a
@@ -83,6 +85,39 @@ TEST_F(TestDecode, pngDecodesFullQualityInOneTier) {
     EXPECT_EQ(ready.count(), 1);
     EXPECT_EQ(ready.at(0).at(2).toBool(), false);
     EXPECT_EQ(spyImage(ready, 0)->size(), orig);
+}
+
+// The UI-decode guard is the instrument that keeps decodes off the GUI thread:
+// every census of its hits is only as good as its counting. Three cases, one
+// verdict each: an unpermitted decode on the GUI thread counts, the same decode
+// under a permit does not, and a decode on a pool worker never asks at all.
+TEST_F(TestDecode, theUiDecodeGuardCountsOnlyUnpermittedGuiThreadDecodes) {
+    resetFixture();
+    const QString path = m_fixtureDir + "/guard.png";
+    QImage img(8, 8, QImage::Format_RGB32);
+    img.fill(Qt::red);
+    ASSERT_TRUE(img.save(path, "PNG"));
+
+    const int start = UiDecodePermit::unpermittedDecodes();
+    {
+        UiDecodePermit permit("test: the permitted leg");
+        EXPECT_TRUE(ImageFactory::createImage(path, false, LoadPolicy::fromSettings()).has_value());
+    }
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), start) << "a permitted decode was counted";
+    EXPECT_FALSE(UiDecodePermit::held()) << "the permit outlived its scope";
+
+    WorkerPool pool(2);
+    Loader loader(pool);
+    QSignalSpy finished(&loader, &Loader::loadFinished);
+    loader.loadAsyncFull(path, LoadPolicy::fromSettings());
+    ASSERT_TRY_EQ_TIMEOUT(finished.count(), 1, 10000);
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), start) << "a pool decode was counted";
+
+    // last: under QT_FATAL_WARNINGS=1 this leg is the abort, by design
+    if(qEnvironmentVariableIsSet("QT_FATAL_WARNINGS"))
+        GTEST_SKIP() << "the unpermitted leg warns, and fatal warnings abort on it by design";
+    EXPECT_TRUE(ImageFactory::createImage(path, false, LoadPolicy::fromSettings()).has_value());
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), start + 1) << "an unpermitted GUI-thread decode went uncounted";
 }
 
 TEST_F(TestDecode, syncLoadIsAlwaysFullQuality) {

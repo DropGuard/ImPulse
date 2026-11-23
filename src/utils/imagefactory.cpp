@@ -1,8 +1,42 @@
 #include "imagefactory.h"
 
+#include <QCoreApplication>
+#include <QThread>
+#include <atomic>
 #include <utility>
 
+namespace {
+thread_local int t_permits = 0;
+std::atomic<int> s_unpermitted{0};
+
+bool onGuiThread() {
+    const auto *app = QCoreApplication::instance();
+    return app && QThread::currentThread() == app->thread();
+}
+} // namespace
+
+UiDecodePermit::UiDecodePermit(const char *reason) {
+    Q_UNUSED(reason)
+    ++t_permits;
+}
+
+UiDecodePermit::~UiDecodePermit() {
+    --t_permits;
+}
+
+bool UiDecodePermit::held() {
+    return t_permits > 0;
+}
+
+int UiDecodePermit::unpermittedDecodes() {
+    return s_unpermitted.load(std::memory_order_relaxed);
+}
+
 std::optional<std::shared_ptr<Image>> ImageFactory::createImage(QString path, bool scaled, const LoadPolicy &policy) {
+    if(onGuiThread() && !UiDecodePermit::held()) {
+        s_unpermitted.fetch_add(1, std::memory_order_relaxed);
+        qWarning().noquote() << "[ui-decode] unpermitted GUI-thread decode:" << path;
+    }
     std::unique_ptr<DocumentInfo> docInfo(new DocumentInfo(std::move(path), policy));
     auto type = docInfo->type();
     if(type == NONE) {

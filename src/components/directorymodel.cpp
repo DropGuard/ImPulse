@@ -280,6 +280,11 @@ std::shared_ptr<Image> DirectoryModel::getImage(const QString &filePath) {
     // callers of getImage() hand it straight to sinks that test for it
     // (guiSetImage, getMimeDataForImage). Everything upstream of this line
     // carries std::optional and cannot forward the question unknowingly.
+    // permitted, not endorsed: the remaining callers are user actions that
+    // cannot proceed without the pixels (print, clipboard, drag start, script,
+    // save-as, resize dialog, scaling of an evicted entry). Each is a candidate
+    // for cachedImage() or an async hop; the guard counts every other path.
+    UiDecodePermit permit("getImage fallback: a user action needs pixels the cache does not hold");
     return m_loader.load(filePath, LoadPolicy::fromSettings()).value_or(nullptr);
 }
 
@@ -309,6 +314,9 @@ bool DirectoryModel::editImage(const QString &filePath, const EditTransform &tra
         draft.sourceDigest = sourceDigest(filePath);
         if(draft.sourceDigest.isEmpty())
             return false;
+        // an edit transforms full-resolution pixels, and the cache may hold only
+        // tier-1; moving the edit onto the pool is the planned follow-up
+        UiDecodePermit permit("editImage: an edit needs full-resolution pixels");
         auto original = m_loader.load(filePath, LoadPolicy::fromSettings()).value_or(nullptr);
         draft.image = std::dynamic_pointer_cast<ImageStatic>(original);
         if(!draft.image || sourceDigest(filePath) != draft.sourceDigest)
@@ -381,7 +389,10 @@ void DirectoryModel::load(const QString &filePath, bool asyncHint, bool scaled) 
         if(asyncHint) {
             m_loader.loadAsyncPriority(filePath, LoadPolicy::fromSettings());
         } else {
-            // sync path (editing): full quality
+            // sync path: reload (F5, an external modification) and the reload
+            // after a save over the source, both at full quality. Navigation no
+            // longer comes here; these two going async is a follow-up.
+            UiDecodePermit permit("load(sync): reload and save-replace redisplay at full quality");
             auto img = m_loader.load(filePath, LoadPolicy::fromSettings());
             if(img) {
                 m_cache.insert(*img);

@@ -47,6 +47,9 @@ class TestMachinery : public ::testing::Test, protected EngineStackFixture {
   protected:
     TestMachinery() : EngineStackFixture("machinery") {
     }
+    // these tests ARE decoder tests: they decode on the test thread on purpose,
+    // so the UI-decode guard is told so once, for the whole fixture
+    UiDecodePermit m_decodePermit{"TestMachinery: decoder unit tests decode on the test thread by design"};
 };
 
 // Randomizer, Cache and the settings getters fail silently by design: a
