@@ -148,22 +148,20 @@ const QString &DirectoryManager::directoryPath() const {
     return m_directoryPath;
 }
 
+QHash<QString, int> DirectoryManager::indexOf(const std::vector<FSEntry> &entries) {
+    QHash<QString, int> index;
+    index.reserve(qsizetype(entries.size()));
+    for(int i = 0; i < int(entries.size()); ++i)
+        index.tryEmplace(entries[i].path, i); // first occurrence wins
+    return index;
+}
+
 int DirectoryManager::indexOfFile(const QString &filePath) const {
-    auto item = find_if(m_fileEntryVec.begin(), m_fileEntryVec.end(), [filePath](const FSEntry &e) {
-        return e.path == filePath;
-    });
-    if(item != m_fileEntryVec.end())
-        return distance(m_fileEntryVec.begin(), item);
-    return -1;
+    return m_fileIndex.value(filePath, -1);
 }
 
 int DirectoryManager::indexOfDir(const QString &dirPath) const {
-    auto item = find_if(m_dirEntryVec.begin(), m_dirEntryVec.end(), [dirPath](const FSEntry &e) {
-        return e.path == dirPath;
-    });
-    if(item != m_dirEntryVec.end())
-        return distance(m_dirEntryVec.begin(), item);
-    return -1;
+    return m_dirIndex.value(dirPath, -1);
 }
 
 QString DirectoryManager::filePathAt(int index) const {
@@ -277,11 +275,11 @@ bool DirectoryManager::isEmpty() const {
 }
 
 bool DirectoryManager::containsFile(const QString &filePath) const {
-    return (std::find(m_fileEntryVec.begin(), m_fileEntryVec.end(), filePath) != m_fileEntryVec.end());
+    return m_fileIndex.contains(filePath);
 }
 
 bool DirectoryManager::containsDir(const QString &dirPath) const {
-    return (std::find(m_dirEntryVec.begin(), m_dirEntryVec.end(), dirPath) != m_dirEntryVec.end());
+    return m_dirIndex.contains(dirPath);
 }
 
 // ##############################################################
@@ -415,6 +413,8 @@ void DirectoryManager::applySnapshot(EngineBridge::Snapshot snapshot) {
     const bool resorted = sort != m_appliedSort;
     const auto previousFiles = std::exchange(m_fileEntryVec, makeEntries(std::move(snapshot.files)));
     m_dirEntryVec = makeEntries(std::move(snapshot.dirs));
+    m_fileIndex = indexOf(m_fileEntryVec);
+    m_dirIndex = indexOf(m_dirEntryVec);
     m_mirroredDir = std::move(snapshot.directory);
     m_appliedSession = snapshot.session;
     m_appliedRevision = snapshot.revision;

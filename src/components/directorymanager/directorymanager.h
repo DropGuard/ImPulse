@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QHash>
 #include <QObject>
 #include <QRegularExpression>
 #include <QStringList>
@@ -99,6 +100,12 @@ class DirectoryManager : public QObject {
     EngineBridge &m_bridge;
     QRegularExpression m_regex;
     std::vector<FSEntry> m_fileEntryVec, m_dirEntryVec;
+    // path -> position, rebuilt wherever the vectors are replaced (applySnapshot
+    // is the only writer). The lookups used to be linear string scans: ~35-67 us
+    // each at 15k entries, a dozen of them per navigation key. First occurrence
+    // wins, exactly as the find_if it replaces.
+    QHash<QString, int> m_fileIndex, m_dirIndex;
+    static QHash<QString, int> indexOf(const std::vector<FSEntry> &entries);
     const FSEntry m_defaultEntry;
     QString m_directoryPath;
 

@@ -573,3 +573,43 @@ TEST_F(TestListing, sortingDuringAnOpenLandsWithTheRequestedOrder) {
     EXPECT_EQ(mirror.fileNameAt(0), QStringLiteral("img10.jpg"));
     assertMirrorMatchesEngineExport(mirror);
 }
+
+// The path lookups answer from an index rebuilt with every snapshot, no longer
+// from a scan of the rows. The index is only correct if it is rebuilt wherever
+// the rows change, so the pin walks every row after each kind of change the
+// engine publishes - an open, a resort (same rows, new positions) and a rename
+// (a row changes its path in place) - and asks for each position by path.
+TEST_F(TestListing, pathLookupsAgreeWithEveryRowAfterOpenResortAndRename) {
+    resetFixture();
+    DirectoryManager dm{EngineBridge::instance()};
+    const auto agree = [&](const char *when) {
+        for(int i = 0; i < int(dm.fileCount()); ++i) {
+            const QString path = dm.filePathAt(i);
+            EXPECT_EQ(dm.indexOfFile(path), i) << when << ": " << qPrintable(path);
+            EXPECT_TRUE(dm.containsFile(path)) << when << ": " << qPrintable(path);
+        }
+        for(int i = 0; i < int(dm.dirCount()); ++i) {
+            EXPECT_EQ(dm.indexOfDir(dm.dirPathAt(i)), i) << when;
+            EXPECT_TRUE(dm.containsDir(dm.dirPathAt(i))) << when;
+        }
+        EXPECT_EQ(dm.indexOfFile(m_fixtureDir + "/no-such-file.jpg"), -1) << when;
+        EXPECT_FALSE(dm.containsFile(m_fixtureDir + "/no-such-file.jpg")) << when;
+    };
+    ASSERT_TRUE(dm.setDirectory(m_fixtureDir));
+    ASSERT_TRY_TRUE_TIMEOUT(dm.isSettled() && dm.fileCount() >= 3, 10000);
+    ASSERT_GE(dm.dirCount(), 1u);
+    agree("after the open");
+
+    const QString firstBefore = dm.filePathAt(0);
+    dm.setSortingMode(SORT_NAME_DESC);
+    ASSERT_TRY_TRUE_TIMEOUT(dm.isSettled() && dm.filePathAt(0) != firstBefore, 10000);
+    agree("after the resort");
+
+    const QString from = m_fixtureDir + "/img2.jpg";
+    const QString to = m_fixtureDir + "/img2-renamed.jpg";
+    ASSERT_TRUE(QFile::rename(from, to));
+    ASSERT_TRY_TRUE_TIMEOUT(dm.isSettled() && dm.containsFile(to), 10000);
+    EXPECT_FALSE(dm.containsFile(from));
+    EXPECT_EQ(dm.indexOfFile(from), -1);
+    agree("after the rename");
+}
