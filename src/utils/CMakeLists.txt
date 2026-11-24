@@ -10,6 +10,7 @@ target_sources(qimgv_nongui PRIVATE
     randomizer.cpp
     script.cpp
     sleep.cpp
+    stallwatch.cpp
     stuff.cpp
     fileoperations.cpp
 )

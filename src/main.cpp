@@ -18,6 +18,7 @@
 #include "core.h"
 #include "utils/stuff.h"
 #include "utils/filelog.h"
+#include "utils/stallwatch.h"
 
 #include "qimgv_engine.h"
 
@@ -55,7 +56,9 @@ int main(int argc, char *argv[]) {
     //qDebug() << qgetenv("QT_SCREEN_SCALE_FACTORS");
     //qDebug() << qgetenv("QT_ENABLE_HIGHDPI_SCALING");
 
-    QApplication a(argc, argv);
+    // ImpulseApplication is QApplication plus the dev stall watchdog
+    // (utils/stallwatch.h): off unless QIMGV_STALL_MS or QIMGV_DEBUG arms it
+    ImpulseApplication a(argc, argv);
     // use some style workarounds
     a.setStyle(new ProxyStyle);
 

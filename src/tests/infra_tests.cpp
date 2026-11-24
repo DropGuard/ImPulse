@@ -1,4 +1,6 @@
 #include "gtest_qt.h"
+#include "utils/stallwatch.h"
+#include <QThread>
 #include "engine_stack_fixture.h"
 
 // the seams the test suite itself stands on: bridge instance isolation and the
@@ -78,4 +80,59 @@ TEST_F(TestInfra, extensionListForJoinsFormatsAndEmptiesToAcceptAll) {
     // against the header's documented NULL contract
     EXPECT_EQ(EngineBridge::extensionListFor({QByteArray("jpg"), QByteArray("png")}), QByteArray("jpg\npng"));
     EXPECT_EQ(EngineBridge::extensionListFor({}), QByteArray());
+}
+
+// The stall watchdog is the instrument every later "this froze for N ms"
+// claim rests on, so its own verdicts are pinned: a fast delivery is silent,
+// a slow one is reported with its event type, receiver class and depth, a
+// nested slow delivery reports itself at depth 1 (and its outer event too, at
+// depth 0, because the outer one really did hold the thread that long), and a
+// disarmed watch records nothing however slow the handler is.
+TEST(TestStallWatch, reportsOnlyDeliveriesPastTheThresholdWithTheirNames) {
+    QObject receiver;
+    QEvent event(QEvent::User);
+    QList<StallWatch::Stall> seen;
+    StallWatch watch(20);
+    watch.report = [&](const StallWatch::Stall &s) {
+        seen.append(s);
+    };
+    ASSERT_TRUE(watch.armed());
+
+    EXPECT_TRUE(watch.measure(&receiver, &event, [] {
+        return true;
+    }));
+    EXPECT_TRUE(seen.isEmpty()) << "a fast delivery was reported";
+
+    watch.measure(&receiver, &event, [] {
+        QThread::msleep(40);
+        return false;
+    });
+    ASSERT_EQ(seen.size(), 1) << "a 40 ms delivery went unreported at a 20 ms threshold";
+    EXPECT_GE(seen.at(0).ms, 20);
+    EXPECT_EQ(seen.at(0).type, QEvent::User);
+    EXPECT_EQ(seen.at(0).receiverClass, QStringLiteral("QObject"));
+    EXPECT_EQ(seen.at(0).depth, 0);
+
+    seen.clear();
+    watch.measure(&receiver, &event, [&] {
+        return watch.measure(&receiver, &event, [] {
+            QThread::msleep(40);
+            return true;
+        });
+    });
+    ASSERT_EQ(seen.size(), 2);
+    EXPECT_EQ(seen.at(0).depth, 1) << "the inner delivery must report first, at depth 1";
+    EXPECT_EQ(seen.at(1).depth, 0);
+
+    StallWatch off(0);
+    int offReports = 0;
+    off.report = [&](const StallWatch::Stall &) {
+        ++offReports;
+    };
+    EXPECT_FALSE(off.armed());
+    off.measure(&receiver, &event, [] {
+        QThread::msleep(30);
+        return true;
+    });
+    EXPECT_EQ(offReports, 0) << "a disarmed watch reported";
 }

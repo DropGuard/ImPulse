@@ -106,6 +106,12 @@ python3 scripts/coverage.py
 # warnings now reach the session log (handler installs before any config read).
 QT_FATAL_WARNINGS=1 build/src/impulse <path>
 
+# dev stall watchdog: every UI-thread event that holds the thread past the
+# threshold logs "[stall] <ms> ms  <EventType> -> <ReceiverClass> (depth N)".
+# QIMGV_STALL_MS=<ms> arms it; QIMGV_DEBUG=1 arms it at 30 ms. qInfo, not
+# qWarning, so it never trips QT_FATAL_WARNINGS. A freeze gets a name.
+QIMGV_STALL_MS=30 build/src/impulse <path>
+
 # sanitizer tree (separate dir; default build untouched). Note: suites can go red
 # on LSan exit leaks even with all asserts passing — evidence is in
 # Testing/Temporary/LastTest.log, not ctest output.
