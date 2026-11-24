@@ -21,6 +21,10 @@ class Loader : public QObject {
     void loadAsync(const QString &path, const LoadPolicy &policy);
     // tier-2: full-resolution re-decode (upgrade)
     void loadAsyncFull(const QString &path, const LoadPolicy &policy);
+    // a fresh decode of a file whose finished frame turned out stale. No dedup:
+    // the stale job's pool record can outlive its queued delivery by a moment,
+    // and isLoading() would answer "already loading" for a job that is done
+    void reloadAsync(const QString &path, bool scaled, const LoadPolicy &policy);
     // The flight window over the Loader's queue. `target` is the file on
     // screen: its queued job (if any) is re-submitted at priority 2 so it
     // never rides behind stale work, jobs whose path is in `window` are

@@ -105,6 +105,19 @@ void DirectoryModel::onImageReady(std::shared_ptr<Image> img, const QString &pat
         emit loadFailed(path);
         return;
     }
+    // A frame decoded from bytes the disk no longer holds is not published.
+    // img->lastModified() is the stat taken when the decode opened the file;
+    // the disk is asked now. The race this closes: the decode read the file,
+    // the file was rewritten, and the watcher's notice was applied before this
+    // delivery - with nothing cached the notice had nothing to reload, so the
+    // old frame landed after it and stayed. One retry per disk mtime.
+    const QDateTime onDisk = m_dirManager.lastModified(path);
+    if(onDisk.isValid() && onDisk != img->lastModified() && m_staleRetried.value(path) != onDisk) {
+        m_staleRetried.insert(path, onDisk);
+        m_loader.reloadAsync(path, scaled, LoadPolicy::fromSettings());
+        return;
+    }
+    m_staleRetried.remove(path);
     m_cache.remove(path);
     m_cache.insert(img);
     if(scaled)

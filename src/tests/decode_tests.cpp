@@ -5,6 +5,13 @@
 #include "components/workerpool/workerpool.h"
 #include "components/loader/loader.h"
 #include "utils/imagefactory.h"
+#include <QSignalSpy>
+#include <QDateTime>
+#include <QFile>
+#include <QThread>
+#include <QElapsedTimer>
+#include "components/directorymanager/enginebridge.h"
+#include "components/directorymodel.h"
 
 // Occupies the pool's only worker so Loader jobs stay deterministically
 // queued: the flight window's drop-and-promote is a queue operation, and a
@@ -118,6 +125,53 @@ TEST_F(TestDecode, theUiDecodeGuardCountsOnlyUnpermittedGuiThreadDecodes) {
         GTEST_SKIP() << "the unpermitted leg warns, and fatal warnings abort on it by design";
     EXPECT_TRUE(ImageFactory::createImage(path, false, LoadPolicy::fromSettings()).has_value());
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), start + 1) << "an unpermitted GUI-thread decode went uncounted";
+}
+
+// A frame decoded from bytes the disk no longer holds is never published. The
+// race: the worker reads the file, the file is rewritten, and the watcher's
+// notice is applied before the finished frame is - with nothing cached the
+// notice has nothing to reload, the old frame lands after it, and nothing ever
+// reloads. The test reaches the same state deterministically: the decode has
+// finished (the loader is idle) but its delivery is still queued, because the
+// event loop has not run; the file is rewritten with a later mtime; then the
+// loop runs. The first frame the model publishes must be the new content.
+TEST_F(TestDecode, aFrameOlderThanTheDiskIsNeverPublished) {
+    resetFixture();
+    const QString path = m_fixtureDir + "/stale.png";
+    {
+        QImage old(8, 8, QImage::Format_RGB32);
+        old.fill(Qt::red);
+        ASSERT_TRUE(old.save(path, "PNG"));
+    }
+    WorkerPool pool(2);
+    DirectoryModel model(pool, EngineBridge::instance());
+    QSignalSpy ready(&model, &DirectoryModel::imageReady);
+    ASSERT_TRUE(model.setDirectory(m_fixtureDir));
+    ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(path), 10000);
+
+    model.load(path, true);
+    // no event loop from here until the rewrite: the decode runs on the pool,
+    // its finished() waits in this thread's queue
+    QElapsedTimer deadline;
+    deadline.start();
+    while(model.loaderBusy() && deadline.elapsed() < 10000)
+        QThread::msleep(1);
+    ASSERT_FALSE(model.loaderBusy()) << "the decode never finished";
+    ASSERT_EQ(ready.count(), 0) << "the frame was delivered before the rewrite - nothing is being tested";
+    {
+        QImage fresh(20, 10, QImage::Format_RGB32);
+        fresh.fill(Qt::blue);
+        ASSERT_TRUE(fresh.save(path, "PNG"));
+        QFile f(path);
+        ASSERT_TRUE(f.open(QIODevice::ReadWrite));
+        ASSERT_TRUE(f.setFileTime(QDateTime::currentDateTime().addSecs(30), QFileDevice::FileModificationTime));
+    }
+
+    ASSERT_TRY_TRUE_TIMEOUT(ready.count() >= 1, 10000);
+    EXPECT_EQ(spyImage(ready, 0)->size(), QSize(20, 10))
+        << "the first published frame is the content the disk no longer holds";
+    ASSERT_TRY_TRUE_TIMEOUT(model.isLoaded(path) && !model.loaderBusy(), 10000);
+    EXPECT_EQ(model.cachedImage(path)->size(), QSize(20, 10)) << "the cache settled on the stale frame";
 }
 
 TEST_F(TestDecode, syncLoadIsAlwaysFullQuality) {

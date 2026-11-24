@@ -56,6 +56,12 @@ void Loader::loadAsyncFull(const QString &path, const LoadPolicy &policy) {
     doLoadAsync(path, 0, false, policy); // tier-2 full-res upgrade
 }
 
+void Loader::reloadAsync(const QString &path, bool scaled, const LoadPolicy &policy) {
+    auto job = std::make_unique<LoaderRunnable>(path, scaled, policy);
+    connect(job.get(), &LoaderRunnable::finished, this, &Loader::onLoadFinished, Qt::UniqueConnection);
+    m_pool.submit(PoolOwner::Loader, 2, std::move(job));
+}
+
 void Loader::loadWindow(const QString &target, const QSet<QString> &window, const LoadPolicy &policy) {
     auto dropped = m_pool.drain(PoolOwner::Loader);
     std::unique_ptr<LoaderRunnable> promote;

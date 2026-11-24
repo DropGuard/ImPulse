@@ -134,6 +134,9 @@ class DirectoryModel : public QObject {
     // not re-announce. Keyed by path and overwritten per divergence — bounded
     // by the listing, stale entries are harmless (mtimes only move forward).
     QHash<QString, QDateTime> m_announcedDivergences;
+    // disk mtimes a stale frame was already re-decoded for: one retry each, so
+    // a file rewritten faster than it decodes cannot loop the loader
+    QHash<QString, QDateTime> m_staleRetried;
 
   private slots:
     void onImageReady(std::shared_ptr<Image> img, const QString &path, bool scaled);
