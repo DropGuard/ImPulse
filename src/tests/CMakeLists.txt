@@ -226,6 +226,13 @@ add_test(NAME ENCODING_RULES
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/encoding_rules.py)
 set_tests_properties(ENCODING_RULES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 60)
 
+# the splitter scripts/verify-windows.sh hands the Windows LastTest.log to:
+# CRLF, codepage bytes, --repeat duplicates, a log cut off mid-test. Pure
+# bytes in, files out: it never skips.
+add_test(NAME CTEST_FAILURES
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/ctest_failures_test.py)
+set_tests_properties(CTEST_FAILURES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 60)
+
 # The flip-flight instrument: manual measurement, never a gate. Drives real
 # navigation over a large-image directory at keyboard rate and prints
 # stop-point latency plus delivery classification — the numbers the
