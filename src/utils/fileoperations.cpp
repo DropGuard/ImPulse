@@ -19,6 +19,7 @@
 #endif
 
 #include <atomic>
+#include <cerrno>
 #include <cstdio> // ::rename — the atomic step in rename()
 
 // A sibling path that belongs to THIS process. Used for the temporary a
@@ -38,6 +39,39 @@ QString siblingTempPath(const QString &destPath) {
            QLatin1Char('-') + QString::number(seq.fetch_add(1, std::memory_order_relaxed));
 }
 
+FileOpResult FileOpResult::fromErrno(int error) {
+    FileOpResult result(OTHER_ERROR);
+    result.nativeError = error;
+    result.detail = QStringLiteral("errno %1: %2").arg(error).arg(qt_error_string(error));
+    return result;
+}
+
+// FormatMessageW rather than qt_error_string: the latter maps a few small
+// numbers through its errno table first, and Win32 13 is not EACCES.
+FileOpResult FileOpResult::fromWin32(unsigned long error) {
+    FileOpResult result(OTHER_ERROR);
+    result.nativeError = int(error);
+    QString text;
+#ifdef Q_OS_WIN32
+    wchar_t *buffer = nullptr;
+    const DWORD length =
+        FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                       nullptr, error, 0, reinterpret_cast<LPWSTR>(&buffer), 0, nullptr);
+    if(length && buffer)
+        text = QString::fromWCharArray(buffer, int(length)).trimmed();
+    LocalFree(buffer);
+#endif
+    result.detail =
+        text.isEmpty() ? QStringLiteral("Win32 %1").arg(error) : QStringLiteral("Win32 %1: %2").arg(error).arg(text);
+    return result;
+}
+
+FileOpResult FileOpResult::fromQt(const QFileDevice &file) {
+    FileOpResult result(OTHER_ERROR);
+    result.detail = file.errorString();
+    return result;
+}
+
 void FileOperations::removeFile(const QString &filePath, FileOpResult &result) {
     QFileInfo file(filePath);
     if(!file.exists()) {
@@ -47,10 +81,8 @@ void FileOperations::removeFile(const QString &filePath, FileOpResult &result) {
         result = FileOpResult::SOURCE_NOT_WRITABLE;
 #endif
     } else {
-        if(QFile::remove(filePath))
-            result = FileOpResult::SUCCESS;
-        else
-            result = FileOpResult::OTHER_ERROR;
+        QFile target(filePath);
+        result = target.remove() ? FileOpResult(FileOpResult::SUCCESS) : FileOpResult::fromQt(target);
     }
     return;
 }
@@ -120,7 +152,12 @@ QString FileOperations::nextFreeVariantPath(const QString &filePath) {
 }
 
 QString FileOperations::decodeResult(const FileOpResult &result) {
-    switch(result) {
+    const QString what = describe(result.code);
+    return result.detail.isEmpty() ? what : what + QStringLiteral(" (") + result.detail + QLatin1Char(')');
+}
+
+QString FileOperations::describe(FileOpResult::Code code) {
+    switch(code) {
     case FileOpResult::SUCCESS: return QObject::tr("Operation completed succesfully.");
     case FileOpResult::DESTINATION_FILE_EXISTS: return QObject::tr("Destination file exists.");
     case FileOpResult::DESTINATION_DIR_EXISTS: return QObject::tr("Destination directory exists.");
@@ -180,8 +217,9 @@ void FileOperations::copyFileTo(const QString &srcFilePath, const QString &destD
         }
         tmpPath = siblingTempPath(destFile.absoluteFilePath());
         // move backup — and only claim a backup exists if the move happened
-        if(!QFile::rename(destFile.absoluteFilePath(), tmpPath)) {
-            result = FileOpResult::OTHER_ERROR;
+        QFile displaced(destFile.absoluteFilePath());
+        if(!displaced.rename(tmpPath)) {
+            result = FileOpResult::fromQt(displaced);
             return;
         }
         exists = true;
@@ -189,7 +227,15 @@ void FileOperations::copyFileTo(const QString &srcFilePath, const QString &destD
     // copy
     auto srcModTime = srcFile.lastModified();
     auto srcReadTime = srcFile.lastRead();
-    if(QFile::copy(srcFile.absoluteFilePath(), destFile.absoluteFilePath())) {
+    // the instance, not the static: its errorString is what a failure reports.
+    // Scoped, so no handle of it outlives the copy into a move's source removal.
+    FileOpResult copied;
+    {
+        QFile source(srcFile.absoluteFilePath());
+        copied = source.copy(destFile.absoluteFilePath()) ? FileOpResult(FileOpResult::SUCCESS)
+                                                          : FileOpResult::fromQt(source);
+    }
+    if(copied == FileOpResult::SUCCESS) {
         result = FileOpResult::SUCCESS;
         // restore timestamps (best effort: the copy itself already succeeded)
         QFile dstF(destFile.absoluteFilePath());
@@ -204,7 +250,7 @@ void FileOperations::copyFileTo(const QString &srcFilePath, const QString &destD
         if(exists)
             QFile::remove(tmpPath);
     } else {
-        result = FileOpResult::OTHER_ERROR;
+        result = copied;
         // fail; revert — a revert that itself fails means the previous file only
         // exists as the backup, so say where it is instead of losing the trail
         if(exists && !QFile::rename(tmpPath, destFile.absoluteFilePath()))
@@ -261,8 +307,9 @@ void FileOperations::moveFileTo(const QString &srcFilePath, const QString &destD
         }
         tmpPath = siblingTempPath(destFile.absoluteFilePath());
         // move backup
-        if(!QFile::rename(destFile.absoluteFilePath(), tmpPath)) {
-            result = FileOpResult::OTHER_ERROR;
+        QFile displaced(destFile.absoluteFilePath());
+        if(!displaced.rename(tmpPath)) {
+            result = FileOpResult::fromQt(displaced);
             return;
         }
         exists = true;
@@ -270,7 +317,15 @@ void FileOperations::moveFileTo(const QString &srcFilePath, const QString &destD
     // move
     auto srcModTime = srcFile.lastModified();
     auto srcReadTime = srcFile.lastRead();
-    if(QFile::copy(srcFile.absoluteFilePath(), destFile.absoluteFilePath())) {
+    // the instance, not the static: its errorString is what a failure reports.
+    // Scoped, so no handle of it outlives the copy into a move's source removal.
+    FileOpResult copied;
+    {
+        QFile source(srcFile.absoluteFilePath());
+        copied = source.copy(destFile.absoluteFilePath()) ? FileOpResult(FileOpResult::SUCCESS)
+                                                          : FileOpResult::fromQt(source);
+    }
+    if(copied == FileOpResult::SUCCESS) {
         // The destination now holds the file. Whether the SOURCE can be removed
         // is a separate fact, and it is reported as one: the move is done at
         // the destination either way, and the old contract — undo the copy,
@@ -300,14 +355,15 @@ void FileOperations::moveFileTo(const QString &srcFilePath, const QString &destD
                 QFile::remove(tmpPath);
             return;
         }
-        // the copy stands; only the source removal failed
-        result = FileOpResult::SOURCE_NOT_REMOVED;
+        // the copy stands; only the source removal failed, and its words ride
+        result = removeResult;
+        result.code = FileOpResult::SOURCE_NOT_REMOVED;
         if(exists)
             QFile::remove(tmpPath);
         return;
     }
     // could not COPY: the destination is untouched, so the backup goes back
-    result = FileOpResult::OTHER_ERROR;
+    result = copied;
     if(exists && !QFile::rename(tmpPath, destFile.absoluteFilePath()))
         qCritical() << "[FileOperations] copy failed and the backup could not be"
                     << "restored to" << destFile.absoluteFilePath() << "— it is still in" << tmpPath;
@@ -368,12 +424,13 @@ void FileOperations::rename(const QString &srcFilePath, const QString &newName, 
     const QString toW = newFilePath;
     result = MoveFileExW(reinterpret_cast<const WCHAR *>(fromW.utf16()), reinterpret_cast<const WCHAR *>(toW.utf16()),
                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
-                 ? FileOpResult::SUCCESS
-                 : FileOpResult::OTHER_ERROR;
+                 ? FileOpResult(FileOpResult::SUCCESS)
+                 : FileOpResult::fromWin32(GetLastError());
 #else
     const QByteArray from = srcFile.filePath().toUtf8();
     const QByteArray to = newFilePath.toUtf8();
-    result = ::rename(from.constData(), to.constData()) == 0 ? FileOpResult::SUCCESS : FileOpResult::OTHER_ERROR;
+    result = ::rename(from.constData(), to.constData()) == 0 ? FileOpResult(FileOpResult::SUCCESS)
+                                                             : FileOpResult::fromErrno(errno);
 #endif
 }
 
@@ -386,16 +443,10 @@ void FileOperations::moveToTrash(const QString &filePath, FileOpResult &result) 
         result = FileOpResult::SOURCE_NOT_WRITABLE;
 #endif
     } else {
-        if(moveToTrashImpl(filePath))
-            result = FileOpResult::SUCCESS;
-        else
-            result = FileOpResult::OTHER_ERROR;
+        QFile target(filePath);
+        result = target.moveToTrash() ? FileOpResult(FileOpResult::SUCCESS) : FileOpResult::fromQt(target);
     }
     return;
-}
-
-bool FileOperations::moveToTrashImpl(const QString &filePath) {
-    return QFile::moveToTrash(filePath);
 }
 
 // One question, one place: the encoder for this suffix, and the quality it

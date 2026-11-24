@@ -1,4 +1,5 @@
 #include <unistd.h>
+#include <cerrno>
 #include <QFile>
 #include <QCryptographicHash>
 #include <QDir>
@@ -61,10 +62,10 @@ TEST_F(TestFileOps, copyFileToCopiesContentKeepsSourceAndRestoresTimestamps) {
     QString destDir = m_fixtureDir + "/dest";
     EXPECT_TRUE(QDir().mkpath(destDir));
 
-    FileOpResult result = OTHER_ERROR;
+    FileOpResult result = FileOpResult::OTHER_ERROR;
     FileOperations::copyFileTo(src, destDir, false, result);
 
-    EXPECT_EQ(result, SUCCESS);
+    EXPECT_EQ(result, FileOpResult::SUCCESS);
     QString dest = destDir + "/a.txt";
     EXPECT_EQ(contentOf(dest), QByteArray("original")); // content travelled
     EXPECT_EQ(contentOf(src), QByteArray("original"));  // and the source stayed
@@ -77,18 +78,18 @@ TEST_F(TestFileOps, copyFileToNamesItsRefusals) {
     QString src = makeFile(m_fixtureDir + "/a.txt", "x");
 
     // the destination being the source's own directory is a no-op, not a copy
-    FileOpResult result = OTHER_ERROR;
+    FileOpResult result = FileOpResult::OTHER_ERROR;
     FileOperations::copyFileTo(src, m_fixtureDir, false, result);
-    EXPECT_EQ(result, NOTHING_TO_DO);
+    EXPECT_EQ(result, FileOpResult::NOTHING_TO_DO);
 
-    result = OTHER_ERROR;
+    result = FileOpResult::OTHER_ERROR;
     FileOperations::copyFileTo(m_fixtureDir + "/missing.txt", m_fixtureDir + "/dest", false, result);
-    EXPECT_EQ(result, SOURCE_DOES_NOT_EXIST);
+    EXPECT_EQ(result, FileOpResult::SOURCE_DOES_NOT_EXIST);
 
     EXPECT_TRUE(QDir().mkpath(m_fixtureDir + "/dest"));
-    result = OTHER_ERROR;
+    result = FileOpResult::OTHER_ERROR;
     FileOperations::copyFileTo(src, m_fixtureDir + "/nowhere", false, result);
-    EXPECT_EQ(result, DESTINATION_DOES_NOT_EXIST);
+    EXPECT_EQ(result, FileOpResult::DESTINATION_DOES_NOT_EXIST);
 }
 
 TEST_F(TestFileOps, copyFileToReportsCollisionWithoutForceAndOverwritesWithForce) {
@@ -98,14 +99,14 @@ TEST_F(TestFileOps, copyFileToReportsCollisionWithoutForceAndOverwritesWithForce
     EXPECT_TRUE(QDir().mkpath(destDir));
     makeFile(destDir + "/a.txt", "old");
 
-    FileOpResult result = OTHER_ERROR;
+    FileOpResult result = FileOpResult::OTHER_ERROR;
     FileOperations::copyFileTo(src, destDir, false, result);
-    EXPECT_EQ(result, DESTINATION_FILE_EXISTS);
+    EXPECT_EQ(result, FileOpResult::DESTINATION_FILE_EXISTS);
     EXPECT_EQ(contentOf(destDir + "/a.txt"), QByteArray("old")); // untouched without force
 
-    result = OTHER_ERROR;
+    result = FileOpResult::OTHER_ERROR;
     FileOperations::copyFileTo(src, destDir, true, result);
-    EXPECT_EQ(result, SUCCESS);
+    EXPECT_EQ(result, FileOpResult::SUCCESS);
     EXPECT_EQ(contentOf(destDir + "/a.txt"), QByteArray("new"));
     // the overwrite moves the old file aside first; the successful copy must
     // have removed it again — no trail left behind
@@ -122,9 +123,9 @@ TEST_F(TestFileOps, copyFileToReportsCollisionWithoutForceAndOverwritesWithForce
         QString(QCryptographicHash::hash((destDir + "/a.txt").toUtf8(), QCryptographicHash::Md5).toHex());
     makeFile(legacyName, "someone else's");
     makeFile(destDir + "/a.txt", "old again");
-    result = OTHER_ERROR;
+    result = FileOpResult::OTHER_ERROR;
     FileOperations::copyFileTo(src, destDir, true, result);
-    EXPECT_EQ(result, SUCCESS);
+    EXPECT_EQ(result, FileOpResult::SUCCESS);
     EXPECT_TRUE(QFile::exists(legacyName)) << "the overwrite removed a file whose name it does not own";
     EXPECT_EQ(contentOf(legacyName), QByteArray("someone else's"));
 }
@@ -135,9 +136,9 @@ TEST_F(TestFileOps, copyFileToRejectsADirectoryCollision) {
     QString destDir = m_fixtureDir + "/dest";
     EXPECT_TRUE(QDir(destDir).mkpath(destDir + "/a.txt")); // a DIRECTORY named like the file
 
-    FileOpResult result = OTHER_ERROR;
+    FileOpResult result = FileOpResult::OTHER_ERROR;
     FileOperations::copyFileTo(src, destDir, true, result); // even force may not clobber a dir
-    EXPECT_EQ(result, DESTINATION_DIR_EXISTS);
+    EXPECT_EQ(result, FileOpResult::DESTINATION_DIR_EXISTS);
 }
 
 TEST_F(TestFileOps, copyFileToReportsAnUnwritableDestination) {
@@ -155,9 +156,9 @@ TEST_F(TestFileOps, copyFileToReportsAnUnwritableDestination) {
     EXPECT_TRUE(QDir().mkpath(destDir));
     EXPECT_TRUE(QFile::setPermissions(destDir, QFile::Permissions(0x5555)));
 
-    FileOpResult result = OTHER_ERROR;
+    FileOpResult result = FileOpResult::OTHER_ERROR;
     FileOperations::copyFileTo(src, destDir, false, result);
-    EXPECT_EQ(result, DESTINATION_NOT_WRITABLE);
+    EXPECT_EQ(result, FileOpResult::DESTINATION_NOT_WRITABLE);
 
     // restore so fixture teardown keeps working
     QFile::setPermissions(destDir, QFile::Permissions(0x7755));
@@ -174,10 +175,10 @@ TEST_F(TestFileOps, moveFileToMovesContentAndRemovesTheSource) {
     // QFileInfo(src) is an invalid QDateTime — a trap this test fell into once
     const QDateTime srcMTime = QFileInfo(src).lastModified();
 
-    FileOpResult result = OTHER_ERROR;
+    FileOpResult result = FileOpResult::OTHER_ERROR;
     FileOperations::moveFileTo(src, destDir, false, result);
 
-    EXPECT_EQ(result, SUCCESS);
+    EXPECT_EQ(result, FileOpResult::SUCCESS);
     EXPECT_TRUE(!QFileInfo::exists(src)); // the source is gone
     EXPECT_EQ(contentOf(destDir + "/a.txt"), QByteArray("content"));
     EXPECT_EQ(QFileInfo(destDir + "/a.txt").lastModified(), srcMTime);
@@ -208,11 +209,11 @@ TEST_F(TestFileOps, moveFileToReportsASourceItCouldNotRemove) {
     // directory on Linux — a read-only one forces the post-copy removal to fail
     EXPECT_TRUE(QFile::setPermissions(srcDir, QFile::Permissions(0x5555)));
 
-    FileOpResult result = OTHER_ERROR;
+    FileOpResult result = FileOpResult::OTHER_ERROR;
     FileOperations::moveFileTo(src, destDir, true, result);
     EXPECT_TRUE(QFile::setPermissions(srcDir, QFile::Permissions(0x7755)));
 
-    EXPECT_EQ(result, SOURCE_NOT_REMOVED);
+    EXPECT_EQ(result, FileOpResult::SOURCE_NOT_REMOVED);
     EXPECT_EQ(contentOf(destDir + "/a.txt"), QByteArray("new")); // the copy stands
     EXPECT_EQ(contentOf(src), QByteArray("new"));                // the source is still there
     // and nothing else was left in the destination directory
@@ -225,17 +226,17 @@ TEST_F(TestFileOps, renameMovesTheFileAndRefusesCollisions) {
     QString src = makeFile(m_fixtureDir + "/a.txt", "x");
     makeFile(m_fixtureDir + "/b.txt", "y");
 
-    FileOpResult result = OTHER_ERROR;
+    FileOpResult result = FileOpResult::OTHER_ERROR;
     FileOperations::rename(src, "c.txt", false, result);
-    EXPECT_EQ(result, SUCCESS);
+    EXPECT_EQ(result, FileOpResult::SUCCESS);
     EXPECT_TRUE(!QFileInfo::exists(m_fixtureDir + "/a.txt"));
     EXPECT_EQ(contentOf(m_fixtureDir + "/c.txt"), QByteArray("x"));
 
     // renaming onto an existing file is refused without force, and a
     // directory collision is refused even with it
-    result = OTHER_ERROR;
+    result = FileOpResult::OTHER_ERROR;
     FileOperations::rename(m_fixtureDir + "/c.txt", "b.txt", false, result);
-    EXPECT_EQ(result, DESTINATION_FILE_EXISTS);
+    EXPECT_EQ(result, FileOpResult::DESTINATION_FILE_EXISTS);
 
     // FORCED overwrite replaces the destination in one rename(2).
     //
@@ -254,9 +255,9 @@ TEST_F(TestFileOps, renameMovesTheFileAndRefusesCollisions) {
             m_fixtureDir + "/b.txt_" +
             QString(QCryptographicHash::hash((m_fixtureDir + "/b.txt").toUtf8(), QCryptographicHash::Md5).toHex());
         makeFile(planted, "not ours");
-        result = OTHER_ERROR;
+        result = FileOpResult::OTHER_ERROR;
         FileOperations::rename(m_fixtureDir + "/c.txt", "b.txt", true, result);
-        EXPECT_EQ(result, SUCCESS);
+        EXPECT_EQ(result, FileOpResult::SUCCESS);
         EXPECT_EQ(contentOf(m_fixtureDir + "/b.txt"), QByteArray("x")); // the source's bytes won
         EXPECT_TRUE(!QFileInfo::exists(m_fixtureDir + "/c.txt"));
         EXPECT_TRUE(QFile::exists(planted))
@@ -267,46 +268,46 @@ TEST_F(TestFileOps, renameMovesTheFileAndRefusesCollisions) {
     }
 
     EXPECT_TRUE(QDir(m_fixtureDir).mkdir("dircollision"));
-    result = OTHER_ERROR;
+    result = FileOpResult::OTHER_ERROR;
     FileOperations::rename(m_fixtureDir + "/c.txt", "dircollision", true, result);
-    EXPECT_EQ(result, DESTINATION_DIR_EXISTS);
+    EXPECT_EQ(result, FileOpResult::DESTINATION_DIR_EXISTS);
 
     // the no-op cases: same name and empty name
-    result = OTHER_ERROR;
+    result = FileOpResult::OTHER_ERROR;
     FileOperations::rename(m_fixtureDir + "/c.txt", "c.txt", false, result);
-    EXPECT_EQ(result, NOTHING_TO_DO);
-    result = OTHER_ERROR;
+    EXPECT_EQ(result, FileOpResult::NOTHING_TO_DO);
+    result = FileOpResult::OTHER_ERROR;
     FileOperations::rename(m_fixtureDir + "/c.txt", "", false, result);
-    EXPECT_EQ(result, NOTHING_TO_DO);
+    EXPECT_EQ(result, FileOpResult::NOTHING_TO_DO);
 }
 
 TEST_F(TestFileOps, removeFileAndRemoveDirReportExactResults) {
     resetFixture();
     QString src = makeFile(m_fixtureDir + "/a.txt", "x");
 
-    FileOpResult result = OTHER_ERROR;
+    FileOpResult result = FileOpResult::OTHER_ERROR;
     FileOperations::removeFile(src, result);
-    EXPECT_EQ(result, SUCCESS);
+    EXPECT_EQ(result, FileOpResult::SUCCESS);
     EXPECT_TRUE(!QFileInfo::exists(src));
 
-    result = OTHER_ERROR;
+    result = FileOpResult::OTHER_ERROR;
     FileOperations::removeFile(src, result);
-    EXPECT_EQ(result, SOURCE_DOES_NOT_EXIST);
+    EXPECT_EQ(result, FileOpResult::SOURCE_DOES_NOT_EXIST);
 
     makeFile(m_fixtureDir + "/subdir/inner.txt", "x"); // the fixture's subdir
-    result = OTHER_ERROR;
+    result = FileOpResult::OTHER_ERROR;
     FileOperations::removeDir(m_fixtureDir + "/subdir", false, result);
-    EXPECT_EQ(result, DIRECTORY_NOT_EMPTY); // non-recursive refuses
+    EXPECT_EQ(result, FileOpResult::DIRECTORY_NOT_EMPTY); // non-recursive refuses
     EXPECT_TRUE(QFileInfo::exists(m_fixtureDir + "/subdir/inner.txt"));
 
-    result = OTHER_ERROR;
+    result = FileOpResult::OTHER_ERROR;
     FileOperations::removeDir(m_fixtureDir + "/subdir", true, result);
-    EXPECT_EQ(result, SUCCESS);
+    EXPECT_EQ(result, FileOpResult::SUCCESS);
     EXPECT_TRUE(!QFileInfo::exists(m_fixtureDir + "/subdir"));
 
-    result = OTHER_ERROR;
+    result = FileOpResult::OTHER_ERROR;
     FileOperations::removeDir(m_fixtureDir + "/subdir", true, result);
-    EXPECT_EQ(result, SOURCE_DOES_NOT_EXIST);
+    EXPECT_EQ(result, FileOpResult::SOURCE_DOES_NOT_EXIST);
 }
 
 // A symlink is removed as a LINK, never followed. The trap is real and was
@@ -333,9 +334,9 @@ TEST_F(TestFileOps, aSymlinkIsRemovedAsALinkNeverFollowingIt) {
     // removeDir over a link: same result through the user-facing delete path,
     // and the target is untouched even though isDir() reported true on the link
     ASSERT_TRUE(FileOperations::createSymlink(real, link));
-    FileOpResult result = OTHER_ERROR;
+    FileOpResult result = FileOpResult::OTHER_ERROR;
     FileOperations::removeDir(link, true, result);
-    EXPECT_EQ(result, SUCCESS);
+    EXPECT_EQ(result, FileOpResult::SUCCESS);
     EXPECT_FALSE(QFileInfo::exists(link));
     EXPECT_TRUE(QFileInfo::exists(real + "/keep.txt"));
 
@@ -343,9 +344,9 @@ TEST_F(TestFileOps, aSymlinkIsRemovedAsALinkNeverFollowingIt) {
     // checked: a non-recursive removeDir on a link is still a link removal,
     // not a DIRECTORY_NOT_EMPTY refusal
     ASSERT_TRUE(FileOperations::createSymlink(real, link));
-    result = OTHER_ERROR;
+    result = FileOpResult::OTHER_ERROR;
     FileOperations::removeDir(link, false, result);
-    EXPECT_EQ(result, SUCCESS);
+    EXPECT_EQ(result, FileOpResult::SUCCESS);
     EXPECT_FALSE(QFileInfo::exists(link));
     EXPECT_TRUE(QFileInfo::exists(real + "/keep.txt"));
 }
@@ -371,13 +372,13 @@ TEST_F(TestFileOps, recursiveRemoveTakesADirectorySymlinkInsideTheTreeAndNeverIt
        !FileOperations::createSymlink(target + "/keep.txt", tree + "/filelink"))
         GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
 
-    FileOpResult result = OTHER_ERROR;
+    FileOpResult result = FileOpResult::OTHER_ERROR;
     FileOperations::removeDir(tree, false, result);
-    EXPECT_EQ(result, DIRECTORY_NOT_EMPTY) << "non-recursive must refuse a tree that holds a link";
+    EXPECT_EQ(result, FileOpResult::DIRECTORY_NOT_EMPTY) << "non-recursive must refuse a tree that holds a link";
     EXPECT_TRUE(QFileInfo::exists(tree + "/dirlink")) << "the refusal removed the link anyway";
 
     FileOperations::removeDir(tree, true, result);
-    EXPECT_EQ(result, SUCCESS);
+    EXPECT_EQ(result, FileOpResult::SUCCESS);
     EXPECT_FALSE(QFileInfo::exists(tree)) << "the tree itself survived the recursive remove";
     EXPECT_TRUE(QFileInfo::exists(target + "/keep.txt"))
         << "the recursive delete followed the directory symlink - the target is gone";
@@ -397,27 +398,76 @@ TEST_F(TestFileOps, moveToTrashRemovesTheFileFromItsPlace) {
 
     EXPECT_TRUE(!QFileInfo::exists(m_fixtureDir + "/trash-capability-probe.txt")); // the probe proved the happy path
 
-    FileOpResult result = OTHER_ERROR;
+    FileOpResult result = FileOpResult::OTHER_ERROR;
     FileOperations::moveToTrash(m_fixtureDir + "/missing.txt", result);
-    EXPECT_EQ(result, SOURCE_DOES_NOT_EXIST);
+    EXPECT_EQ(result, FileOpResult::SOURCE_DOES_NOT_EXIST);
 }
 
 TEST_F(TestFileOps, decodeResultNamesEveryOutcome) {
     // every outcome must decode to a non-empty human string — the switch has no
     // default branch, so a new FileOpResult without a decode line would also
     // trip the compiler here
-    const FileOpResult all[] = {SUCCESS,
-                                DESTINATION_FILE_EXISTS,
-                                DESTINATION_DIR_EXISTS,
-                                SOURCE_NOT_WRITABLE,
-                                DESTINATION_NOT_WRITABLE,
-                                SOURCE_DOES_NOT_EXIST,
-                                DESTINATION_DOES_NOT_EXIST,
-                                DIRECTORY_NOT_EMPTY,
-                                NOTHING_TO_DO,
-                                OTHER_ERROR};
-    for(FileOpResult r : all)
+    const FileOpResult::Code all[] = {FileOpResult::SUCCESS,
+                                      FileOpResult::DESTINATION_FILE_EXISTS,
+                                      FileOpResult::DESTINATION_DIR_EXISTS,
+                                      FileOpResult::SOURCE_NOT_WRITABLE,
+                                      FileOpResult::DESTINATION_NOT_WRITABLE,
+                                      FileOpResult::SOURCE_DOES_NOT_EXIST,
+                                      FileOpResult::DESTINATION_DOES_NOT_EXIST,
+                                      FileOpResult::DIRECTORY_NOT_EMPTY,
+                                      FileOpResult::NOTHING_TO_DO,
+                                      FileOpResult::SOURCE_NOT_REMOVED,
+                                      FileOpResult::OTHER_ERROR};
+    for(FileOpResult::Code r : all)
         EXPECT_TRUE(!FileOperations::decodeResult(r).isEmpty())
             << qPrintable(QStringLiteral("decodeResult(%1) is empty").arg(int(r)));
-    EXPECT_EQ(FileOperations::decodeResult(SUCCESS), QStringLiteral("Operation completed succesfully."));
+    EXPECT_EQ(FileOperations::decodeResult(FileOpResult::SUCCESS), QStringLiteral("Operation completed succesfully."));
+    // a detail rides after the description, in the platform's own words
+    EXPECT_EQ(FileOperations::decodeResult(FileOpResult::fromErrno(ENOENT)),
+              QStringLiteral("Other error. (errno %1: %2)").arg(ENOENT).arg(qt_error_string(ENOENT)));
+}
+
+// A failure the platform reported carries what it said. "Other error." alone
+// was the whole log line when the Windows rename regression first ran: the
+// sharing violation (Win32 32) behind it took a probe build to see. Each
+// platform is blocked by what blocks a rename there: a directory without write
+// permission on POSIX (rename(2) answers EACCES), a handle held open on
+// Windows (Qt opens without FILE_SHARE_DELETE, so MoveFileExW answers
+// ERROR_SHARING_VIOLATION - the incident itself). removeFile is a Qt-made
+// call: it reports Qt's error text and no number.
+TEST_F(TestFileOps, aFailureThePlatformReportedCarriesWhatItSaid) {
+    resetFixture();
+    const QString dir = m_fixtureDir + "/locked";
+    ASSERT_TRUE(QDir().mkpath(dir));
+    const QString src = makeFile(dir + "/a.txt", "x");
+#ifdef Q_OS_WIN32
+    QFile holder(src);
+    ASSERT_TRUE(holder.open(QIODevice::ReadOnly)) << qPrintable(holder.errorString());
+    const int expected = ERROR_SHARING_VIOLATION;
+    const QString tag = QStringLiteral("Win32 %1").arg(expected);
+#else
+    if(geteuid() == 0)
+        GTEST_SKIP() << "root ignores directory permissions";
+    const QFileDevice::Permissions before = QFile::permissions(dir);
+    ASSERT_TRUE(QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+    const int expected = EACCES;
+    const QString tag = QStringLiteral("errno %1").arg(expected);
+#endif
+    FileOpResult renamed;
+    FileOperations::rename(src, "b.txt", false, renamed);
+    FileOpResult removed;
+    FileOperations::removeFile(src, removed);
+#ifdef Q_OS_WIN32
+    holder.close();
+#else
+    EXPECT_TRUE(QFile::setPermissions(dir, before));
+#endif
+    EXPECT_EQ(renamed, FileOpResult::OTHER_ERROR);
+    EXPECT_EQ(renamed.nativeError, expected) << qPrintable(renamed.detail);
+    EXPECT_TRUE(FileOperations::decodeResult(renamed).contains(tag))
+        << qPrintable(FileOperations::decodeResult(renamed));
+    EXPECT_EQ(removed, FileOpResult::OTHER_ERROR);
+    EXPECT_EQ(removed.nativeError, 0) << "a Qt-made call reported a number it cannot know";
+    EXPECT_FALSE(removed.detail.isEmpty()) << "a Qt-made call that failed reported nothing";
+    EXPECT_TRUE(QFile::exists(src));
 }
