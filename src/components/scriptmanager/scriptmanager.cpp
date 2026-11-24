@@ -24,14 +24,14 @@ ScriptManager *ScriptManager::getInstance() {
 // to finish" option used to hold the UI thread in waitForFinished for up to
 // 10 s and then did nothing with the result; a file the script changes reaches
 // the view through the engine's watcher, which needs no wait.
-void ScriptManager::runScript(const QString &scriptName, std::shared_ptr<Image> img) {
+void ScriptManager::runScript(const QString &scriptName, const QString &filePath) {
     if(m_scripts.contains(scriptName)) {
         Script script = m_scripts.value(scriptName);
         if(script.command.isEmpty())
             return;
 
         auto arguments = splitCommandLine(script.command);
-        processArguments(arguments, std::move(img));
+        processArguments(arguments, filePath);
         QString program = arguments.takeAt(0);
 
         if(!QProcess::startDetached(program, arguments)) {
@@ -51,10 +51,10 @@ void ScriptManager::runScript(const QString &scriptName, std::shared_ptr<Image> 
 }
 
 // TODO: what if filename contains one of the tags?
-void ScriptManager::processArguments(QStringList &cmd, const std::shared_ptr<Image> &img) {
+void ScriptManager::processArguments(QStringList &cmd, const QString &filePath) {
     for(auto &i : cmd) {
         if(i.contains("%file%"))
-            i.replace("%file%", img.get()->filePath());
+            i.replace("%file%", filePath);
 #ifdef _WIN32
         // force "\" as a directory separator
         i.replace("/", "\\");

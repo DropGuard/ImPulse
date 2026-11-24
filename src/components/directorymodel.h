@@ -64,7 +64,6 @@ class DirectoryModel : public QObject {
         return m_loader.syncLoads();
     }
 
-    std::shared_ptr<Image> getImageAt(int index);
     // what the model already holds for the path — the draft, else the cached
     // image — or null. Never decodes: for questions about the image on
     // screen (its type, whether it plays) that must not cost a decode, and

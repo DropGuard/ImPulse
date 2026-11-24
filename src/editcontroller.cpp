@@ -76,12 +76,12 @@ void EditController::requestSavePath() {
     // an edited image earns a fresh target: Save As's quick path writes a
     // copy, and the original survives until Ctrl+S deliberately says
     // otherwise — the same law that keeps the disk off the bare keys
-    const auto img = m_model->getImage(path);
+    const auto img = m_model->cachedImage(path);
     const QString suggested = (img && img->isEdited()) ? FileOperations::nextFreeVariantPath(path) : path;
     const QString destination = m_dialogs->getSaveFileName(suggested);
     if(destination.isEmpty())
         return;
-    if(m_model->getImage(path) != img) {
+    if(m_model->cachedImage(path) != img) {
         m_overlays->showError(tr("The selected image changed while the save dialog was open. Try again."));
         return;
     }
@@ -101,7 +101,8 @@ void EditController::showResizeDialog() {
         m_nav.refuseEdit();
         return;
     }
-    auto img = m_model->getImage(m_selection.selectedPath());
+    // the image on screen is held; resizing one still decoding waits for it
+    auto img = m_model->cachedImage(m_selection.selectedPath());
     if(img)
         m_dialogs->showResizeDialog(img->size());
 }

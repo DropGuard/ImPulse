@@ -10,6 +10,7 @@
 #include <QtTest/qtestcase.h>
 #include "gtest_qt.h"
 #include <QApplication>
+#include <QMimeData>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -559,6 +560,63 @@ TEST_F(TestCoreFileOps, thePaletteImageReachesTheViewReadyToPaintAndStaysPalette
     const auto held = core().directoryModel()->cachedImage(file);
     ASSERT_TRUE(held);
     EXPECT_EQ(held->getImage()->format(), QImage::Format_Indexed8) << "the cached original lost its palette";
+}
+
+// The commands that only ask about the image on screen decode nothing on the UI
+// thread. Each used to call getImage(), whose fallback decodes an uncached file
+// synchronously at full resolution: the info string, a scaling request, a drag
+// start (it carries a URL), a script launch (it substitutes the path), and the
+// redisplay after a discarded edit (the original arrives from the pool). The
+// file is evicted before each so the fallback is the path under test.
+TEST_F(TestCoreFileOps, commandsAboutTheImageOnScreenDecodeNothingOnTheUiThread) {
+    const QString dir = uniqueDir("nosyncops");
+    const QString file = QDir(dir).filePath("r.png");
+    {
+        QImage img(16, 8, QImage::Format_RGB32);
+        img.fill(Qt::red);
+        ASSERT_TRUE(img.save(file, "png"));
+    }
+    ASSERT_TRUE(core().loadPath(file));
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled() && core().currentFilePath() == file, 10000);
+    auto *model = core().directoryModel().get();
+    const auto evictAndCount = [&] {
+        model->unload(file);
+        return model->syncDecodeCount();
+    };
+
+    int before = evictAndCount();
+    core().updateInfoString();
+    EXPECT_EQ(model->syncDecodeCount(), before) << "updateInfoString decoded";
+
+    before = evictAndCount();
+    // private slots, reached the way their signals reach them (MW::scalingRequested
+    // and ActionManager::runScript); the headless fixture has no MW to emit the first
+    ASSERT_TRUE(QMetaObject::invokeMethod(&core(), "scalingRequest", Qt::DirectConnection, Q_ARG(QSize, QSize(8, 4)),
+                                          Q_ARG(ScalingFilter, QI_FILTER_BILINEAR)));
+    EXPECT_EQ(model->syncDecodeCount(), before) << "a scaling request decoded";
+
+    before = evictAndCount();
+    std::unique_ptr<QMimeData> mime(core().transfer().mimeDataForPaths({file}));
+    EXPECT_EQ(model->syncDecodeCount(), before) << "a drag start decoded";
+    ASSERT_TRUE(mime && mime->hasUrls());
+    EXPECT_EQ(mime->urls().value(0).toLocalFile(), file);
+
+    before = evictAndCount();
+    ASSERT_TRUE(QMetaObject::invokeMethod(&core(), "runScript", Qt::DirectConnection,
+                                          Q_ARG(QString, QStringLiteral("no-such-script-for-this-test"))));
+    EXPECT_EQ(model->syncDecodeCount(), before) << "a script launch decoded";
+
+    // discard: the edit is the permitted decode; the redisplay after it is not
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    core().editing().flipH();
+    ASSERT_TRUE(model->hasEdit(file));
+    const int shownBefore = m_view.showImageCalls;
+    before = model->syncDecodeCount();
+    core().editing().discardEdits();
+    EXPECT_EQ(model->syncDecodeCount(), before) << "the redisplay after a discard decoded";
+    ASSERT_TRY_TRUE_TIMEOUT(m_view.showImageCalls > shownBefore && core().isSettled(), 10000);
+    EXPECT_EQ(m_view.lastImageSize, QSize(16, 8)) << "the original never came back to the view";
+    EXPECT_FALSE(model->hasEdit(file));
 }
 
 // The dialog and overlay seams are replaceable after construction

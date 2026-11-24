@@ -273,7 +273,7 @@ TEST_F(TestMachinery, scriptStartFailureIsAnnounced) {
     QSignalSpy errored(sm, &ScriptManager::error);
     EXPECT_TRUE(errored.isValid());
     sm->addScript("no-such-tool", Script("qimgv-no-such-binary-42 --flag"));
-    sm->runScript("no-such-tool", nullptr);
+    sm->runScript("no-such-tool", QString());
     ASSERT_TRY_EQ_TIMEOUT(errored.count(), 1, 5000);
     EXPECT_TRUE(errored.at(0).at(0).toString().contains("qimgv-no-such-binary-42"));
     sm->removeScript("no-such-tool");
@@ -296,7 +296,7 @@ TEST_F(TestMachinery, scriptRunReturnsWithoutWaitingForTheProgram) {
     sm->addScript("sleeper", Script(sleeper));
     QElapsedTimer t;
     t.start();
-    sm->runScript("sleeper", nullptr);
+    sm->runScript("sleeper", QString());
     const qint64 ms = t.elapsed();
     sm->removeScript("sleeper");
     EXPECT_LT(ms, 1500) << "runScript waited " << ms << " ms for the program";
@@ -320,9 +320,8 @@ TEST_F(TestMachinery, splitCommandLineKeepsQuotedArguments) {
 TEST_F(TestMachinery, processArgumentsSubstitutesTheFileTag) {
     resetFixture();
     EXPECT_TRUE(writeBigImage(m_fixtureDir + "/tagged.png", "png", QSize(8, 8)));
-    auto img = *ImageFactory::createImage(m_fixtureDir + "/tagged.png", false, loadPolicy());
     QStringList cmd = {"tool", "%file%"};
-    ScriptManager::processArguments(cmd, img);
+    ScriptManager::processArguments(cmd, m_fixtureDir + "/tagged.png");
     // the substitution hands the file to a foreign tool, so the path
     // arrives in the platform's native separators; the comparison
     // normalizes them instead of pinning one spelling

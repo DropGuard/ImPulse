@@ -276,10 +276,6 @@ bool DirectoryModel::hasEdit(const QString &filePath) const {
     return !editAt(filePath).isNull();
 }
 
-std::shared_ptr<Image> DirectoryModel::getImageAt(int index) {
-    return getImage(m_dirManager.filePathAt(index));
-}
-
 // returns cached image
 // if image is not cached, loads it in the main thread
 // for async access use loadAsync(), then catch onImageReady()
@@ -293,11 +289,10 @@ std::shared_ptr<Image> DirectoryModel::getImage(const QString &filePath) {
     // callers of getImage() hand it straight to sinks that test for it
     // (guiSetImage, getMimeDataForImage). Everything upstream of this line
     // carries std::optional and cannot forward the question unknowingly.
-    // permitted, not endorsed: the remaining callers are user actions that
-    // cannot proceed without the pixels (print, clipboard, drag start, script,
-    // save-as, resize dialog, scaling of an evicted entry). Each is a candidate
-    // for cachedImage() or an async hop; the guard counts every other path.
-    UiDecodePermit permit("getImage fallback: a user action needs pixels the cache does not hold");
+    // permitted for the two callers that need full pixels the cache may not
+    // hold: copy to clipboard (setImageData) and print. Every command that only
+    // asks about the image on screen reads cachedImage() instead.
+    UiDecodePermit permit("getImage fallback: clipboard copy and print need full pixels");
     return m_loader.load(filePath, LoadPolicy::fromSettings()).value_or(nullptr);
 }
 

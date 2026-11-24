@@ -640,7 +640,14 @@ void NavigationController::onModelItemReady(std::shared_ptr<Image> img, const QS
 
 void NavigationController::onModelItemUpdated(const QString &filePath) {
     if(filePath == m_state->currentFilePath) {
-        m_host->guiSetImage(m_model->getImage(filePath));
+        // the held image (a fresh draft, or the cached original) is shown at
+        // once; nothing held (a discard dropped the cache) arrives from the pool
+        if(auto held = m_model->cachedImage(filePath)) {
+            m_host->guiSetImage(held);
+        } else {
+            m_framePending = true;
+            m_model->load(filePath, true);
+        }
         m_host->updateInfoString();
     }
 }

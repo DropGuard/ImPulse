@@ -17,10 +17,10 @@ class ScriptManager : public QObject {
   public:
     static ScriptManager *getInstance();
     ~ScriptManager() override;
-    void runScript(const QString &scriptName, std::shared_ptr<Image> img);
+    void runScript(const QString &scriptName, const QString &filePath);
     // pure tag substitution over the command line: public static so a test can
     // pin the seam, the way ThumbnailerRunnable::videoFrameTempPath does
-    static void processArguments(QStringList &cmd, const std::shared_ptr<Image> &img);
+    static void processArguments(QStringList &cmd, const QString &filePath);
     bool scriptExists(const QString &scriptName);
     void readScripts();
     void saveScripts();

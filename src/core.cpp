@@ -422,7 +422,8 @@ void Core::toggleFullscreenInfoBar() {
 void Core::runScript(const QString &scriptName) {
     if(m_model->listing().isEmpty())
         return;
-    scriptManager->runScript(scriptName, m_model->getImage(m_selection.selectedPath()));
+    // a script needs the path, never the pixels: %file% is the only tag
+    scriptManager->runScript(scriptName, m_selection.selectedPath());
 }
 
 // Linux implementation is KDE Plasma only (plasma-apply-wallpaperimage /
@@ -503,7 +504,9 @@ void Core::scalingRequest(QSize size, ScalingFilter filter) {
     // visibility is the emitter's own timing now (requestScaling suppresses
     // while hidden and re-requests on show); what remains here is the state check
     if(m_state.hasActiveImage) {
-        std::shared_ptr<Image> forScale = m_model->getImage(m_state.currentFilePath);
+        // what is on screen is held; nothing held means nothing to scale yet,
+        // and the frame's arrival re-requests
+        std::shared_ptr<Image> forScale = m_model->cachedImage(m_state.currentFilePath);
         if(forScale) {
             m_model->scaler->requestScaled(
                 ScalerRequest(forScale, size, m_state.currentFilePath, filter, settings->smoothUpscaling()));
@@ -581,8 +584,7 @@ void Core::updateInfoString() {
     ci.filePath = m_model->listing().filePathAt(ci.index);
     ci.directoryPath = m_model->listing().directoryPath();
     ci.directoryName = ci.directoryPath.split("/").last();
-    if(m_model->isLoaded(m_state.currentFilePath)) {
-        auto img = m_model->getImage(m_state.currentFilePath);
+    if(auto img = m_model->cachedImage(m_state.currentFilePath)) {
         ci.imageSize = img->originalSize();
         ci.fileSize = img->fileSize();
         ci.edited = img->isEdited();

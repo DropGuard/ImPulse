@@ -512,7 +512,12 @@ void FileOpsController::moveCurrentFile(const QString &destDirectory) {
             m_model->moveFileTo(m_selection.selectedPath(), destDirectory, true, result);
     }
     if(result != FileOpResult::SUCCESS) {
-        m_host->guiSetImage(m_model->getImage(m_selection.selectedPath()));
+        // the move failed and the file is still here: show what is held, or
+        // let the pool bring it back
+        if(auto held = m_model->cachedImage(m_selection.selectedPath()))
+            m_host->guiSetImage(held);
+        else
+            m_model->load(m_selection.selectedPath(), true);
         m_host->updateInfoString();
         if(result != FileOpResult::DESTINATION_FILE_EXISTS) {
             // a move whose copy landed but whose source could not be removed is

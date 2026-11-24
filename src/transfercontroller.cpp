@@ -172,7 +172,9 @@ QMimeData *TransferController::mimeDataForPaths(const QList<QString> &paths) {
     QMimeData *mimeData;
     // single selection, image
     if(paths.count() == 1 && m_model->listing().containsFile(paths.first())) {
-        mimeData = getMimeDataForImage(m_model->getImage(paths.last()), TARGET_DROP);
+        // a drag carries a URL; only an edit (always held) needs rendering, so
+        // what the model holds is enough and an uncached file is just its path
+        mimeData = getMimeDataForImage(m_model->cachedImage(paths.last()), TARGET_DROP);
         // the Image object may simply not be in the cache — an entry in the
         // listing is a file whether or not its full-size image was loaded.
         // An empty QMimeData makes every drop target refuse the drag with a
