@@ -1115,11 +1115,23 @@ TEST_F(TestCoreFileOps, navigationControllerConstructsAndWalksStandalone) {
             << (qt_test_held ? "" : "the condition did not hold before the deadline");
     }
     EXPECT_EQ(host.showGuiCalls, 1); // the handshake is spent; later items do not re-raise
+    // the path moving is not the frame landing: navigation is asynchronous
+    ASSERT_TRY_TRUE_TIMEOUT(!nav.framePending() && !model.loaderBusy(), 10000);
 
     nav.startSlideshow();
     EXPECT_TRUE(nav.slideshowClock().isActive());
     nav.stopSlideshow();
     EXPECT_TRUE(!nav.slideshowClock().isActive());
+
+    // and a slideshow started while the frame is still decoding arms its clock
+    // when the frame lands: the type is unknown until then, and guessing
+    // "still" would cut an animation short
+    model.unload(a);
+    nav.jumpToFirst();
+    ASSERT_EQ(state.currentFilePath.value(), a);
+    nav.startSlideshow();
+    ASSERT_TRY_TRUE_TIMEOUT(nav.slideshowClock().isActive(), 10000);
+    nav.stopSlideshow();
 }
 
 // The staleness guard on scaling results, pinned at the seam Core owns:
