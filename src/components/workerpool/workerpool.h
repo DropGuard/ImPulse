@@ -37,12 +37,18 @@
 // upgrade and Thumbnailer at 0. This is a deliberate consequence of sharing
 // one pool: an active scaling now outranks a background full-res upgrade,
 // where the per-pool isolation of the QThreadPool era never let them compete.
+// Editor runs at 2 beside tier-1: an edit is a keystroke the user is watching.
 
 enum class PoolOwner : quint8 {
     Loader,
     Scaler,
     Thumbnailer,
     EditDrafts,
+    // One edit keystroke (EditJob): the transform, and the full-resolution
+    // decode it needs when the cache holds none. Not EditDrafts: that owner
+    // is the recovery writer, whose single-job protocol a second kind of job
+    // would break.
+    Editor,
     // Background upkeep that belongs to no request: the thumbnail store's
     // sweep is the first such job. It gets its own owner rather than riding
     // Thumbnailer's, because the two have opposite lifetimes — a sweep must not

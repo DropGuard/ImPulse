@@ -1,25 +1,15 @@
 #include "directorymodel.h"
 
 #include "components/directorymanager/enginebridge.h"
+#include "editjob.h"
 #include "sourcecontainers/imagestatic.h"
 
-#include <QCryptographicHash>
 #include <QFile>
 #include <QSet>
 
-namespace {
-QByteArray sourceDigest(const QString &path) {
-    if(!QFileInfo(path).isFile())
-        return {};
-    QFile file(path);
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    return file.open(QIODevice::ReadOnly) && hash.addData(&file) ? hash.result() : QByteArray();
-}
-} // namespace
-
 DirectoryModel::DirectoryModel(WorkerPool &pool, EngineBridge &bridge, QObject *parent)
-    : QObject(parent), scaler(std::make_unique<Scaler>(&m_cache, pool)), m_dirManager(bridge), m_loader(pool),
-      m_draftStore(pool) {
+    : QObject(parent), scaler(std::make_unique<Scaler>(&m_cache, pool)), m_pool(pool), m_dirManager(bridge),
+      m_loader(pool), m_draftStore(pool) {
     connect(&m_dirManager, &DirectoryManager::loaded, this, &DirectoryModel::onListingOpened);
     connect(&m_dirManager, &DirectoryManager::filesChanged, this, &DirectoryModel::onFilesChanged);
     connect(&m_dirManager, &DirectoryManager::sortingChanged, this, &DirectoryModel::onSortingChanged);
@@ -30,6 +20,10 @@ DirectoryModel::DirectoryModel(WorkerPool &pool, EngineBridge &bridge, QObject *
 
 DirectoryModel::~DirectoryModel() {
     m_loader.clearTasks();
+    // an edit still queued dies unreported with the vector; one already
+    // computing is waited out, so no report outlives the flights it names
+    m_pool.drain(PoolOwner::Editor);
+    m_pool.waitForOwner(PoolOwner::Editor);
 }
 
 // -----------------------------------------------------------------------------
@@ -151,7 +145,7 @@ DirectoryModel::SaveResult DirectoryModel::saveFile(const QString &filePath, con
     const auto draft = m_edits.value(id);
     const auto pixels = draft.image->getImage();
     const auto sourceUnchanged = [&draft] {
-        return sourceDigest(draft.sourcePath) == draft.sourceDigest;
+        return EditJob::sourceDigest(draft.sourcePath) == draft.sourceDigest;
     };
     const bool replacingSource = QFileInfo(filePath) == QFileInfo(destPath);
     bool saved = false;
@@ -311,36 +305,119 @@ std::shared_ptr<ImageStatic> DirectoryModel::editedImageAt(const QString &path) 
 }
 
 bool DirectoryModel::editImage(const QString &filePath, const EditTransform &transform) {
-    const quint64 entryId = m_dirManager.fileEntryAt(m_dirManager.indexOfFile(filePath)).id;
+    if(m_dirManager.fileEntryAt(m_dirManager.indexOfFile(filePath)).id == 0)
+        return false;
+    enqueueEditStep(filePath, {transform, {}});
+    return true;
+}
+
+void DirectoryModel::afterEdits(const QString &filePath, std::function<void()> command) {
+    enqueueEditStep(filePath, {{}, std::move(command)});
+}
+
+bool DirectoryModel::editPending(const QString &filePath) const {
+    return m_editFlights.contains(filePath);
+}
+
+bool DirectoryModel::editBusy() const {
+    return !m_editFlights.isEmpty();
+}
+
+// A step joins the file's flight when one is in the air; otherwise a command
+// runs now and a keystroke takes off.
+void DirectoryModel::enqueueEditStep(const QString &path, EditStep step) {
+    const auto flight = m_editFlights.find(path);
+    if(flight != m_editFlights.end()) {
+        flight->queued.push_back(std::move(step));
+        return;
+    }
+    if(step.command) {
+        step.command();
+        return;
+    }
+    if(!startEdit(path, std::move(step.transform)))
+        emit editFailed(path);
+}
+
+// Hands one keystroke to the pool. What it applies to: the draft when one
+// exists, else the full-resolution original when the cache holds one decoded
+// from the bytes the listing describes (a tier-1 frame is not the image), else
+// nothing - and the job decodes the original itself, off this thread.
+bool DirectoryModel::startEdit(const QString &path, EditTransform transform) {
+    const quint64 entryId = m_dirManager.fileEntryAt(m_dirManager.indexOfFile(path)).id;
     if(entryId == 0)
         return false;
-    QUuid id = editAt(filePath);
-    EditDraft draft = m_edits.value(id);
-    if(id.isNull()) {
-        draft.entryId = entryId;
-        draft.sourcePath = filePath;
-        draft.sourceDigest = sourceDigest(filePath);
-        if(draft.sourceDigest.isEmpty())
-            return false;
-        // an edit transforms full-resolution pixels, and the cache may hold only
-        // tier-1; moving the edit onto the pool is the planned follow-up
-        UiDecodePermit permit("editImage: an edit needs full-resolution pixels");
-        auto original = m_loader.load(filePath, LoadPolicy::fromSettings()).value_or(nullptr);
-        draft.image = std::dynamic_pointer_cast<ImageStatic>(original);
-        if(!draft.image || sourceDigest(filePath) != draft.sourceDigest)
-            return false;
-        id = QUuid::createUuid();
+    std::shared_ptr<ImageStatic> source = editedImageAt(path);
+    const bool firstEdit = !source;
+    QDateTime sourceStamp;
+    if(firstEdit) {
+        auto cached = std::dynamic_pointer_cast<ImageStatic>(m_cache.get(path));
+        if(cached && !cached->isScaledResult() && cached->lastModified() == m_dirManager.lastModified(path)) {
+            sourceStamp = cached->lastModified();
+            source = std::move(cached);
+        }
     }
-    const auto input = draft.image->getImage();
-    if(!input || input->isNull())
+    EditFlight flight;
+    flight.ticket = ++m_nextEditTicket;
+    flight.firstEdit = firstEdit;
+    flight.entryId = entryId;
+    auto job = std::make_unique<EditJob>(flight.ticket, path, firstEdit, std::move(source), sourceStamp,
+                                         LoadPolicy::fromSettings(), std::move(transform));
+    connect(job.get(), &EditJob::finished, this, &DirectoryModel::onEditFinished);
+    m_editFlights.insert(path, std::move(flight));
+    m_pool.submit(PoolOwner::Editor, 2, std::move(job));
+    return true;
+}
+
+// The report frees the file: the flight leaves the table before anything
+// queued behind it is replayed, so a command that issues commands of its own
+// (a save that switches files discards) runs them now instead of queueing
+// them behind itself.
+void DirectoryModel::onEditFinished(quint64 ticket, const QString &path, const std::shared_ptr<ImageStatic> &base,
+                                    const QByteArray &digest, const std::shared_ptr<const QImage> &pixels) {
+    const auto it = m_editFlights.find(path);
+    if(it == m_editFlights.end() || it->ticket != ticket)
+        return;
+    EditFlight flight = std::move(*it);
+    m_editFlights.erase(it);
+    std::deque<EditStep> rest = std::move(flight.queued);
+    if(!(pixels && base && landEdit(flight, path, base, digest, pixels))) {
+        // the keystrokes queued behind a failed one were aimed at its result
+        // and go with it; the commands behind it still run
+        std::deque<EditStep> commands;
+        for(auto &step : rest)
+            if(step.command)
+                commands.push_back(std::move(step));
+        rest = std::move(commands);
+        emit editFailed(path);
+    }
+    for(auto &step : rest)
+        enqueueEditStep(path, std::move(step));
+}
+
+bool DirectoryModel::landEdit(const EditFlight &flight, const QString &path, const std::shared_ptr<ImageStatic> &base,
+                              const QByteArray &digest, const std::shared_ptr<const QImage> &pixels) {
+    // the row must still be the one the keystroke was aimed at
+    if(m_dirManager.fileEntryAt(m_dirManager.indexOfFile(path)).id != flight.entryId)
         return false;
-    std::shared_ptr<const QImage> pixels = transform(input);
-    if(!pixels || pixels->isNull())
-        return false;
-    draft.image = draft.image->editedCopy(filePath, pixels);
+    QUuid id = editAt(path);
+    EditDraft draft;
+    if(flight.firstEdit) {
+        if(!id.isNull() || digest.isEmpty())
+            return false;
+        draft.entryId = flight.entryId;
+        draft.sourcePath = path;
+        draft.sourceDigest = digest;
+        id = QUuid::createUuid();
+    } else {
+        if(id.isNull())
+            return false; // the draft it was computed from is gone
+        draft = m_edits.value(id);
+    }
+    draft.image = base->editedCopy(path, pixels);
     m_edits.insert(id, std::move(draft));
-    m_draftStore.write(id, filePath, pixels);
-    emit imageUpdated(filePath);
+    m_draftStore.write(id, path, pixels);
+    emit imageUpdated(path);
     return true;
 }
 

@@ -132,6 +132,17 @@ born) from "the source moved under us": a save that would overwrite a changed
 original is refused as `SourceChanged`, and a save to a new path falls back to
 export-new rather than clobbering.
 
+An edit's pixels are computed on the pool (`EditJob`, owner `Editor`), never
+on the UI thread: the model hands over the draft, or a cached full-resolution
+original whose stamp matches the listing, or nothing, and then the job decodes
+the original itself between two digests. A cached original is held to its
+stamp again on the worker, after the digest: a file rewritten between the
+keystroke and the job is decoded afresh rather than edited from the stale
+frame. Edits of one file run one at a time;
+keystrokes and the commands behind them (save, discard) queue per file in
+arrival order, so a save writes the keystroke before it. An edit in flight
+unsettles `Core::isSettled()` and denies navigation exactly as a draft does.
+
 `EditDraftStore` is the crash-recovery half: each draft is written to a PNG in
 the app's data directory under its draft UUID, by a single writer job on the
 pool's `EditDrafts` owner. The source path rides PNG's `Description` text

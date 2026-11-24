@@ -382,6 +382,11 @@ TEST_F(TestCoreNav, cropSurfaceHintsItsKeys) {
     // applied crop settles into the viewer, the selection becomes the
     // whole new image — re-cropping is dragging again, no key needed
     EXPECT_TRUE(core.mainWindow()->crop()->isActive());
+    // the crop computes on the pool: the readout's bounds follow the image
+    // only once it lands (the value boxes were set by this test, so waiting
+    // on them proves nothing)
+    ASSERT_TRY_TRUE_TIMEOUT(widthBox->maximum() == originalWidth - 1 && heightBox->maximum() == originalHeight - 1,
+                            10000);
     {
         const bool qt_test_held = QTest::qWaitFor(
             [&] {

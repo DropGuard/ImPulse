@@ -58,6 +58,10 @@ class EditController : public QObject {
 
   private:
     void rotateByDegrees(int degrees);
+    // runs `command` once the file's queued edits have landed
+    void afterEdits(const QString &path, std::function<void()> command);
+    void askSavePath(const QString &path);
+    void onEditFailed();
     bool saveFile(const QString &filePath);
     bool saveFile(const QString &filePath, const QString &newPath);
     template <typename... Args>

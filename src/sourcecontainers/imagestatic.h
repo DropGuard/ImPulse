@@ -28,7 +28,7 @@ class ImageStatic : public Image {
     // pointer as getImage() when the decode already produced such a format.
     // getImage() keeps the file's own format: Save As re-encodes from it, and
     // a palette PNG must not come back out as 32-bit color. An edited image
-    // answers with its edited pixels, as before (edits run on the UI thread).
+    // answers with its edited pixels, as before (computed on the pool: EditJob).
     std::shared_ptr<const QImage> displayImage();
 
     int height() override;

@@ -2,6 +2,8 @@
 #include <utility>
 #include <QSignalSpy>
 #include <QApplication>
+#include <QThread>
+#include <atomic>
 
 #include "core_test_helpers.h"
 #include "testhelpers.h"
@@ -303,6 +305,7 @@ TEST_F(TestEditSave, theEditedImageExportGetsAUniqueTempFileOwnedByItsMime) {
         },
         10000));
     core().editing().rotateLeft();
+    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->hasEdit(img) && core().isSettled(), 10000);
     auto image = core().directoryModel()->getImage(img);
     EXPECT_TRUE(image->isEdited());
 
@@ -435,6 +438,7 @@ TEST_F(TestEditSave, theNavigationGateAsksTheDraftsNotTheDecoder) {
     ASSERT_EQ(core().viewState().viewMode.value(), MODE_DOCUMENT);
     ASSERT_EQ(core().currentFilePath(), img);
     core().editing().flipH();
+    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->hasEdit(img) && core().isSettled(), 10000);
     ASSERT_TRUE(core().directoryModel()->getImage(img)->isEdited());
     core().directoryModel()->unload(img);
     const int withDraft = core().directoryModel()->syncDecodeCount();
@@ -482,4 +486,206 @@ TEST_F(TestEditSave, folderViewSelectionIsNeverEdited) {
         EXPECT_FALSE(img->isEdited()) << qPrintable(path + QStringLiteral(" carries a draft"));
         EXPECT_EQ(img->size(), QSize(16, 8)) << qPrintable(path);
     }
+}
+
+// The edit pipeline runs on the pool. These pins need the pool's timing under
+// the test's control, so a hold job occupies a single-thread pool the test
+// owns: everything submitted behind it waits until the test opens the gate.
+// The gate is shared, not borrowed: the hold may still be polling it while the
+// test body unwinds, and the PoolHold is declared after the Core so its
+// destructor opens the gate before Core's teardown waits on the pool.
+namespace {
+class EditHoldJob : public PoolJob {
+  public:
+    EditHoldJob(std::shared_ptr<std::atomic_bool> gate, std::shared_ptr<std::atomic_int> started)
+        : m_gate(std::move(gate)), m_started(std::move(started)) {
+    }
+    void run() override {
+        m_started->fetch_add(1);
+        while(!m_gate->load())
+            QThread::msleep(1);
+    }
+
+  private:
+    std::shared_ptr<std::atomic_bool> m_gate;
+    std::shared_ptr<std::atomic_int> m_started;
+};
+
+struct PoolHold {
+    std::shared_ptr<std::atomic_bool> gate = std::make_shared<std::atomic_bool>(false);
+    std::shared_ptr<std::atomic_int> started = std::make_shared<std::atomic_int>(0);
+    // Maintenance: no settle question asks about that owner, so the hold
+    // itself cannot make a Core look busy
+    void hold(WorkerPool &pool) {
+        gate = std::make_shared<std::atomic_bool>(false);
+        started->store(0);
+        pool.submit(PoolOwner::Maintenance, 100, std::make_unique<EditHoldJob>(gate, started));
+    }
+    void release() {
+        gate->store(true);
+    }
+    ~PoolHold() {
+        release();
+    }
+};
+} // namespace
+
+// An edit used to decode the file again on the UI thread, whether or not the
+// cache already held its full-resolution pixels, and then ran the transform
+// there too. The pixels come from the cache when it holds them, and otherwise
+// from a decode on the pool: either way the UI thread decodes nothing.
+TEST_F(TestEditSave, anEditDecodesNothingOnTheUiThread) {
+    const QString img = QDir(uniqueDir("asyncedit")).filePath("rect.png");
+    coretest::writeRectImage(img);
+    ASSERT_TRUE(core().loadPath(img));
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    const auto &model = core().directoryModel();
+
+    // cached: the full-resolution original is already held
+    const int cached = model->syncDecodeCount();
+    core().editing().flipH();
+    ASSERT_TRY_TRUE_TIMEOUT(model->hasEdit(img) && core().isSettled(), 10000);
+    EXPECT_EQ(model->syncDecodeCount(), cached) << "an edit of a cached image decoded on the UI thread";
+    EXPECT_EQ(model->cachedImage(img)->getImage()->pixelColor(0, 0), QColor(Qt::blue));
+
+    // uncached: the original must be decoded, and the pool does it
+    core().editing().discardEdits();
+    ASSERT_TRY_TRUE_TIMEOUT(!model->hasEdit(img) && core().isSettled(), 10000);
+    model->unload(img);
+    ASSERT_FALSE(model->isLoaded(img));
+    const int uncached = model->syncDecodeCount();
+    core().editing().flipH();
+    ASSERT_TRY_TRUE_TIMEOUT(model->hasEdit(img) && core().isSettled(), 10000);
+    EXPECT_EQ(model->syncDecodeCount(), uncached) << "an edit of an uncached image decoded on the UI thread";
+    EXPECT_EQ(model->cachedImage(img)->getImage()->pixelColor(0, 0), QColor(Qt::blue));
+}
+
+// Keystrokes that arrive while an edit is still computing queue behind it and
+// apply in order, each on the previous result: three right rotations are 270
+// degrees, never one rotation with two keystrokes swallowed.
+TEST_F(TestEditSave, keystrokesQueuedBehindAnEditApplyInOrder) {
+    const QString img = QDir(uniqueDir("editorder")).filePath("rect.png");
+    coretest::writeRectImage(img);
+    ASSERT_TRUE(core().loadPath(img));
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+
+    core().editing().rotateRight();
+    core().editing().rotateRight();
+    core().editing().rotateRight();
+    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->hasEdit(img) && core().isSettled(), 10000);
+
+    const auto held = core().directoryModel()->cachedImage(img);
+    ASSERT_TRUE(held);
+    const QImage pixels = *held->getImage();
+    EXPECT_EQ(pixels.size(), QSize(8, 16));
+    // 270 degrees clockwise is 90 counter-clockwise: the blue right half rises
+    EXPECT_EQ(pixels.pixelColor(4, 3), QColor(Qt::blue));
+    EXPECT_EQ(pixels.pixelColor(4, 12), QColor(Qt::red));
+}
+
+// While an edit is in flight the core is not settled, navigation is refused
+// with the uncommitted-edit message, and the commands that follow it (discard,
+// save) act on the edit once it lands rather than racing it.
+TEST_F(TestEditSave, anEditInFlightHoldsNavigationAndSettlesOnlyWhenItLands) {
+    const QString dir = uniqueDir("inflight");
+    const QString a = QDir(dir).filePath("a.png");
+    const QString b = QDir(dir).filePath("b.png");
+    coretest::writeRectImage(a);
+    coretest::writeRectImage(b);
+
+    WorkerPool pool(1);
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    Core core(deps);
+    PoolHold hold;
+
+    ASSERT_TRUE(core.loadPath(a));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    const auto &model = core.directoryModel();
+
+    // (1) in flight: unsettled, and navigation refused
+    hold.hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+    ASSERT_TRUE(core.isSettled()) << "the hold alone unsettled the core: the probe below would be vacuous";
+    core.editing().flipH();
+    EXPECT_FALSE(core.isSettled()) << "an edit still in flight reported settled";
+    const int messages = m_overlays.messageCalls;
+    core.enableFolderView();
+    EXPECT_EQ(core.viewState().viewMode.value(), MODE_DOCUMENT) << "navigation left an edit in flight";
+    EXPECT_EQ(m_overlays.messageCalls, messages + 1);
+    EXPECT_TRUE(m_overlays.lastMessage.contains(QStringLiteral("Commit or discard")))
+        << qPrintable(m_overlays.lastMessage);
+    hold.release();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(a), 10000);
+    EXPECT_EQ(model->cachedImage(a)->getImage()->pixelColor(0, 0), QColor(Qt::blue));
+
+    // (2) a discard while an edit is in flight drops it too
+    hold.hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+    core.editing().flipH();
+    core.editing().discardEdits();
+    hold.release();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_FALSE(model->hasEdit(a)) << "the in-flight edit landed after the discard";
+    ASSERT_TRY_TRUE_TIMEOUT(model->cachedImage(a) != nullptr, 10000);
+    EXPECT_EQ(model->cachedImage(a)->getImage()->pixelColor(0, 0), QColor(Qt::red));
+
+    // (3) a save while an edit is in flight writes the edit, not the original
+    hold.hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+    core.editing().flipH();
+    core.editing().saveCurrentFile();
+    hold.release();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !model->hasEdit(a), 10000);
+    EXPECT_EQ(QImage(a).pixelColor(0, 0), QColor(Qt::blue)) << "the save wrote the original, not the edit";
+    EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
+}
+
+// The cached original rides to the edit when its stamp matches the disk at the
+// keystroke, but the edit's digest is taken later, on the pool. A file
+// rewritten in between must not yield a draft of the old pixels pinned to the
+// new bytes: the save would then pass its unchanged-source check and write the
+// pre-rewrite image over the rewrite. The job holds the disk to the cached
+// stamp after its digest, and decodes what the disk holds when they differ.
+TEST_F(TestEditSave, aRewriteBeforeTheEditRunsIsWhatTheEditApplies) {
+    const QString img = QDir(uniqueDir("rewrite")).filePath("rect.png");
+    coretest::writeRectImage(img);
+
+    WorkerPool pool(1);
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    Core core(deps);
+    PoolHold hold;
+
+    ASSERT_TRUE(core.loadPath(img));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    const auto &model = core.directoryModel();
+    const auto held = model->cachedImage(img);
+    ASSERT_TRUE(held);
+    // the cached path is the one under test: a tier-1 frame would send the
+    // edit to the decode path and the probe below would pass vacuously
+    ASSERT_FALSE(held->isScaledResult());
+    ASSERT_NE(held->size(), QSize(4, 2));
+
+    hold.hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+    core.editing().flipH();
+    ASSERT_TRUE(model->editPending(img)) << "the flip did not wait behind the hold";
+    // separate the stamps: the stamp is the signal
+    QTest::qWait(150);
+    QImage rewritten(4, 2, QImage::Format_RGB32);
+    rewritten.fill(Qt::green);
+    ASSERT_TRUE(rewritten.save(img, "png"));
+    hold.release();
+
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
+    const auto draft = model->cachedImage(img);
+    ASSERT_TRUE(draft && draft->isEdited());
+    EXPECT_EQ(draft->size(), QSize(4, 2)) << "the edit applied to the frame cached before the rewrite";
+    EXPECT_EQ(draft->getImage()->pixelColor(0, 0), QColor(Qt::green));
+
+    core.editing().saveCurrentFile();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !model->hasEdit(img), 10000);
+    EXPECT_EQ(QImage(img).size(), QSize(4, 2)) << "the save wrote the pre-rewrite image over the rewrite";
+    EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
 }

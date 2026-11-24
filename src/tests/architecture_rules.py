@@ -103,6 +103,7 @@ for path, rel in sources():
 # (thumbnailerrunnable, documentinfo, imagestatic, video); the rule is a pure
 # assertion now.
 OFFTHREAD = {
+    'components/editjob.cpp',
     'components/loader/loaderrunnable.cpp',
     'components/scaler/scalerrunnable.cpp',
     'components/thumbnailer/thumbnailerrunnable.cpp',

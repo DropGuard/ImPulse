@@ -247,7 +247,8 @@ bool NavigationController::navigationDenied() {
         // getImage() here decoded an uncached file on every navigation key.
         if(!m_model || m_state->currentFilePath.value().isEmpty())
             return false;
-        return m_model->hasEdit(m_state->currentFilePath);
+        // a keystroke still computing is pending work before it is a draft
+        return m_model->hasEdit(m_state->currentFilePath) || m_model->editPending(m_state->currentFilePath);
     }();
     if(pending) {
         m_overlays->showMessage(tr("Commit or discard your changes first."));

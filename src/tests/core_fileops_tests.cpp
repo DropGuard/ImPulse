@@ -606,10 +606,11 @@ TEST_F(TestCoreFileOps, commandsAboutTheImageOnScreenDecodeNothingOnTheUiThread)
                                           Q_ARG(QString, QStringLiteral("no-such-script-for-this-test"))));
     EXPECT_EQ(model->syncDecodeCount(), before) << "a script launch decoded";
 
-    // discard: the edit is the permitted decode; the redisplay after it is not
+    // discard: the edit computes on the pool and lands first; the redisplay
+    // after the discard must decode nothing either
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     core().editing().flipH();
-    ASSERT_TRUE(model->hasEdit(file));
+    ASSERT_TRY_TRUE_TIMEOUT(model->hasEdit(file) && core().isSettled(), 10000);
     const int shownBefore = m_view.showImageCalls;
     before = model->syncDecodeCount();
     core().editing().discardEdits();
@@ -701,6 +702,9 @@ TEST_F(TestCoreFileOps, saveRequestTravelingTheInjectedHostWritesTheEdit) {
     // uniform-color fixture would make flipH byte-identical, so the edit
     // must be one a file diff can see)
     core().editing().crop(QRect(0, 0, 6, 8));
+    // the crop lands from the pool; its landing is what lights the prompt,
+    // so the reset below must come after it
+    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->hasEdit(img) && core().isSettled(), 10000);
     EXPECT_EQ(QImage(img).size(), QSize(8, 8));
     // the edit itself lit the prompt (the edited-state nudge); the leg
     // under test is measured from a clean slate
@@ -948,6 +952,8 @@ TEST_F(TestCoreFileOps, externalModificationFollowsTheDiskButNeverClobbersEdits)
     // divergence once, keep the edit, land no repaint — without betting
     // on watcher latency.
     core().editing().flipH();
+    // the flip's own landing repaints: the baseline is taken after it
+    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->hasEdit(file) && core().isSettled(), 10000);
     EXPECT_TRUE(core().directoryModel()->getImage(file)->isEdited());
     const int showCallsBefore = m_view.showImageCalls;
     QImage other(4, 4, QImage::Format_RGB32);

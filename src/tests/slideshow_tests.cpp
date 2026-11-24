@@ -212,6 +212,9 @@ TEST_F(TestSlideshow, editingIsRefusedWhileTheSlideshowRuns) {
 
     core().editing().flipH();
     EXPECT_TRUE(!img->isEdited()) << "the edit landed while the slideshow was running";
+    EXPECT_FALSE(core().directoryModel()->editPending(core().currentFilePath()))
+        << "the refused edit was queued on the pool anyway";
+    EXPECT_FALSE(core().directoryModel()->hasEdit(core().currentFilePath()));
     EXPECT_EQ(m_overlays.messageCalls, messagesBefore + 1);
     EXPECT_TRUE(m_overlays.lastMessage.contains(QStringLiteral("Stop the slideshow")))
         << qPrintable(QStringLiteral("unexpected refusal text: ") + m_overlays.lastMessage);
@@ -227,6 +230,7 @@ TEST_F(TestSlideshow, editingIsRefusedWhileTheSlideshowRuns) {
     // stopping the slideshow is the whole resolution — nothing else
     core().stopSlideshow();
     core().editing().flipH();
+    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->hasEdit(core().currentFilePath()) && core().isSettled(), 10000);
     // Re-read: an edit is a draft the model holds against the path, and
     // getImage() answers with it. The pointer captured at the top is the
     // ORIGINAL, which an edit does not mutate in place.

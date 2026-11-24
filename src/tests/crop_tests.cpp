@@ -346,8 +346,10 @@ TEST_F(TestCrop, cropAndSaveWritesTheCroppedFile) {
 
     core.editing().cropAndSave(QRect(0, 0, 8, 8));
 
-    EXPECT_EQ(QImage(img).size(), QSize(8, 8)); // cropped AND saved to disk
-    EXPECT_EQ(fake.confirmCalls, 0);            // cropAndSave bypasses the confirmation
+    // the crop lands from the pool and the save queued behind it writes it
+    ASSERT_TRY_EQ_TIMEOUT(QImage(img).size(), QSize(8, 8), 10000); // cropped AND saved to disk
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(fake.confirmCalls, 0); // cropAndSave bypasses the confirmation
 }
 
 // ---- FolderGridView's navigation cluster: the selection math (columns,

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QHash>
+#include <deque>
+#include <functional>
 #include <QObject>
 #include "cache/cache.h"
 #include "directorymanager/directorymanager.h"
@@ -72,7 +74,19 @@ class DirectoryModel : public QObject {
     std::shared_ptr<Image> getImage(const QString &filePath);
 
     using EditTransform = std::function<std::unique_ptr<const QImage>(std::shared_ptr<const QImage>)>;
+    // Queues one edit of the file; false when the file is not a listed row.
+    // The transform runs on the pool, so it must own everything it captures.
+    // Edits of one file run one at a time, each on the previous result; a
+    // failure the pool reports arrives as editFailed().
     bool editImage(const QString &filePath, const EditTransform &transform);
+    // Runs `command` once every edit of the file queued before it has
+    // landed, at once when none is pending: a save or a discard issued
+    // behind a keystroke acts on that keystroke's result, never races it.
+    void afterEdits(const QString &filePath, std::function<void()> command);
+    // whether an edit of the file is queued or computing (hasEdit() is the
+    // draft; this is the work that has not become one yet)
+    bool editPending(const QString &filePath) const;
+    bool editBusy() const;
     void discardEdit(const QString &filePath);
     QList<RecoverableEdit> recoverableEdits() const;
     bool exportRecoveredEdit(const QUuid &id, const QString &destPath);
@@ -108,8 +122,11 @@ class DirectoryModel : public QObject {
     void imageUpdated(const QString &filePath);
     void editDraftWriteFailed();
     void editDraftDetached();
+    // an edit the pool could not compute: no draft came of it
+    void editFailed(const QString &filePath);
 
   private:
+    WorkerPool &m_pool;
     DirectoryManager m_dirManager;
     Loader m_loader;
     QSet<QString> m_scaledCache; // paths whose cached image is tier-1 (scaled)
@@ -127,6 +144,28 @@ class DirectoryModel : public QObject {
     std::shared_ptr<ImageStatic> editedImageAt(const QString &path) const;
     void finishEdit(const QUuid &id);
     void onListingOpened();
+
+    // One file's edit pipeline: the job on the pool, known by ticket so its
+    // report is matched to this flight, and the steps queued behind it -
+    // keystrokes and commands interleaved in the order they arrived.
+    struct EditStep {
+        EditTransform transform;       // a keystroke
+        std::function<void()> command; // or a command waiting on the ones before it
+    };
+    struct EditFlight {
+        quint64 ticket = 0;
+        bool firstEdit = false;
+        quint64 entryId = 0; // the row the keystroke was aimed at
+        std::deque<EditStep> queued;
+    };
+    QHash<QString, EditFlight> m_editFlights;
+    quint64 m_nextEditTicket = 0;
+    void enqueueEditStep(const QString &path, EditStep step);
+    bool startEdit(const QString &path, EditTransform transform);
+    bool landEdit(const EditFlight &flight, const QString &path, const std::shared_ptr<ImageStatic> &base,
+                  const QByteArray &digest, const std::shared_ptr<const QImage> &pixels);
+    void onEditFinished(quint64 ticket, const QString &path, const std::shared_ptr<ImageStatic> &base,
+                        const QByteArray &digest, const std::shared_ptr<const QImage> &pixels);
 
     // the disk mtime the last divergence announcement was made for, per path:
     // one external save surfaces as several wire/mirror cycles, and each must

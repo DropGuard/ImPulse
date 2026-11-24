@@ -27,6 +27,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QImage>
+#include <QPointer>
 #include <QStringList>
 #include <QUuid>
 
@@ -39,6 +40,21 @@ EditController::EditController(const State &state, const SelectionQuery &selecti
 
 void EditController::attachModel(DirectoryModel *model) {
     m_model = model;
+    // an edit computes on the pool, so its failure arrives after the keystroke
+    connect(m_model, &DirectoryModel::editFailed, this, &EditController::onEditFailed);
+}
+
+void EditController::onEditFailed() {
+    m_overlays->showError(tr("Could not edit this image"));
+}
+
+// A command issued behind a keystroke acts on its result. The guard is for
+// the queue the model keeps: it is not this object's to outlive.
+void EditController::afterEdits(const QString &path, std::function<void()> command) {
+    m_model->afterEdits(path, [self = QPointer<EditController>(this), command = std::move(command)] {
+        if(self)
+            command();
+    });
 }
 
 void EditController::setOverlayHost(IOverlayHost *overlays) {
@@ -72,7 +88,15 @@ void EditController::toggleCropPanel() {
 void EditController::requestSavePath() {
     if(!m_windowed || m_model->listing().isEmpty())
         return;
+    // the dialog opens on the landed edit: one still computing would change
+    // the image under it and the guard below would refuse the save
     const QString path = m_selection.selectedPath();
+    afterEdits(path, [this, path] {
+        askSavePath(path);
+    });
+}
+
+void EditController::askSavePath(const QString &path) {
     // an edited image earns a fresh target: Save As's quick path writes a
     // copy, and the original survives until Ctrl+S deliberately says
     // otherwise — the same law that keeps the disk off the bare keys
@@ -145,10 +169,11 @@ void EditController::edit_template(
     const QString path = m_state.currentFilePath;
     if(path.isEmpty())
         return;
-    const bool edited = m_model->editImage(path, [&](auto pixels) {
+    // the transform runs on the pool, after this frame is gone: it owns copies
+    DirectoryModel::EditTransform transform = [editFunc, as...](std::shared_ptr<const QImage> pixels) mutable {
         return editFunc(std::move(pixels), as...);
-    });
-    if(!edited)
+    };
+    if(!m_model->editImage(path, transform))
         m_overlays->showError(tr("Could not edit this image"));
     m_host->updateInfoString();
 }
@@ -184,8 +209,11 @@ void EditController::crop(QRect rect) {
 
 void EditController::cropAndSave(QRect rect) {
     edit_template({ImageLib::cropped}, rect);
-    saveFile(m_selection.selectedPath());
-    m_host->updateInfoString();
+    const QString path = m_selection.selectedPath();
+    afterEdits(path, [this, path] {
+        saveFile(path);
+        m_host->updateInfoString();
+    });
 }
 
 bool EditController::saveFile(const QString &filePath) {
@@ -219,18 +247,24 @@ void EditController::saveCurrentFile() {
 void EditController::saveCurrentFileAs(const QString &destPath) {
     if(m_model->listing().isEmpty())
         return;
-    if(saveFile(m_selection.selectedPath(), destPath)) {
-        m_overlays->showMessageSuccess(tr("File saved"));
-        m_host->updateInfoString();
-    }
+    const QString path = m_selection.selectedPath();
+    afterEdits(path, [this, path, destPath] {
+        if(saveFile(path, destPath)) {
+            m_overlays->showMessageSuccess(tr("File saved"));
+            m_host->updateInfoString();
+        }
+    });
 }
 
 void EditController::discardEdits() {
     if(m_model->listing().isEmpty())
         return;
-
-    m_model->discardEdit(m_selection.selectedPath());
-    m_overlays->hideSaveOverlay();
+    // a keystroke still computing is discarded too: the discard waits for it
+    const QString path = m_selection.selectedPath();
+    afterEdits(path, [this, path] {
+        m_model->discardEdit(path);
+        m_overlays->hideSaveOverlay();
+    });
 }
 
 void EditController::recoverEdits() {
