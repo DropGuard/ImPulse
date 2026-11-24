@@ -124,7 +124,10 @@ if ! have python3 && ! [ -x "$PYTHON_CMD" ]; then
     echo "pre-commit: python3 not found — lint gate skipped" >&2
 elif ! have cppcheck || ! have clang-tidy; then
     echo "pre-commit: cppcheck/clang-tidy not found — lint gate skipped (the pinned baseline needs them)" >&2
-elif ! "$PYTHON_CMD" scripts/lint.py build --gate > /tmp/qimgv-hook-lint.log 2>&1; then
+# PEP 597 here as in the ctest Python tests: a locale-encoding fallback
+# raises on this box instead of waiting for the Windows one to decode GBK
+elif ! PYTHONWARNDEFAULTENCODING=1 PYTHONWARNINGS=error::EncodingWarning \
+        "$PYTHON_CMD" scripts/lint.py build --gate > /tmp/qimgv-hook-lint.log 2>&1; then
     echo "pre-commit: lint gate red:" >&2
     tail -20 /tmp/qimgv-hook-lint.log >&2
     echo "(fix it, or git commit --no-verify if you truly mean it)" >&2

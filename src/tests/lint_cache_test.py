@@ -16,16 +16,21 @@ for tool in ('c++', 'clazy-standalone', 'clang-tidy', 'cppcheck'):
 
 failures = []
 
+# the lint.py children print through a pipe, whose encoding is the locale's
+# unless the child is told: pin it, and read it back as what it is
+CHILD_ENV = dict(os.environ, PYTHONIOENCODING='utf-8')
+
 def check(cond, msg):
     if not cond:
         failures.append(msg)
 
 def write(path, text):
-    with open(path, 'w') as f:
+    with open(path, 'w', encoding='utf-8') as f:
         f.write(text)
 
 def lint(build, *args):
-    p = subprocess.run([sys.executable, LINT, build, *args], capture_output=True, text=True)
+    p = subprocess.run([sys.executable, LINT, build, *args], capture_output=True, text=True,
+                       encoding='utf-8', errors='replace', env=CHILD_ENV)
     check(p.returncode == 0, f'lint {args} exited {p.returncode}:\n{p.stdout}{p.stderr}')
     return p.stdout
 
@@ -65,7 +70,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(table(warm) == table(cold), 'warm table differs from cold table')
 
     # header edit: both TUs include h.h, both must re-scan
-    with open(os.path.join(tmp, 'h.h'), 'a') as f:
+    with open(os.path.join(tmp, 'h.h'), 'a', encoding='utf-8') as f:
         f.write('// touched\n')
     fanout = lint(tmp)
     check(hits(fanout, 'gcc') == (0, 2), 'header edit must fan out to all dependents (gcc)')
@@ -74,7 +79,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(table(fanout) == table(cold), 'comment-only header edit changed the table')
 
     # .cpp edit: only that TU re-scans
-    with open(os.path.join(tmp, 'a.cpp'), 'a') as f:
+    with open(os.path.join(tmp, 'a.cpp'), 'a', encoding='utf-8') as f:
         f.write('// touched\n')
     local = lint(tmp)
     check(hits(local, 'gcc') == (1, 1), '.cpp edit must miss exactly one TU (gcc)')
@@ -129,14 +134,14 @@ with tempfile.TemporaryDirectory() as tmp:
     if os.name == 'nt':
         fake += '.exe'
     r = subprocess.run(['c++', '-x', 'c', '-', '-o', fake], input=fake_src,
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace')
     check(r.returncode == 0, f'the stand-in clazy did not compile: {r.stderr}')
-    env = dict(os.environ)
+    env = dict(CHILD_ENV)
     env['PATH'] = tmp + os.pathsep + env.get('PATH', '')
 
     def lint_env(build, *args):
         return subprocess.run([sys.executable, LINT, build, *args],
-                              capture_output=True, text=True, env=env)
+                              capture_output=True, text=True, encoding='utf-8', errors='replace', env=env)
 
     # --no-cache so the stand-in is actually invoked, and the same tree the
     # cache tests above used (a.cpp, b.cpp, h.h)

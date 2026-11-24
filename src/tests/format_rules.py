@@ -48,7 +48,7 @@ def main():
     # one invocation for the whole tree: clang-format takes many paths, and a
     # per-file loop would be minutes slower for the same answer
     result = subprocess.run([tool, '--dry-run', '--Werror', *files],
-                            cwd=ROOT, capture_output=True, text=True)
+                            cwd=ROOT, capture_output=True, text=True, encoding='utf-8', errors='replace')
     if result.returncode != 0:
         out = (result.stderr or result.stdout).strip().splitlines()
         print('unformatted files — run: clang-format -i <the files above>')

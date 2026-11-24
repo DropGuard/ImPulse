@@ -26,7 +26,7 @@ def available_mib():
     has no /proc/meminfo, and there the other two limits decide alone.
     """
     try:
-        with open('/proc/meminfo') as f:
+        with open('/proc/meminfo', encoding='utf-8') as f:
             for line in f:
                 if line.startswith('MemAvailable:'):
                     return int(line.split()[1]) // 1024

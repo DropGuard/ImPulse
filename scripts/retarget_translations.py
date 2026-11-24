@@ -71,7 +71,8 @@ def extract(lupdate):
     with tempfile.TemporaryDirectory() as scratch:
         current = os.path.join(scratch, 'current.ts')
         run = subprocess.run([lupdate, '-silent', '-locations', 'none', '-no-obsolete', '-extensions', 'cpp,h,ui',
-                              'src', 'plugins', '-ts', current], cwd=ROOT, capture_output=True, text=True)
+                              'src', 'plugins', '-ts', current], cwd=ROOT, capture_output=True, text=True,
+                             encoding='utf-8', errors='replace')
         if run.returncode != 0 or not os.path.exists(current):
             raise RuntimeError(f'lupdate failed: {run.stdout} {run.stderr}')
         code, _ = read(current)

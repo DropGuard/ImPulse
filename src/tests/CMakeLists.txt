@@ -162,11 +162,18 @@ add_executable(gui_widget_tests gui_widget_tests.cpp core_test_helpers.h)
 target_link_libraries(gui_widget_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_gui qimgv_nongui)
 gtest_discover_tests(gui_widget_tests DISCOVERY_TIMEOUT 60 PROPERTIES ENVIRONMENT "${TEST_ENV}" TIMEOUT 300)
 
+# Every Python test runs under PEP 597: an I/O call that falls back to the
+# locale's encoding (cp936 on the Windows box, UTF-8 here) raises instead of
+# reading fine on one platform and dying on the other. The variables are
+# inherited, so the lint.py children of LINT_CACHE run under them too.
+# ENCODING_RULES below is the static half, for branches that never run here.
+set(PY_TEST_ENV "PYTHONPATH=;PYTHONWARNDEFAULTENCODING=1;PYTHONWARNINGS=error::EncodingWarning;${TEST_ENV}")
+
 # executable architecture rules (ArchUnit-style): gui isolation, FFI caller
 # allowlist, rust internal seal
 add_test(NAME ARCH_RULES
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/architecture_rules.py)
-set_tests_properties(ARCH_RULES PROPERTIES ENVIRONMENT "PYTHONPATH=;${TEST_ENV}" TIMEOUT 300)
+set_tests_properties(ARCH_RULES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 300)
 
 # Dispatch probes: QShortcutMap behavior pinned against the offscreen platform
 # with local QShortcuts only — no Core, no ActionManager, so it links neither
@@ -196,21 +203,28 @@ gtest_discover_tests(harness_sanity_tests DISCOVERY_TIMEOUT 60 PROPERTIES ENVIRO
 # run and a pass here covers the whole tree, not the staged subset.
 add_test(NAME FORMAT_RULES
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/format_rules.py)
-set_tests_properties(FORMAT_RULES PROPERTIES ENVIRONMENT "PYTHONPATH=;${TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT 300)
+set_tests_properties(FORMAT_RULES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT 300)
 
 # lint cache contract: cold==warm, header fan-out, include shadowing. Skips
 # (77) where the lint tools are not installed — the gate itself needs them,
 # but a bare configure-and-test should not fail on their absence.
 add_test(NAME LINT_CACHE
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/lint_cache_test.py)
-set_tests_properties(LINT_CACHE PROPERTIES ENVIRONMENT "PYTHONPATH=;${TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT 300)
+set_tests_properties(LINT_CACHE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT 300)
 
 # lint worker count: LINT_JOBS and free memory reach every pass, and every
 # pool in lint.py is sized by lint_workers(). Pure arithmetic plus a source
 # scan, no tools — it never skips.
 add_test(NAME LINT_JOBS
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/lint_jobs_test.py)
-set_tests_properties(LINT_JOBS PROPERTIES ENVIRONMENT "PYTHONPATH=;${TEST_ENV}" TIMEOUT 60)
+set_tests_properties(LINT_JOBS PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 60)
+
+# every text-mode I/O call in the tree's Python names its encoding, checked on
+# the AST so a Windows-only or /proc-only branch is seen from Linux too. No
+# tools: it never skips.
+add_test(NAME ENCODING_RULES
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/encoding_rules.py)
+set_tests_properties(ENCODING_RULES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 60)
 
 # The flip-flight instrument: manual measurement, never a gate. Drives real
 # navigation over a large-image directory at keyboard rate and prints

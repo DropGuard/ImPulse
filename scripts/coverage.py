@@ -22,7 +22,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, 'build-cov')
 
 def sh(cmd, cwd=ROOT):
-    return subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True)
+    return subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, encoding='utf-8', errors='replace')
 
 def main():
     if not os.path.exists(os.path.join(BUILD, 'CMakeCache.txt')):

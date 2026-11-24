@@ -44,7 +44,8 @@ expect(lint_workers(ceiling=8, per_worker_mib=450, env={'LINT_JOBS': '6'}, cpus=
 # original drift was exactly a second pool that never asked.
 import re  # noqa: E402
 LINT_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'scripts', 'lint.py')
-src = open(LINT_PY).read()
+with open(LINT_PY, encoding='utf-8') as f:
+    src = f.read()
 pools = re.findall(r'ThreadPoolExecutor\(\s*max_workers=(.*?)\)\s*as ex', src, re.S)
 if not pools:
     failures.append('lint.py: no ThreadPoolExecutor found (the pattern rotted)')

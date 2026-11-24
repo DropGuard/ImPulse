@@ -11,6 +11,10 @@
 # codepage on Windows (GBK on a zh-CN box, not UTF-8), and the baseline's
 # comments carry UTF-8 punctuation that codepage cannot decode — the gate died
 # inside open(BASELINE) on the first Windows run before comparing a count.
+# A comment in one file did not reach the next one (lint_jobs_test.py died the
+# same way two days later), so src/tests/encoding_rules.py now holds every
+# Python file in the tree to it, and the ctest environment raises PEP 597's
+# EncodingWarning for whatever a static scan cannot name.
 #
 #   scripts/lint.py [build-dir]          report only
 #   scripts/lint.py [build-dir] --gate   fail if any count moved
@@ -243,7 +247,7 @@ def run_status(cmd, cwd, timeout=1800):
         if isinstance(cmd, str):
             cmd = split_argv(cmd)
         p = subprocess.run(cmd, cwd=cwd,
-                           capture_output=True, text=True, timeout=timeout)
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout)
         # subprocess reports a signalled child as the negated signal number
         # (-6 for SIGABRT). The shell's 128+n convention is what a reader
         # expects in a log, and it keeps every nonzero status in one range.
