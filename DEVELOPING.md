@@ -35,6 +35,13 @@ clang64, not ucrt64: it is the only environment that carries every dependency
 can also run the lint gate on it — and clang's warnings match what the Linux
 tree measures, where gcc's do not.
 
+If clang64 also puts a `gnullvm` Rust compiler on PATH, select the installed
+GNU toolchain explicitly with `-DRust_COMPILER=<toolchain>/bin/rustc.exe`
+and `-DRust_CARGO=<toolchain>/bin/cargo.exe`. Use the actual toolchain binaries,
+not rustup's proxies: Corrosion may discard a proxy and reuse its cached
+compiler. After moving or changing the toolchain, configure with `-U 'Rust_*'`
+before those options to clear the old discovery results.
+
 The Rust side stays `x86_64-pc-windows-gnu`; its self-contained CRT objects
 link cleanly through the pure C ABI. The git
 gate is bash-shaped by design — run git from the msys2 shell, where bash, the
@@ -64,9 +71,16 @@ Windows file-system facts the code is written against (each pinned by a test):
 * **`rename()` has no atomic replace** (mingw's MSRT semantics answer EEXIST);
   `MoveFileEx(REPLACE_EXISTING)` is the spelling both `FileOperations::rename`
   and the tests use.
-* **Open handles block deletion and rename** — DeleteFile and MoveFileEx fail
-  on a file any handle in the same process holds; fixtures close their
-  read-back handles before mutating.
+* **Delete sharing belongs to every live handle.** Qt's default path-based
+  readers deny `FILE_SHARE_DELETE`, so they can block DeleteFile and MoveFileEx
+  even inside the same process. `FileOperations::readShared` opens with
+  `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`, reads the requested
+  bytes (a prefix or the whole file), and closes before returning. Its tests
+  rename with the shared reader still alive on both platforms; Windows also
+  probes read/write sharing. A separate exclusive-reopen probe first fails
+  against a live reader, then succeeds after `readShared` returns: rename alone
+  would not prove the handle closed. Empty input is a successful empty byte
+  array, not an open/read failure.
 * **`IMG2.jpg` and `img2.jpg` are one name.** The case-insensitive file system
   makes case-pair fixtures impossible; where the Linux test stresses
   case-collation the Windows branch uses a non-colliding variant.

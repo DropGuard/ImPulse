@@ -10,6 +10,17 @@
 #include "engine_stack_fixture.h"
 #include "utils/fileoperations.h"
 
+#ifdef Q_OS_WIN
+#include <QScopeGuard>
+#endif
+
+class FileOperationsTestPeer {
+  public:
+    static bool openShared(QFile &file, const QString &path, FileOpResult &result) {
+        return FileOperations::openShared(file, path, result);
+    }
+};
+
 // The file-operation substrate the interactive commands delegate to: copy /
 // move / rename / remove against temp directories, success paths and every
 // FileOpResult the surface can name. The contracts pinned here are the ones
@@ -54,6 +65,133 @@ class TestFileOps : public ::testing::Test, protected EngineStackFixture {
         f.close();
     }
 };
+
+TEST_F(TestFileOps, readSharedReturnsBinaryPrefixesAndDistinguishesEmptyFromFailure) {
+    resetFixture();
+    const QByteArray bytes = QByteArray::fromHex("00010d0a1a7f80ff00414243");
+    const QString src = makeFile(m_fixtureDir + QStringLiteral("/中文数据.bin"), bytes);
+    FileOpResult result = FileOpResult::fromErrno(EACCES);
+
+    const auto all = FileOperations::readShared(src, result);
+    ASSERT_TRUE(all.has_value()) << qPrintable(result.detail);
+    EXPECT_EQ(*all, bytes);
+    EXPECT_EQ(result, FileOpResult::SUCCESS);
+    EXPECT_EQ(result.nativeError, 0);
+    EXPECT_TRUE(result.detail.isEmpty());
+
+    const qint64 prefixSizes[] = {0, 1, 5, bytes.size(), bytes.size() + 5};
+    for(const qint64 maxBytes : prefixSizes) {
+        const auto prefix = FileOperations::readShared(src, result, maxBytes);
+        ASSERT_TRUE(prefix.has_value()) << "maxBytes=" << maxBytes << ": " << qPrintable(result.detail);
+        EXPECT_EQ(*prefix, bytes.left(maxBytes));
+        EXPECT_EQ(result, FileOpResult::SUCCESS);
+    }
+
+    const QString empty = makeFile(m_fixtureDir + "/empty.bin", {});
+    for(const qint64 maxBytes : {-1, 0, 5}) {
+        const auto data = FileOperations::readShared(empty, result, maxBytes);
+        ASSERT_TRUE(data.has_value()) << qPrintable(result.detail);
+        EXPECT_TRUE(data->isEmpty());
+        EXPECT_EQ(result, FileOpResult::SUCCESS);
+    }
+
+    const QString failures[] = {m_fixtureDir + "/missing.bin", m_fixtureDir + "/subdir", src + "/child.bin"};
+    for(const QString &path : failures) {
+        // Even a zero-byte prefix must open the source and report its error.
+        for(const qint64 maxBytes : {-1, 0}) {
+            result = FileOpResult::SUCCESS;
+            EXPECT_FALSE(FileOperations::readShared(path, result, maxBytes).has_value()) << qPrintable(path);
+            EXPECT_EQ(result, FileOpResult::OTHER_ERROR) << qPrintable(path);
+            EXPECT_FALSE(result.detail.isEmpty()) << qPrintable(path);
+        }
+    }
+}
+
+TEST_F(TestFileOps, openSharedAllowsRenameWhileReaderIsAlive) {
+    resetFixture();
+    const QByteArray bytes = QByteArray::fromHex("00010d0a1a7f80ff00414243");
+    const QString src = makeFile(m_fixtureDir + "/shared.bin", bytes);
+    const QString dest = m_fixtureDir + "/renamed.bin";
+    QFile holder;
+    FileOpResult result;
+    ASSERT_TRUE(FileOperationsTestPeer::openShared(holder, src, result)) << qPrintable(result.detail);
+    EXPECT_EQ(result, FileOpResult::SUCCESS);
+    ASSERT_TRUE(holder.isOpen());
+
+#ifdef Q_OS_WIN
+    const QString nativePath = QDir::toNativeSeparators(src);
+    // Qt's default open is not a share-all probe: sharing checks both handles.
+    for(const DWORD access : {GENERIC_WRITE, GENERIC_READ}) {
+        const HANDLE probe = CreateFileW(reinterpret_cast<LPCWSTR>(nativePath.utf16()), access,
+                                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                         FILE_ATTRIBUTE_NORMAL, nullptr);
+        const DWORD error = probe == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+        const auto closeProbe = qScopeGuard([probe] {
+            if(probe != INVALID_HANDLE_VALUE)
+                CloseHandle(probe);
+        });
+        EXPECT_NE(probe, INVALID_HANDLE_VALUE) << "access=" << access << ", Win32 " << error;
+    }
+#endif
+
+    FileOperations::rename(src, "renamed.bin", false, result);
+    ASSERT_EQ(result, FileOpResult::SUCCESS);
+    EXPECT_FALSE(QFileInfo::exists(src));
+    EXPECT_EQ(contentOf(dest), bytes);
+    EXPECT_EQ(holder.readAll(), bytes) << "the live reader must still refer to the renamed file";
+    EXPECT_EQ(holder.error(), QFileDevice::NoError);
+}
+
+#ifdef Q_OS_WIN
+TEST_F(TestFileOps, readSharedReleasesWindowsHandleAndRefreshesNativeErrors) {
+    resetFixture();
+    const QByteArray bytes("shared bytes");
+    const QString src = makeFile(m_fixtureDir + "/shared.bin", bytes);
+    const QString nativePath = QDir::toNativeSeparators(src);
+    FileOpResult result;
+    {
+        QFile holder;
+        ASSERT_TRUE(FileOperationsTestPeer::openShared(holder, src, result)) << qPrintable(result.detail);
+        const HANDLE probe = CreateFileW(reinterpret_cast<LPCWSTR>(nativePath.utf16()), GENERIC_READ, 0, nullptr,
+                                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        const DWORD error = probe == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+        const auto closeProbe = qScopeGuard([probe] {
+            if(probe != INVALID_HANDLE_VALUE)
+                CloseHandle(probe);
+        });
+        EXPECT_EQ(probe, INVALID_HANDLE_VALUE);
+        EXPECT_EQ(error, DWORD{ERROR_SHARING_VIOLATION});
+    }
+
+    const auto data = FileOperations::readShared(src, result);
+    ASSERT_TRUE(data.has_value()) << qPrintable(result.detail);
+    EXPECT_EQ(*data, bytes);
+    EXPECT_EQ(result, FileOpResult::SUCCESS);
+    {
+        const HANDLE probe = CreateFileW(reinterpret_cast<LPCWSTR>(nativePath.utf16()), GENERIC_READ, 0, nullptr,
+                                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        const DWORD error = probe == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+        const auto closeProbe = qScopeGuard([probe] {
+            if(probe != INVALID_HANDLE_VALUE)
+                CloseHandle(probe);
+        });
+        EXPECT_NE(probe, INVALID_HANDLE_VALUE) << "Win32 " << error;
+        EXPECT_EQ(*data, bytes) << "returned bytes must not keep a file handle alive";
+    }
+
+    EXPECT_FALSE(FileOperations::readShared(m_fixtureDir + "/missing.bin", result).has_value());
+    EXPECT_EQ(result, FileOpResult::OTHER_ERROR);
+    EXPECT_EQ(result.nativeError, int(ERROR_FILE_NOT_FOUND));
+    EXPECT_TRUE(result.detail.contains(QStringLiteral("Win32 %1").arg(ERROR_FILE_NOT_FOUND)))
+        << qPrintable(result.detail);
+    const auto again = FileOperations::readShared(src, result);
+    ASSERT_TRUE(again.has_value()) << qPrintable(result.detail);
+    EXPECT_EQ(*again, bytes);
+    EXPECT_EQ(result, FileOpResult::SUCCESS);
+    EXPECT_EQ(result.nativeError, 0);
+    EXPECT_TRUE(result.detail.isEmpty());
+}
+#endif
 
 TEST_F(TestFileOps, copyFileToCopiesContentKeepsSourceAndRestoresTimestamps) {
     resetFixture();

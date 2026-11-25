@@ -10,7 +10,10 @@
 #include <QImage>
 #include <QSaveFile>
 
-#ifdef _WIN32
+#ifdef Q_OS_WIN
+#include <QScopeGuard>
+#include <fcntl.h>
+#include <io.h>
 #include <windows.h>
 #endif
 
@@ -70,6 +73,64 @@ FileOpResult FileOpResult::fromQt(const QFileDevice &file) {
     FileOpResult result(OTHER_ERROR);
     result.detail = file.errorString();
     return result;
+}
+
+bool FileOperations::openShared(QFile &file, const QString &path, FileOpResult &result) {
+#ifdef Q_OS_WIN
+    const QString nativePath = QDir::toNativeSeparators(path);
+    const HANDLE handle = CreateFileW(reinterpret_cast<LPCWSTR>(nativePath.utf16()), GENERIC_READ,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                      FILE_ATTRIBUTE_NORMAL, nullptr);
+    if(handle == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        result = FileOpResult::fromWin32(error);
+        return false;
+    }
+    auto closeHandle = qScopeGuard([handle] {
+        CloseHandle(handle);
+    });
+    // The CRT owns the HANDLE only after successful adoption. Binary mode is
+    // essential: neither CRLF nor Ctrl-Z may change the bytes handed to Qt.
+    const int fd = _open_osfhandle(reinterpret_cast<qintptr>(handle), _O_RDONLY | _O_BINARY);
+    if(fd == -1) {
+        const int error = errno;
+        result = FileOpResult::fromErrno(error);
+        return false;
+    }
+    closeHandle.dismiss();
+    auto closeFd = qScopeGuard([fd] {
+        _close(fd);
+    });
+    if(!file.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        result = FileOpResult::fromQt(file);
+        return false;
+    }
+    closeFd.dismiss(); // QFile now owns both the CRT descriptor and HANDLE.
+#else
+    file.setFileName(path);
+    if(!file.open(QIODevice::ReadOnly)) {
+        result = FileOpResult::fromQt(file);
+        return false;
+    }
+#endif
+    result = FileOpResult::SUCCESS;
+    return true;
+}
+
+std::optional<QByteArray> FileOperations::readShared(const QString &path, FileOpResult &result, qint64 maxBytes) {
+    QByteArray bytes;
+    {
+        QFile file;
+        if(!openShared(file, path, result))
+            return std::nullopt;
+        bytes = maxBytes < 0 ? file.readAll() : file.read(maxBytes);
+        if(file.error() != QFileDevice::NoError) {
+            result = FileOpResult::fromQt(file);
+            return std::nullopt;
+        }
+    }
+    result = FileOpResult::SUCCESS;
+    return bytes;
 }
 
 void FileOperations::removeFile(const QString &filePath, FileOpResult &result) {

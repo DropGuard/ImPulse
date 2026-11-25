@@ -1,8 +1,10 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 #include <ostream>
 
+#include <QByteArray>
 #include <QDebug>
 #include <QString>
 #include <QFileDevice>
@@ -12,6 +14,7 @@
 #include <QStandardPaths>
 #include <QtGlobal>
 
+class QFile;
 class QImage;
 
 #ifdef Q_OS_WIN32
@@ -88,6 +91,11 @@ class FileOperations {
     static void removeDir(const QString &dirPath, bool recursive, FileOpResult &result);
     static void moveToTrash(const QString &filePath, FileOpResult &result);
 
+    // Close the file before returning, sharing read/write/delete on Windows.
+    // -1 reads all bytes; nonnegative limits read only a prefix. An empty file
+    // is an engaged empty array, while an open/read failure is nullopt.
+    static std::optional<QByteArray> readShared(const QString &path, FileOpResult &result, qint64 maxBytes = -1);
+
     // Create a REAL symbolic link. QFile::link is the wrong API here: its
     // documented Windows contract is a shortcut ("be it a shortcut on Windows
     // or a symbolic link on Unix"), so a directory copy that trusted it would
@@ -138,6 +146,8 @@ class FileOperations {
                                const QString &metadataSource = QString(), const std::function<bool()> &canCommit = {});
 
   private:
+    friend class FileOperationsTestPeer;
+    static bool openShared(QFile &file, const QString &path, FileOpResult &result);
     static QString describe(FileOpResult::Code code);
     // Copies EXIF, XMP and IPTC from `source` onto the file at `dest`, which
     // must already hold the written pixels. Returns false when the source has
