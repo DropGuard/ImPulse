@@ -13,6 +13,13 @@ bool onGuiThread() {
     const auto *app = QCoreApplication::instance();
     return app && QThread::currentThread() == app->thread();
 }
+
+void guardUiDecode(const QString &path) {
+    if(onGuiThread() && !UiDecodePermit::held()) {
+        s_unpermitted.fetch_add(1, std::memory_order_relaxed);
+        qWarning().noquote() << "[ui-decode] unpermitted GUI-thread decode:" << path;
+    }
+}
 } // namespace
 
 UiDecodePermit::UiDecodePermit(const char *reason) {
@@ -32,12 +39,10 @@ int UiDecodePermit::unpermittedDecodes() {
     return s_unpermitted.load(std::memory_order_relaxed);
 }
 
-std::optional<std::shared_ptr<Image>> ImageFactory::createImage(QString path, bool scaled, const LoadPolicy &policy) {
-    if(onGuiThread() && !UiDecodePermit::held()) {
-        s_unpermitted.fetch_add(1, std::memory_order_relaxed);
-        qWarning().noquote() << "[ui-decode] unpermitted GUI-thread decode:" << path;
-    }
-    std::unique_ptr<DocumentInfo> docInfo(new DocumentInfo(std::move(path), policy));
+namespace {
+std::optional<std::shared_ptr<Image>> createCapturedImage(DocumentInfo::Source source, bool scaled,
+                                                          const LoadPolicy &policy) {
+    std::unique_ptr<DocumentInfo> docInfo(new DocumentInfo(source, policy));
     auto type = docInfo->type();
     if(type == NONE) {
         qDebug() << "ImageFactory: cannot load " << docInfo->filePath();
@@ -56,7 +61,7 @@ std::optional<std::shared_ptr<Image>> ImageFactory::createImage(QString path, bo
     // whole two-tier pipeline (every load decoded full and reported
     // [full]; ImageStatic::loadGeneric never scaled anything)
     const QString imagePath = docInfo->filePath();
-    auto image = std::make_shared<ImageStatic>(std::move(docInfo), scaled, policy);
+    auto image = std::make_shared<ImageStatic>(std::move(docInfo), std::move(source.bytes), scaled, policy);
     // an undecodable file used to arrive as a "loaded" object holding a null
     // image — the view showed nothing, the cache cached it, and only a
     // null-check on the pixels could tell. Absence is the case the loader
@@ -66,4 +71,22 @@ std::optional<std::shared_ptr<Image>> ImageFactory::createImage(QString path, bo
         return std::nullopt;
     }
     return image;
+}
+} // namespace
+
+std::optional<std::shared_ptr<Image>> ImageFactory::createImage(const QString &path, bool scaled,
+                                                                const LoadPolicy &policy) {
+    guardUiDecode(path);
+    auto source = DocumentInfo::capture(path, policy);
+    if(!source) {
+        qDebug() << "ImageFactory: cannot load " << path;
+        return std::nullopt;
+    }
+    return createCapturedImage(std::move(*source), scaled, policy);
+}
+
+std::optional<std::shared_ptr<Image>> ImageFactory::createImage(DocumentInfo::Source source, bool scaled,
+                                                                const LoadPolicy &policy) {
+    guardUiDecode(source.fileInfo.absoluteFilePath());
+    return createCapturedImage(std::move(source), scaled, policy);
 }

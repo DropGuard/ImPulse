@@ -36,10 +36,12 @@ can also run the lint gate on it — and clang's warnings match what the Linux
 tree measures, where gcc's do not.
 
 If clang64 also puts a `gnullvm` Rust compiler on PATH, select the installed
-GNU toolchain explicitly with `-DRust_COMPILER=<toolchain>/bin/rustc.exe`
-and `-DRust_CARGO=<toolchain>/bin/cargo.exe`. Use the actual toolchain binaries,
-not rustup's proxies: Corrosion may discard a proxy and reuse its cached
-compiler. After moving or changing the toolchain, configure with `-U 'Rust_*'`
+GNU toolchain explicitly with `-DRust_COMPILER=<toolchain>/bin/rustc.exe`,
+`-DRust_CARGO=<toolchain>/bin/cargo.exe` and
+`-DCARGO_EXECUTABLE=<toolchain>/bin/cargo.exe` (the test runner's cargo). Use the
+actual toolchain binaries, not rustup's proxies: Corrosion may discard a proxy
+and reuse its cached compiler. After moving or changing the toolchain,
+configure with `-U 'Rust_*'`
 before those options to clear the old discovery results.
 
 The Rust side stays `x86_64-pc-windows-gnu`; its self-contained CRT objects
@@ -56,7 +58,7 @@ Feature availability on this toolchain, measured rather than assumed:
 
 | Option | msys2 clang64 | note |
 | --- | --- | --- |
-| `EXIV2` | ON | package `mingw-w64-clang-x86_64-exiv2`; its 0.28 API takes UTF-8 narrow paths on every platform (`QString::toStdString`, not the old wide-char helper) |
+| `EXIV2` | ON | package `mingw-w64-clang-x86_64-exiv2`; static decode uses its memory API. Narrow filename opens in this build cannot open the Chinese fixture path; metadata fixtures are authored at ASCII names before Qt renames them. The save-source path remains a follow-up. |
 | `VIDEO_SUPPORT` | ON | package `mingw-w64-clang-x86_64-mpv`; the plugin builds as `build/plugins/player_mpv/player_mpv.dll` |
 | `OPENCV_SUPPORT` | ON | package `mingw-w64-clang-x86_64-opencv` |
 
@@ -158,6 +160,28 @@ keeps its original PDF path and admits one request/dialog at a time. Clipboard
 installation and the print dialog remain on the UI thread, and closing retires
 both commands. The model has no synchronous decode getter: `cachedImage()` is
 only an observation, and `requestFullPixels()` is the explicit asynchronous verb.
+
+**Static decode has one captured input.** `DocumentInfo::capture` reads through
+`FileOperations::readShared`, then carries the original path, cached file
+metadata and encoded bytes. MIME/animation probes, orientation, EXIF tags,
+static pixels and ICO frame selection consume those same bytes, even if the
+source is renamed, deleted or replaced before decoding starts. They do not
+reopen the path. EXIF is parsed on the decoding worker and its getters only
+observe cached tags. The static image retains no compressed input after decode;
+JPEG tier-1/full decoding, orientation and palette handling keep their existing
+semantics. ICO chooses the first frame with the greatest width, without QIcon
+or QPixmap. R18 guards these six static-input files against path-read doors.
+
+Video classification only captures a 16 KiB shared prefix (also with playback
+disabled), never the whole video; mpv still opens its own playback path. Qt's
+content MIME name for the synthetic ISO-BMFF fixture is `video/mp4` on Linux
+and `video/quicktime` on Windows, so the bounded-input test carries the detected
+video MIME in its policy rather than treating one database's label as an ABI.
+These bytes are an input snapshot, not an atomic filesystem transaction: the
+model's request identity/stamp checks and EditJob's two digest checks still reject
+observed changes. Animation playback, thumbnail decoding, edit digests and the
+save metadata source have not yet moved to this input boundary, so this does
+not claim that every source reader permits concurrent Windows rename.
 
 **An edit is a draft against a row, never a mutation of a file.** `DirectoryModel`
 holds the edited pixels keyed by draft id, and the draft names the row it was

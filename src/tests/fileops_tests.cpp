@@ -121,7 +121,7 @@ TEST_F(TestFileOps, openSharedAllowsRenameWhileReaderIsAlive) {
 #ifdef Q_OS_WIN
     const QString nativePath = QDir::toNativeSeparators(src);
     // Qt's default open is not a share-all probe: sharing checks both handles.
-    for(const DWORD access : {GENERIC_WRITE, GENERIC_READ}) {
+    for(const DWORD access : {DWORD{GENERIC_WRITE}, DWORD{GENERIC_READ}}) {
         const HANDLE probe = CreateFileW(reinterpret_cast<LPCWSTR>(nativePath.utf16()), access,
                                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                                          FILE_ATTRIBUTE_NORMAL, nullptr);

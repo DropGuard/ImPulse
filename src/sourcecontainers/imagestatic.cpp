@@ -2,12 +2,15 @@
 
 #include "utils/fileoperations.h"
 
+#include <QBuffer>
 #include <QImageIOHandler>
 #include <QScreen>
 #include <time.h>
+#include <utility>
 
-ImageStatic::ImageStatic(std::unique_ptr<DocumentInfo> _info, bool scaled, const LoadPolicy &policy)
-    : Image(std::move(_info)), m_scaledRequest(scaled), m_allocationLimitMb(policy.allocationLimitMb) {
+ImageStatic::ImageStatic(std::unique_ptr<DocumentInfo> _info, QByteArray bytes, bool scaled, const LoadPolicy &policy)
+    : Image(std::move(_info)), m_scaledRequest(scaled), m_allocationLimitMb(policy.allocationLimitMb),
+      m_bytes(std::move(bytes)) {
     load();
 }
 
@@ -26,18 +29,19 @@ std::shared_ptr<ImageStatic> ImageStatic::editedCopy(const QString &path, std::s
     return std::shared_ptr<ImageStatic>(new ImageStatic(*this, path, std::move(pixels)));
 }
 
-//load image data from disk
+// Decode the capture without retaining its compressed bytes.
 void ImageStatic::load() {
     if(m_loadAttempted) {
         return;
     }
+    const auto bytes = std::exchange(m_bytes, {});
     if(m_docInfo->mimeType().name() == "image/vnd.microsoft.icon")
-        loadICO();
+        loadICO(bytes);
     else
-        loadGeneric();
+        loadGeneric(bytes);
 }
 
-void ImageStatic::loadGeneric() {
+void ImageStatic::loadGeneric(const QByteArray &bytes) {
     // two-tier decode: scaled target = primary screen at devicePixelRatio
     /* QImageReader::read() seems more reliable than just reading via QImage.
      * For example: "Invalid JPEG file structure: two SOF markers"
@@ -47,7 +51,10 @@ void ImageStatic::loadGeneric() {
      *
      * tldr: qimage bad
      */
-    QImageReader r(m_path, m_docInfo->format().toStdString().c_str());
+    QBuffer buffer;
+    buffer.setData(bytes);
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader r(&buffer, m_docInfo->format().toLatin1());
     r.setAllocationLimit(m_allocationLimitMb);
     // the file's own dimensions, read from the header — available before any
     // pixel decode; the title/info surfaces report these so a tier-2 upgrade
@@ -92,16 +99,32 @@ void ImageStatic::loadGeneric() {
 }
 
 // TODO: move this out somewhere to use in other places
-void ImageStatic::loadICO() {
-    // Big brain code. It's mostly for small ico files so whatever. I'm not patching Qt for this.
-    QIcon icon(m_path);
-    const QList<QSize> sizes = icon.availableSizes();
-    QSize maxSize(0, 0);
-    for(const QSize &sz : sizes)
-        if(maxSize.width() < sz.width())
-            maxSize = sz;
-    QPixmap iconPix = icon.pixmap(maxSize);
-    std::unique_ptr<const QImage> img(new QImage(iconPix.toImage()));
+void ImageStatic::loadICO(const QByteArray &bytes) {
+    QBuffer buffer;
+    buffer.setData(bytes);
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader r(&buffer, "ico");
+    r.setAllocationLimit(m_allocationLimitMb);
+
+    // Match the old icon selection: the FIRST frame of maximum width, not
+    // the largest area, and not the last frame visited while enumerating.
+    int selectedFrame = 0;
+    int currentFrame = 0;
+    m_originalSize = r.size();
+    const int count = r.imageCount();
+    for(int i = 1; i < count; ++i) {
+        if(!r.jumpToImage(i))
+            continue;
+        currentFrame = i;
+        const QSize candidate = r.size();
+        if(candidate.width() > m_originalSize.width()) {
+            m_originalSize = candidate;
+            selectedFrame = i;
+        }
+    }
+    auto img = std::make_unique<QImage>();
+    if(currentFrame == selectedFrame || r.jumpToImage(selectedFrame))
+        r.read(img.get());
     m_image = std::move(img);
     m_display = ImageLib::displayFormOf(m_image);
     m_loadAttempted = true;

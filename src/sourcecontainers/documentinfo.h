@@ -7,6 +7,8 @@
 #include <QDebug>
 #include <QFileInfo>
 #include <QDateTime>
+#include <QByteArray>
+#include <optional>
 #include <cmath>
 #include <cstring>
 #include "utils/stuff.h"
@@ -33,10 +35,18 @@ enum DocumentType {
 
 class DocumentInfo {
   public:
+    struct Source {
+        QFileInfo fileInfo;
+        QByteArray bytes;
+    };
+    static constexpr qint64 ProbeBytes = 16 * 1024;
+    static std::optional<Source> capture(const QString &path, const LoadPolicy &policy);
+
     // classification consults the CARRIED policy (jxl animation, video
-    // playback/formats), never the settings global — this constructor runs
-    // on the loader pool
+    // playback/formats), never the settings global — these constructors run
+    // on the loader pool. A captured source needs no further filesystem read.
     DocumentInfo(QString path, const LoadPolicy &policy);
+    DocumentInfo(const Source &source, const LoadPolicy &policy);
     ~DocumentInfo();
 
     QString directoryPath() const;
@@ -54,10 +64,9 @@ class DocumentInfo {
 
     QDateTime lastModified() const;
     void refresh();
-    void loadExifTags();
-    QMap<QString, QString> getExifTags();
-    // EXIF reads (an Exiv2 open + parse of the file) that ran on the GUI
-    // thread since process start: a test can see a foreground metadata read
+    const QMap<QString, QString> &getExifTags() const;
+    // EXIF reads (an Exiv2 open + parse of the captured bytes) that ran on the
+    // GUI thread since process start: a test can see a foreground metadata read
     static int guiThreadExifReads();
 
   private:
@@ -65,16 +74,16 @@ class DocumentInfo {
     DocumentType m_documentType;
     int m_orientation;
     QString m_format;
-    bool m_exifLoaded;
 
     // guesses file type from its contents
     // and sets extension
-    void detectFormat(const LoadPolicy &policy);
-    void loadExifOrientation();
-    bool detectAPNG();
-    bool detectAnimatedWebP();
-    bool detectAnimatedJxl();
-    bool detectAnimatedAvif();
+    void detectFormat(const QByteArray &bytes, const LoadPolicy &policy);
+    void loadExifOrientation(const QByteArray &bytes, const LoadPolicy &policy);
+    void loadExifTags(const QByteArray &bytes);
+    bool detectAPNG(const QByteArray &bytes);
+    bool detectAnimatedWebP(const QByteArray &bytes);
+    bool detectAnimatedJxl(const QByteArray &bytes, const LoadPolicy &policy);
+    bool detectAnimatedAvif(const QByteArray &bytes);
     QMap<QString, QString> m_exifTags;
     QMimeType m_mimeType;
 };

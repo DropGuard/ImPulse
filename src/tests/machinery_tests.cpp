@@ -265,6 +265,122 @@ TEST_F(TestMachinery, documentInfoClassificationFollowsTheCarriedPolicy) {
     EXPECT_EQ(plain.format(), QStringLiteral("mp4"));
 }
 
+TEST_F(TestMachinery, documentInfoCaptureBoundsVideoHeadersRegardlessOfPlaybackPolicyOrSuffix) {
+    resetFixture();
+    static_assert(DocumentInfo::ProbeBytes == 16 * 1024);
+    constexpr qint64 videoBytes = 2 * 1024 * 1024;
+    const QByteArray mp4Header =
+        QByteArray::fromHex("000000206674797069736f6d0000020069736f6d69736f32617663316d703431");
+    const QByteArray videoMime = QMimeDatabase().mimeTypeForData(mp4Header).name().toUtf8();
+    ASSERT_TRUE(videoMime.startsWith("video/")) << qPrintable(QString::fromUtf8(videoMime));
+    struct VideoCase {
+        QString name;
+        QByteArray header;
+        bool hasVideoMime;
+    };
+    const VideoCase cases[] = {
+        {QStringLiteral("captured-video.mp4"), mp4Header, true},
+        {QStringLiteral("captured-video-without-suffix"), mp4Header, true},
+        {QStringLiteral("captured-suffix.mp4"), QByteArrayLiteral("suffix-only video fixture"), false},
+    };
+    LoadPolicy videoOn;
+    videoOn.videoPlayback = true;
+    videoOn.videoFormats.insert(videoMime, "mp4");
+    LoadPolicy videoOff; // no carried format map either: disabled video must still be bounded
+    videoOff.videoPlayback = false;
+    const LoadPolicy policies[] = {videoOn, videoOff};
+    for(const VideoCase &testCase : cases) {
+        SCOPED_TRACE(qPrintable(testCase.name));
+        const QString path = m_fixtureDir + "/" + testCase.name;
+        {
+            QFile file(path);
+            ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+            ASSERT_EQ(file.write(testCase.header), testCase.header.size());
+            ASSERT_TRUE(file.resize(videoBytes)); // sparse where supported, only 2 MiB otherwise
+        }
+        for(const LoadPolicy &policy : policies) {
+            SCOPED_TRACE(policy.videoPlayback ? "playback on" : "playback off");
+            auto source = DocumentInfo::capture(path, policy);
+            ASSERT_TRUE(source.has_value());
+            EXPECT_GT(source->bytes.size(), 0);
+            EXPECT_LE(source->bytes.size(), DocumentInfo::ProbeBytes);
+            EXPECT_TRUE(source->bytes.startsWith(testCase.header));
+            EXPECT_EQ(source->fileInfo.size(), videoBytes);
+            DocumentInfo info(*source, policy);
+            EXPECT_EQ(info.type(), policy.videoPlayback ? DocumentType::VIDEO : DocumentType::STATIC);
+            EXPECT_EQ(info.format(), policy.videoPlayback ? QStringLiteral("mp4") : QFileInfo(path).suffix());
+            EXPECT_EQ(info.fileSize(), videoBytes);
+            if(testCase.hasVideoMime) {
+                EXPECT_EQ(info.mimeType().name().toUtf8(), videoMime);
+            }
+        }
+    }
+}
+
+TEST_F(TestMachinery, documentInfoCapturePrefersImageContentOverAVideoSuffixAndReadsAllPixels) {
+    resetFixture();
+    const QString path = m_fixtureDir + "/actually-a-png.mp4";
+    QImage original(256, 192, QImage::Format_RGB32);
+    quint32 seed = 42;
+    for(int y = 0; y < original.height(); ++y)
+        for(int x = 0; x < original.width(); ++x) {
+            seed = seed * 1103515245u + 12345u;
+            original.setPixel(x, y, qRgb(int((seed >> 16u) & 0xffu), int((seed >> 8u) & 0xffu), int(seed & 0xffu)));
+        }
+    ASSERT_TRUE(original.save(path, "PNG"));
+    const qint64 encodedSize = QFileInfo(path).size();
+    ASSERT_GT(encodedSize, DocumentInfo::ProbeBytes) << "the fixture must distinguish a full capture from a probe";
+    LoadPolicy videoOn;
+    videoOn.videoPlayback = true;
+    videoOn.videoFormats.insert("video/mp4", "mp4");
+    LoadPolicy videoOff;
+    videoOff.videoPlayback = false;
+    const LoadPolicy policies[] = {videoOn, videoOff};
+    for(const LoadPolicy &policy : policies) {
+        SCOPED_TRACE(policy.videoPlayback ? "playback on" : "playback off");
+        auto source = DocumentInfo::capture(path, policy);
+        ASSERT_TRUE(source.has_value());
+        EXPECT_EQ(source->bytes.size(), encodedSize);
+        DocumentInfo info(*source, policy);
+        EXPECT_EQ(info.type(), DocumentType::STATIC);
+        EXPECT_EQ(info.format(), QStringLiteral("png"));
+        EXPECT_EQ(info.mimeType().name(), QStringLiteral("image/png"));
+        auto image = ImageFactory::createImage(std::move(*source), false, policy);
+        source.reset();
+        ASSERT_TRUE(image.has_value());
+        ASSERT_NE((*image)->getImage(), nullptr);
+        EXPECT_EQ((*image)->type(), DocumentType::STATIC);
+        EXPECT_EQ((*image)->size(), original.size());
+        EXPECT_EQ(*(*image)->getImage(), original);
+    }
+}
+
+TEST_F(TestMachinery, documentInfoCaptureKeepsEmptyInputDistinctFromMissingAndUndecodableFiles) {
+    resetFixture();
+    const LoadPolicy policy = loadPolicy();
+    const QString missing = m_fixtureDir + "/missing.png";
+    EXPECT_FALSE(DocumentInfo::capture(missing, policy).has_value());
+    EXPECT_FALSE(ImageFactory::createImage(missing, false, policy).has_value());
+    EXPECT_FALSE(DocumentInfo::capture(m_fixtureDir + "/subdir", policy).has_value());
+
+    const QByteArray payloads[] = {QByteArray(), QByteArrayLiteral("not a decodable PNG")};
+    for(qsizetype i = 0; i < 2; ++i) {
+        SCOPED_TRACE(i == 0 ? "empty" : "corrupt");
+        const QString path = m_fixtureDir + QStringLiteral("/undecodable-%1.png").arg(i);
+        {
+            QFile file(path);
+            ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+            ASSERT_EQ(file.write(payloads[i]), payloads[i].size());
+        }
+        auto source = DocumentInfo::capture(path, policy);
+        ASSERT_TRUE(source.has_value()) << "an opened empty file is a successful capture, not an IO failure";
+        EXPECT_EQ(source->bytes, payloads[i]);
+        EXPECT_EQ(source->fileInfo.size(), payloads[i].size());
+        EXPECT_FALSE(ImageFactory::createImage(std::move(*source), false, policy).has_value());
+        EXPECT_FALSE(ImageFactory::createImage(path, false, policy).has_value());
+    }
+}
+
 // A script whose program cannot start says so, naming the program. The old
 // blocking path swallowed this behind a misspelled qDebug ("Unable not run");
 // the detached start, now the only one, announces it.
@@ -579,44 +695,41 @@ TEST_F(TestMachinery, themeStoreSchemesResolveTheirBaseColors) {
     EXPECT_TRUE(system.widget.isValid());
 }
 
-// DocumentInfo's exif path: a written-EXIF fixture flows through exiv2 into
-// the orientation accessor and the tag map
-
-// DocumentInfo's exif path: a written-EXIF fixture flows through exiv2 into
-// the orientation accessor and the tag map
+// DocumentInfo eagerly caches orientation and tags from the same captured
+// bytes. Reading the cached map after unlink must never reopen the old name.
 TEST_F(TestMachinery, documentInfoReadsExifOrientationAndTags) {
     resetFixture();
 #ifndef USE_EXIV2
-    // the tag map and the orientation accessor are exiv2's domain, and
-    // this build has no exiv2 (the mingw64 repo does not carry it) —
-    // DocumentInfo compiles its exif path out, so there is nothing to
-    // read with here
-    GTEST_SKIP() << "exiv2 is not built into this binary";
+    GTEST_SKIP() << "built without Exiv2: the metadata path is compiled out";
 #endif
-    // orientation 6 = rotate 90 CW; Make/Model/DateTime feed loadExifTags
+    // orientation 6 = rotate 90 CW; Make/Model/DateTime feed the eager tag cache
     // (PIL-written at authoring time; one long literal, correctness over beauty)
     const QByteArray exifBytes = QByteArray::fromBase64(
         "/9j/4AAQSkZJRgABAQAAAQABAAD/4QCwRXhpZgAATU0AKgAAAAgABQEPAAIAAAAJAAAASgEQAAIAAAAKAAAAVAESAAMAAAABAAYAAAEyAAIAAAAUAAAAXodpAAQAAAABAAAAcgAAAABUZXN0TWFrZQAAVGVzdE1vZGVsADIwMjQ6MDE6MDIgMDM6MDQ6MDUAAASCmgADAAAAAgABADyCnQADAAAAAgAcAAqIJwADAAAAAQBkAACSCgADAAAAAglgAGQAAAAA/9sAQwAIBgYHBgUIBwcHCQkICgwUDQwLCwwZEhMPFB0aHx4dGhwcICQuJyAiLCMcHCg3KSwwMTQ0NB8nOT04MjwuMzQy/9sAQwEJCQkMCwwYDQ0YMiEcITIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy/8AAEQgACAAIAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/aAAwDAQACEQMRAD8Ahooor4c/OD//2Q==");
     QFile out(m_fixtureDir + "/exif.jpg");
-    EXPECT_TRUE(out.open(QIODevice::WriteOnly));
-    out.write(exifBytes);
+    ASSERT_TRUE(out.open(QIODevice::WriteOnly));
+    ASSERT_EQ(out.write(exifBytes), exifBytes.size());
     out.close();
 
     DocumentInfo doc(m_fixtureDir + "/exif.jpg", LoadPolicy::fromSettings());
     // exifOrientation() returns QImageReader::transformation()'s flag
     // value, not the raw tag: orientation 6 lands as TransformationRotate90
-    EXPECT_EQ(doc.exifOrientation(), 4); // QImageIOHandler::TransformationRotate90
-    doc.loadExifTags();                  // the tag map is lazy
-    EXPECT_TRUE(!doc.getExifTags().isEmpty());
+    EXPECT_EQ(doc.exifOrientation(), int(QImageIOHandler::TransformationRotate90));
+    const int readsAfterConstruction = DocumentInfo::guiThreadExifReads();
+    ASSERT_TRUE(QFile::remove(m_fixtureDir + "/exif.jpg"));
+    const auto tags = doc.getExifTags();
+    EXPECT_FALSE(tags.isEmpty());
     // the rational tags' exact strings are exiv2's formatting domain —
     // pinned here: the keys exist and the verbatim strings survive
-    EXPECT_TRUE(doc.getExifTags().contains(QStringLiteral("ExposureTime")));
-    EXPECT_TRUE(doc.getExifTags().contains(QStringLiteral("F Number")));
-    EXPECT_TRUE(doc.getExifTags().contains(QStringLiteral("Focal Length")));
-    EXPECT_EQ(doc.getExifTags().value(QStringLiteral("ISO Speed ratings")), QStringLiteral("100"));
-    EXPECT_EQ(doc.getExifTags().value(QStringLiteral("Make")), QStringLiteral("TestMake"));
-    EXPECT_EQ(doc.getExifTags().value(QStringLiteral("Model")), QStringLiteral("TestModel"));
-    EXPECT_EQ(doc.getExifTags().value(QStringLiteral("Date/Time")), QStringLiteral("2024:01:02 03:04:05"));
+    EXPECT_TRUE(tags.contains(QStringLiteral("ExposureTime")));
+    EXPECT_TRUE(tags.contains(QStringLiteral("F Number")));
+    EXPECT_TRUE(tags.contains(QStringLiteral("Focal Length")));
+    EXPECT_EQ(tags.value(QStringLiteral("ISO Speed ratings")), QStringLiteral("100"));
+    EXPECT_EQ(tags.value(QStringLiteral("Make")), QStringLiteral("TestMake"));
+    EXPECT_EQ(tags.value(QStringLiteral("Model")), QStringLiteral("TestModel"));
+    EXPECT_EQ(tags.value(QStringLiteral("Date/Time")), QStringLiteral("2024:01:02 03:04:05"));
+    EXPECT_EQ(doc.getExifTags(), tags);
+    EXPECT_EQ(DocumentInfo::guiThreadExifReads(), readsAfterConstruction);
 }
 
 // The scale pipeline is: worker thread computes the image, its finished signal

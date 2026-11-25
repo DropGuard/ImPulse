@@ -1,17 +1,73 @@
 #include "documentinfo.h"
 
+#include "utils/fileoperations.h"
+
+#include <QBuffer>
 #include <QCoreApplication>
 #include <QThread>
+#include <algorithm>
 #include <atomic>
+#include <utility>
+
+namespace {
+bool hasKnownImageMime(const QByteArray &mimeName, const QByteArray &suffix) {
+    return mimeName == "image/jpeg" || mimeName == "image/png" || mimeName == "image/gif" || mimeName == "image/webp" ||
+           (mimeName == "audio/x-riff" && suffix == "webp") || mimeName == "image/jxl" || mimeName == "image/avif" ||
+           mimeName == "image/bmp";
+}
+}
+
+std::optional<DocumentInfo::Source> DocumentInfo::capture(const QString &path, const LoadPolicy &policy) {
+    QFileInfo fileInfo(path);
+    fileInfo.makeAbsolute();
+    if(!fileInfo.isFile()) {
+        qDebug() << "FileInfo: cannot open: " << path;
+        return std::nullopt;
+    }
+    // QFileInfo is lazy: freeze every metadata field the captured document
+    // exposes now, not on its first getter after a rename or deletion.
+    (void)fileInfo.size();
+    (void)fileInfo.lastModified();
+
+    FileOpResult result;
+    auto header = FileOperations::readShared(fileInfo.filePath(), result, ProbeBytes);
+    if(!header)
+        return std::nullopt;
+    QMimeDatabase mimeDb;
+    const auto mimeName = mimeDb.mimeTypeForData(*header).name().toUtf8();
+    const auto suffix = fileInfo.suffix().toLower().toUtf8();
+    const auto fileNameMimes = mimeDb.mimeTypesForFileName(fileInfo.fileName());
+    const bool videoSuffix = std::any_of(fileNameMimes.cbegin(), fileNameMimes.cend(), [](const QMimeType &mime) {
+        return mime.name().startsWith("video/");
+    });
+    // Images recognized by the old MIME branches outrank a video suffix.
+    // Known video MIME/suffixes stay bounded even with playback off and no
+    // configured formats; filename-only MIME lookup does not reopen the path.
+    if(!hasKnownImageMime(mimeName, suffix) &&
+       (mimeName.startsWith("video/") || videoSuffix || policy.videoFormats.contains(mimeName) ||
+        policy.videoFormats.values().contains(suffix)))
+        return Source{std::move(fileInfo), std::move(*header)};
+
+    auto bytes = FileOperations::readShared(fileInfo.filePath(), result);
+    if(!bytes)
+        return std::nullopt;
+    return Source{std::move(fileInfo), std::move(*bytes)};
+}
 
 DocumentInfo::DocumentInfo(QString path, const LoadPolicy &policy)
-    : m_documentType(DocumentType::NONE), m_orientation(0), m_format(""), m_exifLoaded(false) {
-    m_fileInfo.setFile(path);
-    if(!m_fileInfo.isFile()) {
-        qDebug() << "FileInfo: cannot open: " << path;
+    : m_fileInfo(path), m_documentType(DocumentType::NONE), m_orientation(0), m_format("") {
+    const auto source = capture(path, policy);
+    if(!source)
         return;
-    }
-    detectFormat(policy);
+    m_fileInfo = source->fileInfo;
+    detectFormat(source->bytes, policy);
+    loadExifTags(source->bytes);
+}
+
+DocumentInfo::DocumentInfo(const Source &source, const LoadPolicy &policy)
+    : m_fileInfo(source.fileInfo), m_documentType(DocumentType::NONE), m_orientation(0), m_format("") {
+    detectFormat(source.bytes, policy);
+    loadExifTags(source.bytes);
 }
 
 DocumentInfo::~DocumentInfo() {
@@ -78,18 +134,18 @@ int DocumentInfo::exifOrientation() const {
 // ##############################################################
 // ####################### PRIVATE METHODS ######################
 // ##############################################################
-void DocumentInfo::detectFormat(const LoadPolicy &policy) {
+void DocumentInfo::detectFormat(const QByteArray &bytes, const LoadPolicy &policy) {
     if(m_documentType != DocumentType::NONE)
         return;
     QMimeDatabase mimeDb;
-    m_mimeType = mimeDb.mimeTypeForFile(m_fileInfo.filePath(), QMimeDatabase::MatchContent);
+    m_mimeType = mimeDb.mimeTypeForData(bytes);
     auto mimeName = m_mimeType.name().toUtf8();
     auto suffix = m_fileInfo.suffix().toLower().toUtf8();
     if(mimeName == "image/jpeg") {
         m_format = "jpg";
         m_documentType = DocumentType::STATIC;
     } else if(mimeName == "image/png") {
-        if(QImageReader::supportedImageFormats().contains("apng") && detectAPNG()) {
+        if(QImageReader::supportedImageFormats().contains("apng") && detectAPNG(bytes)) {
             m_format = "apng";
             m_documentType = DocumentType::ANIMATED;
         } else {
@@ -101,17 +157,17 @@ void DocumentInfo::detectFormat(const LoadPolicy &policy) {
         m_documentType = DocumentType::ANIMATED;
     } else if(mimeName == "image/webp" || (mimeName == "audio/x-riff" && suffix == "webp")) {
         m_format = "webp";
-        m_documentType = detectAnimatedWebP() ? DocumentType::ANIMATED : DocumentType::STATIC;
+        m_documentType = detectAnimatedWebP(bytes) ? DocumentType::ANIMATED : DocumentType::STATIC;
     } else if(mimeName == "image/jxl") {
         m_format = "jxl";
-        m_documentType = detectAnimatedJxl() ? DocumentType::ANIMATED : DocumentType::STATIC;
+        m_documentType = detectAnimatedJxl(bytes, policy) ? DocumentType::ANIMATED : DocumentType::STATIC;
         if(m_documentType == DocumentType::ANIMATED && !policy.jxlAnimation) {
             m_documentType = DocumentType::NONE;
             qDebug() << "animated jxl is off; skipping file";
         }
     } else if(mimeName == "image/avif") {
         m_format = "avif";
-        m_documentType = detectAnimatedAvif() ? DocumentType::ANIMATED : DocumentType::STATIC;
+        m_documentType = detectAnimatedAvif(bytes) ? DocumentType::ANIMATED : DocumentType::STATIC;
     } else if(mimeName == "image/bmp") {
         m_format = "bmp";
         m_documentType = DocumentType::STATIC;
@@ -128,68 +184,30 @@ void DocumentInfo::detectFormat(const LoadPolicy &policy) {
         else
             m_documentType = DocumentType::STATIC;
     }
-    loadExifOrientation();
+    loadExifOrientation(bytes, policy);
 }
 
-inline
-    // dumb apng detector
-    bool DocumentInfo::detectAPNG() {
-    QFile f(m_fileInfo.filePath());
-    if(f.open(QFile::ReadOnly)) {
-        QDataStream in(&f);
-        const int len = 120;
-        QByteArray qbuf("\0", len);
-        if(in.readRawData(qbuf.data(), len) > 0) {
-            return qbuf.contains("acTL");
-        }
-    }
-    return false;
+// dumb apng detector
+bool DocumentInfo::detectAPNG(const QByteArray &bytes) {
+    return bytes.left(120).contains("acTL");
 }
 
-bool DocumentInfo::detectAnimatedWebP() {
-    QFile f(m_fileInfo.filePath());
-    bool result = false;
-    if(f.open(QFile::ReadOnly)) {
-        QDataStream in(&f);
-        in.skipRawData(12);
-        // a stack buffer, not malloc: the size is a compile-time constant, and
-        // an unchecked allocation is a null dereference on the one path where
-        // memory is already short
-        char buf[5];
-        buf[4] = '\0';
-        in.readRawData(buf, 4);
-        if(strcmp(buf, "VP8X") == 0) {
-            in.skipRawData(4);
-            char flags;
-            in.readRawData(&flags, 1);
-            if((unsigned(flags) & 0x02u) != 0) {
-                result = true;
-            }
-        }
-    }
-    return result;
+bool DocumentInfo::detectAnimatedWebP(const QByteArray &bytes) {
+    return bytes.size() > 20 && bytes.mid(12, 4) == "VP8X" && (static_cast<unsigned char>(bytes.at(20)) & 0x02u) != 0;
 }
 
 // TODO avoid creating multiple QImageReader instances
-bool DocumentInfo::detectAnimatedJxl() {
-    QImageReader r(m_fileInfo.filePath(), "jxl");
+bool DocumentInfo::detectAnimatedJxl(const QByteArray &bytes, const LoadPolicy &policy) {
+    QBuffer buffer;
+    buffer.setData(bytes);
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader r(&buffer, "jxl");
+    r.setAllocationLimit(policy.allocationLimitMb);
     return r.supportsAnimation();
 }
 
-bool DocumentInfo::detectAnimatedAvif() {
-    QFile f(m_fileInfo.filePath());
-    bool result = false;
-    if(f.open(QFile::ReadOnly)) {
-        QDataStream in(&f);
-        in.skipRawData(4); // skip box size
-        char buf[9];
-        buf[8] = '\0';
-        in.readRawData(buf, 8);
-        if(strcmp(buf, "ftypavis") == 0) {
-            result = true;
-        }
-    }
-    return result;
+bool DocumentInfo::detectAnimatedAvif(const QByteArray &bytes) {
+    return bytes.mid(4, 8) == "ftypavis";
 }
 
 namespace {
@@ -200,22 +218,19 @@ int DocumentInfo::guiThreadExifReads() {
     return s_guiThreadExifReads.load(std::memory_order_relaxed);
 }
 
-void DocumentInfo::loadExifTags() {
-    if(m_exifLoaded)
-        return;
-    m_exifLoaded = true;
-    if(const auto *app = QCoreApplication::instance(); app && QThread::currentThread() == app->thread())
-        s_guiThreadExifReads.fetch_add(1, std::memory_order_relaxed);
+void DocumentInfo::loadExifTags(const QByteArray &bytes) {
     m_exifTags.clear();
 #ifdef USE_EXIV2
+    if(bytes.isEmpty())
+        return;
+    if(const auto *app = QCoreApplication::instance(); app && QThread::currentThread() == app->thread())
+        s_guiThreadExifReads.fetch_add(1, std::memory_order_relaxed);
     try {
         std::unique_ptr<Exiv2::Image> image;
 
-        // exiv2 0.28 dropped the unicode-path overloads: every platform takes
-        // the UTF-8 narrow string (wide paths are converted internally), which
-        // is exactly QString::toStdString — the old wide-char helper would
-        // find no matching open() here
-        image = Exiv2::ImageFactory::open(m_fileInfo.filePath().toStdString());
+        // Both Exiv2 0.27 and 0.28 accept this memory overload. Metadata and
+        // pixels see the same capture even if its path was replaced meanwhile.
+        image = Exiv2::ImageFactory::open(reinterpret_cast<const Exiv2::byte *>(bytes.constData()), bytes.size());
 
         assert(image.get() != 0);
         image->readMetadata();
@@ -300,27 +315,24 @@ void DocumentInfo::loadExifTags() {
         qDebug() << "Caught Exiv2 exception:\n" << e.what() << "\n";
         return;
     }
+#else
+    Q_UNUSED(bytes)
 #endif
 }
 
-QMap<QString, QString> DocumentInfo::getExifTags() {
-    if(!m_exifLoaded)
-        loadExifTags();
+const QMap<QString, QString> &DocumentInfo::getExifTags() const {
     return m_exifTags;
 }
 
-void DocumentInfo::loadExifOrientation() {
+void DocumentInfo::loadExifOrientation(const QByteArray &bytes, const LoadPolicy &policy) {
     if(m_documentType == DocumentType::VIDEO || m_documentType == DocumentType::NONE)
         return;
 
-    QString path = filePath();
-    QImageReader *reader = nullptr;
-    if(!m_format.isEmpty())
-        reader = new QImageReader(path, m_format.toStdString().c_str());
-    else
-        reader = new QImageReader(path);
-
-    if(reader->canRead())
-        m_orientation = static_cast<int>(reader->transformation());
-    delete reader;
+    QBuffer buffer;
+    buffer.setData(bytes);
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer, m_format.toLatin1());
+    reader.setAllocationLimit(policy.allocationLimitMb);
+    if(reader.canRead())
+        m_orientation = static_cast<int>(reader.transformation());
 }

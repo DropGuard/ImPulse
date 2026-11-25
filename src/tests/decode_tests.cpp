@@ -172,6 +172,70 @@ TEST_F(TestDecode, theUiDecodeGuardCountsOnlyUnpermittedGuiThreadDecodes) {
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), start + 1) << "an unpermitted GUI-thread decode went uncounted";
 }
 
+// The Source overload is a decode entrance too, but forwarding between the
+// two entrances must not count the same GUI-thread decode twice. The path
+// overload's existing guard test pins its own single hit independently.
+TEST_F(TestDecode, theCapturedSourceFactoryCountsExactlyOneUnpermittedGuiThreadDecode) {
+    resetFixture();
+    const QString path = m_fixtureDir + "/captured-guard.png";
+    QImage original(8, 8, QImage::Format_RGB32);
+    original.fill(Qt::red);
+    ASSERT_TRUE(original.save(path, "PNG"));
+    const LoadPolicy policy = loadPolicy();
+    const int start = UiDecodePermit::unpermittedDecodes();
+    auto permittedSource = DocumentInfo::capture(path, policy);
+    ASSERT_TRUE(permittedSource.has_value());
+    {
+        UiDecodePermit permit("test: the captured-source permitted leg");
+        EXPECT_TRUE(ImageFactory::createImage(std::move(*permittedSource), false, policy).has_value());
+    }
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), start);
+    EXPECT_FALSE(UiDecodePermit::held());
+
+    class CapturedDecodeJob : public PoolJob {
+      public:
+        CapturedDecodeJob(DocumentInfo::Source source, const LoadPolicy &carriedPolicy, std::atomic_bool &decoded)
+            : m_source(std::move(source)), m_policy(carriedPolicy), m_decoded(decoded) {
+        }
+        void run() override {
+            m_decoded.store(ImageFactory::createImage(std::move(m_source), false, m_policy).has_value());
+        }
+
+      private:
+        DocumentInfo::Source m_source;
+        LoadPolicy m_policy;
+        std::atomic_bool &m_decoded;
+    };
+    auto workerSource = DocumentInfo::capture(path, policy);
+    ASSERT_TRUE(workerSource.has_value());
+    std::atomic_bool workerDecoded{false};
+    WorkerPool pool(1);
+    pool.submit(PoolOwner::Loader, 0,
+                std::make_unique<CapturedDecodeJob>(std::move(*workerSource), policy, workerDecoded));
+    pool.waitForOwner(PoolOwner::Loader);
+    EXPECT_TRUE(workerDecoded.load());
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), start);
+
+    if(qEnvironmentVariableIsSet("QT_FATAL_WARNINGS"))
+        GTEST_SKIP() << "the unpermitted leg warns, and fatal warnings abort on it by design";
+    auto unpermittedSource = DocumentInfo::capture(path, policy);
+    ASSERT_TRUE(unpermittedSource.has_value());
+    static QStringList warned;
+    warned.clear();
+    QtMessageHandler previous =
+        qInstallMessageHandler([](QtMsgType type, const QMessageLogContext &, const QString &message) {
+            if(type == QtWarningMsg)
+                warned << message;
+        });
+    const bool decoded = ImageFactory::createImage(std::move(*unpermittedSource), false, policy).has_value();
+    qInstallMessageHandler(previous);
+    EXPECT_TRUE(decoded);
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), start + 1);
+    ASSERT_EQ(warned.size(), 1);
+    EXPECT_TRUE(warned.first().startsWith(QStringLiteral("[ui-decode] unpermitted GUI-thread decode:")));
+    EXPECT_TRUE(warned.first().contains(path));
+}
+
 // A frame decoded from bytes the disk no longer holds is never published. The
 // race: the worker reads the file, the file is rewritten, and the watcher's
 // notice is applied before the finished frame is - with nothing cached the

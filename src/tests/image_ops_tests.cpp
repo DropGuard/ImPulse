@@ -1,6 +1,9 @@
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
 #include "utils/stuff.h"
+#include <QBuffer>
+#include <QDataStream>
+#include <utility>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -110,6 +113,103 @@ TEST_F(TestImageOps, originalSizeSurvivesTheScaledTier) {
     EXPECT_TRUE(!(*fullImg)->isScaledResult());
     EXPECT_EQ((*fullImg)->size(), QSize(4000, 3000));
     EXPECT_EQ((*fullImg)->originalSize(), QSize(4000, 3000));
+}
+
+// Capture is the boundary, not the later decode: reusing the name must not
+// substitute pixels, classification or a lazily fetched file stamp. Do not
+// inspect Source::fileInfo until the original has already moved away.
+TEST_F(TestImageOps, capturedStaticImageKeepsItsPixelsAndIdentityAfterPathReplacement) {
+    resetFixture();
+    const QString path = m_fixtureDir + QStringLiteral("/原图.png");
+    const QString moved = m_fixtureDir + QStringLiteral("/移走的原图.png");
+    const LoadPolicy policy = loadPolicy();
+    QImage original(37, 23, QImage::Format_RGB32);
+    original.fill(QColor(20, 70, 180));
+    original.setPixelColor(3, 5, QColor(240, 30, 90));
+    ASSERT_TRUE(original.save(path, "PNG"));
+    const QDateTime originalModified = QDateTime::fromSecsSinceEpoch(1'600'000'000);
+    {
+        QFile stamp(path);
+        ASSERT_TRUE(stamp.open(QIODevice::ReadWrite));
+        ASSERT_TRUE(stamp.setFileTime(originalModified, QFileDevice::FileModificationTime));
+    }
+    const qint64 originalBytes = QFileInfo(path).size();
+    ASSERT_EQ(QFileInfo(path).lastModified(), originalModified);
+    auto source = DocumentInfo::capture(QDir::current().relativeFilePath(path), policy);
+    ASSERT_TRUE(source.has_value());
+
+    ASSERT_TRUE(QFile::rename(path, moved));
+    ASSERT_FALSE(QFile::exists(path));
+    QImage impostor(9, 11, QImage::Format_RGB32);
+    impostor.fill(Qt::green);
+    ASSERT_TRUE(impostor.save(path, "BMP")); // deliberately not the suffix's format
+    const QDateTime impostorModified = originalModified.addSecs(600);
+    {
+        QFile stamp(path);
+        ASSERT_TRUE(stamp.open(QIODevice::ReadWrite));
+        ASSERT_TRUE(stamp.setFileTime(impostorModified, QFileDevice::FileModificationTime));
+    }
+    ASSERT_NE(QFileInfo(path).size(), originalBytes);
+    ASSERT_EQ(QFileInfo(path).lastModified(), impostorModified);
+
+    EXPECT_TRUE(source->fileInfo.isAbsolute());
+    EXPECT_EQ(source->fileInfo.absoluteFilePath(), path);
+    EXPECT_EQ(source->fileInfo.size(), originalBytes);
+    EXPECT_EQ(source->fileInfo.lastModified(), originalModified);
+    EXPECT_EQ(source->bytes.size(), originalBytes);
+    DocumentInfo info(*source, policy);
+    EXPECT_EQ(info.type(), DocumentType::STATIC);
+    EXPECT_EQ(info.format(), QStringLiteral("png"));
+    EXPECT_EQ(info.mimeType().name(), QStringLiteral("image/png"));
+    EXPECT_EQ(info.exifOrientation(), int(QImageIOHandler::TransformationNone));
+    EXPECT_EQ(info.filePath(), path);
+    EXPECT_EQ(info.fileSize(), originalBytes);
+    EXPECT_EQ(info.lastModified(), originalModified);
+
+    QByteArray retained = source->bytes;
+    ASSERT_FALSE(retained.isDetached());
+    auto image = ImageFactory::createImage(std::move(*source), false, policy);
+    source.reset(); // no test-owned Source may keep the shared bytes alive
+    ASSERT_TRUE(image.has_value());
+    EXPECT_EQ((*image)->type(), DocumentType::STATIC);
+    EXPECT_EQ((*image)->filePath(), path);
+    EXPECT_EQ((*image)->fileSize(), originalBytes);
+    EXPECT_EQ((*image)->lastModified(), originalModified);
+    EXPECT_EQ((*image)->size(), original.size());
+    EXPECT_EQ((*image)->originalSize(), original.size());
+    ASSERT_NE((*image)->getImage(), nullptr);
+    EXPECT_EQ(*(*image)->getImage(), original);
+    EXPECT_TRUE(retained.isDetached()) << "the live image retained its compressed source";
+}
+
+TEST_F(TestImageOps, capturedStaticImageDecodesAfterItsPathIsDeleted) {
+    resetFixture();
+    const QString path = m_fixtureDir + QStringLiteral("/删除后仍解码.png");
+    const LoadPolicy policy = loadPolicy();
+    QImage original(19, 7, QImage::Format_RGB32);
+    original.fill(QColor(210, 80, 30));
+    original.setPixelColor(5, 2, Qt::blue);
+    ASSERT_TRUE(original.save(path, "PNG"));
+    auto source = DocumentInfo::capture(path, policy);
+    ASSERT_TRUE(source.has_value());
+    ASSERT_TRUE(QFile::remove(path));
+    ASSERT_FALSE(QFile::exists(path));
+
+    DocumentInfo info(*source, policy);
+    EXPECT_EQ(info.type(), DocumentType::STATIC);
+    EXPECT_EQ(info.format(), QStringLiteral("png"));
+    EXPECT_EQ(info.exifOrientation(), int(QImageIOHandler::TransformationNone));
+    QByteArray retained = source->bytes;
+    ASSERT_FALSE(retained.isDetached());
+    auto image = ImageFactory::createImage(std::move(*source), false, policy);
+    source.reset();
+    ASSERT_TRUE(image.has_value());
+    EXPECT_EQ((*image)->filePath(), path);
+    EXPECT_EQ((*image)->size(), original.size());
+    EXPECT_EQ((*image)->originalSize(), original.size());
+    ASSERT_NE((*image)->getImage(), nullptr);
+    EXPECT_EQ(*(*image)->getImage(), original);
+    EXPECT_TRUE(retained.isDetached());
 }
 
 // The single save-with-rollback implementation ImageStatic and the
@@ -561,20 +661,89 @@ TEST_F(TestImageOps, imageStaticDiscardsTheUnsavedEdit) {
     EXPECT_EQ(es->getImage()->size(), QSize(8, 8));
 }
 
-TEST_F(TestImageOps, imageStaticLoadsAnIcoFixture) {
+TEST_F(TestImageOps, imageStaticLoadsCapturedIcoLayersByWidthAndKeepsTheFirstTie) {
     resetFixture();
-    // 16x16 ICO (PIL-generated at authoring time)
-    const QByteArray ico =
-        QByteArray::fromBase64("AAABAAEAEBAAAAAAIABWAAAAFgAAAIlQTkcNChoKAAAADUlIRFIAAAAQAAAAEAgGAAAAH/P/"
-                               "YQAAAB1JREFUeJxjrNA48Z+BAsBEieZRA0YNGDVgMBkAAAD6Aof9mEGiAAAAAElFTkSuQmCC");
-    QFile icoFile(m_fixtureDir + "/app.ico");
-    EXPECT_TRUE(icoFile.open(QIODevice::WriteOnly));
-    icoFile.write(ico);
-    icoFile.close();
-    auto image = *ImageFactory::createImage(m_fixtureDir + "/app.ico", false, loadPolicy());
-    EXPECT_EQ(image->type(), DocumentType::STATIC);
-    EXPECT_TRUE(image->getImage() != nullptr);
-    EXPECT_TRUE(!image->getImage()->isNull());
+    // ICONDIR + ICONDIRENTRY are little-endian; each payload is a PNG we
+    // encode here, so neither an external fixture generator nor QIcon(path)
+    // can provide the result after the original name has been removed.
+    auto encodeIco = [](const QList<QImage> &layers) -> std::optional<QByteArray> {
+        QList<QByteArray> pngs;
+        for(const QImage &layer : layers) {
+            QByteArray png;
+            QBuffer buffer(&png);
+            if(!buffer.open(QIODevice::WriteOnly) || !layer.save(&buffer, "PNG"))
+                return std::nullopt;
+            buffer.close();
+            pngs.append(std::move(png));
+        }
+        QByteArray ico;
+        QDataStream directory(&ico, QIODevice::WriteOnly);
+        directory.setByteOrder(QDataStream::LittleEndian);
+        directory << quint16(0) << quint16(1) << static_cast<quint16>(layers.size());
+        quint32 offset = 6u + 16u * static_cast<quint32>(layers.size());
+        for(qsizetype i = 0; i < layers.size(); ++i) {
+            const QSize size = layers.at(i).size();
+            directory << static_cast<quint8>(size.width()) << static_cast<quint8>(size.height()) << quint8(0)
+                      << quint8(0) << quint16(1) << quint16(32) << static_cast<quint32>(pngs.at(i).size()) << offset;
+            offset += static_cast<quint32>(pngs.at(i).size());
+        }
+        if(directory.status() != QDataStream::Ok)
+            return std::nullopt;
+        for(const QByteArray &png : pngs)
+            ico.append(png);
+        return ico;
+    };
+    struct IcoCase {
+        const char *name;
+        QList<QSize> sizes;
+        qsizetype selected;
+    };
+    const IcoCase cases[] = {
+        {"16/32/64 layers, maximum is not the last entry", {QSize(16, 16), QSize(64, 64), QSize(32, 32)}, 1},
+        {"width outranks area", {QSize(16, 16), QSize(32, 64), QSize(64, 16)}, 2},
+        {"first equal-width entry wins", {QSize(16, 16), QSize(64, 16), QSize(64, 64)}, 1},
+    };
+    const QColor colors[] = {QColor(210, 30, 70), QColor(40, 170, 90), QColor(50, 80, 220)};
+    const LoadPolicy policy = loadPolicy();
+    for(const IcoCase &testCase : cases) {
+        SCOPED_TRACE(testCase.name);
+        QList<QImage> layers;
+        for(qsizetype i = 0; i < testCase.sizes.size(); ++i) {
+            QImage layer(testCase.sizes.at(i), QImage::Format_ARGB32);
+            layer.fill(colors[i]);
+            layers.append(std::move(layer));
+        }
+        const auto ico = encodeIco(layers);
+        ASSERT_TRUE(ico.has_value());
+        const QString path = m_fixtureDir + "/app.ico";
+        {
+            QFile file(path);
+            ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+            ASSERT_EQ(file.write(*ico), ico->size());
+        }
+        auto source = DocumentInfo::capture(path, policy);
+        ASSERT_TRUE(source.has_value());
+        ASSERT_TRUE(QFile::remove(path));
+        DocumentInfo info(*source, policy);
+        EXPECT_EQ(info.type(), DocumentType::STATIC);
+        EXPECT_EQ(info.format(), QStringLiteral("ico"));
+        QByteArray retained = source->bytes;
+        ASSERT_FALSE(retained.isDetached());
+        auto image = ImageFactory::createImage(std::move(*source), false, policy);
+        source.reset();
+        ASSERT_TRUE(image.has_value());
+        EXPECT_EQ((*image)->type(), DocumentType::STATIC);
+        EXPECT_EQ((*image)->filePath(), path);
+        const QSize expectedSize = testCase.sizes.at(testCase.selected);
+        ASSERT_EQ((*image)->size(), expectedSize);
+        EXPECT_EQ((*image)->originalSize(), expectedSize);
+        const auto pixels = (*image)->getImage();
+        ASSERT_NE(pixels, nullptr);
+        ASSERT_FALSE(pixels->isNull());
+        EXPECT_EQ(pixels->pixelColor(0, 0), colors[testCase.selected]);
+        EXPECT_EQ(pixels->pixelColor(expectedSize.width() / 2, expectedSize.height() / 2), colors[testCase.selected]);
+        EXPECT_TRUE(retained.isDetached());
+    }
 }
 
 TEST_F(TestImageOps, imageLibTransformsFollowTheConventions) {
@@ -640,6 +809,121 @@ TEST_F(TestImageOps, imageLibTransformsFollowTheConventions) {
     QImage flipThen90 = src.flipped(Qt::Vertical).transformed(QTransform().rotate(90), Qt::SmoothTransformation);
     EXPECT_EQ(*E(T::TransformationFlipAndRotate90), flipThen90);
     EXPECT_EQ(*E(T::TransformationRotate270), *ImageLib::rotated(S(), -90));
+}
+
+TEST_F(TestImageOps, capturedExifAndPixelsIgnoreAReplacementAndTagsStayCached) {
+#ifndef USE_EXIV2
+    GTEST_SKIP() << "built without Exiv2: the metadata path is compiled out";
+#else
+    resetFixture();
+    const QString path = m_fixtureDir + QStringLiteral("/旋转原图.jpg");
+    const QString moved = m_fixtureDir + QStringLiteral("/已捕获的原图.jpg");
+    const LoadPolicy policy = loadPolicy();
+    QImage original(40, 24, QImage::Format_RGB32);
+    original.fill(QColor(190, 20, 40));
+    for(int y = 0; y < original.height(); ++y)
+        for(int x = original.width() / 2; x < original.width(); ++x)
+            original.setPixelColor(x, y, QColor(20, 70, 210));
+    // Exiv2's narrow filename IO is not the input boundary under test.
+    // Author at ASCII names, then make capture consume the Chinese paths.
+    const QString jpegFixture = m_fixtureDir + "/metadata-fixture.jpg";
+    ASSERT_TRUE(original.save(jpegFixture, "JPEG", 95));
+    {
+        auto metadata = Exiv2::ImageFactory::open(jpegFixture.toStdString());
+        ASSERT_NE(metadata.get(), nullptr);
+        metadata->readMetadata();
+        metadata->exifData()["Exif.Image.Make"] = "Snapshot Camera";
+        metadata->exifData()["Exif.Image.Model"] = "Original Model";
+        metadata->exifData()["Exif.Image.DateTime"] = "2024:01:02 03:04:05";
+        metadata->exifData()["Exif.Image.Orientation"] = uint16_t(6);
+        metadata->exifData()["Exif.Photo.ISOSpeedRatings"] = uint16_t(125);
+        metadata->writeMetadata();
+    }
+    ASSERT_TRUE(QFile::rename(jpegFixture, path));
+    const QDateTime originalModified = QDateTime::fromSecsSinceEpoch(1'600'000'000);
+    {
+        QFile stamp(path);
+        ASSERT_TRUE(stamp.open(QIODevice::ReadWrite));
+        ASSERT_TRUE(stamp.setFileTime(originalModified, QFileDevice::FileModificationTime));
+    }
+    const qint64 originalBytes = QFileInfo(path).size();
+    ASSERT_EQ(QFileInfo(path).lastModified(), originalModified);
+    QImage decodedOriginal;
+    {
+        QImageReader reader(path, "jpg");
+        reader.setAutoTransform(false);
+        ASSERT_TRUE(reader.read(&decodedOriginal)) << qPrintable(reader.errorString());
+    }
+    ASSERT_EQ(decodedOriginal.size(), original.size());
+    const QImage expected = decodedOriginal.transformed(QTransform().rotate(90), Qt::SmoothTransformation);
+    auto source = DocumentInfo::capture(path, policy);
+    ASSERT_TRUE(source.has_value());
+    ASSERT_TRUE(QFile::rename(path, moved));
+    ASSERT_TRUE(QFile::remove(moved));
+
+    QImage impostor(9, 13, QImage::Format_RGB32);
+    impostor.fill(Qt::green);
+    const QString pngFixture = m_fixtureDir + "/metadata-fixture.png";
+    ASSERT_TRUE(impostor.save(pngFixture, "PNG"));
+    {
+        auto metadata = Exiv2::ImageFactory::open(pngFixture.toStdString());
+        ASSERT_NE(metadata.get(), nullptr);
+        metadata->readMetadata();
+        metadata->exifData()["Exif.Image.Make"] = "Replacement Camera";
+        metadata->exifData()["Exif.Image.Model"] = "Replacement Model";
+        metadata->exifData()["Exif.Image.DateTime"] = "2030:06:07 08:09:10";
+        metadata->exifData()["Exif.Image.Orientation"] = uint16_t(3);
+        metadata->exifData()["Exif.Photo.ISOSpeedRatings"] = uint16_t(800);
+        metadata->writeMetadata();
+    }
+    ASSERT_TRUE(QFile::rename(pngFixture, path));
+    {
+        QFile stamp(path);
+        ASSERT_TRUE(stamp.open(QIODevice::ReadWrite));
+        ASSERT_TRUE(stamp.setFileTime(originalModified.addSecs(600), QFileDevice::FileModificationTime));
+    }
+    ASSERT_EQ(QImageReader::imageFormat(path), QByteArrayLiteral("png"));
+    ASSERT_NE(QFileInfo(path).size(), originalBytes);
+
+    DocumentInfo info(*source, policy);
+    EXPECT_EQ(info.type(), DocumentType::STATIC);
+    EXPECT_EQ(info.format(), QStringLiteral("jpg"));
+    EXPECT_EQ(info.mimeType().name(), QStringLiteral("image/jpeg"));
+    EXPECT_EQ(info.exifOrientation(), int(QImageIOHandler::TransformationRotate90));
+    EXPECT_EQ(info.filePath(), path);
+    EXPECT_EQ(info.fileSize(), originalBytes);
+    EXPECT_EQ(info.lastModified(), originalModified);
+    const int readsAfterConstruction = DocumentInfo::guiThreadExifReads();
+    const auto tags = info.getExifTags();
+    EXPECT_EQ(tags.value(QStringLiteral("Make")), QStringLiteral("Snapshot Camera"));
+    EXPECT_EQ(tags.value(QStringLiteral("Model")), QStringLiteral("Original Model"));
+    EXPECT_EQ(tags.value(QStringLiteral("Date/Time")), QStringLiteral("2024:01:02 03:04:05"));
+    EXPECT_EQ(tags.value(QStringLiteral("ISO Speed ratings")), QStringLiteral("125"));
+    EXPECT_EQ(DocumentInfo::guiThreadExifReads(), readsAfterConstruction);
+
+    QByteArray retained = source->bytes;
+    ASSERT_FALSE(retained.isDetached());
+    auto image = ImageFactory::createImage(std::move(*source), false, policy);
+    source.reset();
+    ASSERT_TRUE(image.has_value());
+    EXPECT_EQ((*image)->type(), DocumentType::STATIC);
+    EXPECT_EQ((*image)->filePath(), path);
+    EXPECT_EQ((*image)->fileSize(), originalBytes);
+    EXPECT_EQ((*image)->lastModified(), originalModified);
+    EXPECT_EQ((*image)->size(), QSize(24, 40));
+    EXPECT_EQ((*image)->originalSize(), QSize(24, 40));
+    ASSERT_NE((*image)->getImage(), nullptr);
+    EXPECT_EQ(*(*image)->getImage(), expected);
+    EXPECT_TRUE(retained.isDetached()) << "cached EXIF must not keep the encoded JPEG alive";
+
+    ASSERT_TRUE(QFile::remove(path));
+    const int readsAfterDecode = DocumentInfo::guiThreadExifReads();
+    EXPECT_EQ((*image)->getExifTags(), tags);
+    EXPECT_EQ((*image)->getExifTags(), tags);
+    EXPECT_EQ(info.getExifTags(), tags);
+    EXPECT_EQ(DocumentInfo::guiThreadExifReads(), readsAfterDecode) << "a cached tag getter performed metadata IO";
+    EXPECT_TRUE(retained.isDetached());
+#endif
 }
 
 // The edit that used to destroy the camera's metadata. Qt's writers emit no

@@ -708,6 +708,67 @@ for path in r17_files:
         if named:
             failures.append(f"R17 a controller names {named.group(1)}: {rel}:{lineno} — ask through a seam instead")
 
+# R18 static decode consumes captured bytes. Classification, EXIF, pixels and
+# ICO must not quietly regain independent source-file opens. File metadata and
+# saving the output remain legal; the only content-read door is readShared in
+# DocumentInfo::capture. Animation, thumbnails and save metadata have separate
+# lifetimes and are deliberately not claimed by this rule yet.
+R18_FILES = {
+    'sourcecontainers/documentinfo.h', 'sourcecontainers/documentinfo.cpp',
+    'sourcecontainers/imagestatic.h', 'sourcecontainers/imagestatic.cpp',
+    'utils/imagefactory.h', 'utils/imagefactory.cpp',
+}
+_R18_PATH_DOORS = re.compile(
+    r'\b(?:QFile|QIcon|QMovie|QPixmap|CreateFile[AW]?|fopen|_wfopen)\b|'
+    r'\bstd::(?:ifstream|fstream)\b|'
+    r'\b(?:setFileName|mimeTypeForFile)\s*\(')
+_R18_READER = re.compile(r'\bQImageReader\s+(?:\*\s*)?\w+\s*[({]\s*(\S)|'
+                         r'\bQImageReader\s*[({]\s*(\S)')
+_R18_EXIV_OPEN = re.compile(r'\bExiv2::ImageFactory::open\s*\(\s*')
+_R18_MEMORY = re.compile(r'reinterpret_cast\s*<\s*const\s+Exiv2::byte\s*\*\s*>')
+_R18_IMAGE_PATH = re.compile(r'\bQImage\s+(?:\*\s*)?\w+\s*[({]\s*(?:m_path|path|fileName|filePath)\b|'
+                             r'\bQImage\s*[({]\s*(?:m_path|path|fileName|filePath)\b', re.I)
+
+
+def _r18_opens(text):
+    code = _r17_code(text)
+    hits = [(hit.start(), 'path-based content reader') for hit in _R18_PATH_DOORS.finditer(code)]
+    for hit in _R18_READER.finditer(code):
+        if (hit.group(1) or hit.group(2)) != '&':
+            hits.append((hit.start(), 'QImageReader must receive a buffer device'))
+    for hit in _R18_EXIV_OPEN.finditer(code):
+        if not _R18_MEMORY.match(code, hit.end()):
+            hits.append((hit.start(), 'Exiv2 must receive encoded bytes'))
+    hits.extend((hit.start(), 'QImage must not reopen the source') for hit in _R18_IMAGE_PATH.finditer(code))
+    return [(code.count('\n', 0, pos) + 1, reason) for pos, reason in sorted(hits)]
+
+
+# Pin both sides of the scanner: the old doors must be heard, while the
+# replacement and harmless metadata/output calls must not be mistaken for I/O.
+for snippet in ('QFile file(path);', 'QIcon icon(path);', 'QImageReader reader(path, format);',
+                'auto reader = new QImageReader(path);', 'reader.setFileName(path);',
+                'db.mimeTypeForFile(path);', 'Exiv2::ImageFactory::open(path.toStdString());',
+                'QImage pixels(path, format);'):
+    if not _r18_opens(snippet):
+        failures.append(f'R18 scanner missed a source-open fixture: {snippet}')
+for snippet in ('QBuffer buffer; QImageReader reader(&buffer, format);',
+                'db.mimeTypeForFileNameAndData(name, bytes);',
+                'Exiv2::ImageFactory::open(reinterpret_cast<const Exiv2::byte *>(bytes.constData()), bytes.size());',
+                'QFileInfo file(path); FileOperations::saveWithBackup(image, path, quality);'):
+    if _r18_opens(snippet):
+        failures.append(f'R18 scanner rejected an in-memory/metadata/output fixture: {snippet}')
+for rel in sorted(R18_FILES):
+    path = os.path.join(SRC, rel)
+    if not os.path.isfile(path):
+        failures.append(f'R18 cannot run: {rel} moved — update the decode boundary before trusting the rule')
+        continue
+    scanned['R18'] = scanned.get('R18', 0) + 1
+    text = text_of(path)
+    for lineno, reason in _r18_opens(text):
+        failures.append(f'R18 {rel}:{lineno}: {reason} — consume the captured bytes instead')
+    if rel != 'sourcecontainers/documentinfo.cpp' and re.search(r'\bFileOperations::readShared\s*\(', _r17_code(text)):
+        failures.append(f'R18 {rel}: source capture belongs to DocumentInfo::capture, not another read')
+
 if failures:
     print("architecture violations:")
     for f in failures:

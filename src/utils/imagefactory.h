@@ -19,7 +19,13 @@ class ImageFactory {
     // is the one thing a nullable pointer cannot ask of a compiler. The policy
     // is carried, never looked up: dispatch sites capture it on the UI thread
     // (LoadPolicy::fromSettings) and the pool receives values.
-    static std::optional<std::shared_ptr<Image>> createImage(QString path, bool scaled, const LoadPolicy &policy);
+    static std::optional<std::shared_ptr<Image>> createImage(const QString &path, bool scaled,
+                                                             const LoadPolicy &policy);
+    // Static classification, metadata and pixels use the captured bytes without
+    // reopening the source path. ANIMATED and VIDEO retain their existing
+    // path-based playback/decode; this is not a snapshot guarantee for them.
+    static std::optional<std::shared_ptr<Image>> createImage(DocumentInfo::Source source, bool scaled,
+                                                             const LoadPolicy &policy);
 };
 
 // The UI thread never decodes by accident. createImage on the GUI thread with
