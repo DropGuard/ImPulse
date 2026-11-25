@@ -126,11 +126,30 @@ epoch without waiting on a decode, and row displacement retires the old path's
 requests. A save's own redisplay takes precedence; neither refresh overwrites a
 draft or reassigns an old path's result to the image now on screen.
 
+Clipboard copy and print request full pixels asynchronously through the model,
+behind the file's earlier edits and saves. Held draft pixels or a valid full
+static cache entry can answer without a decode; a tier-1 frame cannot. Everything
+else runs on `FullPixels`, separate from navigation's prunable `Loader` queue.
+Only immutable pixels and document type cross back, including an animation's
+first frame; no UI callback asks an animation to decode it again. A request stays
+busy through UI delivery and is bound to its original directory, row and content,
+not to the selection when it finishes. A mirror notice catching up to an already
+captured disk stamp is not a later rewrite: intermediate notices may precede the
+matching publication while the captured disk remains unchanged, and one notice
+may coalesce several engine revisions. Catch-up ends at the engine's original
+millisecond timestamp and size exactly, not a sampled file-clock conversion.
+An observed disk change, or any content revision after catch-up, permanently
+retires the snapshot. Invalid or retired requests do not publish pixels. A newer copy or path copy supersedes an earlier clipboard request; print
+keeps its original PDF path and admits one request/dialog at a time. Clipboard
+installation and the print dialog remain on the UI thread, and closing retires
+both commands. The model has no synchronous decode getter: `cachedImage()` is
+only an observation, and `requestFullPixels()` is the explicit asynchronous verb.
+
 **An edit is a draft against a row, never a mutation of a file.** `DirectoryModel`
 holds the edited pixels keyed by draft id, and the draft names the row it was
 made from by that engine-assigned ID, not by position or path — so the edit
 follows a rename, and a publication that reorders rows cannot move it to a
-neighbour. `getImage()` answers with the draft when one exists; the original
+neighbour. `cachedImage()` answers with the draft when one exists; the original
 object is never mutated in place, which is why a caller that captured the
 pointer before the edit keeps the original (by design; re-read by path).
 The disk is reached only by an explicit save. On the way there the model

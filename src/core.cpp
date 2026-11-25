@@ -17,6 +17,10 @@
 #include "gui/crop/cropcontroller.h"
 
 #include <QThread>
+#include <QDir>
+#include <QFileInfo>
+#include <QPointer>
+#include <QScopeGuard>
 #include <QDrag>
 #include <QTemporaryFile>
 #include <QDBusConnection>
@@ -70,6 +74,7 @@ Core::Core(const Deps &deps)
         m_dialogs = m_mw->dialogs();
         m_crop = deps.crop ? deps.crop : m_mw->crop();
     }
+    m_showPrint = deps.showPrint;
     // the navigation object: both branches have set the seams it drives, so
     // it is constructed here, once — the listing arrives later, via attachModel
     m_nav = new NavigationController(&m_state, this, m_view, m_overlays, m_thumbPanelPresenter, m_folderViewPresenter,
@@ -81,8 +86,8 @@ Core::Core(const Deps &deps)
     // the seam census — deliberately NOT Q_ASSERT, which compiles out of the
     // Release build this tree ships. A seam wired in one construction branch
     // only (nav_, in its day) must stay loud in every build shape, and the
-    // message must say which seam set to inspect. crop_ is the documented
-    // optional (crop-flow tests provide it); everything else is mandatory.
+    // message must say which seam set to inspect. Crop and print display are
+    // documented optional seams; every seam named below is mandatory.
     if(!m_ui || !m_view || !m_overlays || !m_dialogs || !m_nav || !m_fileOps || !m_transfer || !m_editing)
         qFatal("Core construction left a seam null (the census checks ui_, view_, overlays_, dialogs_, nav_, "
                "fileOps_, transfer_, editing_) — "
@@ -114,6 +119,10 @@ Core::Core(const Deps &deps)
 }
 
 Core::~Core() {
+    m_closing = true;
+    ++m_printToken;
+    m_printBusy = false;
+    m_transfer->stopClipboard();
     // the window tree is Core's to tear down — the single-owner rule puts the
     // top-level window here, and this delete is the first full destruction in
     // the app's history (until the ownership unification, MW was never freed
@@ -401,6 +410,12 @@ void Core::onFirstRun() {
 }
 
 void Core::close() {
+    // Invalidate before entering any window close handlers (and before the
+    // headless return): queued pixel deliveries must not print or copy later.
+    m_closing = true;
+    ++m_printToken;
+    m_printBusy = false;
+    m_transfer->stopClipboard();
     if(!m_mw)
         return; // headless: nothing to close
     m_mw->close();
@@ -480,24 +495,54 @@ void Core::setWallpaper() {
 }
 
 void Core::print() {
-    if(!m_mw)
-        return; // the print dialog parents to the window; headless has none
-    if(m_model->listing().isEmpty())
+    if(m_closing || m_printBusy || (!m_mw && !m_showPrint) || !m_model || m_model->listing().isEmpty())
         return;
-    PrintDialog p(m_mw);
-    auto img = m_model->getImage(m_selection.selectedPath());
-    if(!img) {
-        m_overlays->showError(tr("Could not open image"));
+    const QString path = m_selection.selectedPath();
+    if(path.isEmpty())
         return;
-    }
-    if(img->type() != DocumentType::STATIC) {
-        m_overlays->showError(tr("Can only print static images"));
-        return;
-    }
-    QString pdfPath = m_model->listing().directoryPath() + "/" + img->baseName() + ".pdf";
-    p.setImage(img->getImage());
-    p.setOutputPath(pdfPath);
-    p.exec();
+    // Both identities belong to the command, not the selection when a worker
+    // answers. Navigation remains free while the original image is prepared.
+    const QString pdfPath = QDir(m_model->listing().directoryPath()).filePath(QFileInfo(path).baseName() + ".pdf");
+    const quint64 token = ++m_printToken;
+    m_printBusy = true;
+    m_model->requestFullPixels(path, this, [this, token, pdfPath](DirectoryModel::PixelResult result) {
+        if(m_closing || token != m_printToken)
+            return;
+        // Keep busy through the display call, including a synchronous reentry
+        // or nested modal event loop. A display seam may even destroy Core.
+        const auto finish = qScopeGuard([self = QPointer<Core>(this), token] {
+            if(self && self->m_printToken == token)
+                self->m_printBusy = false;
+        });
+        if(result.state == FullPixelsJob::State::Cancelled)
+            return;
+        if(result.state == FullPixelsJob::State::Failed) {
+            m_overlays->showError(tr("Could not open image"));
+            return;
+        }
+        if(result.type != DocumentType::STATIC) {
+            m_overlays->showError(tr("Can only print static images"));
+            return;
+        }
+        if(!result.pixels || result.pixels->isNull()) {
+            m_overlays->showError(tr("Could not open image"));
+            return;
+        }
+        // Copy the callable before invoking it: the callback can tear down its
+        // owning Core without destroying the std::function currently running.
+        const auto showPrint = m_showPrint;
+        if(showPrint) {
+            showPrint(std::move(result.pixels), pdfPath);
+        } else {
+            // The parent owns early teardown; normal close deletes the dialog.
+            // A stack dialog would be deleted twice if Core died inside exec.
+            auto *dialog = new PrintDialog(m_mw);
+            dialog->setAttribute(Qt::WA_DeleteOnClose);
+            dialog->setImage(std::move(result.pixels));
+            dialog->setOutputPath(pdfPath);
+            dialog->exec();
+        }
+    });
 }
 
 void Core::scalingRequest(QSize size, ScalingFilter filter) {
@@ -545,9 +590,11 @@ bool Core::firstFramePending() const {
 bool Core::isSettled() const {
     // the frame leg: an idle loader can still have the finished job's queued
     // delivery in flight, and until it lands nothing is on screen to act on
-    // the edit/save leg stays busy through the queued result and redisplay
+    // the edit/save and pixel legs stay busy through queued UI delivery,
+    // including a pixel callback's modal loop. The duplicate-print guard is
+    // separate and is not used to gate navigation.
     return m_model && m_model->listing().isSettled() && !m_model->loaderBusy() && !m_nav->framePending() &&
-           !m_model->editBusy();
+           !m_model->editBusy() && !m_model->pixelsBusy();
 }
 
 void Core::guiSetImage(std::shared_ptr<Image> img) {

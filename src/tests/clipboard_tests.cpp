@@ -2,6 +2,12 @@
 #include <utility>
 #include <QSignalSpy>
 #include <QApplication>
+#include <QTimer>
+#include <QThread>
+
+#include "pool_hold.h"
+#include "sourcecontainers/imagestatic.h"
+#include "utils/imagefactory.h"
 
 #include "core_test_helpers.h"
 #include "testhelpers.h"
@@ -18,6 +24,19 @@ class TestClipboard : public ::testing::Test {
     IsolatedHome m_home;
     coretest::AppSingletons m_singletons;
     QString m_base, m_alpha, m_beta;
+    coretest::FakeInteractions m_ui;
+    coretest::FakeOverlayHost m_overlays;
+    coretest::RecordingView m_view;
+
+    Core::Deps headlessDeps(WorkerPool &pool) {
+        Core::Deps deps;
+        deps.headless = true;
+        deps.pool = &pool;
+        deps.ui = &m_ui;
+        deps.overlays = &m_overlays;
+        deps.view = &m_view;
+        return deps;
+    }
 
     void writeImage(const QString &path) {
         EXPECT_TRUE(makeImageFile(path, QSize(8, 8)));
@@ -141,7 +160,7 @@ TEST_F(TestClipboard, clipboardUrlOpensThatFileAndOtherFormsAreRefused) {
 }
 
 // copyFileClipboard builds the GNOME/KDE companion formats out of
-// mimeData->text(), while getMimeDataForImage only ever sets urls. Whether
+// mimeData->text(), while the MIME builder only sets urls. Whether
 // text() sees the url list at all is a Qt behaviour, so this test decides it
 // by measurement rather than by reading the comment that claims it. If the
 // companion format ends up carrying no url, a file manager is handed the
@@ -160,6 +179,7 @@ TEST_F(TestClipboard, clipboardFileCopyAdvertisesTheFileInEveryFormat) {
     EXPECT_TRUE(waitLoaded(core));
 
     core.transfer().copyFileClipboard();
+    ASSERT_TRUE(waitLoaded(core));
     const QMimeData *cb = QApplication::clipboard()->mimeData();
     EXPECT_TRUE(cb->hasUrls()) << "a copied file offered no urls";
     EXPECT_EQ(cb->urls().constFirst(), QUrl::fromLocalFile(img));
@@ -177,6 +197,7 @@ TEST_F(TestClipboard, clipboardFileCopyAdvertisesTheFileInEveryFormat) {
     core.editing().flipH();
     EXPECT_TRUE(waitLoaded(core));
     core.transfer().copyFileClipboard();
+    ASSERT_TRUE(waitLoaded(core));
     const QUrl editedUrl = QApplication::clipboard()->mimeData()->urls().constFirst();
     const QString editedPath = editedUrl.toLocalFile();
     EXPECT_TRUE(editedPath.startsWith(settings->tmpDir()))
@@ -195,11 +216,335 @@ TEST_F(TestClipboard, clipboardFileCopyAdvertisesTheFileInEveryFormat) {
     core.editing().flipV();
     EXPECT_TRUE(waitLoaded(core));
     core.transfer().copyFileClipboard();
+    ASSERT_TRUE(waitLoaded(core));
     const QString secondPath = QApplication::clipboard()->mimeData()->urls().constFirst().toLocalFile();
     EXPECT_TRUE(secondPath != editedPath) << "two clipboard entries shared one temp name";
     EXPECT_TRUE(!QFileInfo::exists(editedPath))
         << qPrintable(QStringLiteral("the replaced clipboard entry left its temp file behind: ") + editedPath);
     EXPECT_TRUE(QFileInfo::exists(secondPath));
+}
+
+TEST_F(TestClipboard, copyingFullPixelsRunsOffThreadAndKeepsTheOriginalTarget) {
+    WorkerPool pool(1);
+    Core core(headlessDeps(pool));
+    const QString dir = uniqueDir("full-copy");
+    const QString a = QDir(dir).filePath("a.png");
+    const QString b = QDir(dir).filePath("b.png");
+    const QSize fullSize(1600, 900);
+    ASSERT_TRUE(makeImageFile(a, fullSize, "PNG", Qt::red));
+    ASSERT_TRUE(makeImageFile(b, QSize(8, 8), "PNG", Qt::blue));
+    ASSERT_TRUE(core.loadPath(a));
+    ASSERT_TRUE(waitLoaded(core));
+    auto model = core.directoryModel();
+
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+    model->unload(a);
+    QApplication::clipboard()->setText("unchanged");
+    QThread *writeThread = nullptr;
+    QObject::connect(
+        QApplication::clipboard(), &QClipboard::dataChanged, &core,
+        [&] {
+            writeThread = QThread::currentThread();
+        },
+        Qt::DirectConnection);
+    const int uiDecodes = UiDecodePermit::unpermittedDecodes();
+    bool heartbeat = false;
+    QTimer::singleShot(0, &core, [&] {
+        heartbeat = true;
+    });
+    core.transfer().copyFileClipboard();
+    EXPECT_TRUE(model->pixelsBusy());
+    ASSERT_TRUE(core.loadPath(b));
+    QCoreApplication::processEvents();
+    EXPECT_TRUE(heartbeat);
+    EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
+
+    hold.release();
+    pool.waitForOwner(PoolOwner::FullPixels);
+    EXPECT_TRUE(model->pixelsBusy()) << "worker idle retired a request before its UI delivery";
+    EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
+    ASSERT_TRUE(waitLoaded(core));
+    EXPECT_EQ(core.currentFilePath(), b);
+    const auto *mime = QApplication::clipboard()->mimeData();
+    ASSERT_TRUE(mime->hasImage());
+    ASSERT_TRUE(mime->hasUrls());
+    EXPECT_EQ(mime->urls().constFirst(), QUrl::fromLocalFile(a));
+    EXPECT_EQ(QApplication::clipboard()->image().size(), fullSize);
+    EXPECT_EQ(QApplication::clipboard()->image().pixelColor(0, 0), QColor(Qt::red));
+    EXPECT_EQ(writeThread, QCoreApplication::instance()->thread());
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
+}
+
+TEST_F(TestClipboard, aNewerImageCopySupersedesAnOlderPixelRequest) {
+    WorkerPool pool(1);
+    Core core(headlessDeps(pool));
+    const QString dir = uniqueDir("copy-newest");
+    const QString a = QDir(dir).filePath("a.png");
+    const QString b = QDir(dir).filePath("b.png");
+    ASSERT_TRUE(makeImageFile(a, QSize(8, 8), "PNG", Qt::red));
+    ASSERT_TRUE(makeImageFile(b, QSize(8, 8), "PNG", Qt::blue));
+    ASSERT_TRUE(core.loadPath(a));
+    ASSERT_TRUE(waitLoaded(core));
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+    core.directoryModel()->unload(a);
+    core.directoryModel()->unload(b);
+    QApplication::clipboard()->setText("unchanged");
+    QSignalSpy changed(QApplication::clipboard(), &QClipboard::dataChanged);
+    core.transfer().copyFileClipboard();
+    ASSERT_TRUE(core.loadPath(b));
+    core.transfer().copyFileClipboard();
+    EXPECT_EQ(changed.count(), 0);
+    hold.release();
+    ASSERT_TRUE(waitLoaded(core));
+    EXPECT_EQ(changed.count(), 1) << "the superseded copy replaced the clipboard";
+    EXPECT_EQ(QApplication::clipboard()->image().pixelColor(0, 0), QColor(Qt::blue));
+    EXPECT_EQ(QApplication::clipboard()->mimeData()->urls().value(0), QUrl::fromLocalFile(b));
+}
+
+TEST_F(TestClipboard, aCopySupersededDuringClipboardInstallationDoesNotAnnounceOldSuccess) {
+    WorkerPool pool(1);
+    Core core(headlessDeps(pool));
+    const QString file = QDir(m_alpha).filePath("a.png");
+    ASSERT_TRUE(core.loadPath(file));
+    ASSERT_TRUE(waitLoaded(core));
+    QApplication::clipboard()->setText("unchanged");
+    bool redirected = false;
+    QObject::connect(QApplication::clipboard(), &QClipboard::dataChanged, &core, [&] {
+        if(redirected)
+            return;
+        redirected = true;
+        core.transfer().copyPathClipboard();
+    });
+    const int messages = m_overlays.messageCalls;
+    core.transfer().copyFileClipboard();
+    ASSERT_TRUE(waitLoaded(core));
+    EXPECT_TRUE(redirected);
+    EXPECT_EQ(QApplication::clipboard()->text(), file);
+    EXPECT_EQ(m_overlays.messageCalls, messages + 1);
+    EXPECT_EQ(m_overlays.lastMessage, QStringLiteral("Path copied"));
+}
+
+TEST_F(TestClipboard, destroyingCoreDuringClipboardInstallationDoesNotUseTheOldReceiver) {
+    WorkerPool pool(1);
+    auto core = std::make_unique<Core>(headlessDeps(pool));
+    const QString file = QDir(m_alpha).filePath("a.png");
+    ASSERT_TRUE(core->loadPath(file));
+    ASSERT_TRUE(waitLoaded(*core));
+    const auto model = core->directoryModel();
+    QApplication::clipboard()->setText("unchanged");
+    const int messagesBefore = m_overlays.messageCalls;
+    QObject receiver;
+    QObject::connect(QApplication::clipboard(), &QClipboard::dataChanged, &receiver, [&] {
+        core.reset();
+    });
+
+    core->transfer().copyFileClipboard();
+    ASSERT_TRY_TRUE_TIMEOUT(!core && !model->pixelsBusy(), 10000);
+    EXPECT_EQ(QApplication::clipboard()->mimeData()->urls().value(0), QUrl::fromLocalFile(file));
+    EXPECT_TRUE(QApplication::clipboard()->mimeData()->hasImage());
+    EXPECT_EQ(m_overlays.messageCalls, messagesBefore) << "a destroyed receiver announced copy success";
+    EXPECT_EQ(m_overlays.errorCalls, 0);
+}
+
+TEST_F(TestClipboard, copyingAPathRetiresAPendingImageCopy) {
+    WorkerPool pool(1);
+    Core core(headlessDeps(pool));
+    const QString file = QDir(m_alpha).filePath("a.png");
+    ASSERT_TRUE(core.loadPath(file));
+    ASSERT_TRUE(waitLoaded(core));
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+    core.directoryModel()->unload(file);
+    core.transfer().copyFileClipboard();
+    core.transfer().copyPathClipboard();
+    EXPECT_EQ(QApplication::clipboard()->text(), file);
+    hold.release();
+    ASSERT_TRUE(waitLoaded(core));
+    EXPECT_EQ(QApplication::clipboard()->text(), file);
+    EXPECT_FALSE(QApplication::clipboard()->mimeData()->hasImage());
+}
+
+TEST_F(TestClipboard, aCopyQueuedBehindAnEditUsesTheDraftWithoutWaitingOnTheUi) {
+    WorkerPool pool(1);
+    Core core(headlessDeps(pool));
+    const QString file = QDir(m_alpha).filePath("a.png");
+    QImage split(8, 4, QImage::Format_RGB32);
+    split.fill(Qt::red);
+    for(int y = 0; y < split.height(); ++y)
+        for(int x = split.width() / 2; x < split.width(); ++x)
+            split.setPixelColor(x, y, Qt::blue);
+    ASSERT_TRUE(split.save(file));
+    ASSERT_TRUE(core.loadPath(file));
+    ASSERT_TRUE(waitLoaded(core));
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+    QApplication::clipboard()->setText("unchanged");
+    const int uiDecodes = UiDecodePermit::unpermittedDecodes();
+    core.editing().flipH();
+    core.transfer().copyFileClipboard();
+    QCoreApplication::processEvents();
+    EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
+    EXPECT_TRUE(core.directoryModel()->pixelsBusy());
+    hold.release();
+    ASSERT_TRUE(waitLoaded(core));
+    const QImage copied = QApplication::clipboard()->image();
+    ASSERT_FALSE(copied.isNull());
+    EXPECT_EQ(copied.pixelColor(0, 0), QColor(Qt::blue));
+    const QString exported = QApplication::clipboard()->mimeData()->urls().value(0).toLocalFile();
+    EXPECT_TRUE(QFileInfo::exists(exported));
+    EXPECT_NE(exported, file);
+    EXPECT_EQ(QImage(exported).pixelColor(0, 0), QColor(Qt::blue));
+    EXPECT_EQ(QImage(file).pixelColor(0, 0), QColor(Qt::red));
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
+    QApplication::clipboard()->clear();
+    EXPECT_FALSE(QFileInfo::exists(exported));
+}
+
+TEST_F(TestClipboard, aCopyQueuedBehindSaveUsesTheCommittedPixelsAndOriginalUrl) {
+    WorkerPool pool(1);
+    Core core(headlessDeps(pool));
+    const QString file = QDir(m_alpha).filePath("a.png");
+    ASSERT_TRUE(core.loadPath(file));
+    ASSERT_TRUE(waitLoaded(core));
+    core.editing().flipH();
+    ASSERT_TRUE(waitLoaded(core));
+    ASSERT_TRUE(core.directoryModel()->hasEdit(file));
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+    QApplication::clipboard()->setText("unchanged");
+    bool saved = false;
+    core.directoryModel()->saveFile(file, file, [&](DirectoryModel::SaveResult result) {
+        EXPECT_EQ(result, DirectoryModel::SaveResult::Saved);
+        saved = true;
+    });
+    core.transfer().copyFileClipboard();
+    QCoreApplication::processEvents();
+    EXPECT_FALSE(saved);
+    EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
+    hold.release();
+    ASSERT_TRUE(waitLoaded(core));
+    EXPECT_TRUE(saved);
+    EXPECT_FALSE(core.directoryModel()->hasEdit(file));
+    EXPECT_EQ(QApplication::clipboard()->mimeData()->urls().value(0), QUrl::fromLocalFile(file));
+    EXPECT_EQ(QApplication::clipboard()->image().size(), QSize(8, 8));
+}
+
+TEST_F(TestClipboard, copyingAnimationsAndVideosDoesNotReadPixelsOnTheUi) {
+    FreshSettings fresh;
+    settings->setVideoPlayback(true);
+    WorkerPool pool(1);
+    Core core(headlessDeps(pool));
+    const QString dir = uniqueDir("copy-types");
+    const QString animation = QDir(dir).filePath("anim.gif");
+    const QString video = QDir(dir).filePath("clip.mp4");
+    writeTestFile(animation,
+                  QByteArray::fromBase64("R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACw"
+                                         "AAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQ"
+                                         "QEAA7"));
+    writeTestFile(video, "video classified by its suffix; no frame needed for a file URL");
+    for(const auto &file : {animation, video}) {
+        SCOPED_TRACE(file.toStdString());
+        ASSERT_TRUE(core.loadPath(file));
+        ASSERT_TRUE(waitLoaded(core));
+        testpool::PoolHold hold(pool);
+        ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+        QApplication::clipboard()->setText("unchanged");
+        const int uiDecodes = UiDecodePermit::unpermittedDecodes();
+        core.transfer().copyFileClipboard();
+        QCoreApplication::processEvents();
+        EXPECT_TRUE(core.directoryModel()->pixelsBusy());
+        EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"))
+            << "a cached animation was decoded or installed without its worker request";
+        hold.release();
+        ASSERT_TRUE(waitLoaded(core));
+        const auto *mime = QApplication::clipboard()->mimeData();
+        ASSERT_TRUE(mime->hasUrls());
+        EXPECT_EQ(mime->urls().constFirst(), QUrl::fromLocalFile(file));
+        if(file == animation) {
+            ASSERT_TRUE(mime->hasImage());
+            EXPECT_EQ(QApplication::clipboard()->image().size(), QSize(2, 2));
+            EXPECT_EQ(QApplication::clipboard()->image().pixelColor(0, 0), QColor(Qt::red));
+        } else {
+            EXPECT_FALSE(mime->hasImage());
+        }
+        EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
+    }
+}
+
+TEST_F(TestClipboard, failedCopiesKeepTheClipboardAndReportFailure) {
+    WorkerPool pool(1);
+    Core core(headlessDeps(pool));
+    const QString file = QDir(m_alpha).filePath("a.png");
+    ASSERT_TRUE(core.loadPath(file));
+    ASSERT_TRUE(waitLoaded(core));
+    writeTestFile(file, "not an image");
+    core.directoryModel()->unload(file);
+    QApplication::clipboard()->setText("unchanged");
+    const int successBefore = m_overlays.messageCalls;
+    core.transfer().copyFileClipboard();
+    ASSERT_TRUE(waitLoaded(core));
+    EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
+    EXPECT_EQ(m_overlays.errorCalls, 1);
+    EXPECT_EQ(m_overlays.lastError, QStringLiteral("Could not open image"));
+    EXPECT_EQ(m_overlays.messageCalls, successBefore);
+}
+
+TEST_F(TestClipboard, changingDirectoryOrClosingRetiresPendingClipboardResults) {
+    const QString file = QDir(m_alpha).filePath("a.png");
+    for(const bool close : {false, true}) {
+        SCOPED_TRACE(close ? "close" : "directory change");
+        WorkerPool pool(1);
+        Core core(headlessDeps(pool));
+        ASSERT_TRUE(core.loadPath(file));
+        ASSERT_TRUE(waitLoaded(core));
+        testpool::PoolHold hold(pool);
+        ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+        core.directoryModel()->unload(file);
+        QApplication::clipboard()->setText("unchanged");
+        core.transfer().copyFileClipboard();
+        if(close) {
+            ASSERT_TRUE(QMetaObject::invokeMethod(&core, "close", Qt::DirectConnection));
+        } else {
+            ASSERT_TRUE(core.loadPath(m_beta));
+        }
+        hold.release();
+        ASSERT_TRY_TRUE_TIMEOUT(!core.directoryModel()->pixelsBusy(), 10000);
+        EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
+        EXPECT_EQ(m_overlays.errorCalls, 0);
+        if(close) {
+            const int messagesBefore = m_overlays.messageCalls;
+            core.transfer().copyFileClipboard();
+            core.transfer().copyPathClipboard();
+            coretest::drainEvents();
+            EXPECT_FALSE(core.directoryModel()->pixelsBusy());
+            EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
+            EXPECT_EQ(m_overlays.messageCalls, messagesBefore);
+        }
+    }
+}
+
+TEST_F(TestClipboard, destroyingTheCopyReceiverDiscardsAnAlreadyPostedPixelResult) {
+    WorkerPool pool(1);
+    auto core = std::make_unique<Core>(headlessDeps(pool));
+    const QString file = QDir(m_alpha).filePath("a.png");
+    ASSERT_TRUE(core->loadPath(file));
+    ASSERT_TRUE(waitLoaded(*core));
+    const auto model = core->directoryModel(); // keep the sender alive after its receiver dies
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+    model->unload(file);
+    QApplication::clipboard()->setText("unchanged");
+    core->transfer().copyFileClipboard();
+    hold.release();
+    pool.waitForOwner(PoolOwner::FullPixels);
+    EXPECT_TRUE(model->pixelsBusy());
+    core.reset();
+    coretest::drainEvents();
+    EXPECT_FALSE(model->pixelsBusy());
+    EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
 }
 
 TEST_F(TestClipboard, draggingAnUndecodedEntryStillOffersTheFile) {

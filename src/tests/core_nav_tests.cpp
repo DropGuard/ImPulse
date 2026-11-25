@@ -19,6 +19,7 @@
 #endif
 #include <QtTest/qtestcase.h>
 #include <QQueue>
+#include "utils/imagefactory.h"
 #include "gui/overlays/imageinfooverlayproxy.h"
 #include "gui/crop/cropcontroller.h"
 #include "gui/overlayhost.h"
@@ -744,12 +745,12 @@ TEST_F(TestCoreNav, openingAFileDecodesNothingOnTheUiThread) {
     ASSERT_TRUE(core.loadPath(a));
     ASSERT_TRY_TRUE_TIMEOUT(!core.firstFramePending(), 10000);
     ASSERT_TRY_TRUE_TIMEOUT(core.directoryModel()->isLoaded(a), 10000);
-    EXPECT_EQ(core.directoryModel()->syncDecodeCount(), 0) << "the cold open decoded on the UI thread";
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), 0) << "the cold open decoded on the UI thread";
     // and a warm open in the same directory
     ASSERT_TRUE(core.loadPath(b));
     ASSERT_TRY_TRUE_TIMEOUT(core.directoryModel()->isLoaded(b), 10000);
     EXPECT_EQ(core.currentFilePath(), b);
-    EXPECT_EQ(core.directoryModel()->syncDecodeCount(), 0) << "the warm open decoded on the UI thread";
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), 0) << "the warm open decoded on the UI thread";
 }
 
 // Showing an image hands its EXIF to the info overlay, and the tags were read
@@ -1020,8 +1021,8 @@ TEST_F(TestCoreNav, setWallpaperOnAnUnsupportedSessionIsASafeNoOp) {
 }
 
 // Set-as-wallpaper on a file that is listed but does not decode must not
-// crash. It asked getImage() for the type to reject non-static files, which
-// for a broken file decoded on the UI thread, returned null and dereferenced
+// crash. It used to inspect the type through a full-image lookup, which for a
+// broken file decoded on the UI thread, returned null and dereferenced
 // it. The type now comes from what the model holds: nothing held is "not a
 // static image", so the broken file is refused with the message, never
 // reaching wallpaperCommand or a launched process. A matching session

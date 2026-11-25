@@ -1,7 +1,7 @@
 /*
  * Core's clipboard and drag-and-drop, as an object: the app as a mime source
  * and sink — clipboard writes, drop-ins, drag-outs, the folder view's paste
- * and the mime payload builders. Owns no state of its own: it reads the
+ * and the mime payload builders. It reads the
  * selection and the model, opens through NavigationController, places files
  * through FileOpsController, and speaks through the overlay and dialog seams.
  * The listing materializes on first load, so the model arrives via
@@ -30,8 +30,36 @@
 #include <QDrag>
 #include <QFileInfo>
 #include <QMimeData>
+#include <QPointer>
 #include <QTemporaryFile>
 #include <QUrl>
+
+namespace {
+QMimeData *mimeDataForPixels(QString path, DocumentType type, const std::shared_ptr<const QImage> &pixels, bool edited,
+                             bool clipboard) {
+    auto *mimeData = new QMimeData();
+    if(type == STATIC && edited && pixels) {
+        // The exported draft lives with its MIME owner, not with the session.
+        // Replacing a clipboard entry or ending a drag removes only its file.
+        auto *tmp = new QTemporaryFile(QDir(settings->tmpDir()).filePath("image-XXXXXX.png"), mimeData);
+        tmp->setAutoRemove(true);
+        const int pngQuality = clipboard ? 30 : 80;
+        if(tmp->open()) {
+            pixels->save(tmp, "png", pngQuality);
+            path = tmp->fileName();
+        } else {
+            qWarning() << "[mime] edited-image temp file did not open:" << tmp->errorString();
+            path = settings->tmpDir() + "image.png";
+            pixels->save(path, nullptr, pngQuality);
+        }
+    }
+    // setImageData during a drag hangs Xorg; only the clipboard carries pixels.
+    if(clipboard && type != VIDEO && pixels)
+        mimeData->setImageData(*pixels);
+    mimeData->setUrls({QUrl::fromLocalFile(path)});
+    return mimeData;
+}
+} // namespace
 
 TransferController::TransferController(const SelectionQuery &selection, NavigationController &nav,
                                        FileOpsController &fileOps, DialogHost *dialogs, IOverlayHost *overlays,
@@ -41,6 +69,7 @@ TransferController::TransferController(const SelectionQuery &selection, Navigati
 }
 
 void TransferController::attachModel(DirectoryModel *model) {
+    cancelPendingCopy();
     m_model = model;
 }
 
@@ -48,23 +77,45 @@ void TransferController::setOverlayHost(IOverlayHost *overlays) {
     m_overlays = overlays;
 }
 
+void TransferController::cancelPendingCopy() {
+    ++m_copyTicket;
+}
+
+void TransferController::stopClipboard() {
+    m_clipboardStopped = true;
+    cancelPendingCopy();
+}
+
 // TODO: also copy selection from folder view?
 void TransferController::copyFileClipboard() {
+    if(m_clipboardStopped)
+        return;
+    const quint64 ticket = ++m_copyTicket;
     if(m_model->listing().isEmpty())
         return;
-
-    QMimeData *mimeData = getMimeDataForImage(m_model->getImage(m_selection.selectedPath()), TARGET_CLIPBOARD);
-
-    // mimeData->text() should already contain an url
-    QByteArray gnomeFormat = QByteArray("copy\n").append(QUrl(mimeData->text()).toEncoded());
-    mimeData->setData("x-special/gnome-copied-files", gnomeFormat);
-    mimeData->setData("application/x-kde-cutselection", "0");
-
-    QApplication::clipboard()->setMimeData(mimeData);
-    m_overlays->showMessage(tr("File copied"));
+    m_model->requestFullPixels(
+        m_selection.selectedPath(), this, [this, ticket](const DirectoryModel::PixelResult &result) {
+            if(ticket != m_copyTicket || result.state == FullPixelsJob::State::Cancelled)
+                return;
+            if(result.state != FullPixelsJob::State::Ready) {
+                m_overlays->showError(tr("Could not open image"));
+                return;
+            }
+            auto *mimeData = mimeDataForPixels(result.path, result.type, result.pixels, result.edited, true);
+            const QByteArray gnomeFormat = QByteArray("copy\n").append(QUrl(mimeData->text()).toEncoded());
+            mimeData->setData("x-special/gnome-copied-files", gnomeFormat);
+            mimeData->setData("application/x-kde-cutselection", "0");
+            const QPointer<TransferController> guard(this);
+            QApplication::clipboard()->setMimeData(mimeData);
+            if(guard && ticket == guard->m_copyTicket)
+                guard->m_overlays->showMessage(tr("File copied"));
+        });
 }
 
 void TransferController::copyPathClipboard() {
+    if(m_clipboardStopped)
+        return;
+    cancelPendingCopy();
     if(m_model->listing().isEmpty())
         return;
     QApplication::clipboard()->setText(m_selection.selectedPath());
@@ -174,7 +225,7 @@ QMimeData *TransferController::mimeDataForPaths(const QList<QString> &paths) {
     if(paths.count() == 1 && m_model->listing().containsFile(paths.first())) {
         // a drag carries a URL; only an edit (always held) needs rendering, so
         // what the model holds is enough and an uncached file is just its path
-        mimeData = getMimeDataForImage(m_model->cachedImage(paths.last()), TARGET_DROP);
+        mimeData = mimeDataForDrag(m_model->cachedImage(paths.last()));
         // the Image object may simply not be in the cache — an entry in the
         // listing is a file whether or not its full-size image was loaded.
         // An empty QMimeData makes every drop target refuse the drag with a
@@ -203,42 +254,11 @@ void TransferController::onDraggedOut(const QList<QString> &paths) {
     drag.exec(Qt::CopyAction | Qt::MoveAction | Qt::LinkAction, Qt::CopyAction);
 }
 
-QMimeData *TransferController::getMimeDataForImage(std::shared_ptr<Image> img, MimeDataTarget target) {
-    QMimeData *mimeData = new QMimeData();
+QMimeData *TransferController::mimeDataForDrag(std::shared_ptr<Image> img) {
     if(!img)
-        return mimeData;
-    QString path = img->filePath();
-    if(img->type() == STATIC) {
-        if(img->isEdited()) {
-            // An edited image has no file on disk: the export hands the
-            // consumer a rendering of the edits. That file used to be one
-            // fixed name, tmpDir/image.png — a drag in flight and a clipboard
-            // entry from two exports shared it, and one consumer read the
-            // other's pixels. The file is now a uniquely-named QTemporaryFile
-            // parented to the QMimeData it serves: it lives exactly as long
-            // as the drag gesture or the clipboard entry does, and the
-            // autoremove takes it away with that, so the file never outlives
-            // the consumer that was handed it.
-            auto *tmp = new QTemporaryFile(QDir(settings->tmpDir()).filePath("image-XXXXXX.png"), mimeData);
-            tmp->setAutoRemove(true);
-            // use faster compression for drag'n'drop
-            int pngQuality = (target == TARGET_DROP) ? 80 : 30;
-            if(tmp->open()) {
-                img->getImage()->save(tmp, "png", pngQuality);
-                path = tmp->fileName();
-            } else {
-                // no writable tmp: fall back to the old fixed name rather
-                // than turning an export into a failure
-                qWarning() << "[mime] edited-image temp file did not open:" << tmp->errorString();
-                path = settings->tmpDir() + "image.png";
-                img->getImage()->save(path, nullptr, pngQuality);
-            }
-        }
-    }
-    // !!! using setImageData() while doing drag'n'drop hangs Xorg !!!
-    // clipboard only!
-    if(img->type() != VIDEO && target == TARGET_CLIPBOARD)
-        mimeData->setImageData(*img->getImage().get());
-    mimeData->setUrls({QUrl::fromLocalFile(path)});
-    return mimeData;
+        return new QMimeData();
+    // Animated images may decode in getImage(). A drag only needs pixels for
+    // a held static draft; everything else is just the original file URL.
+    const auto pixels = img->type() == STATIC && img->isEdited() ? img->getImage() : nullptr;
+    return mimeDataForPixels(img->filePath(), img->type(), pixels, img->isEdited(), false);
 }

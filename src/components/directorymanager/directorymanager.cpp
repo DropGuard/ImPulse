@@ -403,6 +403,7 @@ void DirectoryManager::applySnapshot(EngineBridge::Snapshot snapshot) {
             FSEntry entry(std::move(row.path), std::move(row.name), row.size, fileTimeFromMs(row.mtimeMs), row.isDir);
             entry.id = row.id;
             entry.contentRevision = row.contentRevision;
+            entry.mtimeMs = row.mtimeMs;
             entries.push_back(std::move(entry));
         }
         return entries;

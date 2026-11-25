@@ -227,10 +227,12 @@ TEST_F(TestCrop, cropOwnsEnterEvenWithoutSelection) {
     QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
     QApplication::sendEvent(overlay, &enter);
 
-    EXPECT_TRUE(core.mainWindow()->crop()->isActive());                                            // the surface stayed
-    EXPECT_EQ(core.viewState().viewMode.value(), MODE_DOCUMENT);                                   // no folder switch
-    EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("enter.png"));                         // no navigation
-    EXPECT_TRUE(!core.directoryModel()->getImage(QDir(m_base).filePath("enter.png"))->isEdited()); // nothing applied
+    EXPECT_TRUE(core.mainWindow()->crop()->isActive());                    // the surface stayed
+    EXPECT_EQ(core.viewState().viewMode.value(), MODE_DOCUMENT);           // no folder switch
+    EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("enter.png")); // no navigation
+    const auto image = core.directoryModel()->cachedImage(QDir(m_base).filePath("enter.png"));
+    ASSERT_TRUE(image);
+    EXPECT_FALSE(image->isEdited()); // nothing applied
 }
 
 TEST_F(TestCrop, cropPanelSurvivesAnEarlyTrigger) {

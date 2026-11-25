@@ -122,6 +122,10 @@ if(OPENCV_SUPPORT)
     target_compile_definitions(qimgv_gui PRIVATE USE_OPENCV)
 endif()
 
+target_sources(qimgv_nongui PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/components/fullpixelsjob.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/components/fullpixelsjob.h
+)
 add_subdirectory(components)
 add_subdirectory(sourcecontainers)
 add_subdirectory(utils)

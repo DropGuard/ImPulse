@@ -15,6 +15,8 @@ class FSEntry {
     QString path, name;
     std::uintmax_t size = 0;
     std::filesystem::file_time_type modifyTime;
+    // Exact engine metadata for identity checks; modifyTime is a display conversion.
+    qint64 mtimeMs = 0;
     bool isDirectory = false;
     quint64 id = 0;
     quint64 contentRevision = 0;

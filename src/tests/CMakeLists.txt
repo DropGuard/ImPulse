@@ -110,7 +110,7 @@ set(CPP_TEST_TARGETS
     engine_contract_tests engine_stack_tests
     core_nav_tests core_fileops_tests gui_widget_tests
     crop_tests grid_tests shortcut_scope_tests overlay_keys_tests
-    presenter_tests edit_save_tests slideshow_tests clipboard_tests
+    presenter_tests edit_save_tests slideshow_tests clipboard_tests print_tests
     dispatch_probe_tests harness_sanity_tests)
 
 add_custom_target(check
@@ -130,8 +130,8 @@ endforeach()
 # The core_nav family, split by subject (the same widget-tree link as CORE_NAV):
 # crop, the grid widget, the shortcut scopes, the floating-layer keyboard, the
 # presenter over its scripted view, the edit/save contract, the slideshow, and
-# the clipboard/drag-drop legs. One subject per suite, so a crop change runs
-# crop tests and not the world.
+# the clipboard/drag-drop and print legs. One subject per suite, so a crop change
+# runs crop tests and not the world.
 foreach(suite)
     add_executable(${suite} ${suite}.cpp core_test_helpers.h)
     target_link_libraries(${suite} PRIVATE Qt6::Test qimgv_gui qimgv_nongui)
@@ -141,7 +141,7 @@ endforeach()
 
 # Migrated to GoogleTest: discovery, filtering and per-case processes are the
 # framework's now (see dispatch_probe_tests for the full rationale).
-foreach(suite grid_tests slideshow_tests clipboard_tests overlay_keys_tests crop_tests presenter_tests edit_save_tests shortcut_scope_tests)
+foreach(suite grid_tests slideshow_tests clipboard_tests print_tests overlay_keys_tests crop_tests presenter_tests edit_save_tests shortcut_scope_tests)
     add_executable(${suite} ${suite}.cpp core_test_helpers.h)
     target_link_libraries(${suite} PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_gui qimgv_nongui)
     gtest_discover_tests(${suite} DISCOVERY_TIMEOUT 60 PROPERTIES ENVIRONMENT "${TEST_ENV}" TIMEOUT 300)

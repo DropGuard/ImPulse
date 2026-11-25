@@ -5,6 +5,8 @@
 #include "sourcecontainers/imagestatic.h"
 
 #include <QFile>
+#include <QFileInfo>
+#include <QMetaObject>
 #include <QSet>
 #include <algorithm>
 #include <utility>
@@ -12,6 +14,7 @@
 DirectoryModel::DirectoryModel(WorkerPool &pool, EngineBridge &bridge, QObject *parent)
     : QObject(parent), scaler(std::make_unique<Scaler>(&m_cache, pool)), m_pool(pool), m_dirManager(bridge),
       m_loader(pool), m_draftStore(pool) {
+    qRegisterMetaType<PixelResult>("FullPixelsJob::Result");
     connect(&m_dirManager, &DirectoryManager::loaded, this, &DirectoryModel::onListingOpened);
     connect(&m_dirManager, &DirectoryManager::filesChanged, this, &DirectoryModel::onFilesChanged);
     connect(&m_dirManager, &DirectoryManager::sortingChanged, this, &DirectoryModel::onSortingChanged);
@@ -24,6 +27,9 @@ DirectoryModel::DirectoryModel(WorkerPool &pool, EngineBridge &bridge, QObject *
 }
 
 DirectoryModel::~DirectoryModel() {
+    m_pool.drain(PoolOwner::FullPixels);
+    m_pool.cancel(PoolOwner::FullPixels);
+    m_pool.waitForOwner(PoolOwner::FullPixels);
     m_loader.clearTasks();
     // an edit still queued dies unreported with the vector; one already
     // computing is waited out, so no report outlives the flights it names
@@ -74,6 +80,7 @@ void DirectoryModel::moveFileTo(const QString &srcFile, const QString &destDirPa
 }
 // -----------------------------------------------------------------------------
 bool DirectoryModel::setDirectory(const QString &path) {
+    ++m_directoryEpoch;
     m_loader.invalidate();
     m_reloads.clear();
     m_cache.clear();
@@ -280,6 +287,7 @@ void DirectoryModel::onListingOpened() {
     bool detached = false;
     for(auto it = m_edits.begin(); it != m_edits.end(); ++it) {
         if(it->entryId != 0 && editAt(it->sourcePath) != it.key()) {
+            bumpDraftRevision(it->sourcePath);
             it->entryId = 0;
             detached = true;
         }
@@ -301,9 +309,13 @@ void DirectoryModel::onFilesChanged(const ListingFileChanges &changes) {
             if(it->entryId != file.id)
                 continue;
             if(file.newPath.isEmpty()) {
+                bumpDraftRevision(it->sourcePath);
                 it->entryId = 0;
                 detached = true;
             } else {
+                const auto oldPath = it->sourcePath;
+                bumpDraftRevision(oldPath);
+                bumpDraftRevision(file.newPath);
                 const auto pixels = it->image->getImage();
                 it->sourcePath = file.newPath;
                 it->image = it->image->editedCopy(file.newPath, pixels);
@@ -313,8 +325,31 @@ void DirectoryModel::onFilesChanged(const ListingFileChanges &changes) {
     }
     if(detached)
         emit editDraftDetached();
-    for(const auto &path : changes.contentChanged)
+    for(const auto &path : changes.contentChanged) {
+        const int index = m_dirManager.indexOfFile(path);
+        if(index >= 0) {
+            const auto &entry = m_dirManager.fileEntryAt(index);
+            for(auto flight = m_fullPixelsFlights.begin(); flight != m_fullPixelsFlights.end(); ++flight) {
+                if(!flight->started || flight->contentChanged || flight->directoryEpoch != m_directoryEpoch ||
+                   flight->path != path || flight->entryId != entry.id ||
+                   flight->contentRevision == entry.contentRevision)
+                    continue;
+                // The mirror can publish an older intermediate write before
+                // catching up. While the captured disk is unchanged, advance
+                // through those notices until its exact stamp is published.
+                // After catch-up, any further content change retires the flight.
+                if(flight->awaitingMirrorCatchup && entry.contentRevision > flight->contentRevision &&
+                   stampFor(path) == flight->diskStamp) {
+                    flight->contentRevision = entry.contentRevision;
+                    if(mirrorMatchesStamp(entry, flight->diskStamp))
+                        flight->awaitingMirrorCatchup = false;
+                } else {
+                    flight->contentChanged = true;
+                }
+            }
+        }
         onFileModified(path);
+    }
     emit filesReconciled(changes);
 }
 
@@ -372,24 +407,192 @@ bool DirectoryModel::hasEdit(const QString &filePath) const {
     return !editAt(filePath).isNull();
 }
 
-// returns cached image
-// if image is not cached, loads it in the main thread
-// for async access use loadAsync(), then catch onImageReady()
-std::shared_ptr<Image> DirectoryModel::getImage(const QString &filePath) {
-    if(auto edited = editedImageAt(filePath))
-        return edited;
-    std::shared_ptr<Image> img = m_cache.get(filePath);
-    if(img)
-        return img;
-    // the one place absence is flattened back into a null pointer, because the
-    // callers of getImage() hand it straight to sinks that test for it
-    // (guiSetImage, getMimeDataForImage). Everything upstream of this line
-    // carries std::optional and cannot forward the question unknowingly.
-    // permitted for the two callers that need full pixels the cache may not
-    // hold: copy to clipboard (setImageData) and print. Every command that only
-    // asks about the image on screen reads cachedImage() instead.
-    UiDecodePermit permit("getImage fallback: clipboard copy and print need full pixels");
-    return m_loader.load(filePath, LoadPolicy::fromSettings()).value_or(nullptr);
+DirectoryModel::DiskStamp DirectoryModel::stampFor(const QString &path) {
+    QFileInfo info(path);
+    info.refresh();
+    return {info.isFile(), info.lastModified(), info.isFile() ? info.size() : -1};
+}
+
+bool DirectoryModel::mirrorMatchesStamp(const FSEntry &entry, const DiskStamp &stamp) {
+    return stamp.isFile && stamp.modified.isValid() && stamp.size >= 0 &&
+           entry.size == static_cast<std::uintmax_t>(stamp.size) && entry.mtimeMs == stamp.modified.toMSecsSinceEpoch();
+}
+
+void DirectoryModel::requestFullPixels(const QString &path, QObject *receiver, PixelCompletion completion) {
+    const int index = m_dirManager.indexOfFile(path);
+    FullPixelsFlight flight;
+    flight.ticket = ++m_nextFullPixelsTicket;
+    flight.directoryEpoch = m_directoryEpoch;
+    flight.entryId = index >= 0 ? m_dirManager.fileEntryAt(index).id : 0;
+    flight.path = path;
+    flight.receiver = receiver;
+    flight.completion = std::move(completion);
+    const quint64 ticket = flight.ticket;
+    m_fullPixelsFlights.insert(ticket, std::move(flight));
+    afterEdits(path, [this, ticket] {
+        startFullPixels(ticket);
+    });
+}
+
+bool DirectoryModel::pixelsBusy() const {
+    return !m_fullPixelsFlights.isEmpty();
+}
+
+void DirectoryModel::startFullPixels(quint64 ticket) {
+    auto it = m_fullPixelsFlights.find(ticket);
+    if(it == m_fullPixelsFlights.end())
+        return;
+    if(!it->receiver) {
+        retireFullPixels(ticket);
+        return;
+    }
+
+    PixelResult result;
+    result.path = it->path;
+    if(it->directoryEpoch != m_directoryEpoch) {
+        result.state = FullPixelsJob::State::Cancelled;
+        queueFullPixelsResult(ticket, std::move(result));
+        return;
+    }
+    if(it->entryId == 0) {
+        result.state = FullPixelsJob::State::Failed;
+        queueFullPixelsResult(ticket, std::move(result));
+        return;
+    }
+    const int index = m_dirManager.indexOfFile(it->path);
+    if(index < 0 || m_dirManager.fileEntryAt(index).id != it->entryId) {
+        result.state = FullPixelsJob::State::Cancelled;
+        queueFullPixelsResult(ticket, std::move(result));
+        return;
+    }
+
+    const auto &entry = m_dirManager.fileEntryAt(index);
+    it->started = true;
+    it->contentRevision = entry.contentRevision;
+    it->diskStamp = stampFor(it->path);
+    it->awaitingMirrorCatchup = !mirrorMatchesStamp(entry, it->diskStamp);
+    it->draftRevision = m_draftRevisions.value(it->path);
+    it->draftId = editAt(it->path);
+    if(!it->draftId.isNull()) {
+        const auto draft = m_edits.constFind(it->draftId);
+        if(draft == m_edits.cend()) {
+            result.state = FullPixelsJob::State::Cancelled;
+        } else {
+            it->draftImage = draft->image;
+            it->draftPixels = draft->image->getImage();
+            result.type = draft->image->type();
+            result.edited = true;
+            result.pixels = it->draftPixels;
+            result.state =
+                result.pixels && !result.pixels->isNull() ? FullPixelsJob::State::Ready : FullPixelsJob::State::Failed;
+        }
+        queueFullPixelsResult(ticket, std::move(result));
+        return;
+    }
+
+    if(it->diskStamp.isFile) {
+        const auto cached = std::dynamic_pointer_cast<ImageStatic>(m_cache.get(it->path));
+        if(cached && cached->type() == DocumentType::STATIC && !cached->isScaledResult() &&
+           cached->lastModified() == it->diskStamp.modified && cached->fileSize() == it->diskStamp.size) {
+            result.type = cached->type();
+            result.edited = cached->isEdited();
+            result.pixels = cached->getImage();
+            if(result.pixels && !result.pixels->isNull()) {
+                result.state = FullPixelsJob::State::Ready;
+                queueFullPixelsResult(ticket, std::move(result));
+                return;
+            }
+        }
+    }
+
+    auto job = std::make_unique<FullPixelsJob>(ticket, it->path, LoadPolicy::fromSettings());
+    connect(
+        job.get(), &FullPixelsJob::finished, this,
+        [this](quint64 completedTicket, PixelResult completed) {
+            finishFullPixels(completedTicket, std::move(completed));
+        },
+        Qt::QueuedConnection);
+    m_pool.submit(PoolOwner::FullPixels, 2, std::move(job));
+}
+
+void DirectoryModel::queueFullPixelsResult(quint64 ticket, PixelResult result) {
+    QMetaObject::invokeMethod(
+        this,
+        [this, ticket, result = std::move(result)]() mutable {
+            finishFullPixels(ticket, std::move(result));
+        },
+        Qt::QueuedConnection);
+}
+
+bool DirectoryModel::fullPixelsStillCurrent(const FullPixelsFlight &flight) const {
+    if(flight.directoryEpoch != m_directoryEpoch)
+        return false;
+    const int index = m_dirManager.indexOfFile(flight.path);
+    if(index < 0)
+        return false;
+    const auto &entry = m_dirManager.fileEntryAt(index);
+    if(entry.id != flight.entryId)
+        return false;
+    if(!(stampFor(flight.path) == flight.diskStamp))
+        return false;
+    if(flight.contentChanged || entry.contentRevision != flight.contentRevision)
+        return false;
+    if(m_draftRevisions.value(flight.path) != flight.draftRevision)
+        return false;
+    const QUuid currentDraftId = editAt(flight.path);
+    if(currentDraftId != flight.draftId)
+        return false;
+    if(!flight.draftId.isNull()) {
+        const auto draft = m_edits.constFind(flight.draftId);
+        if(draft == m_edits.cend() || draft->image != flight.draftImage ||
+           draft->image->getImage() != flight.draftPixels)
+            return false;
+    }
+    return true;
+}
+
+void DirectoryModel::finishFullPixels(quint64 ticket, PixelResult result) {
+    auto it = m_fullPixelsFlights.find(ticket);
+    if(it == m_fullPixelsFlights.end())
+        return;
+    if(result.path != it->path) {
+        result = PixelResult{};
+        result.path = it->path;
+        result.state = FullPixelsJob::State::Failed;
+    }
+    if(result.state != FullPixelsJob::State::Cancelled && it->started && !fullPixelsStillCurrent(*it)) {
+        result.state = FullPixelsJob::State::Cancelled;
+        result.pixels.reset();
+    }
+
+    const QPointer<QObject> receiver = it->receiver;
+    const PixelCompletion completion = it->completion;
+    QPointer<DirectoryModel> self(this);
+    if(receiver && completion)
+        completion(std::move(result));
+    if(self)
+        self->retireFullPixels(ticket);
+}
+
+void DirectoryModel::retireFullPixels(quint64 ticket) {
+    const auto it = m_fullPixelsFlights.find(ticket);
+    if(it == m_fullPixelsFlights.end())
+        return;
+    const QString path = it->path;
+    m_fullPixelsFlights.erase(it);
+    const bool anotherForPath =
+        std::any_of(m_fullPixelsFlights.cbegin(), m_fullPixelsFlights.cend(), [&path](const FullPixelsFlight &flight) {
+            return flight.path == path;
+        });
+    if(!anotherForPath)
+        m_draftRevisions.remove(path);
+}
+
+void DirectoryModel::bumpDraftRevision(const QString &path) {
+    if(std::any_of(m_fullPixelsFlights.cbegin(), m_fullPixelsFlights.cend(), [&path](const FullPixelsFlight &flight) {
+           return flight.path == path;
+       }))
+        m_draftRevisions.insert(path, ++m_nextDraftRevision);
 }
 
 QUuid DirectoryModel::editAt(const QString &path) const {
@@ -529,12 +732,16 @@ bool DirectoryModel::landEdit(const EditFlight &flight, const QString &path, con
     }
     draft.image = base->editedCopy(path, pixels);
     m_edits.insert(id, std::move(draft));
+    bumpDraftRevision(path);
     m_draftStore.write(id, path, pixels);
     emit imageUpdated(path);
     return true;
 }
 
 void DirectoryModel::finishEdit(const QUuid &id) {
+    const auto draft = m_edits.constFind(id);
+    if(draft != m_edits.cend())
+        bumpDraftRevision(draft->sourcePath);
     m_edits.remove(id);
     m_draftStore.remove(id);
 }

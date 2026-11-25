@@ -376,7 +376,9 @@ TEST_F(TestOverlayKeys, surfacesConsumeTheWalkButStillYieldDisplayKeys) {
     press(cropOverlay, Qt::Key_Right, "Right");
     EXPECT_EQ(nextImage.count(), 0); // consumed: never reached the action system
     EXPECT_EQ(selection.count(), 1); // and the frame was not cleared
-    EXPECT_EQ(core.directoryModel()->getImage(a)->size(), QSize(8, 8));
+    const auto image = core.directoryModel()->cachedImage(a);
+    ASSERT_TRUE(image);
+    EXPECT_EQ(image->size(), QSize(8, 8));
 }
 
 // The list itself: what counts as "changes which file is being acted on".

@@ -30,6 +30,7 @@
 #include "engine_stack_fixture.h"
 #include "testhelpers.h"
 #include "utils/fileoperations.h"
+#include "utils/imagefactory.h"
 
 // The coordinator kernel, recorded: NavigationController's calls into
 // guiSetImage / updateInfoString / showGui are the INavigationHost contract —
@@ -541,10 +542,10 @@ TEST_F(TestCoreFileOps, removePermanentDeletesAfterScriptedConfirmation) {
     EXPECT_EQ(m_ui.confirmCalls, 1);
 }
 
-// Removing the file on screen asked getImage() whether it was animated or a
-// video (those hold the file open, so the view closes first). For a file that
-// does not decode, that was a synchronous decode, a null answer and a
-// dereference of it. A broken file is exactly the kind a user deletes.
+// Removing the file on screen used to fetch the full image to decide whether it
+// was animated or a video (those hold the file open, so the view closes first).
+// For a file that does not decode, that could synchronously decode again, return
+// no image and dereference it. A broken file is exactly the kind a user deletes.
 TEST_F(TestCoreFileOps, removingAnUndecodableFileOnScreenRemovesIt) {
     const QString broken = QDir(m_alpha).filePath("broken.png");
     {
@@ -593,11 +594,11 @@ TEST_F(TestCoreFileOps, thePaletteImageReachesTheViewReadyToPaintAndStaysPalette
 }
 
 // The commands that only ask about the image on screen decode nothing on the UI
-// thread. Each used to call getImage(), whose fallback decodes an uncached file
-// synchronously at full resolution: the info string, a scaling request, a drag
+// thread. Each used to request the full image, which could synchronously decode
+// an uncached file at full resolution: the info string, a scaling request, a drag
 // start (it carries a URL), a script launch (it substitutes the path), and the
 // redisplay after a discarded edit (the original arrives from the pool). The
-// file is evicted before each so the fallback is the path under test.
+// file is evicted before each so an accidental UI-thread decode is observable.
 TEST_F(TestCoreFileOps, commandsAboutTheImageOnScreenDecodeNothingOnTheUiThread) {
     const QString dir = uniqueDir("nosyncops");
     const QString file = QDir(dir).filePath("r.png");
@@ -611,30 +612,30 @@ TEST_F(TestCoreFileOps, commandsAboutTheImageOnScreenDecodeNothingOnTheUiThread)
     auto *model = core().directoryModel().get();
     const auto evictAndCount = [&] {
         model->unload(file);
-        return model->syncDecodeCount();
+        return UiDecodePermit::unpermittedDecodes();
     };
 
     int before = evictAndCount();
     core().updateInfoString();
-    EXPECT_EQ(model->syncDecodeCount(), before) << "updateInfoString decoded";
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), before) << "updateInfoString decoded";
 
     before = evictAndCount();
     // private slots, reached the way their signals reach them (MW::scalingRequested
     // and ActionManager::runScript); the headless fixture has no MW to emit the first
     ASSERT_TRUE(QMetaObject::invokeMethod(&core(), "scalingRequest", Qt::DirectConnection, Q_ARG(QSize, QSize(8, 4)),
                                           Q_ARG(ScalingFilter, QI_FILTER_BILINEAR)));
-    EXPECT_EQ(model->syncDecodeCount(), before) << "a scaling request decoded";
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), before) << "a scaling request decoded";
 
     before = evictAndCount();
     std::unique_ptr<QMimeData> mime(core().transfer().mimeDataForPaths({file}));
-    EXPECT_EQ(model->syncDecodeCount(), before) << "a drag start decoded";
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), before) << "a drag start decoded";
     ASSERT_TRUE(mime && mime->hasUrls());
     EXPECT_EQ(mime->urls().value(0).toLocalFile(), file);
 
     before = evictAndCount();
     ASSERT_TRUE(QMetaObject::invokeMethod(&core(), "runScript", Qt::DirectConnection,
                                           Q_ARG(QString, QStringLiteral("no-such-script-for-this-test"))));
-    EXPECT_EQ(model->syncDecodeCount(), before) << "a script launch decoded";
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), before) << "a script launch decoded";
 
     // discard: the edit computes on the pool and lands first; the redisplay
     // after the discard must decode nothing either
@@ -642,9 +643,9 @@ TEST_F(TestCoreFileOps, commandsAboutTheImageOnScreenDecodeNothingOnTheUiThread)
     core().editing().flipH();
     ASSERT_TRY_TRUE_TIMEOUT(model->hasEdit(file) && core().isSettled(), 10000);
     const int shownBefore = m_view.showImageCalls;
-    before = model->syncDecodeCount();
+    before = UiDecodePermit::unpermittedDecodes();
     core().editing().discardEdits();
-    EXPECT_EQ(model->syncDecodeCount(), before) << "the redisplay after a discard decoded";
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), before) << "the redisplay after a discard decoded";
     ASSERT_TRY_TRUE_TIMEOUT(m_view.showImageCalls > shownBefore && core().isSettled(), 10000);
     EXPECT_EQ(m_view.lastImageSize, QSize(16, 8)) << "the original never came back to the view";
     EXPECT_FALSE(model->hasEdit(file));
@@ -947,7 +948,7 @@ TEST_F(TestCoreFileOps, externalModificationFollowsTheDiskButNeverClobbersEdits)
     // noise; what the test asserts is that the watcher path below adds nothing
     const int messageBaseline = m_overlays.messageCalls;
     auto *model = core().directoryModel().get();
-    const int syncBeforeExternalReload = model->syncDecodeCount();
+    const int syncBeforeExternalReload = UiDecodePermit::unpermittedDecodes();
 
     // (a) unedited, through the real watcher: an external rewrite is
     // followed down to a repaint. The watcher leg gets a wide window —
@@ -968,7 +969,8 @@ TEST_F(TestCoreFileOps, externalModificationFollowsTheDiskButNeverClobbersEdits)
         ASSERT_TRUE(image) << (qt_test_held ? "" : "the condition did not hold before the deadline");
         EXPECT_EQ(image->size(), QSize(20, 10));
     }
-    EXPECT_EQ(model->syncDecodeCount(), syncBeforeExternalReload) << "the watcher reload decoded on the UI thread";
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), syncBeforeExternalReload)
+        << "the watcher reload decoded on the UI thread";
     {
         const bool qt_test_held = QTest::qWaitFor(
             [&] {
@@ -989,7 +991,9 @@ TEST_F(TestCoreFileOps, externalModificationFollowsTheDiskButNeverClobbersEdits)
     core().editing().flipH();
     // the flip's own landing repaints: the baseline is taken after it
     ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->hasEdit(file) && core().isSettled(), 10000);
-    EXPECT_TRUE(core().directoryModel()->getImage(file)->isEdited());
+    const auto edited = core().directoryModel()->cachedImage(file);
+    ASSERT_TRUE(edited);
+    EXPECT_TRUE(edited->isEdited());
     const int showCallsBefore = m_view.showImageCalls;
     QImage other(4, 4, QImage::Format_RGB32);
     other.fill(Qt::green);
@@ -1000,9 +1004,10 @@ TEST_F(TestCoreFileOps, externalModificationFollowsTheDiskButNeverClobbersEdits)
     EXPECT_TRUE(QMetaObject::invokeMethod(core().directoryModel().get(), "onFileModified", Q_ARG(QString, file)));
 
     EXPECT_EQ(m_overlays.messageCalls, messageBaseline + 1);
-    EXPECT_TRUE(core().directoryModel()->getImage(file)->isEdited());
-    EXPECT_EQ(core().directoryModel()->getImage(file)->size(),
-              QSize(20, 10));                          // the edited geometry, not the disk's 4x4
+    const auto stillEdited = core().directoryModel()->cachedImage(file);
+    ASSERT_TRUE(stillEdited);
+    EXPECT_TRUE(stillEdited->isEdited());
+    EXPECT_EQ(stillEdited->size(), QSize(20, 10));     // the edited geometry, not the disk's 4x4
     EXPECT_EQ(m_view.showImageCalls, showCallsBefore); // no clobber repaint
 
     // one external save surfaces as several wire/mirror cycles: the same
@@ -1047,7 +1052,7 @@ TEST_F(TestCoreFileOps, f5ReloadIsAsyncDeduplicatedAndSettlesAfterUiDelivery) {
     QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
     const int shownBeforeReload = view.showImageCalls;
     const int closedBeforeReload = view.closeImageCalls;
-    const int syncBeforeReload = model->syncDecodeCount();
+    const int syncBeforeReload = UiDecodePermit::unpermittedDecodes();
     bool zeroTimerRan = false;
     QTimer::singleShot(0, &core, [&zeroTimerRan] {
         zeroTimerRan = true;
@@ -1060,7 +1065,7 @@ TEST_F(TestCoreFileOps, f5ReloadIsAsyncDeduplicatedAndSettlesAfterUiDelivery) {
     EXPECT_FALSE(core.isSettled()) << "F5 reported settled before its asynchronous full reload landed";
     EXPECT_TRUE(model->loaderBusy());
     EXPECT_FALSE(model->cachedImage(file)) << "F5 left the stale cached image available";
-    EXPECT_EQ(model->syncDecodeCount(), syncBeforeReload) << "F5 decoded on the UI thread";
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), syncBeforeReload) << "F5 decoded on the UI thread";
     EXPECT_EQ(view.closeImageCalls, closedBeforeReload) << "F5 closed the existing frame";
     EXPECT_TRUE(pool.hasQueuedOrRunning<LoaderRunnable>(PoolOwner::SaveReload, [&file](const LoaderRunnable &job) {
         return job.loadPath() == file;
@@ -1077,7 +1082,7 @@ TEST_F(TestCoreFileOps, f5ReloadIsAsyncDeduplicatedAndSettlesAfterUiDelivery) {
     EXPECT_EQ(reloaded->getImage()->pixelColor(0, 0), QColor(Qt::red));
     EXPECT_EQ(view.showImageCalls, shownBeforeReload + 1) << "repeated F5 requests produced more than one frame";
     EXPECT_EQ(view.displayedColors.constLast(), QColor(Qt::red));
-    EXPECT_EQ(model->syncDecodeCount(), syncBeforeReload);
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), syncBeforeReload);
 
     // Preserve reload's cache-only trigger boundary: with no cache, F5 does not
     // create a request or synchronously recover the missing frame.
@@ -1087,7 +1092,7 @@ TEST_F(TestCoreFileOps, f5ReloadIsAsyncDeduplicatedAndSettlesAfterUiDelivery) {
     EXPECT_FALSE(model->loaderBusy());
     EXPECT_FALSE(model->cachedImage(file));
     EXPECT_EQ(view.showImageCalls, shownWithoutCache);
-    EXPECT_EQ(model->syncDecodeCount(), syncBeforeReload);
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), syncBeforeReload);
 }
 
 // A reload for A may finish after navigation has moved to B. Neither a successful
@@ -1190,7 +1195,7 @@ TEST_F(TestCoreFileOps, reloadAndSaveRedisplayPreserveAnInFlightDraftAndFrame) {
     ASSERT_TRUE(core.loadPath(file));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     ASSERT_EQ(view.displayedColors.constLast(), QColor(Qt::red));
-    const int syncBaseline = model->syncDecodeCount();
+    const int syncBaseline = UiDecodePermit::unpermittedDecodes();
 
     {
         testpool::PoolHold hold(pool);
@@ -1206,7 +1211,7 @@ TEST_F(TestCoreFileOps, reloadAndSaveRedisplayPreserveAnInFlightDraftAndFrame) {
     ASSERT_TRUE(draft && draft->isEdited());
     EXPECT_EQ(draft->getImage()->pixelColor(0, 0), QColor(Qt::blue));
     EXPECT_EQ(view.displayedColors.constLast(), QColor(Qt::blue));
-    EXPECT_EQ(model->syncDecodeCount(), syncBaseline);
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), syncBaseline);
 
     {
         testpool::PoolHold hold(pool);
@@ -1224,7 +1229,7 @@ TEST_F(TestCoreFileOps, reloadAndSaveRedisplayPreserveAnInFlightDraftAndFrame) {
     EXPECT_FALSE(saved->isEdited());
     EXPECT_EQ(saved->getImage()->pixelColor(0, 0), QColor(Qt::blue));
     EXPECT_EQ(view.displayedColors.constLast(), QColor(Qt::blue)) << "the save's redisplay left the frame owed";
-    EXPECT_EQ(model->syncDecodeCount(), syncBaseline);
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), syncBaseline);
     EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
 }
 
@@ -1298,11 +1303,13 @@ TEST_F(TestCoreFileOps, pendingSurfacesLockFolderEntryAndNavigation) {
     {
         const bool qt_test_held = QTest::qWaitFor(
             [&] {
-                return core().directoryModel()->getImage(b)->isEdited();
+                const auto image = core().directoryModel()->cachedImage(b);
+                return image && image->isEdited();
             },
             10000);
-        EXPECT_TRUE(core().directoryModel()->getImage(b)->isEdited())
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
+        const auto edited = core().directoryModel()->cachedImage(b);
+        ASSERT_TRUE(edited) << (qt_test_held ? "" : "the condition did not hold before the deadline");
+        EXPECT_TRUE(edited->isEdited()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
     }
     EXPECT_TRUE(!core().loadPath(b)); // the walk away is denied: the edit is uncommitted
     EXPECT_EQ(core().currentFilePath(), b);
@@ -1430,7 +1437,7 @@ TEST_F(TestCoreFileOps, scalingResultsAreDeliveredForTheCurrentPathOnly) {
     // and isSettled() includes the frame for the file on screen
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
 
-    auto image = core.directoryModel()->getImage(img);
+    auto image = core.directoryModel()->cachedImage(img);
     ASSERT_TRUE(image);
     const ScalerRequest req(image, QSize(16, 16), img, settings->scalingFilter(), settings->smoothUpscaling());
     auto result = std::make_shared<const QImage>(16, 16, QImage::Format_RGB32);

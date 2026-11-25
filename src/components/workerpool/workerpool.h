@@ -55,6 +55,9 @@ enum class PoolOwner : quint8 {
     // A save's full-quality redisplay has a required continuation; ordinary
     // Loader flight-window pruning must not drop it and strand the save.
     SaveReload,
+    // Explicit full-resolution pixels requested by copy/print. This owner is
+    // outside Loader's navigation window and is never pruned as preload work.
+    FullPixels,
     // Background upkeep that belongs to no request: the thumbnail store's
     // sweep is the first such job. It gets its own owner rather than riding
     // Thumbnailer's, because the two have opposite lifetimes — a sweep must not

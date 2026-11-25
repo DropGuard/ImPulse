@@ -2,6 +2,7 @@
 
 #include <QObject>
 
+#include <functional>
 #include <memory>
 #include <QDebug>
 #include <QMutex>
@@ -72,6 +73,9 @@ class Core : public QObject, public INavigationHost {
         // optional: only tests exercising crop flows need to provide one —
         // toggleCropPanel guards on it, everything else never touches it
         ICropSurface *crop = nullptr;
+        // optional display sink: headless tests record immutable full pixels;
+        // production opens the window-parented PrintDialog when this is empty
+        std::function<void(std::shared_ptr<const QImage>, const QString &)> showPrint;
     };
 
     // The no-argument form is the production assembly. Kept as a separate
@@ -240,6 +244,13 @@ class Core : public QObject, public INavigationHost {
     // headless test. Borrow/own — the window owns its own.
     DialogHost *m_dialogs = nullptr;
     std::unique_ptr<DialogHost> m_ownedDialogs;
+    // Optional print display seam, shared by both construction branches. The
+    // busy interval includes the display call's nested modal event loop; this
+    // duplicate-print guard is not a navigation gate.
+    std::function<void(std::shared_ptr<const QImage>, const QString &)> m_showPrint;
+    quint64 m_printToken = 0;
+    bool m_printBusy = false;
+    bool m_closing = false;
 
     // where Core's messages and overlay commands go: MainWindow's OverlayHost in
     // production, a scripted host in a test that does not want a window. Not

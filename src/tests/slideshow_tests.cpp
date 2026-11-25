@@ -11,6 +11,7 @@
 #include "components/actionmanager/actionmanager.h"
 #include "components/scriptmanager/scriptmanager.h"
 #include "utils/inputmap.h"
+#include "utils/imagefactory.h"
 #include "gui/dialogs/settingsdialog.h"
 
 class TestSlideshow : public ::testing::Test {
@@ -202,7 +203,7 @@ TEST_F(TestSlideshow, editingIsRefusedWhileTheSlideshowRuns) {
     const QStringList files = slideshowFiles("show6");
     EXPECT_TRUE(core().loadPath(files.at(0)));
     EXPECT_TRUE(waitSettled(core()));
-    auto img = core().directoryModel()->getImage(core().currentFilePath());
+    auto img = core().directoryModel()->cachedImage(core().currentFilePath());
     ASSERT_TRUE(img); // every observation below dereferences the image
     EXPECT_TRUE(!img->isEdited());
 
@@ -232,18 +233,18 @@ TEST_F(TestSlideshow, editingIsRefusedWhileTheSlideshowRuns) {
     core().editing().flipH();
     ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->hasEdit(core().currentFilePath()) && core().isSettled(), 10000);
     // Re-read: an edit is a draft the model holds against the path, and
-    // getImage() answers with it. The pointer captured at the top is the
+    // cachedImage() returns it. The pointer captured at the top is the
     // ORIGINAL, which an edit does not mutate in place.
-    const auto afterEdit = core().directoryModel()->getImage(core().currentFilePath());
+    const auto afterEdit = core().directoryModel()->cachedImage(core().currentFilePath());
     ASSERT_TRUE(afterEdit);
     EXPECT_TRUE(afterEdit->isEdited()) << "the edit stayed refused after the clock stopped";
 }
 
 // A file that is listed but does not decode (right extension, junk bytes) is
 // a slideshow stop like any other. The tick's load fails, and the timer arm
-// asked getImage() for the type: a second synchronous decode of the same
-// broken file, a null answer, and a dereference of it. The show must survive
-// the file and keep its clock, so the next tick moves past it.
+// used to inspect its type through a full-image lookup: that could synchronously
+// decode the same broken file again, return no image, and dereference it. The
+// show must survive the file and keep its clock, so the next tick moves past it.
 TEST_F(TestSlideshow, anUndecodableFileDoesNotStopTheSlideshow) {
     const QStringList files = slideshowFiles("show7");
     {
@@ -256,11 +257,10 @@ TEST_F(TestSlideshow, anUndecodableFileDoesNotStopTheSlideshow) {
     core().startSlideshow();
     ASSERT_TRUE(core().slideshowClock().isActive());
 
-    const int decodesBefore = core().directoryModel()->syncDecodeCount();
+    const int decodesBefore = UiDecodePermit::unpermittedDecodes();
     core().nextImageSlideshow();
     EXPECT_EQ(core().currentFilePath(), files.at(1));
-    EXPECT_LE(core().directoryModel()->syncDecodeCount(), decodesBefore + 1)
-        << "arming the clock decoded the broken file again";
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), decodesBefore) << "arming the clock decoded the broken file again";
     EXPECT_TRUE(core().viewState().slideshow);
     EXPECT_TRUE(core().slideshowClock().isActive()) << "the broken file stopped the clock";
 

@@ -56,12 +56,6 @@ bool Loader::isLoading(const QString &path) const {
            m_pool.hasQueuedOrRunning<LoaderRunnable>(PoolOwner::SaveReload, match);
 }
 
-std::optional<std::shared_ptr<Image>> Loader::load(const QString &path, const LoadPolicy &policy) {
-    // sync path (clipboard copy and print): always full quality
-    ++m_syncLoads;
-    return ImageFactory::createImage(path, false, policy);
-}
-
 // clears all buffered tasks before loading
 void Loader::loadAsyncPriority(const QString &path, const LoadPolicy &policy) {
     clearPool();

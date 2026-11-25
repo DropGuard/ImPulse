@@ -1,13 +1,16 @@
 #pragma once
 
+#include <QDateTime>
 #include <QHash>
+#include <QObject>
+#include <QPointer>
 #include <deque>
 #include <functional>
 #include <optional>
-#include <QObject>
 #include "cache/cache.h"
 #include "directorymanager/directorymanager.h"
 #include "editdraftstore.h"
+#include "fullpixelsjob.h"
 #include "savejob.h"
 #include "scaler/scaler.h"
 #include "loader/loader.h"
@@ -63,17 +66,19 @@ class DirectoryModel : public QObject {
     void unload(int index);
 
     bool loaderBusy() const;
-    // decodes the loader ran on the calling (UI) thread so far
-    int syncDecodeCount() const {
-        return m_loader.syncLoads();
-    }
 
     // what the model already holds for the path — the draft, else the cached
     // image — or null. Never decodes: for questions about the image on
     // screen (its type, whether it plays) that must not cost a decode, and
     // whose honest answer for an undecodable file is "nothing is held".
     std::shared_ptr<Image> cachedImage(const QString &filePath) const;
-    std::shared_ptr<Image> getImage(const QString &filePath);
+
+    using PixelResult = FullPixelsJob::Result;
+    using PixelCompletion = std::function<void(PixelResult)>;
+    // Captures this path's row and directory epoch. Completion is always queued
+    // to this object's thread and guarded by receiver's lifetime.
+    void requestFullPixels(const QString &path, QObject *receiver, PixelCompletion completion);
+    bool pixelsBusy() const;
 
     using EditTransform = std::function<std::unique_ptr<const QImage>(std::shared_ptr<const QImage>)>;
     // Queues one edit of the file; false when the file is not a listed row.
@@ -130,6 +135,32 @@ class DirectoryModel : public QObject {
     void saveStateChanged();
 
   private:
+    struct DiskStamp {
+        bool isFile = false;
+        QDateTime modified;
+        qint64 size = -1;
+        bool operator==(const DiskStamp &other) const {
+            return isFile == other.isFile && modified == other.modified && size == other.size;
+        }
+    };
+    struct FullPixelsFlight {
+        quint64 ticket = 0;
+        quint64 directoryEpoch = 0;
+        quint64 entryId = 0;
+        QString path;
+        QPointer<QObject> receiver;
+        PixelCompletion completion;
+        bool started = false;
+        quint64 contentRevision = 0;
+        DiskStamp diskStamp;
+        bool awaitingMirrorCatchup = false;
+        bool contentChanged = false;
+        quint64 draftRevision = 0;
+        QUuid draftId;
+        std::shared_ptr<ImageStatic> draftImage;
+        std::shared_ptr<const QImage> draftPixels;
+    };
+
     WorkerPool &m_pool;
     DirectoryManager m_dirManager;
     Loader m_loader;
@@ -142,6 +173,19 @@ class DirectoryModel : public QObject {
     // Retained through UI delivery, not just while the worker is busy.
     QHash<QString, ReloadFlight> m_reloads;
     quint64 m_nextReloadTicket = 0;
+    QHash<quint64, FullPixelsFlight> m_fullPixelsFlights;
+    quint64 m_nextFullPixelsTicket = 0;
+    QHash<QString, quint64> m_draftRevisions;
+    quint64 m_nextDraftRevision = 0;
+    quint64 m_directoryEpoch = 0;
+    static DiskStamp stampFor(const QString &path);
+    static bool mirrorMatchesStamp(const FSEntry &entry, const DiskStamp &stamp);
+    void startFullPixels(quint64 ticket);
+    void queueFullPixelsResult(quint64 ticket, PixelResult result);
+    void finishFullPixels(quint64 ticket, PixelResult result);
+    bool fullPixelsStillCurrent(const FullPixelsFlight &flight) const;
+    void bumpDraftRevision(const QString &path);
+    void retireFullPixels(quint64 ticket);
     void startReload(const QString &path);
     void reloadImage(quint64 ticket, const QString &path);
     struct EditDraft {

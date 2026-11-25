@@ -14,6 +14,7 @@
 #include "components/actionmanager/actionmanager.h"
 #include "components/scriptmanager/scriptmanager.h"
 #include "utils/inputmap.h"
+#include "utils/imagefactory.h"
 #include "gui/dialogs/settingsdialog.h"
 
 class TestEditSave : public ::testing::Test {
@@ -103,7 +104,7 @@ TEST_F(TestEditSave, flipsEditInMemoryOnly) {
     EXPECT_EQ(m_ui.confirmCalls, 0);
     EXPECT_EQ(coretest::contentOf(img), diskBefore);
 
-    auto edited = std::dynamic_pointer_cast<ImageStatic>(core().directoryModel()->getImage(img));
+    auto edited = std::dynamic_pointer_cast<ImageStatic>(core().directoryModel()->cachedImage(img));
     ASSERT_TRUE(edited && edited->isEdited()) << "flipH left no edited image in memory";
     const QImage shown = *edited->getImage();
     EXPECT_EQ(shown.size(), QSize(16, 8));
@@ -148,10 +149,13 @@ TEST_F(TestEditSave, editingInDocumentModeEditsInMemoryWithoutConfirmation) {
 
     EXPECT_TRUE(QTest::qWaitFor(
         [&] {
-            return core().directoryModel()->getImage(img)->size() == QSize(8, 16);
+            const auto image = core().directoryModel()->cachedImage(img);
+            return image && image->size() == QSize(8, 16);
         },
         10000));
-    EXPECT_EQ(core().directoryModel()->getImage(img)->size(), QSize(8, 16));
+    const auto image = core().directoryModel()->cachedImage(img);
+    ASSERT_TRUE(image);
+    EXPECT_EQ(image->size(), QSize(8, 16));
     EXPECT_EQ(m_ui.confirmCalls, 0);                 // document mode: in memory, no save, no ask
     EXPECT_EQ(coretest::contentOf(img), diskBefore); // the disk file is untouched until save
 }
@@ -169,10 +173,13 @@ TEST_F(TestEditSave, resizeEditsTheLoadedImage) {
 
     EXPECT_TRUE(QTest::qWaitFor(
         [&] {
-            return core().directoryModel()->getImage(img)->size() == QSize(4, 4);
+            const auto image = core().directoryModel()->cachedImage(img);
+            return image && image->size() == QSize(4, 4);
         },
         10000));
-    EXPECT_EQ(core().directoryModel()->getImage(img)->size(), QSize(4, 4));
+    const auto image = core().directoryModel()->cachedImage(img);
+    ASSERT_TRUE(image);
+    EXPECT_EQ(image->size(), QSize(4, 4));
     EXPECT_EQ(m_ui.confirmCalls, 0); // resize never asks
 }
 
@@ -189,7 +196,9 @@ TEST_F(TestEditSave, resizeBelongsToTheDocumentViewOnly) {
             return core().isSettled();
         },
         10000));
-    const QSize before = core().directoryModel()->getImage(img)->size();
+    const auto beforeImage = core().directoryModel()->cachedImage(img);
+    ASSERT_TRUE(beforeImage);
+    const QSize before = beforeImage->size();
     const int messagesBefore = m_overlays.messageCalls;
 
     core().enableFolderView();
@@ -200,7 +209,9 @@ TEST_F(TestEditSave, resizeBelongsToTheDocumentViewOnly) {
     // and the image is untouched
     EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_R)), QString());
     EXPECT_EQ(m_overlays.messageCalls, messagesBefore);
-    EXPECT_EQ(core().directoryModel()->getImage(img)->size(), before);
+    const auto folderImage = core().directoryModel()->cachedImage(img);
+    ASSERT_TRUE(folderImage);
+    EXPECT_EQ(folderImage->size(), before);
 
     // and back in the document view the command's own entry point edits —
     // DialogHost::resizeRequested connects straight to it. From the folder
@@ -211,10 +222,13 @@ TEST_F(TestEditSave, resizeBelongsToTheDocumentViewOnly) {
     core().editing().resize(QSize(4, 4));
     EXPECT_TRUE(QTest::qWaitFor(
         [&] {
-            return core().directoryModel()->getImage(img)->size() == QSize(4, 4);
+            const auto image = core().directoryModel()->cachedImage(img);
+            return image && image->size() == QSize(4, 4);
         },
         10000));
-    EXPECT_EQ(core().directoryModel()->getImage(img)->size(), QSize(4, 4));
+    const auto image = core().directoryModel()->cachedImage(img);
+    ASSERT_TRUE(image);
+    EXPECT_EQ(image->size(), QSize(4, 4));
 }
 
 TEST_F(TestEditSave, discardEditsRestoresTheOnDiskImage) {
@@ -230,14 +244,20 @@ TEST_F(TestEditSave, discardEditsRestoresTheOnDiskImage) {
     core().editing().rotateLeft();
     EXPECT_TRUE(QTest::qWaitFor(
         [&] {
-            return core().directoryModel()->getImage(img)->size() == QSize(8, 16);
+            const auto image = core().directoryModel()->cachedImage(img);
+            return image && image->size() == QSize(8, 16);
         },
         10000));
-    EXPECT_EQ(core().directoryModel()->getImage(img)->size(), QSize(8, 16));
+    const auto edited = core().directoryModel()->cachedImage(img);
+    ASSERT_TRUE(edited);
+    EXPECT_EQ(edited->size(), QSize(8, 16));
 
     core().editing().discardEdits();
 
-    EXPECT_EQ(core().directoryModel()->getImage(img)->size(), QSize(16, 8)); // back to the disk state
+    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->cachedImage(img) && core().isSettled(), 10000);
+    const auto restored = core().directoryModel()->cachedImage(img);
+    ASSERT_TRUE(restored);
+    EXPECT_EQ(restored->size(), QSize(16, 8)); // back to the disk state
 }
 
 // The crop surface is a seam now (ICropSurface, Deps.crop): a headless
@@ -277,11 +297,14 @@ TEST_F(TestEditSave, cropSurfaceTogglesThroughTheSeamAndIntentReachesTheEditLeg)
     emit crop.cropRequested(QRect(0, 0, 8, 8));
     EXPECT_TRUE(QTest::qWaitFor(
         [&] {
-            return core.directoryModel()->getImage(img)->size() == QSize(8, 8);
+            const auto image = core.directoryModel()->cachedImage(img);
+            return image && image->size() == QSize(8, 8);
         },
         10000));
-    EXPECT_EQ(core.directoryModel()->getImage(img)->size(), QSize(8, 8));
-    EXPECT_TRUE(core.directoryModel()->getImage(img)->isEdited()); // in-memory: document mode never asks
+    const auto cropped = core.directoryModel()->cachedImage(img);
+    ASSERT_TRUE(cropped);
+    EXPECT_EQ(cropped->size(), QSize(8, 8));
+    EXPECT_TRUE(cropped->isEdited()); // in-memory: document mode never asks
     EXPECT_EQ(m_ui.confirmCalls, 0);
 }
 
@@ -307,11 +330,12 @@ TEST_F(TestEditSave, theEditedImageExportGetsAUniqueTempFileOwnedByItsMime) {
         10000));
     core().editing().rotateLeft();
     ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->hasEdit(img) && core().isSettled(), 10000);
-    auto image = core().directoryModel()->getImage(img);
+    auto image = core().directoryModel()->cachedImage(img);
+    ASSERT_TRUE(image);
     EXPECT_TRUE(image->isEdited());
 
-    QMimeData *first = core().transfer().getMimeDataForImage(image, TARGET_DROP);
-    QMimeData *second = core().transfer().getMimeDataForImage(image, TARGET_DROP);
+    QMimeData *first = core().transfer().mimeDataForDrag(image);
+    QMimeData *second = core().transfer().mimeDataForDrag(image);
     const QString firstPath = QUrl(first->urls().value(0)).toLocalFile();
     const QString secondPath = QUrl(second->urls().value(0)).toLocalFile();
     EXPECT_TRUE(firstPath != secondPath) << "two exports were handed one fixed temp name";
@@ -353,7 +377,7 @@ TEST_F(TestEditSave, saveAsOnAnUneditedAnimationCopiesTheFileByteForByte) {
             return core().directoryModel()->isLoaded(src);
         },
         10000));
-    auto image = core().directoryModel()->getImage(src);
+    auto image = core().directoryModel()->cachedImage(src);
     ASSERT_NE(image, nullptr);
     EXPECT_EQ(image->type(), DocumentType::ANIMATED);
     EXPECT_TRUE(!image->isEdited());
@@ -429,10 +453,10 @@ TEST_F(TestEditSave, theNavigationGateAsksTheDraftsNotTheDecoder) {
     // no draft, nothing cached: passing the gate must decode nothing
     core().directoryModel()->unload(img);
     ASSERT_FALSE(core().directoryModel()->isLoaded(img));
-    const int before = core().directoryModel()->syncDecodeCount();
+    const int before = UiDecodePermit::unpermittedDecodes();
     core().enableFolderView();
     EXPECT_EQ(core().viewState().viewMode.value(), MODE_FOLDERVIEW);
-    EXPECT_EQ(core().directoryModel()->syncDecodeCount(), before)
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), before)
         << "the navigation gate decoded the file on screen to read isEdited()";
 
     // a draft, nothing cached: the gate still refuses, and still decodes nothing
@@ -441,16 +465,18 @@ TEST_F(TestEditSave, theNavigationGateAsksTheDraftsNotTheDecoder) {
     ASSERT_EQ(core().currentFilePath(), img);
     core().editing().flipH();
     ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->hasEdit(img) && core().isSettled(), 10000);
-    ASSERT_TRUE(core().directoryModel()->getImage(img)->isEdited());
+    const auto draft = core().directoryModel()->cachedImage(img);
+    ASSERT_TRUE(draft);
+    EXPECT_TRUE(draft->isEdited());
     core().directoryModel()->unload(img);
-    const int withDraft = core().directoryModel()->syncDecodeCount();
+    const int withDraft = UiDecodePermit::unpermittedDecodes();
     const int messages = m_overlays.messageCalls;
     core().enableFolderView();
     EXPECT_EQ(core().viewState().viewMode.value(), MODE_DOCUMENT) << "the gate let an uncommitted edit leave";
     EXPECT_EQ(m_overlays.messageCalls, messages + 1);
     EXPECT_TRUE(m_overlays.lastMessage.contains(QStringLiteral("Commit or discard")))
         << qPrintable(m_overlays.lastMessage);
-    EXPECT_EQ(core().directoryModel()->syncDecodeCount(), withDraft);
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), withDraft);
 }
 
 // The folder view edits nothing, however the command is reached. Its keymap
@@ -483,10 +509,7 @@ TEST_F(TestEditSave, folderViewSelectionIsNeverEdited) {
     core.editing().crop(QRect(0, 0, 4, 4));
 
     for(const QString &path : {a, b}) {
-        const auto img = core.directoryModel()->getImage(path);
-        ASSERT_TRUE(img) << qPrintable(path);
-        EXPECT_FALSE(img->isEdited()) << qPrintable(path + QStringLiteral(" carries a draft"));
-        EXPECT_EQ(img->size(), QSize(16, 8)) << qPrintable(path);
+        EXPECT_FALSE(core.directoryModel()->hasEdit(path)) << qPrintable(path + QStringLiteral(" carries a draft"));
     }
 }
 
@@ -544,22 +567,27 @@ TEST_F(TestEditSave, anEditDecodesNothingOnTheUiThread) {
     const auto &model = core().directoryModel();
 
     // cached: the full-resolution original is already held
-    const int cached = model->syncDecodeCount();
+    const int cached = UiDecodePermit::unpermittedDecodes();
     core().editing().flipH();
     ASSERT_TRY_TRUE_TIMEOUT(model->hasEdit(img) && core().isSettled(), 10000);
-    EXPECT_EQ(model->syncDecodeCount(), cached) << "an edit of a cached image decoded on the UI thread";
-    EXPECT_EQ(model->cachedImage(img)->getImage()->pixelColor(0, 0), QColor(Qt::blue));
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), cached) << "an edit of a cached image decoded on the UI thread";
+    const auto editedCached = model->cachedImage(img);
+    ASSERT_TRUE(editedCached);
+    EXPECT_EQ(editedCached->getImage()->pixelColor(0, 0), QColor(Qt::blue));
 
     // uncached: the original must be decoded, and the pool does it
     core().editing().discardEdits();
     ASSERT_TRY_TRUE_TIMEOUT(!model->hasEdit(img) && core().isSettled(), 10000);
     model->unload(img);
     ASSERT_FALSE(model->isLoaded(img));
-    const int uncached = model->syncDecodeCount();
+    const int uncached = UiDecodePermit::unpermittedDecodes();
     core().editing().flipH();
     ASSERT_TRY_TRUE_TIMEOUT(model->hasEdit(img) && core().isSettled(), 10000);
-    EXPECT_EQ(model->syncDecodeCount(), uncached) << "an edit of an uncached image decoded on the UI thread";
-    EXPECT_EQ(model->cachedImage(img)->getImage()->pixelColor(0, 0), QColor(Qt::blue));
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uncached)
+        << "an edit of an uncached image decoded on the UI thread";
+    const auto editedUncached = model->cachedImage(img);
+    ASSERT_TRUE(editedUncached);
+    EXPECT_EQ(editedUncached->getImage()->pixelColor(0, 0), QColor(Qt::blue));
 }
 
 // Keystrokes that arrive while an edit is still computing queue behind it and
@@ -619,7 +647,9 @@ TEST_F(TestEditSave, anEditInFlightHoldsNavigationAndSettlesOnlyWhenItLands) {
         << qPrintable(m_overlays.lastMessage);
     hold.release();
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(a), 10000);
-    EXPECT_EQ(model->cachedImage(a)->getImage()->pixelColor(0, 0), QColor(Qt::blue));
+    const auto edited = model->cachedImage(a);
+    ASSERT_TRUE(edited);
+    EXPECT_EQ(edited->getImage()->pixelColor(0, 0), QColor(Qt::blue));
 
     // (2) a discard while an edit is in flight drops it too
     hold.hold(pool);
@@ -630,7 +660,9 @@ TEST_F(TestEditSave, anEditInFlightHoldsNavigationAndSettlesOnlyWhenItLands) {
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     EXPECT_FALSE(model->hasEdit(a)) << "the in-flight edit landed after the discard";
     ASSERT_TRY_TRUE_TIMEOUT(model->cachedImage(a) != nullptr, 10000);
-    EXPECT_EQ(model->cachedImage(a)->getImage()->pixelColor(0, 0), QColor(Qt::red));
+    const auto original = model->cachedImage(a);
+    ASSERT_TRUE(original);
+    EXPECT_EQ(original->getImage()->pixelColor(0, 0), QColor(Qt::red));
 
     // (3) a save while an edit is in flight writes the edit, not the original
     hold.hold(pool);
@@ -720,7 +752,7 @@ TEST_F(TestEditSave, aSaveInFlightKeepsTheUiResponsiveAndDeniesNavigation) {
         ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
         ASSERT_TRUE(core.isSettled());
         const QByteArray before = coretest::contentOf(a);
-        const int decodes = model->syncDecodeCount();
+        const int decodes = UiDecodePermit::unpermittedDecodes();
         const int successes = m_overlays.successCalls;
         bool uiTurn = false;
         QTimer::singleShot(0, &core, [&] {
@@ -748,11 +780,12 @@ TEST_F(TestEditSave, aSaveInFlightKeepsTheUiResponsiveAndDeniesNavigation) {
         EXPECT_FALSE(core.isSettled());
         ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !m_overlays.saving, 10000);
         EXPECT_EQ(m_overlays.successCalls, successes + 1);
-        EXPECT_EQ(model->syncDecodeCount(), decodes) << "save or redisplay decoded on the UI thread";
+        EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), decodes) << "save or redisplay decoded on the UI thread";
         EXPECT_FALSE(model->hasEdit(a));
-        ASSERT_TRUE(model->cachedImage(a));
-        EXPECT_FALSE(model->cachedImage(a)->isScaledResult());
-        EXPECT_EQ(model->cachedImage(a)->getImage()->pixelColor(0, 0), edited ? QColor(Qt::blue) : QColor(Qt::red));
+        const auto savedImage = model->cachedImage(a);
+        ASSERT_TRUE(savedImage);
+        EXPECT_FALSE(savedImage->isScaledResult());
+        EXPECT_EQ(savedImage->getImage()->pixelColor(0, 0), edited ? QColor(Qt::blue) : QColor(Qt::red));
     }
     EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
 }
@@ -772,7 +805,7 @@ TEST_F(TestEditSave, anEditQueuedDuringSaveSurvivesTheSaveCompletion) {
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
     hold.hold(pool);
     ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
-    const int decodes = model->syncDecodeCount();
+    const int decodes = UiDecodePermit::unpermittedDecodes();
     core.editing().saveCurrentFile();
     ASSERT_TRUE(model->savePending(img));
     core.editing().flipH();
@@ -780,8 +813,10 @@ TEST_F(TestEditSave, anEditQueuedDuringSaveSurvivesTheSaveCompletion) {
 
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
     EXPECT_EQ(QImage(img).pixelColor(0, 0), QColor(Qt::blue)) << "the later edit leaked into the first save";
-    EXPECT_EQ(model->cachedImage(img)->getImage()->pixelColor(0, 0), QColor(Qt::red));
-    EXPECT_EQ(model->syncDecodeCount(), decodes);
+    const auto edited = model->cachedImage(img);
+    ASSERT_TRUE(edited);
+    EXPECT_EQ(edited->getImage()->pixelColor(0, 0), QColor(Qt::red));
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), decodes);
     EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
 }
 
@@ -812,7 +847,9 @@ TEST_F(TestEditSave, saveAsDoesNotDiscardAnEditQueuedDuringItsSave) {
     EXPECT_EQ(core.currentFilePath(), a) << "Save As navigated away from a later queued edit";
     EXPECT_EQ(QImage(b).pixelColor(0, 0), QColor(Qt::blue));
     EXPECT_EQ(QImage(a).pixelColor(0, 0), QColor(Qt::red));
-    EXPECT_EQ(model->cachedImage(a)->size(), QSize(8, 16));
+    const auto edited = model->cachedImage(a);
+    ASSERT_TRUE(edited);
+    EXPECT_EQ(edited->size(), QSize(8, 16));
     EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
 }
 
@@ -831,7 +868,7 @@ TEST_F(TestEditSave, savesEditsAndDiscardQueuedDuringSaveStayInOrder) {
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
     hold.hold(pool);
     ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
-    const int decodes = model->syncDecodeCount();
+    const int decodes = UiDecodePermit::unpermittedDecodes();
     core.editing().saveCurrentFile();
     core.editing().saveCurrentFile();
     core.editing().flipH();
@@ -843,8 +880,10 @@ TEST_F(TestEditSave, savesEditsAndDiscardQueuedDuringSaveStayInOrder) {
     EXPECT_FALSE(model->hasEdit(img));
     EXPECT_FALSE(m_overlays.saving);
     EXPECT_EQ(QImage(img).pixelColor(0, 0), QColor(Qt::red));
-    EXPECT_EQ(model->cachedImage(img)->getImage()->pixelColor(0, 0), QColor(Qt::red));
-    EXPECT_EQ(model->syncDecodeCount(), decodes);
+    const auto original = model->cachedImage(img);
+    ASSERT_TRUE(original);
+    EXPECT_EQ(original->getImage()->pixelColor(0, 0), QColor(Qt::red));
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), decodes);
     EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
 }
 
@@ -857,18 +896,23 @@ TEST_F(TestEditSave, aFailedSaveKeepsItsDraftAndCanBeRetried) {
     core().editing().flipH();
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled() && model->hasEdit(img), 10000);
     const QByteArray original = coretest::contentOf(img);
-    const int decodes = model->syncDecodeCount();
+    const int decodes = UiDecodePermit::unpermittedDecodes();
     core().editing().saveCurrentFileAs(QDir(m_base).filePath("missing/out.png"));
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled() && m_overlays.errorCalls == 1, 10000);
     EXPECT_TRUE(model->hasEdit(img));
     EXPECT_FALSE(m_overlays.saving);
     EXPECT_EQ(coretest::contentOf(img), original);
-    EXPECT_EQ(model->cachedImage(img)->getImage()->pixelColor(0, 0), QColor(Qt::blue));
+    const auto draft = model->cachedImage(img);
+    ASSERT_TRUE(draft);
+    EXPECT_EQ(draft->getImage()->pixelColor(0, 0), QColor(Qt::blue));
 
     core().editing().saveCurrentFile();
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled() && !model->hasEdit(img), 10000);
     EXPECT_EQ(QImage(img).pixelColor(0, 0), QColor(Qt::blue));
-    EXPECT_EQ(model->syncDecodeCount(), decodes);
+    const auto saved = model->cachedImage(img);
+    ASSERT_TRUE(saved);
+    EXPECT_EQ(saved->getImage()->pixelColor(0, 0), QColor(Qt::blue));
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), decodes);
     EXPECT_EQ(m_overlays.successCalls, 1);
 }
 
@@ -888,7 +932,7 @@ TEST_F(TestEditSave, aSourceRewriteBeforeSaveRunsKeepsTheDraftForANewPng) {
     const auto &model = core.directoryModel();
     core.editing().flipH();
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
-    const int decodes = model->syncDecodeCount();
+    const int decodes = UiDecodePermit::unpermittedDecodes();
     hold.hold(pool);
     ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
     core.editing().saveCurrentFile();
@@ -915,9 +959,10 @@ TEST_F(TestEditSave, aSourceRewriteBeforeSaveRunsKeepsTheDraftForANewPng) {
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !model->hasEdit(img), 10000);
     EXPECT_EQ(QImage(recovered).pixelColor(0, 0), QColor(Qt::blue));
     EXPECT_EQ(coretest::contentOf(img), rewritten);
-    ASSERT_TRUE(model->cachedImage(img));
-    EXPECT_EQ(model->cachedImage(img)->getImage()->pixelColor(0, 0), QColor(Qt::green));
-    EXPECT_EQ(model->syncDecodeCount(), decodes);
+    const auto image = model->cachedImage(img);
+    ASSERT_TRUE(image);
+    EXPECT_EQ(image->getImage()->pixelColor(0, 0), QColor(Qt::green));
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), decodes);
 }
 
 // Reports from decodes submitted before a save can still be queued when the
@@ -959,7 +1004,9 @@ TEST_F(TestEditSave, aSaveRedisplayIgnoresOlderLoaderDeliveries) {
     EXPECT_TRUE(injected);
     EXPECT_FALSE(model->hasEdit(img));
     EXPECT_EQ(QImage(img).pixelColor(0, 0), QColor(Qt::blue)) << "an older decode supplied the second save's pixels";
-    EXPECT_EQ(model->cachedImage(img)->getImage()->pixelColor(0, 0), QColor(Qt::blue));
+    const auto saved = model->cachedImage(img);
+    ASSERT_TRUE(saved);
+    EXPECT_EQ(saved->getImage()->pixelColor(0, 0), QColor(Qt::blue));
     EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
 }
 

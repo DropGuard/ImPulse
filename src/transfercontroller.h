@@ -18,13 +18,6 @@ class FileOpsController;
 class IOverlayHost;
 class DialogHost;
 
-// what a mime payload is for: the clipboard carries the pixels, a drag must
-// not (setImageData during a drag hangs Xorg)
-enum MimeDataTarget {
-    TARGET_CLIPBOARD,
-    TARGET_DROP
-};
-
 class TransferController : public QObject {
     Q_OBJECT
   public:
@@ -37,11 +30,13 @@ class TransferController : public QObject {
     // the listing materializes on first load — the model arrives then
     void attachModel(DirectoryModel *model);
     void setOverlayHost(IOverlayHost *overlays);
+    // Closing the host retires pending copies and refuses later clipboard writes.
+    void stopClipboard();
 
     // the payload for a drag of these paths
     QMimeData *mimeDataForPaths(const QList<QString> &paths);
-    // what a drag or clipboard entry carries for one image
-    QMimeData *getMimeDataForImage(std::shared_ptr<Image> img, MimeDataTarget target);
+    // A drag needs only held draft pixels and a URL, never a decode.
+    QMimeData *mimeDataForDrag(std::shared_ptr<Image> img);
 
   public slots:
     void copyFileClipboard();
@@ -68,4 +63,7 @@ class TransferController : public QObject {
     DialogHost *m_dialogs;
     IOverlayHost *m_overlays;
     DirectoryModel *m_model = nullptr; // arrives via attachModel
+    quint64 m_copyTicket = 0;
+    bool m_clipboardStopped = false;
+    void cancelPendingCopy();
 };

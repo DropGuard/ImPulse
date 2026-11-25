@@ -97,6 +97,8 @@ class DirectoryManager : public QObject {
     static int engineSortMode(SortingMode mode);
 
   private:
+    // Tests replay captured snapshots through the same sole mirror writer.
+    friend class DirectoryManagerTestPeer;
     EngineBridge &m_bridge;
     QRegularExpression m_regex;
     std::vector<FSEntry> m_fileEntryVec, m_dirEntryVec;
