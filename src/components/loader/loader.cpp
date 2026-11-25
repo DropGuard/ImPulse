@@ -17,12 +17,24 @@ Loader::~Loader() {
     m_pool.waitForOwner(PoolOwner::SaveReload);
 }
 
-void Loader::clearTasks() {
+quint64 Loader::currentGeneration(const QString &path) const {
+    return m_generations.value(path, m_baseGeneration);
+}
+
+void Loader::invalidate(const QString &path) {
+    m_generations.insert(path, ++m_nextGeneration);
+}
+
+void Loader::invalidate() {
     clearPool();
-    // A decode that already started cannot be taken back, but it can still be
-    // told to stop at its entry checkpoint — and a job that stops there reports
-    // nothing. The wait is what makes this safe: after it, no Loader job is
-    // left that could still be in flight.
+    m_baseGeneration = ++m_nextGeneration;
+    m_generations.clear();
+}
+
+void Loader::clearTasks() {
+    invalidate();
+    // Preserve the cancellation/wait protocol for callers that need the work
+    // retired. Invalidation also rejects reports already queued for UI delivery.
     m_pool.cancel(PoolOwner::Loader);
     m_pool.waitForOwner(PoolOwner::Loader);
 }
@@ -36,8 +48,9 @@ bool Loader::isBusy() const {
 }
 
 bool Loader::isLoading(const QString &path) const {
-    const auto match = [&path](const LoaderRunnable &job) {
-        return job.loadPath() == path;
+    const auto generation = currentGeneration(path);
+    const auto match = [&path, generation](const LoaderRunnable &job) {
+        return job.loadPath() == path && job.generation() == generation;
     };
     return m_pool.hasQueuedOrRunning<LoaderRunnable>(PoolOwner::Loader, match) ||
            m_pool.hasQueuedOrRunning<LoaderRunnable>(PoolOwner::SaveReload, match);
@@ -64,13 +77,15 @@ void Loader::loadAsyncFull(const QString &path, const LoadPolicy &policy) {
 }
 
 void Loader::reloadAsync(const QString &path, bool scaled, const LoadPolicy &policy, Completion completion) {
-    const auto owner = completion ? PoolOwner::SaveReload : PoolOwner::Loader;
-    auto job = std::make_unique<LoaderRunnable>(path, scaled, policy);
-    if(completion)
-        connect(job.get(), &LoaderRunnable::finished, this, std::move(completion));
-    else
-        connect(job.get(), &LoaderRunnable::finished, this, &Loader::onLoadFinished, Qt::UniqueConnection);
-    m_pool.submit(owner, 2, std::move(job));
+    invalidate(path);
+    if(!completion) {
+        doLoadAsync(path, 2, scaled, policy);
+        return;
+    }
+    auto job = std::make_unique<LoaderRunnable>(path, scaled, policy, currentGeneration(path));
+    // This continuation belongs to the request, even after a later invalidation.
+    connect(job.get(), &LoaderRunnable::finished, this, std::move(completion));
+    m_pool.submit(PoolOwner::SaveReload, 2, std::move(job));
 }
 
 void Loader::loadWindow(const QString &target, const QSet<QString> &window, const LoadPolicy &policy) {
@@ -79,6 +94,8 @@ void Loader::loadWindow(const QString &target, const QSet<QString> &window, cons
     std::vector<std::unique_ptr<LoaderRunnable>> kept;
     for(auto &job : dropped) {
         auto *runnable = static_cast<LoaderRunnable *>(job.get());
+        if(runnable->generation() != currentGeneration(runnable->loadPath()))
+            continue;
         if(runnable->loadPath() == target)
             promote.reset(static_cast<LoaderRunnable *>(job.release()));
         else if(window.contains(runnable->loadPath()))
@@ -96,9 +113,8 @@ void Loader::loadWindow(const QString &target, const QSet<QString> &window, cons
 }
 
 void Loader::resubmit(std::unique_ptr<LoaderRunnable> job, int priority) {
-    if(isLoading(job->loadPath()))
+    if(job->generation() != currentGeneration(job->loadPath()) || isLoading(job->loadPath()))
         return;
-    connect(job.get(), &LoaderRunnable::finished, this, &Loader::onLoadFinished, Qt::UniqueConnection);
     m_pool.submit(PoolOwner::Loader, priority, std::move(job));
 }
 
@@ -107,7 +123,16 @@ void Loader::doLoadAsync(const QString &path, int priority, bool scaled, const L
         return;
     }
 
-    auto job = std::make_unique<LoaderRunnable>(path, scaled, policy);
+    const auto generation = currentGeneration(path);
+    auto job = std::make_unique<LoaderRunnable>(path, scaled, policy, generation);
+    // Capture only the immutable token: the pool destroys the sender before
+    // this UI-thread delivery may run. Promotion retains this one connection.
+    connect(
+        job.get(), &LoaderRunnable::finished, this,
+        [this, generation](std::optional<std::shared_ptr<Image>> image, const QString &loadPath, bool resultScaled) {
+            if(generation == currentGeneration(loadPath))
+                onLoadFinished(std::move(image), loadPath, resultScaled);
+        });
     resubmit(std::move(job), priority);
 }
 

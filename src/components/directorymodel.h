@@ -135,6 +135,15 @@ class DirectoryModel : public QObject {
     Loader m_loader;
     QSet<QString> m_scaledCache; // paths whose cached image is tier-1 (scaled)
     Cache m_cache;
+    struct ReloadFlight {
+        quint64 ticket;
+        quint64 entryId;
+    };
+    // Retained through UI delivery, not just while the worker is busy.
+    QHash<QString, ReloadFlight> m_reloads;
+    quint64 m_nextReloadTicket = 0;
+    void startReload(const QString &path);
+    void reloadImage(quint64 ticket, const QString &path);
     struct EditDraft {
         quint64 entryId = 0;
         QString sourcePath;

@@ -18,7 +18,7 @@ DirectoryModel::DirectoryModel(WorkerPool &pool, EngineBridge &bridge, QObject *
     connect(&m_draftStore, &EditDraftStore::writeFailed, this, &DirectoryModel::editDraftWriteFailed);
     connect(&m_loader, &Loader::loadFinished, this, &DirectoryModel::onImageReady);
     connect(&m_loader, &Loader::loadFailed, this, [this](const QString &path) {
-        if(!saveRefreshPending(path))
+        if(!saveRefreshPending(path) && !m_reloads.contains(path))
             emit loadFailed(path);
     });
 }
@@ -74,7 +74,10 @@ void DirectoryModel::moveFileTo(const QString &srcFile, const QString &destDirPa
 }
 // -----------------------------------------------------------------------------
 bool DirectoryModel::setDirectory(const QString &path) {
+    m_loader.invalidate();
+    m_reloads.clear();
     m_cache.clear();
+    m_scaledCache.clear();
     return m_dirManager.setDirectory(path);
 }
 
@@ -98,11 +101,11 @@ void DirectoryModel::unloadExcept(const QString &filePath, bool keepNearby) {
 }
 
 bool DirectoryModel::loaderBusy() const {
-    return m_loader.isBusy();
+    return !m_reloads.isEmpty() || m_loader.isBusy();
 }
 
 void DirectoryModel::onImageReady(std::shared_ptr<Image> img, const QString &path, bool scaled) {
-    if(saveRefreshPending(path))
+    if(saveRefreshPending(path) || m_reloads.contains(path))
         return;
     if(!publishImage(img, path, scaled))
         m_loader.reloadAsync(path, scaled, LoadPolicy::fromSettings());
@@ -226,6 +229,8 @@ bool DirectoryModel::saveRefreshPending(const QString &path) const {
 }
 
 void DirectoryModel::reloadSaveImage(quint64 ticket, const QString &path, const QString &changed) {
+    // The save owns redisplay now; a preceding F5 cannot publish over it.
+    m_reloads.remove(changed);
     m_loader.reloadAsync(
         changed, false, LoadPolicy::fromSettings(), [this, ticket, path, changed](auto image, const QString &, bool) {
             const auto it = m_editFlights.constFind(path);
@@ -286,6 +291,8 @@ void DirectoryModel::onListingOpened() {
 void DirectoryModel::onFilesChanged(const ListingFileChanges &changes) {
     bool detached = false;
     for(const auto &file : changes.displaced) {
+        m_loader.invalidate(file.oldPath);
+        m_reloads.remove(file.oldPath);
         unload(file.oldPath);
         m_announcedDivergences.remove(file.oldPath);
     }
@@ -574,24 +581,13 @@ void DirectoryModel::load(const QString &filePath, bool asyncHint, bool scaled) 
         emit imageReady(edited, filePath, false);
         return;
     }
-    if(!m_dirManager.containsFile(filePath) || m_loader.isLoading(filePath))
+    if(!m_dirManager.containsFile(filePath) || m_reloads.contains(filePath) || saveRefreshPending(filePath))
         return;
     if(!m_cache.contains(filePath)) {
-        if(asyncHint) {
+        if(!asyncHint)
+            startReload(filePath); // full quality, but never on the UI thread
+        else if(!m_loader.isLoading(filePath))
             m_loader.loadAsyncPriority(filePath, LoadPolicy::fromSettings());
-        } else {
-            // sync path: F5 and external modifications, at full quality.
-            // Navigation and save redisplay already arrive from the pool;
-            // making the remaining reloads async is a separate follow-up.
-            UiDecodePermit permit("load(sync): F5 and external-change reload at full quality");
-            auto img = m_loader.load(filePath, LoadPolicy::fromSettings());
-            if(img) {
-                m_cache.insert(*img);
-                emit imageReady(*img, filePath, false);
-            } else {
-                emit loadFailed(filePath);
-            }
-        }
     } else {
         bool cachedScaled = m_scaledCache.contains(filePath);
         // instant display from cache; a tier-1 cached image upgrades to full
@@ -602,10 +598,55 @@ void DirectoryModel::load(const QString &filePath, bool asyncHint, bool scaled) 
 }
 
 void DirectoryModel::reload(const QString &filePath) {
-    if(m_cache.contains(filePath)) {
-        m_cache.remove(filePath);
-        load(filePath, false);
+    for(auto it = m_editFlights.begin(); it != m_editFlights.end(); ++it) {
+        if(it->saving && (it.key() == filePath || it->destination == filePath)) {
+            it->changedPaths.insert(filePath);
+            return; // the save's own full-quality redisplay will follow
+        }
     }
+    if(auto edited = editedImageAt(filePath)) {
+        emit imageReady(edited, filePath, false);
+        return;
+    }
+    if(m_cache.contains(filePath))
+        startReload(filePath);
+}
+
+void DirectoryModel::startReload(const QString &path) {
+    if(m_reloads.contains(path) || saveRefreshPending(path))
+        return;
+    const quint64 entryId = m_dirManager.fileEntryAt(m_dirManager.indexOfFile(path)).id;
+    if(entryId == 0)
+        return;
+    const quint64 ticket = ++m_nextReloadTicket;
+    m_reloads.insert(path, {ticket, entryId});
+    unload(path);
+    m_scaledCache.remove(path);
+    reloadImage(ticket, path);
+}
+
+void DirectoryModel::reloadImage(quint64 ticket, const QString &path) {
+    m_loader.reloadAsync(
+        path, false, LoadPolicy::fromSettings(), [this, ticket, path](auto image, const QString &, bool) {
+            auto it = m_reloads.constFind(path);
+            if(it == m_reloads.cend() || it->ticket != ticket)
+                return;
+            if(m_dirManager.fileEntryAt(m_dirManager.indexOfFile(path)).id != it->entryId || saveRefreshPending(path)) {
+                m_reloads.remove(path);
+                return;
+            }
+            if(auto edited = editedImageAt(path))
+                emit imageReady(edited, path, false);
+            else if(!publishImage(image.value_or(nullptr), path, false)) {
+                reloadImage(ticket, path);
+                return;
+            }
+            // Publishing can synchronously start other work. Retire only this
+            // request, after the view has received its result (or failure).
+            it = m_reloads.constFind(path);
+            if(it != m_reloads.cend() && it->ticket == ticket)
+                m_reloads.remove(path);
+        });
 }
 
 void DirectoryModel::loadFocused(const QString &filePath, bool forward, bool withPreload) {
@@ -613,7 +654,7 @@ void DirectoryModel::loadFocused(const QString &filePath, bool forward, bool wit
         emit imageReady(edited, filePath, false);
         return;
     }
-    if(!m_dirManager.containsFile(filePath))
+    if(!m_dirManager.containsFile(filePath) || m_reloads.contains(filePath) || saveRefreshPending(filePath))
         return;
     QSet<QString> window;
     window.insert(filePath);
@@ -636,7 +677,8 @@ void DirectoryModel::loadFocused(const QString &filePath, bool forward, bool wit
 }
 
 void DirectoryModel::preload(const QString &filePath) {
-    if(m_dirManager.containsFile(filePath) && !m_cache.contains(filePath))
+    if(m_dirManager.containsFile(filePath) && !m_cache.contains(filePath) && !m_reloads.contains(filePath) &&
+       !saveRefreshPending(filePath))
         m_loader.loadAsync(filePath, LoadPolicy::fromSettings()); // tier-1 scaled
 }
 

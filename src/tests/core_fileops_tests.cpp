@@ -15,6 +15,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QTimer>
 
 #include <cerrno>
 #include <cstdio> // std::rename: the external rename below is what a file manager
@@ -24,6 +25,7 @@
 #include "core.h"
 #include "gui/overlays/floatingmessage.h"
 #include "core_test_helpers.h"
+#include "pool_hold.h"
 #include "settings.h"
 #include "engine_stack_fixture.h"
 #include "testhelpers.h"
@@ -55,6 +57,34 @@ class RecordingNavHost : public INavigationHost {
         lastMode = mode;
     }
 };
+
+namespace {
+class PixelRecordingView : public coretest::RecordingView {
+  public:
+    QList<QColor> displayedColors;
+
+    void showImage(std::shared_ptr<const QImage> image) override {
+        if(image && !image->isNull())
+            displayedColors << image->pixelColor(0, 0);
+        coretest::RecordingView::showImage(std::move(image));
+    }
+};
+
+bool writeSolidImage(const QString &path, const QColor &color, const QSize &size = QSize(16, 8)) {
+    QImage image(size, QImage::Format_RGB32);
+    image.fill(color);
+    return image.save(path, "png");
+}
+
+bool writeSplitImage(const QString &path) {
+    QImage image(8, 4, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    for(int y = 0; y < image.height(); ++y)
+        for(int x = image.width() / 2; x < image.width(); ++x)
+            image.setPixelColor(x, y, Qt::blue);
+    return image.save(path, "png");
+}
+} // namespace
 
 class TestCoreFileOps : public ::testing::Test, protected EngineStackFixture {
   protected:
@@ -916,6 +946,8 @@ TEST_F(TestCoreFileOps, externalModificationFollowsTheDiskButNeverClobbersEdits)
     // the ctor's first-run message and anything loadPath says are the baseline
     // noise; what the test asserts is that the watcher path below adds nothing
     const int messageBaseline = m_overlays.messageCalls;
+    auto *model = core().directoryModel().get();
+    const int syncBeforeExternalReload = model->syncDecodeCount();
 
     // (a) unedited, through the real watcher: an external rewrite is
     // followed down to a repaint. The watcher leg gets a wide window —
@@ -928,12 +960,15 @@ TEST_F(TestCoreFileOps, externalModificationFollowsTheDiskButNeverClobbersEdits)
     {
         const bool qt_test_held = QTest::qWaitFor(
             [&] {
-                return (core().directoryModel()->getImage(file)->size()) == (QSize(20, 10));
+                const auto image = model->cachedImage(file);
+                return image && image->size() == QSize(20, 10);
             },
             30000);
-        EXPECT_EQ(core().directoryModel()->getImage(file)->size(), QSize(20, 10))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
+        const auto image = model->cachedImage(file);
+        ASSERT_TRUE(image) << (qt_test_held ? "" : "the condition did not hold before the deadline");
+        EXPECT_EQ(image->size(), QSize(20, 10));
     }
+    EXPECT_EQ(model->syncDecodeCount(), syncBeforeExternalReload) << "the watcher reload decoded on the UI thread";
     {
         const bool qt_test_held = QTest::qWaitFor(
             [&] {
@@ -974,6 +1009,223 @@ TEST_F(TestCoreFileOps, externalModificationFollowsTheDiskButNeverClobbersEdits)
     // divergence must not re-announce (the model dedups per path+mtime)
     EXPECT_TRUE(QMetaObject::invokeMethod(core().directoryModel().get(), "onFileModified", Q_ARG(QString, file)));
     EXPECT_EQ(m_overlays.messageCalls, messageBaseline + 1);
+}
+
+// F5 is an asynchronous full-quality reload. The pool hold makes the cache gap
+// observable without timing a decode: repeated requests collapse, the old frame
+// stays open, and settling does not get ahead of the queued UI delivery.
+TEST_F(TestCoreFileOps, f5ReloadIsAsyncDeduplicatedAndSettlesAfterUiDelivery) {
+    WorkerPool pool(1);
+    PixelRecordingView view;
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    deps.view = &view;
+    Core core(deps);
+
+    const QString dir = uniqueDir("f5async");
+    const QString file = QDir(dir).filePath("image.png");
+    ASSERT_TRUE(writeSolidImage(file, Qt::red));
+    auto model = core.directoryModel();
+    ASSERT_TRUE(model->setDirectory(dir));
+    ASSERT_TRY_TRUE_TIMEOUT(model->listing().containsFile(file) && model->listing().isSettled(), 10000);
+    model->load(file, false, false); // prewarm one full-quality cache entry
+    ASSERT_TRY_TRUE_TIMEOUT(model->cachedImage(file) && !model->loaderBusy(), 10000);
+    ASSERT_TRUE(core.loadPath(file));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+
+    const auto original = std::dynamic_pointer_cast<ImageStatic>(model->cachedImage(file));
+    ASSERT_TRUE(original);
+    EXPECT_FALSE(original->isScaledResult());
+    EXPECT_EQ(original->getImage()->pixelColor(0, 0), QColor(Qt::red));
+    ASSERT_FALSE(view.displayedColors.isEmpty());
+
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+    // A cache-hit navigation may still have an ordinary decode's delivery
+    // posted after isSettled(). With the worker held, drain those deliveries
+    // before measuring F5: no earlier frame can enter the baseline afterwards.
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    const int shownBeforeReload = view.showImageCalls;
+    const int closedBeforeReload = view.closeImageCalls;
+    const int syncBeforeReload = model->syncDecodeCount();
+    bool zeroTimerRan = false;
+    QTimer::singleShot(0, &core, [&zeroTimerRan] {
+        zeroTimerRan = true;
+    });
+    ASSERT_TRUE(actionManager->invokeAction(QStringLiteral("reloadImage")));
+    ASSERT_TRUE(actionManager->invokeAction(QStringLiteral("reloadImage")));
+    QCoreApplication::processEvents(QEventLoop::AllEvents);
+
+    EXPECT_TRUE(zeroTimerRan) << "the event loop did not run while reload work was held";
+    EXPECT_FALSE(core.isSettled()) << "F5 reported settled before its asynchronous full reload landed";
+    EXPECT_TRUE(model->loaderBusy());
+    EXPECT_FALSE(model->cachedImage(file)) << "F5 left the stale cached image available";
+    EXPECT_EQ(model->syncDecodeCount(), syncBeforeReload) << "F5 decoded on the UI thread";
+    EXPECT_EQ(view.closeImageCalls, closedBeforeReload) << "F5 closed the existing frame";
+    EXPECT_TRUE(pool.hasQueuedOrRunning<LoaderRunnable>(PoolOwner::SaveReload, [&file](const LoaderRunnable &job) {
+        return job.loadPath() == file;
+    })) << "F5 did not queue its request-bound full reload";
+
+    hold.release();
+    pool.waitForOwner(PoolOwner::SaveReload);
+    EXPECT_FALSE(core.isSettled()) << "settled became true before the queued UI callback was delivered";
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+
+    const auto reloaded = std::dynamic_pointer_cast<ImageStatic>(model->cachedImage(file));
+    ASSERT_TRUE(reloaded);
+    EXPECT_FALSE(reloaded->isScaledResult()) << "F5 did not land a full-quality frame";
+    EXPECT_EQ(reloaded->getImage()->pixelColor(0, 0), QColor(Qt::red));
+    EXPECT_EQ(view.showImageCalls, shownBeforeReload + 1) << "repeated F5 requests produced more than one frame";
+    EXPECT_EQ(view.displayedColors.constLast(), QColor(Qt::red));
+    EXPECT_EQ(model->syncDecodeCount(), syncBeforeReload);
+
+    // Preserve reload's cache-only trigger boundary: with no cache, F5 does not
+    // create a request or synchronously recover the missing frame.
+    model->unload(file);
+    const int shownWithoutCache = view.showImageCalls;
+    ASSERT_TRUE(actionManager->invokeAction(QStringLiteral("reloadImage")));
+    EXPECT_FALSE(model->loaderBusy());
+    EXPECT_FALSE(model->cachedImage(file));
+    EXPECT_EQ(view.showImageCalls, shownWithoutCache);
+    EXPECT_EQ(model->syncDecodeCount(), syncBeforeReload);
+}
+
+// A reload for A may finish after navigation has moved to B. Neither a successful
+// A frame nor an A decode failure belongs on B's view or error surface.
+TEST_F(TestCoreFileOps, aReloadForACompletingOrFailingAfterSwitchToBDoesNotTouchB) {
+    WorkerPool pool(1);
+    PixelRecordingView view;
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    deps.view = &view;
+    Core core(deps);
+
+    const QString dir = uniqueDir("reloadswitch");
+    const QString a = QDir(dir).filePath("a.png");
+    const QString b = QDir(dir).filePath("b.png");
+    ASSERT_TRUE(writeSolidImage(a, Qt::red));
+    ASSERT_TRUE(writeSolidImage(b, Qt::blue));
+    auto model = core.directoryModel();
+    ASSERT_TRUE(model->setDirectory(dir));
+    ASSERT_TRY_TRUE_TIMEOUT(
+        model->listing().containsFile(a) && model->listing().containsFile(b) && model->listing().isSettled(), 10000);
+    model->load(a, false, false);
+    model->load(b, false, false);
+    ASSERT_TRY_TRUE_TIMEOUT(model->cachedImage(a) && model->cachedImage(b) && !model->loaderBusy(), 10000);
+    ASSERT_TRUE(core.loadPath(a));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    ASSERT_EQ(view.displayedColors.constLast(), QColor(Qt::red));
+
+    const int messageBaseline = m_overlays.messageCalls;
+    const int errorBaseline = m_overlays.errorCalls;
+    const int closedBaseline = view.closeImageCalls;
+    {
+        testpool::PoolHold hold(pool);
+        ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+        ASSERT_TRUE(actionManager->invokeAction(QStringLiteral("reloadImage")));
+        EXPECT_FALSE(model->cachedImage(a));
+        ASSERT_TRUE(core.loadPath(b));
+        ASSERT_EQ(core.currentFilePath(), b);
+        const int framesOnB = view.displayedColors.size();
+        ASSERT_GE(framesOnB, 2);
+        ASSERT_EQ(view.displayedColors.constLast(), QColor(Qt::blue));
+
+        hold.release();
+        pool.waitForOwner(PoolOwner::SaveReload);
+        EXPECT_FALSE(core.isSettled()) << "A's completion was not tracked through its UI delivery";
+        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+        // B's ordinary navigation decode may also land after its cache hit.
+        // Every later display must still contain B, never A's red pixels.
+        for(qsizetype i = framesOnB; i < view.displayedColors.size(); ++i) {
+            EXPECT_EQ(view.displayedColors.at(i), QColor(Qt::blue)) << "A's successful frame was shown over B";
+        }
+        EXPECT_EQ(view.closeImageCalls, closedBaseline);
+        EXPECT_EQ(m_overlays.messageCalls, messageBaseline);
+        EXPECT_EQ(m_overlays.errorCalls, errorBaseline);
+    }
+
+    ASSERT_TRUE(model->cachedImage(a)) << "A's successful background reload did not populate its cache";
+    const int framesBeforeFailure = view.displayedColors.size();
+    {
+        testpool::PoolHold hold(pool);
+        ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+        core.fileOps().reloadImage(a);
+        EXPECT_FALSE(model->cachedImage(a));
+        QFile broken(a);
+        ASSERT_TRUE(broken.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_GT(broken.write("not a decodable image"), 0);
+        broken.close();
+
+        hold.release();
+        pool.waitForOwner(PoolOwner::SaveReload);
+        EXPECT_FALSE(core.isSettled()) << "A's failed completion was not tracked through its UI delivery";
+        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    }
+    EXPECT_EQ(core.currentFilePath(), b);
+    EXPECT_EQ(view.displayedColors.size(), framesBeforeFailure) << "A's failed reload disturbed B's frame";
+    EXPECT_EQ(view.displayedColors.constLast(), QColor(Qt::blue));
+    EXPECT_EQ(view.closeImageCalls, closedBaseline) << "A's failure closed B's frame";
+    EXPECT_EQ(m_overlays.messageCalls, messageBaseline) << "A's failure reported over B";
+    EXPECT_EQ(m_overlays.errorCalls, errorBaseline);
+}
+
+// F5 can overlap an edit already queued on the pool, and then the save's own
+// full-quality redisplay. The draft must reach disk and its frame must land.
+TEST_F(TestCoreFileOps, reloadAndSaveRedisplayPreserveAnInFlightDraftAndFrame) {
+    WorkerPool pool(1);
+    PixelRecordingView view;
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    deps.view = &view;
+    Core core(deps);
+
+    const QString dir = uniqueDir("reloadsave");
+    const QString file = QDir(dir).filePath("split.png");
+    ASSERT_TRUE(writeSplitImage(file));
+    auto model = core.directoryModel();
+    ASSERT_TRUE(model->setDirectory(dir));
+    ASSERT_TRY_TRUE_TIMEOUT(model->listing().containsFile(file) && model->listing().isSettled(), 10000);
+    model->load(file, false, false); // a full original gives the edit its cached source
+    ASSERT_TRY_TRUE_TIMEOUT(model->cachedImage(file) && !model->loaderBusy(), 10000);
+    ASSERT_TRUE(core.loadPath(file));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    ASSERT_EQ(view.displayedColors.constLast(), QColor(Qt::red));
+    const int syncBaseline = model->syncDecodeCount();
+
+    {
+        testpool::PoolHold hold(pool);
+        ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+        core.editing().flipH();
+        ASSERT_TRUE(model->editPending(file));
+        ASSERT_TRUE(actionManager->invokeAction(QStringLiteral("reloadImage")));
+        EXPECT_FALSE(model->cachedImage(file)) << "the queued edit was mistaken for an already-landed draft";
+        hold.release();
+    }
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(file), 10000);
+    const auto draft = model->cachedImage(file);
+    ASSERT_TRUE(draft && draft->isEdited());
+    EXPECT_EQ(draft->getImage()->pixelColor(0, 0), QColor(Qt::blue));
+    EXPECT_EQ(view.displayedColors.constLast(), QColor(Qt::blue));
+    EXPECT_EQ(model->syncDecodeCount(), syncBaseline);
+
+    {
+        testpool::PoolHold hold(pool);
+        ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+        core.editing().saveCurrentFile();
+        ASSERT_TRUE(model->savePending(file)) << "the save did not enter its pool-owned flight";
+        core.fileOps().reloadImage(file); // while saving, the save owns redisplay
+        EXPECT_TRUE(model->savePending(file));
+        hold.release();
+    }
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !model->hasEdit(file), 10000);
+    EXPECT_EQ(QImage(file).pixelColor(0, 0), QColor(Qt::blue)) << "the queued save lost the draft";
+    const auto saved = model->cachedImage(file);
+    ASSERT_TRUE(saved);
+    EXPECT_FALSE(saved->isEdited());
+    EXPECT_EQ(saved->getImage()->pixelColor(0, 0), QColor(Qt::blue));
+    EXPECT_EQ(view.displayedColors.constLast(), QColor(Qt::blue)) << "the save's redisplay left the frame owed";
+    EXPECT_EQ(model->syncDecodeCount(), syncBaseline);
+    EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
 }
 
 // The pending-work lock: while any registered surface holds unfinished

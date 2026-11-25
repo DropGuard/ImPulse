@@ -648,6 +648,7 @@ void NavigationController::onModelItemUpdated(const QString &filePath) {
         // the held image (a fresh draft, or the cached original) is shown at
         // once; nothing held (a discard dropped the cache) arrives from the pool
         if(auto held = m_model->cachedImage(filePath)) {
+            m_framePending = false;
             m_host->guiSetImage(held);
         } else {
             m_framePending = true;

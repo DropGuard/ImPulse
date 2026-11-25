@@ -5,8 +5,8 @@ Q_LOGGING_CATEGORY(lcLoaderPerf, "qimgv.perf.loader", QtInfoMsg)
 
 #include <QElapsedTimer>
 
-LoaderRunnable::LoaderRunnable(QString _path, bool _scaled, const LoadPolicy &_policy)
-    : m_path(_path), m_scaled(_scaled), m_policy(_policy) {
+LoaderRunnable::LoaderRunnable(QString _path, bool _scaled, const LoadPolicy &_policy, quint64 _generation)
+    : m_path(_path), m_scaled(_scaled), m_policy(_policy), m_generation(_generation) {
 }
 
 void LoaderRunnable::run() {

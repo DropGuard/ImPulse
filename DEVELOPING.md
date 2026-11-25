@@ -117,7 +117,14 @@ does not cause the active file to follow a second file's rename.
 
 Decode execution and scheduling remain on the C++ side. The shared WorkerPool
 runs the work, and the Scaler, Thumbnailer and Loader each own their staleness
-policy.
+policy. F5 and external-change redisplay are full-quality asynchronous requests,
+not a synchronous exception. The model keeps a reload flight through its UI
+delivery, so worker idle alone cannot mean settled; repeated refreshes of that
+path coalesce. A path generation rejects older ordinary Loader successes and
+failures even after the new frame has landed. Directory changes advance a base
+epoch without waiting on a decode, and row displacement retires the old path's
+requests. A save's own redisplay takes precedence; neither refresh overwrites a
+draft or reassigns an old path's result to the image now on screen.
 
 **An edit is a draft against a row, never a mutation of a file.** `DirectoryModel`
 holds the edited pixels keyed by draft id, and the draft names the row it was

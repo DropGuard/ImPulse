@@ -1,5 +1,6 @@
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
+#include "pool_hold.h"
 
 #include <atomic>
 #include "components/workerpool/workerpool.h"
@@ -174,23 +175,94 @@ TEST_F(TestDecode, aFrameOlderThanTheDiskIsNeverPublished) {
     EXPECT_EQ(model.cachedImage(path)->size(), QSize(20, 10)) << "the cache settled on the stale frame";
 }
 
-TEST_F(TestDecode, syncLoadIsAlwaysFullQuality) {
-    // the editing path: asyncHint=false bypasses the tiers entirely
+TEST_F(TestDecode, fullQualityLoadRunsOnThePoolAndSettlesAfterDelivery) {
     resetFixture();
     const QSize orig = offscreenScreenPixels() * 2;
-    EXPECT_TRUE(writeBigImage(m_fixtureDir + "/big.jpg", "jpg", orig));
+    ASSERT_TRUE(writeBigImage(m_fixtureDir + "/big.jpg", "jpg", orig));
 
-    WorkerPool pool(2);
+    WorkerPool pool(1);
     DirectoryModel model(pool, EngineBridge::instance());
     QSignalSpy ready(&model, &DirectoryModel::imageReady);
-    EXPECT_TRUE(model.setDirectory(m_fixtureDir));
+    ASSERT_TRUE(model.setDirectory(m_fixtureDir));
     ASSERT_TRY_EQ_TIMEOUT(model.listing().fileCount(), 4, 10000);
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+    const int decodes = model.syncDecodeCount();
 
     model.load(m_fixtureDir + "/big.jpg", false);
-    // synchronous: the signal has fired by the time load() returned
-    EXPECT_EQ(ready.count(), 1);
+    EXPECT_EQ(ready.count(), 0);
+    EXPECT_TRUE(model.loaderBusy());
+    EXPECT_EQ(model.syncDecodeCount(), decodes);
+    hold.release();
+    pool.waitForOwner(PoolOwner::SaveReload);
+    EXPECT_EQ(ready.count(), 0);
+    EXPECT_TRUE(model.loaderBusy()) << "worker idle is not UI completion";
+    ASSERT_TRY_TRUE_TIMEOUT(ready.count() == 1 && !model.loaderBusy(), 10000);
     EXPECT_EQ(ready.at(0).at(2).toBool(), false);
     EXPECT_EQ(spyImage(ready, 0)->size(), orig);
+    EXPECT_EQ(model.syncDecodeCount(), decodes);
+}
+
+// Both arrival orders matter: an old report may already be posted when the
+// refresh starts, or its lower-priority job may finish after the full refresh.
+TEST_F(TestDecode, aFullReloadInvalidatesOlderSuccessAndFailureDeliveries) {
+    resetFixture();
+    const QString good = m_fixtureDir + "/refresh.jpg";
+    ASSERT_TRUE(writeBigImage(good, "jpg", offscreenScreenPixels() * 2));
+    const auto policy = LoadPolicy::fromSettings();
+    for(bool oldPosted : {false, true}) {
+        for(const QString &path : {good, m_fixtureDir + "/missing.jpg"}) {
+            SCOPED_TRACE(qPrintable(path));
+            SCOPED_TRACE(oldPosted);
+            WorkerPool pool(1);
+            Loader loader(pool);
+            std::optional<testpool::PoolHold> hold;
+            if(!oldPosted) {
+                hold.emplace(pool);
+                ASSERT_TRY_TRUE_TIMEOUT(hold->started(), 5000);
+            }
+            QSignalSpy finished(&loader, &Loader::loadFinished);
+            QSignalSpy failed(&loader, &Loader::loadFailed);
+            loader.loadAsync(path, policy);
+            if(oldPosted)
+                pool.waitForOwner(PoolOwner::Loader); // leave its UI report posted
+            bool delivered = false;
+            loader.reloadAsync(path, false, policy, [&](auto image, const QString &loaded, bool scaled) {
+                delivered = true;
+                EXPECT_EQ(loaded, path);
+                EXPECT_FALSE(scaled);
+                EXPECT_EQ(image.has_value(), path == good);
+                if(image && *image) {
+                    EXPECT_EQ((*image)->size(), offscreenScreenPixels() * 2);
+                }
+            });
+            if(hold)
+                hold->release();
+            pool.waitForOwner(PoolOwner::SaveReload);
+            pool.waitForOwner(PoolOwner::Loader);
+            ASSERT_TRY_TRUE_TIMEOUT(delivered, 10000);
+            EXPECT_EQ(finished.count(), 0) << "an older tier-1 result escaped the refresh boundary";
+            EXPECT_EQ(failed.count(), 0) << "an older failure escaped the refresh boundary";
+        }
+    }
+}
+
+TEST_F(TestDecode, aDirectoryEpochInvalidatesAlreadyPostedLoaderResults) {
+    resetFixture();
+    const QString path = m_fixtureDir + "/epoch.png";
+    ASSERT_TRUE(writeBigImage(path, "png", QSize(8, 8)));
+    WorkerPool pool(1);
+    Loader loader(pool);
+    QSignalSpy finished(&loader, &Loader::loadFinished);
+    // Exercise a path-specific token before clearing: the new default epoch
+    // must not accidentally equal an older path's generation.
+    loader.reloadAsync(path, false, LoadPolicy::fromSettings());
+    pool.waitForOwner(PoolOwner::Loader);
+    loader.invalidate();
+    loader.loadAsync(path, LoadPolicy::fromSettings());
+    pool.waitForOwner(PoolOwner::Loader);
+    ASSERT_TRY_EQ_TIMEOUT(finished.count(), 1, 10000);
+    EXPECT_EQ(finished.at(0).at(1).toString(), path);
 }
 
 TEST_F(TestDecode, cachedFullImageReflipsWithoutRedecoding) {
