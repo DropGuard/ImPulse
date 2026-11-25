@@ -3,10 +3,12 @@
 #include <QHash>
 #include <deque>
 #include <functional>
+#include <optional>
 #include <QObject>
 #include "cache/cache.h"
 #include "directorymanager/directorymanager.h"
 #include "editdraftstore.h"
+#include "savejob.h"
 #include "scaler/scaler.h"
 #include "loader/loader.h"
 #include "utils/fileoperations.h"
@@ -83,10 +85,12 @@ class DirectoryModel : public QObject {
     // landed, at once when none is pending: a save or a discard issued
     // behind a keystroke acts on that keystroke's result, never races it.
     void afterEdits(const QString &filePath, std::function<void()> command);
-    // whether an edit of the file is queued or computing (hasEdit() is the
-    // draft; this is the work that has not become one yet)
+    // Whether the file's edit/save pipeline is still in flight. A save keeps
+    // its place until its result lands, just as an edit does.
     bool editPending(const QString &filePath) const;
     bool editBusy() const;
+    bool savePending(const QString &filePath) const;
+    bool saveBusy() const;
     void discardEdit(const QString &filePath);
     QList<RecoverableEdit> recoverableEdits() const;
     bool exportRecoveredEdit(const QUuid &id, const QString &destPath);
@@ -101,12 +105,11 @@ class DirectoryModel : public QObject {
     void reload(const QString &filePath);
     void unloadExcept(const QString &filePath, bool keepNearby);
 
-    enum class SaveResult {
-        Saved,
-        Failed,
-        SourceChanged
-    };
-    SaveResult saveFile(const QString &filePath, const QString &destPath);
+    using SaveResult = SaveJob::Result;
+    using SaveCompletion = std::function<void(SaveResult)>;
+    // Serializes with the file's edits and commands; completion runs on this
+    // object's thread after the save result has been applied.
+    void saveFile(const QString &filePath, const QString &destPath, SaveCompletion completion);
   signals:
     void filesReconciled(const ListingFileChanges &changes);
     void fileModified(const QString &filePath);
@@ -124,6 +127,7 @@ class DirectoryModel : public QObject {
     void editDraftDetached();
     // an edit the pool could not compute: no draft came of it
     void editFailed(const QString &filePath);
+    void saveStateChanged();
 
   private:
     WorkerPool &m_pool;
@@ -145,9 +149,8 @@ class DirectoryModel : public QObject {
     void finishEdit(const QUuid &id);
     void onListingOpened();
 
-    // One file's edit pipeline: the job on the pool, known by ticket so its
-    // report is matched to this flight, and the steps queued behind it -
-    // keystrokes and commands interleaved in the order they arrived.
+    // One file's edit/save pipeline: a job known by ticket, and the steps
+    // queued behind it, interleaved in the order they arrived.
     struct EditStep {
         EditTransform transform;       // a keystroke
         std::function<void()> command; // or a command waiting on the ones before it
@@ -156,12 +159,27 @@ class DirectoryModel : public QObject {
         quint64 ticket = 0;
         bool firstEdit = false;
         quint64 entryId = 0; // the row the keystroke was aimed at
+        bool saving = false;
+        QUuid draftId;
+        QString destination;
+        std::shared_ptr<const QImage> savedPixels;
+        SaveCompletion completed;
+        QSet<QString> changedPaths;
+        QSet<QString> refreshingPaths;
+        std::optional<SaveResult> saveResult;
         std::deque<EditStep> queued;
     };
     QHash<QString, EditFlight> m_editFlights;
     quint64 m_nextEditTicket = 0;
     void enqueueEditStep(const QString &path, EditStep step);
     bool startEdit(const QString &path, EditTransform transform);
+    void startSave(const QString &path, const QString &destination, SaveCompletion completion);
+    void onSaveFinished(quint64 ticket, const QString &path, SaveResult result);
+    void reloadSaveImage(quint64 ticket, const QString &path, const QString &changed);
+    bool saveRefreshPending(const QString &path) const;
+    bool publishImage(const std::shared_ptr<Image> &img, const QString &path, bool scaled);
+    void finishSaveRefresh(quint64 ticket, const QString &path, const QString &changed);
+    void completeSave(quint64 ticket, const QString &path);
     bool landEdit(const EditFlight &flight, const QString &path, const std::shared_ptr<ImageStatic> &base,
                   const QByteArray &digest, const std::shared_ptr<const QImage> &pixels);
     void onEditFinished(quint64 ticket, const QString &path, const std::shared_ptr<ImageStatic> &base,

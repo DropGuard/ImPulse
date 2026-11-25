@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <QSet>
 #include "components/cache/thumbnailcache.h"
@@ -24,7 +25,11 @@ class Loader : public QObject {
     // a fresh decode of a file whose finished frame turned out stale. No dedup:
     // the stale job's pool record can outlive its queued delivery by a moment,
     // and isLoading() would answer "already loading" for a job that is done
-    void reloadAsync(const QString &path, bool scaled, const LoadPolicy &policy);
+    using Completion = std::function<void(std::optional<std::shared_ptr<Image>>, const QString &, bool)>;
+    // A named save continuation receives only this request's result, rather
+    // than sharing the path-only broadcast with older decodes. Its SaveReload
+    // owner survives navigation's ordinary Loader flight-window pruning.
+    void reloadAsync(const QString &path, bool scaled, const LoadPolicy &policy, Completion completion = {});
     // The flight window over the Loader's queue. `target` is the file on
     // screen: its queued job (if any) is re-submitted at priority 2 so it
     // never rides behind stale work, jobs whose path is in `window` are

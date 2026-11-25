@@ -49,6 +49,12 @@ enum class PoolOwner : quint8 {
     // is the recovery writer, whose single-job protocol a second kind of job
     // would break.
     Editor,
+    // Explicit saves: encoding, source checks and metadata writes. A save is
+    // not cancelled with a decode or a recovery write.
+    Saver,
+    // A save's full-quality redisplay has a required continuation; ordinary
+    // Loader flight-window pruning must not drop it and strand the save.
+    SaveReload,
     // Background upkeep that belongs to no request: the thumbnail store's
     // sweep is the first such job. It gets its own owner rather than riding
     // Thumbnailer's, because the two have opposite lifetimes — a sweep must not

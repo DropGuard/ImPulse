@@ -6,6 +6,8 @@
 
 #include <QFile>
 #include <QSet>
+#include <algorithm>
+#include <utility>
 
 DirectoryModel::DirectoryModel(WorkerPool &pool, EngineBridge &bridge, QObject *parent)
     : QObject(parent), scaler(std::make_unique<Scaler>(&m_cache, pool)), m_pool(pool), m_dirManager(bridge),
@@ -15,7 +17,10 @@ DirectoryModel::DirectoryModel(WorkerPool &pool, EngineBridge &bridge, QObject *
     connect(&m_dirManager, &DirectoryManager::sortingChanged, this, &DirectoryModel::onSortingChanged);
     connect(&m_draftStore, &EditDraftStore::writeFailed, this, &DirectoryModel::editDraftWriteFailed);
     connect(&m_loader, &Loader::loadFinished, this, &DirectoryModel::onImageReady);
-    connect(&m_loader, &Loader::loadFailed, this, &DirectoryModel::loadFailed);
+    connect(&m_loader, &Loader::loadFailed, this, [this](const QString &path) {
+        if(!saveRefreshPending(path))
+            emit loadFailed(path);
+    });
 }
 
 DirectoryModel::~DirectoryModel() {
@@ -24,6 +29,10 @@ DirectoryModel::~DirectoryModel() {
     // computing is waited out, so no report outlives the flights it names
     m_pool.drain(PoolOwner::Editor);
     m_pool.waitForOwner(PoolOwner::Editor);
+    // Explicit writes already submitted finish, queued ones included. Their
+    // reports are disconnected when this object dies; no save is cancelled.
+    m_pool.waitForOwner(PoolOwner::Saver);
+    m_pool.waitForOwner(PoolOwner::SaveReload);
 }
 
 // -----------------------------------------------------------------------------
@@ -93,11 +102,18 @@ bool DirectoryModel::loaderBusy() const {
 }
 
 void DirectoryModel::onImageReady(std::shared_ptr<Image> img, const QString &path, bool scaled) {
-    if(editedImageAt(path))
+    if(saveRefreshPending(path))
         return;
+    if(!publishImage(img, path, scaled))
+        m_loader.reloadAsync(path, scaled, LoadPolicy::fromSettings());
+}
+
+bool DirectoryModel::publishImage(const std::shared_ptr<Image> &img, const QString &path, bool scaled) {
+    if(editedImageAt(path))
+        return true;
     if(!img) {
         emit loadFailed(path);
-        return;
+        return true;
     }
     // A frame decoded from bytes the disk no longer holds is not published.
     // img->lastModified() is the stat taken when the decode opened the file;
@@ -108,8 +124,7 @@ void DirectoryModel::onImageReady(std::shared_ptr<Image> img, const QString &pat
     const QDateTime onDisk = m_dirManager.lastModified(path);
     if(onDisk.isValid() && onDisk != img->lastModified() && m_staleRetried.value(path) != onDisk) {
         m_staleRetried.insert(path, onDisk);
-        m_loader.reloadAsync(path, scaled, LoadPolicy::fromSettings());
-        return;
+        return false;
     }
     m_staleRetried.remove(path);
     m_cache.remove(path);
@@ -119,61 +134,135 @@ void DirectoryModel::onImageReady(std::shared_ptr<Image> img, const QString &pat
     else
         m_scaledCache.remove(path);
     emit imageReady(img, path, scaled);
+    return true;
 }
 
-DirectoryModel::SaveResult DirectoryModel::saveFile(const QString &filePath, const QString &destPath) {
-    const QUuid id = editAt(filePath);
-    if(id.isNull()) {
-        if(!m_dirManager.containsFile(filePath))
-            return SaveResult::Failed;
-        const auto cached = m_cache.get(filePath);
-        if(!cached)
-            return SaveResult::Failed;
-        // An unedited animation is its file: Save As writes a byte copy, since
-        // re-encoding one frame would drop the rest. QFile::copy refuses an
-        // existing destination, the same refusal ImageAnimated::save carried
-        // (its "TODO: overwrite (self included)"); this keeps that behavior
-        // rather than widening it. A video has nothing to save, as before.
-        if(cached->type() == DocumentType::ANIMATED)
-            return QFile::copy(filePath, destPath) ? SaveResult::Saved : SaveResult::Failed;
-        // only a static image has pixels to write, and only ImageStatic
-        // carries a save()
-        const auto image = std::dynamic_pointer_cast<ImageStatic>(cached);
-        return image && image->save(destPath, settings->JPEGSaveQuality()) ? SaveResult::Saved : SaveResult::Failed;
-    }
+void DirectoryModel::saveFile(const QString &filePath, const QString &destPath, SaveCompletion completion) {
+    afterEdits(filePath, [this, filePath, destPath, completion = std::move(completion)]() mutable {
+        startSave(filePath, destPath, std::move(completion));
+    });
+}
 
-    const auto draft = m_edits.value(id);
-    const auto pixels = draft.image->getImage();
-    const auto sourceUnchanged = [&draft] {
-        return EditJob::sourceDigest(draft.sourcePath) == draft.sourceDigest;
-    };
-    const bool replacingSource = QFileInfo(filePath) == QFileInfo(destPath);
-    bool saved = false;
-    if(replacingSource) {
-        bool conflict = false;
-        saved = FileOperations::saveWithBackup(*pixels, destPath, settings->JPEGSaveQuality(), filePath, [&] {
-            conflict = !sourceUnchanged();
-            return !conflict;
+void DirectoryModel::startSave(const QString &path, const QString &destination, SaveCompletion completion) {
+    const QUuid id = editAt(path);
+    SaveJob::Request request;
+    request.sourcePath = path;
+    request.destination = destination;
+    request.jpegQuality = settings->JPEGSaveQuality();
+    request.replacingSource = QFileInfo(path) == QFileInfo(destination);
+    if(!id.isNull()) {
+        const auto &draft = m_edits[id];
+        request.edited = true;
+        request.pixels = draft.image->getImage();
+        request.sourceDigest = draft.sourceDigest;
+    } else {
+        const auto cached = m_dirManager.containsFile(path) ? m_cache.get(path) : nullptr;
+        if(cached && cached->type() == DocumentType::ANIMATED) {
+            request.copyFile = true;
+        } else if(const auto image = std::dynamic_pointer_cast<ImageStatic>(cached)) {
+            request.pixels = image->getImage();
+        } else {
+            if(completion)
+                completion(SaveResult::Failed);
+            return;
+        }
+    }
+    EditFlight flight;
+    flight.ticket = ++m_nextEditTicket;
+    flight.saving = true;
+    flight.draftId = id;
+    flight.destination = destination;
+    flight.savedPixels = request.pixels;
+    flight.completed = std::move(completion);
+    auto job = std::make_unique<SaveJob>(flight.ticket, std::move(request));
+    connect(job.get(), &SaveJob::finished, this, [this, path](quint64 ticket, SaveResult result) {
+        onSaveFinished(ticket, path, result);
+    });
+    m_editFlights.insert(path, std::move(flight));
+    m_pool.submit(PoolOwner::Saver, 2, std::move(job));
+    emit saveStateChanged();
+}
+
+void DirectoryModel::onSaveFinished(quint64 ticket, const QString &path, SaveResult result) {
+    const auto it = m_editFlights.find(path);
+    if(it == m_editFlights.end() || it->ticket != ticket || !it->saving || it->saveResult)
+        return;
+    it->saveResult = result;
+    if(result == SaveResult::Saved) {
+        const auto draft = m_edits.constFind(it->draftId);
+        if(draft != m_edits.cend() && draft->image->getImage() == it->savedPixels)
+            finishEdit(it->draftId);
+        it->changedPaths.insert(it->destination);
+        // A first edit may have decoded its own original without caching it.
+        // Later saves must wait for that original too, not fail on a cache gap.
+        if(!it->draftId.isNull() || !m_cache.contains(path))
+            it->changedPaths.insert(path);
+    }
+    // The watch may see our commit before this report. It defers those paths
+    // rather than synchronously decoding them or announcing our own save as a
+    // divergence. Redisplay is full quality, but never on this thread.
+    for(const auto &changed : std::as_const(it->changedPaths)) {
+        if(m_dirManager.containsFile(changed) && !hasEdit(changed))
+            it->refreshingPaths.insert(changed);
+    }
+    const auto refreshing = it->refreshingPaths;
+    const QString destination = it->destination;
+    for(const auto &changed : refreshing) {
+        unload(changed);
+        m_scaledCache.remove(changed);
+        reloadSaveImage(ticket, path, changed);
+        emit imageUpdated(changed);
+    }
+    if(result == SaveResult::Saved && destination != path && !refreshing.contains(path))
+        emit imageUpdated(path);
+    if(refreshing.isEmpty())
+        completeSave(ticket, path);
+}
+
+bool DirectoryModel::saveRefreshPending(const QString &path) const {
+    return std::any_of(m_editFlights.cbegin(), m_editFlights.cend(), [&path](const EditFlight &flight) {
+        return flight.refreshingPaths.contains(path);
+    });
+}
+
+void DirectoryModel::reloadSaveImage(quint64 ticket, const QString &path, const QString &changed) {
+    m_loader.reloadAsync(
+        changed, false, LoadPolicy::fromSettings(), [this, ticket, path, changed](auto image, const QString &, bool) {
+            const auto it = m_editFlights.constFind(path);
+            if(it == m_editFlights.cend() || it->ticket != ticket || !it->refreshingPaths.contains(changed))
+                return;
+            if(!publishImage(image.value_or(nullptr), changed, false)) {
+                reloadSaveImage(ticket, path, changed);
+                return;
+            }
+            finishSaveRefresh(ticket, path, changed);
         });
-        if(conflict)
-            return SaveResult::SourceChanged;
-    } else if(sourceUnchanged()) {
-        saved = FileOperations::saveWithBackup(*pixels, destPath, settings->JPEGSaveQuality(), filePath);
-    } else {
-        saved = EditDraftStore::exportNew(*pixels, destPath);
-        if(!saved)
-            return SaveResult::SourceChanged;
-    }
-    if(!saved)
-        return SaveResult::Failed;
-    finishEdit(id);
-    if(replacingSource) {
-        unload(filePath);
-        load(filePath, false);
-    } else {
-        emit imageUpdated(filePath);
-    }
-    return SaveResult::Saved;
+}
+
+void DirectoryModel::finishSaveRefresh(quint64 ticket, const QString &path, const QString &changed) {
+    const auto it = m_editFlights.find(path);
+    if(it != m_editFlights.end() && it->ticket == ticket && it->refreshingPaths.remove(changed) &&
+       it->refreshingPaths.isEmpty())
+        completeSave(ticket, path);
+}
+
+void DirectoryModel::completeSave(quint64 ticket, const QString &path) {
+    const auto it = m_editFlights.find(path);
+    if(it == m_editFlights.end() || it->ticket != ticket)
+        return;
+    const auto &saveResult = it->saveResult;
+    if(!saveResult)
+        return;
+    const SaveResult result = *saveResult;
+    EditFlight flight = std::move(*it);
+    m_editFlights.erase(it);
+    // Register later work before the completion can try to navigate: a new
+    // edit queued during Save As must not be discarded by switching files.
+    for(auto &step : flight.queued)
+        enqueueEditStep(path, std::move(step));
+    emit saveStateChanged();
+    if(flight.completed)
+        flight.completed(result);
 }
 
 // dirManager events
@@ -226,6 +315,12 @@ void DirectoryModel::onFileModified(const QString &filePath) {
     QDateTime modTime = m_dirManager.lastModified(filePath);
     if(!modTime.isValid())
         return;
+    for(auto it = m_editFlights.begin(); it != m_editFlights.end(); ++it) {
+        if(it->saving && (it.key() == filePath || it->destination == filePath)) {
+            it->changedPaths.insert(filePath);
+            return;
+        }
+    }
     std::shared_ptr<Image> img = editedImageAt(filePath);
     if(!img)
         img = m_cache.get(filePath);
@@ -321,6 +416,17 @@ bool DirectoryModel::editPending(const QString &filePath) const {
 
 bool DirectoryModel::editBusy() const {
     return !m_editFlights.isEmpty();
+}
+
+bool DirectoryModel::savePending(const QString &filePath) const {
+    const auto it = m_editFlights.constFind(filePath);
+    return it != m_editFlights.cend() && it->saving;
+}
+
+bool DirectoryModel::saveBusy() const {
+    return std::any_of(m_editFlights.cbegin(), m_editFlights.cend(), [](const EditFlight &flight) {
+        return flight.saving;
+    });
 }
 
 // A step joins the file's flight when one is in the air; otherwise a command
@@ -474,10 +580,10 @@ void DirectoryModel::load(const QString &filePath, bool asyncHint, bool scaled) 
         if(asyncHint) {
             m_loader.loadAsyncPriority(filePath, LoadPolicy::fromSettings());
         } else {
-            // sync path: reload (F5, an external modification) and the reload
-            // after a save over the source, both at full quality. Navigation no
-            // longer comes here; these two going async is a follow-up.
-            UiDecodePermit permit("load(sync): reload and save-replace redisplay at full quality");
+            // sync path: F5 and external modifications, at full quality.
+            // Navigation and save redisplay already arrive from the pool;
+            // making the remaining reloads async is a separate follow-up.
+            UiDecodePermit permit("load(sync): F5 and external-change reload at full quality");
             auto img = m_loader.load(filePath, LoadPolicy::fromSettings());
             if(img) {
                 m_cache.insert(*img);

@@ -5,6 +5,7 @@ target_sources(qimgv_nongui PRIVATE
     directorypresenter.cpp
     editdraftstore.cpp
     editjob.cpp
+    savejob.cpp
 
     scriptmanager/scriptmanager.cpp
     actionmanager/actionmanager.cpp

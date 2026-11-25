@@ -1,6 +1,7 @@
 #include "loader.h"
 
 #include <vector>
+#include <utility>
 
 Loader::Loader(WorkerPool &_pool) : m_pool(_pool) {
 }
@@ -12,6 +13,8 @@ Loader::~Loader() {
     m_pool.drain(PoolOwner::Loader); // the queued jobs die with the returned vector
     m_pool.cancel(PoolOwner::Loader);
     m_pool.waitForOwner(PoolOwner::Loader);
+    // Named save continuations cannot be pruned with the navigation window.
+    m_pool.waitForOwner(PoolOwner::SaveReload);
 }
 
 void Loader::clearTasks() {
@@ -25,15 +28,19 @@ void Loader::clearTasks() {
 }
 
 bool Loader::isBusy() const {
-    return m_pool.hasQueuedOrRunning<LoaderRunnable>(PoolOwner::Loader, [](const LoaderRunnable &) {
+    const auto any = [](const LoaderRunnable &) {
         return true;
-    });
+    };
+    return m_pool.hasQueuedOrRunning<LoaderRunnable>(PoolOwner::Loader, any) ||
+           m_pool.hasQueuedOrRunning<LoaderRunnable>(PoolOwner::SaveReload, any);
 }
 
 bool Loader::isLoading(const QString &path) const {
-    return m_pool.hasQueuedOrRunning<LoaderRunnable>(PoolOwner::Loader, [&path](const LoaderRunnable &job) {
+    const auto match = [&path](const LoaderRunnable &job) {
         return job.loadPath() == path;
-    });
+    };
+    return m_pool.hasQueuedOrRunning<LoaderRunnable>(PoolOwner::Loader, match) ||
+           m_pool.hasQueuedOrRunning<LoaderRunnable>(PoolOwner::SaveReload, match);
 }
 
 std::optional<std::shared_ptr<Image>> Loader::load(const QString &path, const LoadPolicy &policy) {
@@ -56,10 +63,14 @@ void Loader::loadAsyncFull(const QString &path, const LoadPolicy &policy) {
     doLoadAsync(path, 0, false, policy); // tier-2 full-res upgrade
 }
 
-void Loader::reloadAsync(const QString &path, bool scaled, const LoadPolicy &policy) {
+void Loader::reloadAsync(const QString &path, bool scaled, const LoadPolicy &policy, Completion completion) {
+    const auto owner = completion ? PoolOwner::SaveReload : PoolOwner::Loader;
     auto job = std::make_unique<LoaderRunnable>(path, scaled, policy);
-    connect(job.get(), &LoaderRunnable::finished, this, &Loader::onLoadFinished, Qt::UniqueConnection);
-    m_pool.submit(PoolOwner::Loader, 2, std::move(job));
+    if(completion)
+        connect(job.get(), &LoaderRunnable::finished, this, std::move(completion));
+    else
+        connect(job.get(), &LoaderRunnable::finished, this, &Loader::onLoadFinished, Qt::UniqueConnection);
+    m_pool.submit(owner, 2, std::move(job));
 }
 
 void Loader::loadWindow(const QString &target, const QSet<QString> &window, const LoadPolicy &policy) {

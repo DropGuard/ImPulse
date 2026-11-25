@@ -3,6 +3,7 @@
 #include <QSignalSpy>
 #include <QApplication>
 #include <QThread>
+#include <QTimer>
 #include <atomic>
 
 #include "core_test_helpers.h"
@@ -359,6 +360,7 @@ TEST_F(TestEditSave, saveAsOnAnUneditedAnimationCopiesTheFileByteForByte) {
 
     const QString dest = QDir(m_base).filePath("copy.gif");
     core().editing().saveCurrentFileAs(dest);
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
 
     QFile out(dest);
     EXPECT_TRUE(out.open(QIODevice::ReadOnly)) << "Save As of an animation wrote nothing";
@@ -688,4 +690,304 @@ TEST_F(TestEditSave, aRewriteBeforeTheEditRunsIsWhatTheEditApplies) {
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !model->hasEdit(img), 10000);
     EXPECT_EQ(QImage(img).size(), QSize(4, 2)) << "the save wrote the pre-rewrite image over the rewrite";
     EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
+}
+
+// A held pool makes this a scheduling contract, not a large-image timing test.
+// An unedited save must hold navigation too, even with the edit prompt off.
+TEST_F(TestEditSave, aSaveInFlightKeepsTheUiResponsiveAndDeniesNavigation) {
+    const QString dir = uniqueDir("saveflight");
+    const QString a = QDir(dir).filePath("a.png");
+    const QString b = QDir(dir).filePath("b.png");
+    coretest::writeRectImage(a);
+    coretest::writeRectImage(b);
+    settings->setShowSaveOverlay(false);
+
+    WorkerPool pool(1);
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    Core core(deps);
+    PoolHold hold;
+    ASSERT_TRUE(core.loadPath(a));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    const auto &model = core.directoryModel();
+
+    for(const bool edited : {false, true}) {
+        if(edited) {
+            core.editing().flipH();
+            ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(a), 10000);
+        }
+        hold.hold(pool);
+        ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+        ASSERT_TRUE(core.isSettled());
+        const QByteArray before = coretest::contentOf(a);
+        const int decodes = model->syncDecodeCount();
+        const int successes = m_overlays.successCalls;
+        bool uiTurn = false;
+        QTimer::singleShot(0, &core, [&] {
+            uiTurn = true;
+        });
+
+        core.editing().saveCurrentFile();
+        EXPECT_TRUE(model->savePending(a));
+        EXPECT_TRUE(m_overlays.saving);
+        EXPECT_FALSE(core.isSettled());
+        ASSERT_TRY_TRUE_TIMEOUT(uiTurn, 5000);
+        EXPECT_EQ(coretest::contentOf(a), before) << "saving bypassed the held worker";
+        core.loadPath(b);
+        EXPECT_EQ(core.currentFilePath(), a);
+        core.enableFolderView();
+        EXPECT_EQ(core.viewState().viewMode.value(), MODE_DOCUMENT);
+        EXPECT_TRUE(m_overlays.lastMessage.contains(QStringLiteral("Saving")));
+        EXPECT_EQ(m_overlays.successCalls, successes);
+
+        hold.release();
+        pool.waitForOwner(PoolOwner::Saver);
+        // The worker's report is queued, not yet applied by this UI thread.
+        EXPECT_TRUE(model->savePending(a));
+        EXPECT_TRUE(m_overlays.saving);
+        EXPECT_FALSE(core.isSettled());
+        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !m_overlays.saving, 10000);
+        EXPECT_EQ(m_overlays.successCalls, successes + 1);
+        EXPECT_EQ(model->syncDecodeCount(), decodes) << "save or redisplay decoded on the UI thread";
+        EXPECT_FALSE(model->hasEdit(a));
+        ASSERT_TRUE(model->cachedImage(a));
+        EXPECT_FALSE(model->cachedImage(a)->isScaledResult());
+        EXPECT_EQ(model->cachedImage(a)->getImage()->pixelColor(0, 0), edited ? QColor(Qt::blue) : QColor(Qt::red));
+    }
+    EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
+}
+
+TEST_F(TestEditSave, anEditQueuedDuringSaveSurvivesTheSaveCompletion) {
+    const QString img = QDir(uniqueDir("saveedit")).filePath("rect.png");
+    coretest::writeRectImage(img);
+    WorkerPool pool(1);
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    Core core(deps);
+    PoolHold hold;
+    ASSERT_TRUE(core.loadPath(img));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    const auto &model = core.directoryModel();
+    core.editing().flipH();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
+    hold.hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+    const int decodes = model->syncDecodeCount();
+    core.editing().saveCurrentFile();
+    ASSERT_TRUE(model->savePending(img));
+    core.editing().flipH();
+    hold.release();
+
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
+    EXPECT_EQ(QImage(img).pixelColor(0, 0), QColor(Qt::blue)) << "the later edit leaked into the first save";
+    EXPECT_EQ(model->cachedImage(img)->getImage()->pixelColor(0, 0), QColor(Qt::red));
+    EXPECT_EQ(model->syncDecodeCount(), decodes);
+    EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
+}
+
+TEST_F(TestEditSave, saveAsDoesNotDiscardAnEditQueuedDuringItsSave) {
+    const QString dir = uniqueDir("saveasedit");
+    const QString a = QDir(dir).filePath("a.png");
+    const QString b = QDir(dir).filePath("b.png");
+    coretest::writeRectImage(a);
+    coretest::writeRectImage(b);
+    WorkerPool pool(1);
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    Core core(deps);
+    PoolHold hold;
+    ASSERT_TRUE(core.loadPath(a));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    const auto &model = core.directoryModel();
+    core.editing().flipH();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(a), 10000);
+    hold.hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+    core.editing().saveCurrentFileAs(b);
+    ASSERT_TRUE(model->savePending(a));
+    core.editing().rotateRight();
+    hold.release();
+
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(a), 10000);
+    EXPECT_EQ(core.currentFilePath(), a) << "Save As navigated away from a later queued edit";
+    EXPECT_EQ(QImage(b).pixelColor(0, 0), QColor(Qt::blue));
+    EXPECT_EQ(QImage(a).pixelColor(0, 0), QColor(Qt::red));
+    EXPECT_EQ(model->cachedImage(a)->size(), QSize(8, 16));
+    EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
+}
+
+TEST_F(TestEditSave, savesEditsAndDiscardQueuedDuringSaveStayInOrder) {
+    const QString img = QDir(uniqueDir("saveorder")).filePath("rect.png");
+    coretest::writeRectImage(img);
+    WorkerPool pool(1);
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    Core core(deps);
+    PoolHold hold;
+    ASSERT_TRUE(core.loadPath(img));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    const auto &model = core.directoryModel();
+    core.editing().flipH();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
+    hold.hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+    const int decodes = model->syncDecodeCount();
+    core.editing().saveCurrentFile();
+    core.editing().saveCurrentFile();
+    core.editing().flipH();
+    core.editing().saveCurrentFile();
+    core.editing().discardEdits();
+    hold.release();
+
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && m_overlays.successCalls == 3, 10000);
+    EXPECT_FALSE(model->hasEdit(img));
+    EXPECT_FALSE(m_overlays.saving);
+    EXPECT_EQ(QImage(img).pixelColor(0, 0), QColor(Qt::red));
+    EXPECT_EQ(model->cachedImage(img)->getImage()->pixelColor(0, 0), QColor(Qt::red));
+    EXPECT_EQ(model->syncDecodeCount(), decodes);
+    EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
+}
+
+TEST_F(TestEditSave, aFailedSaveKeepsItsDraftAndCanBeRetried) {
+    const QString img = QDir(uniqueDir("savefailure")).filePath("rect.png");
+    coretest::writeRectImage(img);
+    ASSERT_TRUE(core().loadPath(img));
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    const auto &model = core().directoryModel();
+    core().editing().flipH();
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled() && model->hasEdit(img), 10000);
+    const QByteArray original = coretest::contentOf(img);
+    const int decodes = model->syncDecodeCount();
+    core().editing().saveCurrentFileAs(QDir(m_base).filePath("missing/out.png"));
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled() && m_overlays.errorCalls == 1, 10000);
+    EXPECT_TRUE(model->hasEdit(img));
+    EXPECT_FALSE(m_overlays.saving);
+    EXPECT_EQ(coretest::contentOf(img), original);
+    EXPECT_EQ(model->cachedImage(img)->getImage()->pixelColor(0, 0), QColor(Qt::blue));
+
+    core().editing().saveCurrentFile();
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled() && !model->hasEdit(img), 10000);
+    EXPECT_EQ(QImage(img).pixelColor(0, 0), QColor(Qt::blue));
+    EXPECT_EQ(model->syncDecodeCount(), decodes);
+    EXPECT_EQ(m_overlays.successCalls, 1);
+}
+
+TEST_F(TestEditSave, aSourceRewriteBeforeSaveRunsKeepsTheDraftForANewPng) {
+    const QString dir = uniqueDir("saveconflict");
+    const QString img = QDir(dir).filePath("rect.png");
+    const QString existing = QDir(dir).filePath("existing.png");
+    coretest::writeRectImage(img);
+    coretest::writeRectImage(existing);
+    WorkerPool pool(1);
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    Core core(deps);
+    PoolHold hold;
+    ASSERT_TRUE(core.loadPath(img));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    const auto &model = core.directoryModel();
+    core.editing().flipH();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
+    const int decodes = model->syncDecodeCount();
+    hold.hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+    core.editing().saveCurrentFile();
+    ASSERT_TRUE(model->savePending(img));
+    QImage replacement(4, 2, QImage::Format_RGB32);
+    replacement.fill(Qt::green);
+    ASSERT_TRUE(replacement.save(img, "png"));
+    const QByteArray rewritten = coretest::contentOf(img);
+    hold.release();
+
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && m_overlays.errorCalls == 1, 10000);
+    EXPECT_TRUE(model->hasEdit(img));
+    EXPECT_FALSE(m_overlays.saving);
+    EXPECT_EQ(coretest::contentOf(img), rewritten);
+    EXPECT_TRUE(m_overlays.lastError.contains(QStringLiteral("original changed")));
+    const QByteArray existingBefore = coretest::contentOf(existing);
+    core.editing().saveCurrentFileAs(existing);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && m_overlays.errorCalls == 2, 10000);
+    EXPECT_TRUE(model->hasEdit(img));
+    EXPECT_EQ(coretest::contentOf(existing), existingBefore);
+
+    const QString recovered = QDir(m_base).filePath("kept.png");
+    core.editing().saveCurrentFileAs(recovered);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !model->hasEdit(img), 10000);
+    EXPECT_EQ(QImage(recovered).pixelColor(0, 0), QColor(Qt::blue));
+    EXPECT_EQ(coretest::contentOf(img), rewritten);
+    ASSERT_TRUE(model->cachedImage(img));
+    EXPECT_EQ(model->cachedImage(img)->getImage()->pixelColor(0, 0), QColor(Qt::green));
+    EXPECT_EQ(model->syncDecodeCount(), decodes);
+}
+
+// Reports from decodes submitted before a save can still be queued when the
+// save's own full-quality reload starts. Only that reload may free the file.
+TEST_F(TestEditSave, aSaveRedisplayIgnoresOlderLoaderDeliveries) {
+    const QString img = QDir(uniqueDir("savereload")).filePath("rect.png");
+    coretest::writeRectImage(img);
+    WorkerPool pool(1);
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    Core core(deps);
+    PoolHold hold;
+    ASSERT_TRUE(core.loadPath(img));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    const auto &model = core.directoryModel();
+    const auto oldFrame = model->cachedImage(img);
+    ASSERT_TRUE(oldFrame);
+    core.editing().flipH();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
+    bool injected = false;
+    QObject::connect(model.get(), &DirectoryModel::imageUpdated, &core, [&](const QString &path) {
+        if(injected || path != img || !model->savePending(img) || model->hasEdit(img))
+            return;
+        injected = true;
+        // Two older deliveries also exercise the loader's bounded stale retry:
+        // a path/stamp alone must not let either settle this save's reload.
+        for(int delivery = 0; delivery < 2; ++delivery)
+            EXPECT_TRUE(QMetaObject::invokeMethod(model.get(), "onImageReady", Qt::DirectConnection,
+                                                  Q_ARG(std::shared_ptr<Image>, oldFrame), Q_ARG(QString, img),
+                                                  Q_ARG(bool, false)));
+    });
+    hold.hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+    core.editing().saveCurrentFile();
+    core.editing().saveCurrentFile();
+    hold.release();
+
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && m_overlays.successCalls == 2, 10000);
+    EXPECT_TRUE(injected);
+    EXPECT_FALSE(model->hasEdit(img));
+    EXPECT_EQ(QImage(img).pixelColor(0, 0), QColor(Qt::blue)) << "an older decode supplied the second save's pixels";
+    EXPECT_EQ(model->cachedImage(img)->getImage()->pixelColor(0, 0), QColor(Qt::blue));
+    EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
+}
+
+TEST_F(TestEditSave, aSaveReloadSurvivesLoaderWindowPruning) {
+    const QString dir = uniqueDir("savereloadwindow");
+    const QString img = QDir(dir).filePath("a.png");
+    const QString other = QDir(dir).filePath("b.png");
+    coretest::writeRectImage(img);
+    coretest::writeRectImage(other);
+    WorkerPool pool(1);
+    Loader loader(pool);
+    PoolHold hold;
+    hold.hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+    bool delivered = false;
+    const auto policy = LoadPolicy::fromSettings();
+    loader.reloadAsync(img, false, policy, [&](auto image, const QString &path, bool scaled) {
+        delivered = true;
+        EXPECT_EQ(path, img);
+        EXPECT_FALSE(scaled);
+        ASSERT_TRUE(image && *image);
+        EXPECT_EQ((*image)->getImage()->pixelColor(0, 0), QColor(Qt::red));
+    });
+    EXPECT_TRUE(loader.isLoading(img));
+    // Internal convergence may change the window even though user navigation
+    // is gated. A required save continuation is not a disposable preload.
+    loader.loadWindow(other, QSet<QString>{other}, policy);
+    EXPECT_TRUE(loader.isLoading(img));
+    hold.release();
+    ASSERT_TRY_TRUE_TIMEOUT(delivered && !loader.isBusy(), 10000);
 }

@@ -22,7 +22,7 @@ class IOverlayHost : public QObject {
   public:
     using QObject::QObject;
 
-    // The nine calls Core makes. A method appears here because Core calls it,
+    // The calls Core makes. A method appears here because Core calls it,
     // not because OverlayHost has it -- the interface is Core's needs, and
     // OverlayHost happens to be one implementation.
     virtual void showMessage(const QString &text, int duration = 1500) = 0;
@@ -34,6 +34,7 @@ class IOverlayHost : public QObject {
     virtual void toggleRenameOverlay(const QString &currentName) = 0;
     virtual void showSaveOverlay() = 0;
     virtual void hideSaveOverlay() = 0;
+    virtual void setSaving(bool saving) = 0;
     // action-driven surfaces: the copy and move menus, and the image info
     virtual void triggerCopyOverlay() = 0;
     virtual void triggerMoveOverlay() = 0;

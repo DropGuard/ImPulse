@@ -239,6 +239,10 @@ void NavigationController::onFilesReconciled(const ListingFileChanges &changes) 
 // (the rename follow, the external-change reload) bypass the gate — they are
 // self-healing, not user intent.
 bool NavigationController::navigationDenied() {
+    if(m_model && m_model->saveBusy()) {
+        m_overlays->showMessage(tr("Saving… Please wait."));
+        return true;
+    }
     // pending work has two homes: interactive surfaces (the registry), and
     // the current image's uncommitted edits — the save prompt may be
     // settings-off, but the work exists regardless of its rendering

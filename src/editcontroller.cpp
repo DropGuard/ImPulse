@@ -42,6 +42,9 @@ void EditController::attachModel(DirectoryModel *model) {
     m_model = model;
     // an edit computes on the pool, so its failure arrives after the keystroke
     connect(m_model, &DirectoryModel::editFailed, this, &EditController::onEditFailed);
+    connect(m_model, &DirectoryModel::saveStateChanged, this, [this] {
+        m_overlays->setSaving(m_model->saveBusy());
+    });
 }
 
 void EditController::onEditFailed() {
@@ -109,10 +112,7 @@ void EditController::askSavePath(const QString &path) {
         m_overlays->showError(tr("The selected image changed while the save dialog was open. Try again."));
         return;
     }
-    if(saveFile(path, destination)) {
-        m_overlays->showMessageSuccess(tr("File saved"));
-        m_host->updateInfoString();
-    }
+    saveFile(path, destination);
 }
 
 void EditController::showResizeDialog() {
@@ -210,34 +210,33 @@ void EditController::crop(QRect rect) {
 void EditController::cropAndSave(QRect rect) {
     edit_template({ImageLib::cropped}, rect);
     const QString path = m_selection.selectedPath();
-    afterEdits(path, [this, path] {
-        saveFile(path);
-        m_host->updateInfoString();
-    });
+    saveFile(path, path, false);
 }
 
-bool EditController::saveFile(const QString &filePath) {
-    return saveFile(filePath, filePath);
-}
-
-bool EditController::saveFile(const QString &filePath, const QString &newPath) {
-    const auto result = m_model->saveFile(filePath, newPath);
-    if(result == DirectoryModel::SaveResult::SourceChanged) {
-        m_overlays->showError(tr("The original changed. Keep your edit by saving to a new PNG file."));
-        return false;
-    }
-    if(result != DirectoryModel::SaveResult::Saved) {
-        m_overlays->showError(tr("Could not save file"));
-        return false;
-    }
-    m_overlays->hideSaveOverlay();
-    // switch to the new file
-    if(m_model->listing().containsFile(newPath) && m_state.currentFilePath != newPath) {
-        discardEdits();
-        if(m_state.viewMode.value() == MODE_DOCUMENT)
-            m_nav.loadPath(newPath);
-    }
-    return true;
+void EditController::saveFile(const QString &filePath, const QString &newPath, bool showSuccess) {
+    m_model->saveFile(
+        filePath, newPath, [self = QPointer<EditController>(this), filePath, newPath, showSuccess](auto result) {
+            if(!self)
+                return;
+            if(result == DirectoryModel::SaveResult::SourceChanged) {
+                self->m_overlays->showError(tr("The original changed. Keep your edit by saving to a new PNG file."));
+                return;
+            }
+            if(result != DirectoryModel::SaveResult::Saved) {
+                self->m_overlays->showError(tr("Could not save file"));
+                return;
+            }
+            if(!self->m_model->hasEdit(filePath))
+                self->m_overlays->hideSaveOverlay();
+            // The saved draft is already consumed. Discarding here would discard
+            // a later edit queued during the save; the navigation gate keeps it.
+            if(self->m_state.currentFilePath == filePath && newPath != filePath &&
+               self->m_model->listing().containsFile(newPath) && self->m_state.viewMode.value() == MODE_DOCUMENT)
+                self->m_nav.loadPath(newPath);
+            if(showSuccess)
+                self->m_overlays->showMessageSuccess(tr("File saved"));
+            self->m_host->updateInfoString();
+        });
 }
 
 void EditController::saveCurrentFile() {
@@ -248,12 +247,7 @@ void EditController::saveCurrentFileAs(const QString &destPath) {
     if(m_model->listing().isEmpty())
         return;
     const QString path = m_selection.selectedPath();
-    afterEdits(path, [this, path, destPath] {
-        if(saveFile(path, destPath)) {
-            m_overlays->showMessageSuccess(tr("File saved"));
-            m_host->updateInfoString();
-        }
-    });
+    saveFile(path, destPath);
 }
 
 void EditController::discardEdits() {

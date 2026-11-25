@@ -545,7 +545,7 @@ bool Core::firstFramePending() const {
 bool Core::isSettled() const {
     // the frame leg: an idle loader can still have the finished job's queued
     // delivery in flight, and until it lands nothing is on screen to act on
-    // the edit leg: a keystroke still on the pool has not reached the screen
+    // the edit/save leg stays busy through the queued result and redisplay
     return m_model && m_model->listing().isSettled() && !m_model->loaderBusy() && !m_nav->framePending() &&
            !m_model->editBusy();
 }

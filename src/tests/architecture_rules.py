@@ -104,6 +104,7 @@ for path, rel in sources():
 # assertion now.
 OFFTHREAD = {
     'components/editjob.cpp',
+    'components/savejob.cpp',
     'components/loader/loaderrunnable.cpp',
     'components/scaler/scalerrunnable.cpp',
     'components/thumbnailer/thumbnailerrunnable.cpp',

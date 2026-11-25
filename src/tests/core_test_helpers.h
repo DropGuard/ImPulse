@@ -540,6 +540,8 @@ class FakeOverlayHost : public IOverlayHost {
     QString lastError;
     int saveOverlayShows = 0;
     int saveOverlayHides = 0;
+    bool saving = false;
+    int savingCalls = 0;
     int copyMenuTriggers = 0;
     int moveMenuTriggers = 0;
     int renameRequests = 0;
@@ -576,6 +578,10 @@ class FakeOverlayHost : public IOverlayHost {
     }
     void hideSaveOverlay() override {
         saveOverlayHides++;
+    }
+    void setSaving(bool savingArg) override {
+        saving = savingArg;
+        savingCalls++;
     }
     void triggerCopyOverlay() override {
         copyMenuTriggers++;

@@ -26,6 +26,16 @@ SaveConfirmOverlay::SaveConfirmOverlay(FloatingWidgetContainer *parent)
     this->hide();
 }
 
+void SaveConfirmOverlay::setSaving(bool saving) {
+    m_saving = saving;
+    m_ui->label->setText(saving ? tr("Saving…") : tr("Unsaved edits"));
+    m_ui->saveButton->setEnabled(!saving);
+    m_ui->saveAsButton->setEnabled(!saving);
+    m_ui->discardButton->setEnabled(!saving);
+    m_ui->closeButton->setEnabled(!saving);
+    recalculateGeometry();
+}
+
 // the disk never sits on a bare key: Save and Save as are the platform
 // chords — they live in the global table and reach this prompt's actions
 // through its fall-through, exactly as the button hints say — and Esc drops
@@ -55,7 +65,8 @@ bool SaveConfirmOverlay::event(QEvent *event) {
 void SaveConfirmOverlay::keyPressEvent(QKeyEvent *event) {
     event->accept();
     if(event->key() == Qt::Key_Escape) {
-        emit discardClicked();
+        if(!m_saving)
+            emit discardClicked();
         return;
     }
     if(event->key() == Qt::Key_Enter || event->key() == Qt::Key_Return)

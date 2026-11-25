@@ -140,8 +140,23 @@ stamp again on the worker, after the digest: a file rewritten between the
 keystroke and the job is decoded afresh rather than edited from the stale
 frame. Edits of one file run one at a time;
 keystrokes and the commands behind them (save, discard) queue per file in
-arrival order, so a save writes the keystroke before it. An edit in flight
-unsettles `Core::isSettled()` and denies navigation exactly as a draft does.
+arrival order, so a save writes the keystroke before it. An edit or save in
+flight unsettles `Core::isSettled()` and denies navigation exactly as a draft
+does.
+
+An explicit save runs on the same pool (`SaveJob`, owner `Saver`): immutable
+pixels, paths, source digest and JPEG quality travel in the request; encoding,
+source rechecks, file copies and metadata writes never run on the UI thread.
+A save retains its place in the per-file queue until its result and any
+full-quality redisplay have landed on the UI thread, so later edits and saves
+cannot race its draft cleanup or observe a reload's cache gap. The reload has
+a request-bound continuation on `SaveReload`, not the path-only broadcast or
+navigation-prunable `Loader` queue: an older decode cannot settle a newer save,
+and a flight-window change cannot drop a required report. Only a successful
+save consumes the matching draft; failure and `SourceChanged` keep it. The
+watcher's notices during the write are deferred to that asynchronous redisplay,
+not decoded synchronously. The persistent Saving overlay projects this state;
+turning off the unsaved-edit prompt does not turn off feedback or the gate.
 
 `EditDraftStore` is the crash-recovery half: each draft is written to a PNG in
 the app's data directory under its draft UUID, by a single writer job on the

@@ -14,6 +14,7 @@ class SaveConfirmOverlay : public OverlayWidget {
   public:
     explicit SaveConfirmOverlay(FloatingWidgetContainer *parent = nullptr);
     ~SaveConfirmOverlay() override;
+    void setSaving(bool saving);
 
   protected:
     bool event(QEvent *event) override;
@@ -29,4 +30,5 @@ class SaveConfirmOverlay : public OverlayWidget {
 
   private:
     Ui::SaveConfirmOverlay *m_ui;
+    bool m_saving = false;
 };

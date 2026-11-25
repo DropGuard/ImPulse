@@ -33,6 +33,7 @@ class OverlayHost : public IOverlayHost {
     void triggerMoveOverlay() override;
     void showSaveOverlay() override;
     void hideSaveOverlay() override;
+    void setSaving(bool saving) override;
     void toggleRenameOverlay(const QString &currentName) override;
     void toggleImageInfoOverlay() override;
     void setExifInfo(const QMap<QString, QString> &exifInfo) override;
@@ -58,6 +59,7 @@ class OverlayHost : public IOverlayHost {
   private:
     void setupCopyOverlay();
     void setupSaveOverlay();
+    void updateSaveOverlay();
     void setupRenameOverlay();
 
     MW *m_container;
@@ -69,6 +71,8 @@ class OverlayHost : public IOverlayHost {
     // QObject widgets: the parent tree owns them, these pointers observe
     CopyOverlay *m_copyOverlay = nullptr;
     SaveConfirmOverlay *m_saveOverlay = nullptr;
+    bool m_saveOverlayRequested = false;
+    bool m_saving = false;
 
     // the pending-surface registry: blocking by birth (every setup registers),
     // passive surfaces opt out by simply not joining. The lock's condition is

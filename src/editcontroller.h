@@ -62,8 +62,7 @@ class EditController : public QObject {
     void afterEdits(const QString &path, std::function<void()> command);
     void askSavePath(const QString &path);
     void onEditFailed();
-    bool saveFile(const QString &filePath);
-    bool saveFile(const QString &filePath, const QString &newPath);
+    void saveFile(const QString &filePath, const QString &newPath, bool showSuccess = true);
     template <typename... Args>
     void edit_template(const std::function<std::unique_ptr<const QImage>(std::shared_ptr<const QImage>, Args...)> &func,
                        Args &&...as);

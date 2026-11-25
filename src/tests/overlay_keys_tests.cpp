@@ -2,6 +2,7 @@
 #include <utility>
 #include <QSignalSpy>
 #include <QApplication>
+#include <QLabel>
 
 #include "core_test_helpers.h"
 #include "testhelpers.h"
@@ -14,6 +15,8 @@
 #include "gui/dialogs/settingsdialog.h"
 
 #include "gui/overlayhost.h"
+#include "gui/customwidgets/floatingwidgetcontainer.h"
+#include "gui/customwidgets/iconbutton.h"
 #include "gui/crop/cropcontroller.h"
 #include "gui/overlays/copyoverlay.h"
 #include "gui/overlays/saveconfirmoverlay.h"
@@ -149,8 +152,10 @@ TEST_F(TestOverlayKeys, saveConfirmOverlayAnswersItsKeys) {
     };
 
     press(Qt::Key_S, "S", Qt::ControlModifier);
-    EXPECT_EQ(saveAction.count(), 1);       // Ctrl+S: the deliberate write...
-    EXPECT_TRUE(!saveOverlay->isVisible()); // ...which also dismisses the prompt
+    EXPECT_EQ(saveAction.count(), 1);      // Ctrl+S: the deliberate write...
+    EXPECT_TRUE(saveOverlay->isVisible()); // ...keeps Saving up until the result lands
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_TRUE(!saveOverlay->isVisible());
 
     press(Qt::Key_S, "S", Qt::ControlModifier | Qt::ShiftModifier);
     EXPECT_EQ(saveAsAction.count(), 1); // Ctrl+Shift+S: save as
@@ -181,7 +186,116 @@ TEST_F(TestOverlayKeys, saveConfirmOverlayAnswersItsKeys) {
     QSignalSpy mapSave(actionManager->action("save"), &QAction::triggered);
     ASSERT_TRUE(coretest::deliverWindowKey(saveOverlay, Qt::Key_S, Qt::ControlModifier));
     EXPECT_EQ(mapSave.count(), 1); // through the map, no veto: the chord is the prompt's own answer
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     EXPECT_TRUE(!saveOverlay->isVisible());
+}
+
+TEST_F(TestOverlayKeys, saveConfirmOverlaySavingDisablesAnswersAndRestoresThem) {
+    FloatingWidgetContainer container;
+    container.resize(640, 480);
+    SaveConfirmOverlay overlay(&container);
+    container.show();
+    overlay.show();
+
+    auto *header = overlay.findChild<QLabel *>(QStringLiteral("label"));
+    auto *save = overlay.findChild<QPushButton *>(QStringLiteral("saveButton"));
+    auto *saveAs = overlay.findChild<QPushButton *>(QStringLiteral("saveAsButton"));
+    auto *discard = overlay.findChild<QPushButton *>(QStringLiteral("discardButton"));
+    auto *close = overlay.findChild<IconButton *>(QStringLiteral("closeButton"));
+    ASSERT_TRUE(header && save && saveAs && discard && close);
+    const QString originalHeader = header->text();
+    const QString originalSave = save->text();
+    const QString originalSaveAs = saveAs->text();
+    const QString originalDiscard = discard->text();
+    QSignalSpy saves(&overlay, &SaveConfirmOverlay::saveClicked);
+    QSignalSpy saveAsRequests(&overlay, &SaveConfirmOverlay::saveAsClicked);
+    QSignalSpy discards(&overlay, &SaveConfirmOverlay::discardClicked);
+    QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier, coretest::scanCodeFor(QStringLiteral("Esc")), 0u,
+                  0u);
+
+    overlay.setSaving(true);
+    overlay.setSaving(true); // repeated state projections must not reset the prompt
+    EXPECT_EQ(header->text(), QCoreApplication::translate("SaveConfirmOverlay", "Saving…"));
+    EXPECT_FALSE(save->isEnabled());
+    EXPECT_FALSE(saveAs->isEnabled());
+    EXPECT_FALSE(discard->isEnabled());
+    EXPECT_FALSE(close->isEnabled());
+    save->click();
+    saveAs->click();
+    discard->click();
+    QApplication::sendEvent(&overlay, &esc);
+    QTest::mouseClick(close, Qt::LeftButton);
+    EXPECT_EQ(saves.count(), 0);
+    EXPECT_EQ(saveAsRequests.count(), 0);
+    EXPECT_EQ(discards.count(), 0);
+    EXPECT_TRUE(overlay.isVisible());
+
+    overlay.setSaving(false);
+    EXPECT_EQ(header->text(), originalHeader);
+    EXPECT_EQ(save->text(), originalSave);
+    EXPECT_EQ(saveAs->text(), originalSaveAs);
+    EXPECT_EQ(discard->text(), originalDiscard);
+    EXPECT_TRUE(save->isEnabled());
+    EXPECT_TRUE(saveAs->isEnabled());
+    EXPECT_TRUE(discard->isEnabled());
+    EXPECT_TRUE(close->isEnabled());
+    save->click();
+    saveAs->click();
+    discard->click();
+    QApplication::sendEvent(&overlay, &esc);
+    EXPECT_EQ(saves.count(), 1);
+    EXPECT_EQ(saveAsRequests.count(), 1);
+    EXPECT_EQ(discards.count(), 2);
+    QTest::mouseClick(close, Qt::LeftButton);
+    EXPECT_TRUE(overlay.isHidden());
+}
+
+TEST_F(TestOverlayKeys, savingOverlayOutlivesImageRefreshesAndIgnoresPromptPreference) {
+    const QString path = QDir(m_base).filePath("saving-overlay.png");
+    writeImage(path);
+    Core core;
+    ASSERT_TRUE(core.loadPath(path));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    auto *overlays = core.mainWindow()->overlays();
+    ASSERT_TRUE(overlays);
+
+    for(bool promptEnabled : {false, true}) {
+        SCOPED_TRACE(promptEnabled);
+        settings->setShowSaveOverlay(promptEnabled);
+        overlays->hideSaveOverlay();
+        overlays->setSaving(true);
+        auto *overlay = core.mainWindow()->findChild<SaveConfirmOverlay *>();
+        ASSERT_TRUE(overlay && overlay->isVisible());
+        auto *header = overlay->findChild<QLabel *>(QStringLiteral("label"));
+        auto *save = overlay->findChild<QPushButton *>(QStringLiteral("saveButton"));
+        ASSERT_TRUE(header && save);
+        EXPECT_FALSE(overlays->hasPendingSurface()) << "saving is projected here, not owned by the navigation gate";
+
+        // Core's image projection can request either visibility while the
+        // save is in flight. Neither may hide or reset the saving surface.
+        overlays->hideSaveOverlay();
+        EXPECT_TRUE(overlay->isVisible());
+        EXPECT_EQ(header->text(), QCoreApplication::translate("SaveConfirmOverlay", "Saving…"));
+        overlays->showSaveOverlay();
+        EXPECT_TRUE(overlay->isVisible());
+        EXPECT_EQ(header->text(), QCoreApplication::translate("SaveConfirmOverlay", "Saving…"));
+        EXPECT_FALSE(save->isEnabled());
+        overlays->hideSaveOverlay();
+        EXPECT_TRUE(overlay->isVisible());
+        overlays->hideTransientOverlays();
+        EXPECT_TRUE(overlay->isVisible());
+        overlays->setSaving(false);
+        EXPECT_TRUE(overlay->isHidden()); // the latest image projection requested no edit prompt
+        EXPECT_TRUE(save->isEnabled());
+
+        overlays->setSaving(true);
+        overlays->showSaveOverlay();
+        overlays->setSaving(false);
+        EXPECT_EQ(overlay->isVisible(), promptEnabled);
+        EXPECT_EQ(header->text(), QCoreApplication::translate("SaveConfirmOverlay", "Unsaved edits"));
+        EXPECT_TRUE(save->isEnabled());
+        overlays->hideSaveOverlay();
+    }
 }
 
 // A floating surface that yields an unowned key to the action system is
@@ -246,6 +360,7 @@ TEST_F(TestOverlayKeys, surfacesConsumeTheWalkButStillYieldDisplayKeys) {
     EXPECT_TRUE(saveOverlay->isVisible());
     press(saveOverlay, Qt::Key_S, "S", Qt::ControlModifier);
     EXPECT_EQ(saveAction.count(), 1); // the chord still gets through
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     EXPECT_TRUE(!saveOverlay->isVisible());
 
     // --- the crop surface: Right must not walk, and the selection survives

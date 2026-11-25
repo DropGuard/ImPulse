@@ -78,18 +78,36 @@ void OverlayHost::triggerMoveOverlay() {
 }
 
 void OverlayHost::showSaveOverlay() {
-    if(!settings->showSaveOverlay())
-        return;
-    if(!m_saveOverlay)
-        setupSaveOverlay();
-    m_saveOverlay->show();
-    m_saveOverlay->setFocus();
+    m_saveOverlayRequested = true;
+    updateSaveOverlay();
 }
 
 void OverlayHost::hideSaveOverlay() {
-    if(!m_saveOverlay)
+    m_saveOverlayRequested = false;
+    updateSaveOverlay();
+}
+
+void OverlayHost::setSaving(bool saving) {
+    m_saving = saving;
+    updateSaveOverlay();
+}
+
+void OverlayHost::updateSaveOverlay() {
+    // Saving is a persistent state projection, independent of the optional
+    // edit prompt. Image refreshes can change the prompt requested for after
+    // completion, but cannot dismiss or reset the in-flight indication.
+    const bool visible = m_saving || (m_saveOverlayRequested && settings->showSaveOverlay());
+    if(!m_saveOverlay && !visible)
         return;
-    m_saveOverlay->hide();
+    if(!m_saveOverlay)
+        setupSaveOverlay();
+    m_saveOverlay->setSaving(m_saving);
+    if(visible) {
+        m_saveOverlay->show();
+        m_saveOverlay->setFocus();
+    } else {
+        m_saveOverlay->hide();
+    }
 }
 
 void OverlayHost::toggleRenameOverlay(const QString &currentName) {
