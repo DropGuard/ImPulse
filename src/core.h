@@ -76,6 +76,10 @@ class Core : public QObject, public INavigationHost {
         // optional display sink: headless tests record immutable full pixels;
         // production opens the window-parented PrintDialog when this is empty
         std::function<void(std::shared_ptr<const QImage>, const QString &)> showPrint;
+        // empty -> the platform desktop operation. Wallpaper tests must supply
+        // a recording sink: offscreen rendering and DESKTOP_SESSION do not
+        // isolate Windows registry writes or SystemParametersInfoW.
+        std::function<void(const QString &)> applyWallpaper;
     };
 
     // The no-argument form is the production assembly. Kept as a separate
@@ -248,6 +252,7 @@ class Core : public QObject, public INavigationHost {
     // busy interval includes the display call's nested modal event loop; this
     // duplicate-print guard is not a navigation gate.
     std::function<void(std::shared_ptr<const QImage>, const QString &)> m_showPrint;
+    std::function<void(const QString &)> m_applyWallpaper;
     quint64 m_printToken = 0;
     bool m_printBusy = false;
     bool m_closing = false;

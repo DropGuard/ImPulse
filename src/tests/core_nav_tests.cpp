@@ -989,48 +989,41 @@ TEST_F(TestCoreNav, noActionAtFolderEndStaysInThisFolder) {
     EXPECT_EQ(core.currentFilePath(), QDir(m_alpha).filePath("a.png"));
 }
 
-TEST_F(TestCoreNav, setWallpaperOnAnUnsupportedSessionIsASafeNoOp) {
+TEST_F(TestCoreNav, setWallpaperDispatchesTheSelectedStaticPathToTheInjectedSink) {
     FreshSettings fresh;
-    const QByteArray oldSession = qgetenv("DESKTOP_SESSION");
-    qputenv("DESKTOP_SESSION", "twm");
-
-    QString wpBase = QDir(m_home.path()).filePath("wp");
-    EXPECT_TRUE(QDir().mkpath(wpBase));
-    QString img = QDir(wpBase).filePath("w.png");
+    const QString wpBase = QDir(m_home.path()).filePath("wp");
+    ASSERT_TRUE(QDir().mkpath(wpBase));
+    const QString img = QDir(wpBase).filePath("w.png");
     writeImage(img);
 
-    Core core;
-    EXPECT_TRUE(core.loadPath(img));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (core.currentFilePath()) == (img);
-            },
-            10000);
-        EXPECT_EQ(core.currentFilePath(), img)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    // A desktop-session variable is not isolation: Windows ignores it and
+    // changes the real wallpaper. Intercept the effect on every platform,
+    // including the successful path, not just a precondition expected to fail.
+    QStringList applied;
+    Core::Deps deps;
+    deps.applyWallpaper = [&applied](const QString &path) {
+        applied.append(path);
+    };
+    Core core(deps);
+    ASSERT_TRUE(core.loadPath(img));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    ASSERT_NE(core.directoryModel()->cachedImage(img), nullptr);
+    ASSERT_EQ(core.selection().selectedPath(), img);
 
-    // the full chain runs; with no session match nothing executes and the
-    // wallpaper is untouched — the assertion is the safe return. Called
-    // directly, not by name: setWallpaper is one of Core's commands (the
-    // block that used to be private behind friend declarations), and the
-    // string form bought nothing.
+    const int uiDecodes = UiDecodePermit::unpermittedDecodes();
     core.setWallpaper();
-    qputenv("DESKTOP_SESSION", oldSession);
+    EXPECT_EQ(applied, QStringList{img});
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
 }
 
 // Set-as-wallpaper on a file that is listed but does not decode must not
 // crash. It used to inspect the type through a full-image lookup, which for a
 // broken file decoded on the UI thread, returned null and dereferenced
 // it. The type now comes from what the model holds: nothing held is "not a
-// static image", so the broken file is refused with the message, never
-// reaching wallpaperCommand or a launched process. A matching session
-// (plasma) is forced so the refusal is the type check, not the session.
+// static image", so the broken file is refused before the effect sink.
+// A recording sink keeps even a regressed type check away from the real desktop.
 TEST_F(TestCoreNav, setWallpaperOnAnUndecodableFileIsASafeRefusal) {
     FreshSettings fresh;
-    const QByteArray oldSession = qgetenv("DESKTOP_SESSION");
-    qputenv("DESKTOP_SESSION", "plasma");
 
     const QString wpBase = QDir(m_home.path()).filePath("wpbroken");
     EXPECT_TRUE(QDir().mkpath(wpBase));
@@ -1041,13 +1034,26 @@ TEST_F(TestCoreNav, setWallpaperOnAnUndecodableFileIsASafeRefusal) {
         ASSERT_GT(file.write("this is not a png"), 0);
     }
 
-    Core core;
-    EXPECT_TRUE(core.loadPath(broken));
-    ASSERT_TRY_TRUE_TIMEOUT(core.currentFilePath() == broken, 10000);
+    QStringList applied;
+    coretest::FakeOverlayHost overlays;
+    Core::Deps deps;
+    deps.overlays = &overlays;
+    deps.applyWallpaper = [&applied](const QString &path) {
+        applied.append(path);
+    };
+    Core core(deps);
+    ASSERT_TRUE(core.loadPath(broken));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    ASSERT_EQ(core.selection().selectedPath(), broken);
 
-    core.setWallpaper(); // must not crash on the undecodable file
+    const int uiDecodes = UiDecodePermit::unpermittedDecodes();
+    const int messages = overlays.messageCalls;
+    core.setWallpaper(); // must refuse before the injected effect too
+    EXPECT_TRUE(applied.isEmpty());
+    EXPECT_EQ(overlays.messageCalls, messages + 1);
+    EXPECT_EQ(overlays.lastMessage, QStringLiteral("Set wallpaper: file not supported"));
     EXPECT_EQ(core.currentFilePath(), broken);
-    qputenv("DESKTOP_SESSION", oldSession);
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
 }
 
 // Core's file-operation and directory-navigation members: gcov reports

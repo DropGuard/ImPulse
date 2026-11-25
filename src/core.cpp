@@ -75,6 +75,7 @@ Core::Core(const Deps &deps)
         m_crop = deps.crop ? deps.crop : m_mw->crop();
     }
     m_showPrint = deps.showPrint;
+    m_applyWallpaper = deps.applyWallpaper;
     // the navigation object: both branches have set the seams it drives, so
     // it is constructed here, once — the listing arrives later, via attachModel
     m_nav = new NavigationController(&m_state, this, m_view, m_overlays, m_thumbPanelPresenter, m_folderViewPresenter,
@@ -464,6 +465,10 @@ void Core::setWallpaper() {
     auto img = m_model->cachedImage(m_selection.selectedPath());
     if(!img || img->type() != DocumentType::STATIC) {
         m_overlays->showMessage("Set wallpaper: file not supported");
+        return;
+    }
+    if(m_applyWallpaper) {
+        m_applyWallpaper(m_selection.selectedPath());
         return;
     }
 #ifdef _WIN32
