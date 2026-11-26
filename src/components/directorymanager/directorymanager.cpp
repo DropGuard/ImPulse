@@ -6,7 +6,7 @@
 #include <QElapsedTimer>
 #include <QScopedValueRollback>
 
-#include "enginebridge.h"
+#include "components/directorymanager/enginebridge.h"
 #include "utils/stuff.h"
 
 #include <algorithm>

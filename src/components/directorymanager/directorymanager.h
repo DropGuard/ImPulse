@@ -9,7 +9,7 @@
 #include <functional>
 #include <vector>
 
-#include "enginebridge.h"
+#include "components/directorymanager/enginebridge.h"
 #include "settings.h"
 #include "sourcecontainers/fsentry.h"
 
