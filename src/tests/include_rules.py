@@ -30,7 +30,7 @@
 # dir is not a Ninja build: the record this reads is Ninja's.
 import collections, os, re, subprocess, sys
 
-ORDER = ['base', 'engine_access', 'model', 'widgets', 'app', 'exe']
+ORDER = ['base', 'engine_access', 'model', 'widgets', 'controllers', 'app', 'exe']
 
 # Header-only headers and the layer each belongs to. Measured on 2026-11-27 as
 # the lowest layer that includes it; a header placed above its lowest includer
@@ -47,7 +47,7 @@ HEADER_ONLY = {
     'widgets/gui/ipendingsurface.h': 'widgets',
     'widgets_api/gui/iuserinteractions.h': 'widgets',
     'widgets/gui/overlays/cropanswer.h': 'widgets',
-    'controllers/utils/scheduler.h': 'app',               # only Core and the controllers schedule
+    'controllers/utils/scheduler.h': 'controllers',       # only Core and the controllers schedule
     'widgets_api/gui/dialoghost.h': 'widgets',   # its .cpp is widgets/gui/dialoghost.cpp
 }
 
@@ -57,7 +57,7 @@ R17_FLOOR = 5       # four controllers and the selection query
 OBJECT_FLOOR = 100  # 135 production objects today
 FFI_HEADER = 'engine/qimgv-engine-ffi/include/qimgv_engine.h'
 
-OBJ = re.compile(r'^src/CMakeFiles/qimgv(?:_(base|engine_access|model|widgets|app))?\.dir/(.+)\.(?:o|obj)$')
+OBJ = re.compile(r'^src/CMakeFiles/qimgv(?:_(base|engine_access|model|widgets|controllers|app))?\.dir/(.+)\.(?:o|obj)$')
 HEAD = re.compile(r'^(\S.*\.(?:o|obj)): #deps \d+, deps mtime \d+ \((\w+)\)')
 
 
@@ -171,7 +171,7 @@ def main():
             if not (layer == 'engine_access' and e == key(FFI_HEADER)):
                 failures.append(f'ENGINE {s} ({layer}) opens {e}: C++ reaches the engine only through its C ABI '
                                 'header, and only EngineBridge includes that')
-        if layer == 'app' and R17_SOURCE.match(s):
+        if layer == 'controllers' and R17_SOURCE.match(s):
             controllers += 1
             for h in R17_FORBIDDEN:
                 if key(h) in seen[o]:

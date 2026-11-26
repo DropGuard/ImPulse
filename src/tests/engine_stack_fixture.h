@@ -41,7 +41,7 @@
 #include "utils/filelog.h"
 #include "utils/imagefactory.h"
 #include "utils/randomizer.h"
-#include "core_test_helpers.h"
+#include "stack_test_helpers.h"
 #include "testhelpers.h"
 #include "qimgv_engine.h"
 

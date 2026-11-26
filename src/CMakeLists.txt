@@ -36,29 +36,42 @@ qt_add_lupdate(qimgv TS_FILES ${TS_FILES})
 qt_add_lrelease(qimgv TS_FILES ${TS_FILES})
 
 # ADD SOURCES
-# The application is a stack of STATIC libraries, one per layer, and each links
-# only the layers below it:
-#   qimgv_base           settings, themes, shared resources, shortcuts, input
-#                        map, scripts, the version: what every layer stands on
-#   qimgv_engine_access  EngineBridge, the one translation unit that sees the
-#                        engine's C ABI. The FFI include directory is PRIVATE
-#                        here, so any other file that includes qimgv_engine.h
-#                        does not compile.
-#   qimgv_model          components/, sourcecontainers/, utils/: listing,
-#                        decode, caches, the pool, file operations
-#   qimgv_widgets        gui/: the widget tree
-#   qimgv_app            Core and its controllers, the composition root
-# A lower layer that calls into a higher one has no library to resolve it from.
-# src/tests links every layer alone, whole-archive, into a do-nothing program
-# (layer_link_*), so such a call fails the default build at link time rather
-# than waiting for a script to notice. These were two OBJECT libraries before
-# (nongui, gui): an object library's objects are not transitive, and nothing in
-# the build stopped any file from depending on any other.
+# The application is a stack of STATIC libraries, one per layer. Each layer is
+# a directory under src/, and that directory is the layer's include root:
+#   qimgv_base           base/: settings, themes, shared resources, shortcuts,
+#                        input map, scripts, the version
+#   qimgv_engine_access  engine_access/: EngineBridge, the one translation unit
+#                        that sees the engine's C ABI
+#   qimgv_model          model/: listing, decode, caches, the pool, file ops
+#   qimgv_widgets_api    widgets_api/: the seams the controllers drive the
+#                        window through (headers only, an INTERFACE library)
+#   qimgv_widgets        widgets/: the widget tree
+#   qimgv_controllers    controllers/: navigation, file ops, edit, transfer, the
+#                        selection query
+#   qimgv_app            app/: Core and the proxy style, the composition root
 #
-# A header belongs to the layer of the file that defines it. Three moved with
-# their definitions rather than their directory: utils/inputmap and
-# utils/script are base (settings and the shortcut builder use them), and
-# gui/idirectoryview is model (DirectoryPresenter drives views through it).
+# Two directions are build facts, each held by the tool that owns it:
+#   link     a layer links only the layers below it. src/tests links every
+#            layer alone, whole-archive, into a do-nothing program
+#            (layer_link_*), so a call into a higher layer is an undefined
+#            symbol in the default build.
+#   include  a layer compiles against its own root and the roots of what it
+#            links, nothing else, so a higher layer's header is not found. The
+#            three narrowings below are what the plain stack would not give:
+#              - qimgv_model links qimgv_engine_access PRIVATE: the widget
+#                tree inherits no bridge root and cannot name EngineBridge
+#                (R1). A file above the model that does name it links
+#                qimgv_engine_access itself.
+#              - qimgv_controllers compiles against widgets_api, not the
+#                widget tree, and links the widget tree link-only
+#                ($<LINK_ONLY>): it calls DialogHost, but no header of the
+#                widget tree, gui/mainwindow.h among them, is on its path,
+#                and neither is app/ (R17).
+#              - the FFI include directory is PRIVATE to qimgv_engine_access,
+#                so no other layer compiles against qimgv_engine.h.
+# A quoted include also searches the including file's own directory first;
+# that lookup cannot cross a layer, because a layer's files share only their
+# own directory.
 #
 # qimgv_resources stays OBJECT on purpose: the compiled .qrc registers itself
 # from a static initializer that nothing references by name, and a static
@@ -74,18 +87,7 @@ add_library(qimgv_base STATIC
     base/utils/inputmap.cpp
     base/utils/script.cpp
 )
-# One include root per layer directory. This commit only moves files: every
-# root is still public from the bottom layer, so every file resolves the same
-# includes it resolved from src/ before. Narrowing each layer to the roots below
-# it is the next change.
-target_include_directories(qimgv_base PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/base
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine_access
-    ${CMAKE_CURRENT_SOURCE_DIR}/model
-    ${CMAKE_CURRENT_SOURCE_DIR}/widgets_api
-    ${CMAKE_CURRENT_SOURCE_DIR}/widgets
-    ${CMAKE_CURRENT_SOURCE_DIR}/controllers
-    ${CMAKE_CURRENT_SOURCE_DIR}/app)
+target_include_directories(qimgv_base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/base)
 # The external dependencies ride on the bottom layer, PUBLIC, exactly as they
 # rode on qimgv_nongui: narrowing them per layer is a separate change.
 target_link_libraries(qimgv_base PUBLIC
@@ -125,13 +127,21 @@ target_include_directories(qimgv_engine_access PRIVATE ${CMAKE_CURRENT_SOURCE_DI
 # static library's private links are carried as link-only), but no consumer
 # compiles against the ABI by inheriting it.
 target_link_libraries(qimgv_engine_access PUBLIC qimgv_base PRIVATE qimgv_engine_ffi)
+target_include_directories(qimgv_engine_access PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/engine_access)
 
 add_library(qimgv_model STATIC
     model/components/documentinput.cpp
     model/components/fullpixelsjob.cpp
     model/gui/idirectoryview.cpp
 )
-target_link_libraries(qimgv_model PUBLIC qimgv_engine_access)
+target_include_directories(qimgv_model PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/model)
+# PRIVATE: see above. The archive still reaches every link line (a static
+# library's private links are carried link-only).
+target_link_libraries(qimgv_model PUBLIC qimgv_base PRIVATE qimgv_engine_access)
+
+add_library(qimgv_widgets_api INTERFACE)
+target_include_directories(qimgv_widgets_api INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/widgets_api)
+target_link_libraries(qimgv_widgets_api INTERFACE qimgv_base)
 
 add_library(qimgv_widgets STATIC
     widgets/gui/windowshell.cpp
@@ -139,25 +149,38 @@ add_library(qimgv_widgets STATIC
     widgets/gui/dialoghost.cpp
     widgets/gui/crop/cropcontroller.cpp
 )
-target_link_libraries(qimgv_widgets PUBLIC qimgv_model Qt6::OpenGLWidgets)
+target_include_directories(qimgv_widgets PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/widgets)
+# widgets_api's two Qt objects (IOverlayHost, DialogHost) are compiled here,
+# with the widget tree: their definitions live in it (widgets/gui/CMakeLists.txt)
+target_link_libraries(qimgv_widgets PUBLIC qimgv_model qimgv_widgets_api Qt6::OpenGLWidgets)
 
-add_library(qimgv_app STATIC
-    app/core.cpp
+add_library(qimgv_controllers STATIC
     controllers/navigationcontroller.cpp
     controllers/fileopscontroller.cpp
     controllers/selectionquery.cpp
     controllers/editcontroller.cpp
     controllers/transfercontroller.cpp
+)
+target_include_directories(qimgv_controllers PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/controllers)
+target_link_libraries(qimgv_controllers
+    PUBLIC qimgv_model qimgv_widgets_api
+    PRIVATE qimgv_engine_access "$<LINK_ONLY:qimgv_widgets>")
+
+add_library(qimgv_app STATIC
+    app/core.cpp
     app/proxystyle.cpp
 )
-target_link_libraries(qimgv_app PUBLIC qimgv_widgets)
+target_include_directories(qimgv_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/app)
+# qimgv_engine_access PUBLIC: core.h names EngineBridge, and core.h is what the
+# executable and the Core-level test suites include
+target_link_libraries(qimgv_app PUBLIC qimgv_controllers qimgv_widgets qimgv_engine_access)
 
 add_library(qimgv_resources OBJECT resources.qrc)
 target_link_libraries(qimgv_resources PRIVATE Qt6::Core qimgv_sanitizers)
 
 # The private feature macros every production TU compiled with before the
 # split (qimgv_nongui and qimgv_gui both set them PRIVATE): unchanged in scope.
-foreach(layer qimgv_base qimgv_engine_access qimgv_model qimgv_widgets qimgv_app)
+foreach(layer qimgv_base qimgv_engine_access qimgv_model qimgv_widgets qimgv_controllers qimgv_app)
     if(KDE_SUPPORT)
         target_compile_definitions(${layer} PRIVATE USE_KDE_BLUR)
     endif()

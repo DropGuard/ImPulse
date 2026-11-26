@@ -140,7 +140,9 @@ add_executable(engine_stack_tests
     infra_tests.cpp)
 # USE_EXIV2 arrives with qimgv_base's PUBLIC compile definitions: one answer
 # to "is Exiv2 available" for every target, instead of each restating it.
-target_link_libraries(engine_stack_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_model)
+# qimgv_engine_access by name: the model links it PRIVATE (src/CMakeLists.txt),
+# and these suites drive EngineBridge and DirectoryManager directly
+target_link_libraries(engine_stack_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_model qimgv_engine_access)
 # engine_stack_fixture.h audits the C ABI directly, so these suites name the
 # FFI include directory themselves: no layer hands it out any more.
 target_include_directories(engine_stack_tests PRIVATE ${CMAKE_SOURCE_DIR}/engine/qimgv-engine-ffi/include)
@@ -176,7 +178,7 @@ set_tests_properties(SCHED_LOG_REACHES_OUTPUT PROPERTIES ENVIRONMENT "${TEST_ENV
 # layer is pulled in, so a call into a layer it does not link (a higher one)
 # is an undefined symbol and the build fails. A normal static link would only
 # pull the objects something references and could not see it.
-foreach(layer base engine_access model widgets app)
+foreach(layer base engine_access model widgets controllers app)
     add_executable(layer_link_${layer} layer_link_main.cpp)
     target_link_libraries(layer_link_${layer} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,qimgv_${layer}>")
 endforeach()
@@ -210,7 +212,7 @@ add_custom_target(check
 # check never compiled main.cpp or one layer_link program, and INCLUDE_RULES
 # refused to run on 133 of 135 objects.
 add_dependencies(check qimgv)
-foreach(layer base engine_access model widgets app)
+foreach(layer base engine_access model widgets controllers app)
     add_dependencies(check layer_link_${layer})
 endforeach()
 
