@@ -599,8 +599,45 @@ TEST_F(TestThumbnailStore, theStoreNeverHoldsACroppedPictureAndSquareDisplayStil
     EXPECT_EQ(plain->info(), QStringLiteral("800x200"));
 }
 
-// A smaller request is served from a larger stored bucket: the one write a
-// grid zoom makes is reused by the panel instead of decoded again.
+TEST_F(TestThumbnailStore, sourceDecodingPreservesScaledPixelsAndIndexedTransparency) {
+    resetFixture();
+    QTemporaryDir own;
+    ASSERT_TRUE(own.isValid());
+    const LoadPolicy policy = loadPolicy();
+    for(const bool indexed : {false, true}) {
+        SCOPED_TRACE(indexed ? "indexed PNG" : "scaled JPEG");
+        const QString source = own.filePath(indexed ? QStringLiteral("索引 图.png") : QStringLiteral("彩色 图.jpg"));
+        QImage input(320, 160, indexed ? QImage::Format_Indexed8 : QImage::Format_RGB32);
+        if(indexed)
+            input.setColorTable({qRgba(255, 0, 0, 255), qRgba(0, 0, 255, 80)});
+        for(int y = 0; y < input.height(); ++y) {
+            for(int x = 0; x < input.width(); ++x) {
+                const bool top = y < input.height() / 2;
+                input.setPixel(x, y, indexed ? (top ? 0u : 1u) : (top ? qRgb(255, 0, 0) : qRgb(0, 0, 255)));
+            }
+        }
+        ASSERT_TRUE(input.save(source, indexed ? "png" : "jpg"));
+        ThumbnailCache cache(own.filePath(indexed ? "indexed-store" : "jpeg-store"));
+        const auto thumb = ThumbnailerRunnable::generate(&cache, source, 128, false, true, policy);
+        ASSERT_TRUE(thumb && thumb->image());
+        EXPECT_EQ(thumb->image()->size(), QSize(128, 64));
+        EXPECT_EQ(thumb->info(), QStringLiteral("320x160"));
+        const QColor top = thumb->image()->pixelColor(64, 16);
+        const QColor bottom = thumb->image()->pixelColor(64, 48);
+        EXPECT_GT(top.red(), 240);
+        EXPECT_LT(top.blue(), 15);
+        EXPECT_GT(bottom.blue(), 240);
+        EXPECT_LT(bottom.red(), 15);
+        EXPECT_EQ(bottom.alpha(), indexed ? 80 : 255);
+        const QImage stored(cache.thumbnailPath(source, 128));
+        ASSERT_FALSE(stored.isNull());
+        EXPECT_EQ(stored.size(), QSize(128, 64));
+        // A completed decode leaves no source handle behind on either platform.
+        const QString renamed = source + ".renamed";
+        ASSERT_TRUE(QFile::rename(source, renamed));
+        ASSERT_TRUE(QFile::remove(renamed));
+    }
+}
 
 // A smaller request is served from a larger stored bucket: the one write a
 // grid zoom makes is reused by the panel instead of decoded again.
@@ -645,7 +682,9 @@ TEST_F(TestThumbnailStore, aCacheHitStillReportsTheSourceSizeWhenTheEntryCarries
     EXPECT_TRUE(own.isValid());
     ThumbnailCache cache(own.filePath("sizeless"));
     const QString source = m_fixtureDir + "/big.png";
-    EXPECT_TRUE(writeBigImage(source, "png", QSize(1200, 900)));
+    QImage original(1200, 900, QImage::Format_RGB32);
+    original.fill(Qt::blue);
+    ASSERT_TRUE(original.save(source, "png"));
     LoadPolicy policy = loadPolicy();
 
     EXPECT_TRUE(ThumbnailerRunnable::generate(&cache, source, 128, /*crop=*/false, /*force=*/true, policy));
@@ -668,5 +707,7 @@ TEST_F(TestThumbnailStore, aCacheHitStillReportsTheSourceSizeWhenTheEntryCarries
     auto thumb = ThumbnailerRunnable::generate(&cache, source, 128, /*crop=*/false, /*force=*/false, policy);
     EXPECT_TRUE(thumb && thumb->image());
     EXPECT_EQ(thumb->image()->size(), QSize(128, 96));
+    EXPECT_EQ(thumb->image()->pixelColor(64, 48), QColor(Qt::red))
+        << "a cache hit must use the stored pixels, not decode the blue source";
     EXPECT_EQ(thumb->info(), QStringLiteral("1200x900"));
 }

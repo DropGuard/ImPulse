@@ -711,9 +711,9 @@ for path in r17_files:
 # R18 static decode consumes captured bytes. Classification, EXIF, pixels and
 # ICO must not quietly regain independent source-file opens. EditJob hashes
 # that same input before a fresh decode; its separate source-change recheck
-# uses readShared, never a path decoder. File metadata and saving remain legal.
-# Animation, thumbnails and save metadata have separate lifetimes and are
-# deliberately not claimed by this rule yet.
+# uses readShared, never a path decoder. Thumbnail source decoding has the same
+# boundary; its video frame is a separate temporary output, not a source open.
+# Animation and save metadata are deliberately not claimed by this rule yet.
 R18_FILES = {
     'sourcecontainers/documentinfo.h', 'sourcecontainers/documentinfo.cpp',
     'sourcecontainers/imagestatic.h', 'sourcecontainers/imagestatic.cpp',
@@ -725,7 +725,8 @@ _R18_PATH_DOORS = re.compile(
     r'\bstd::(?:ifstream|fstream)\b|'
     r'\b(?:setFileName|mimeTypeForFile)\s*\(')
 _R18_READER = re.compile(r'\bQImageReader\s+(?:\*\s*)?\w+\s*[({]\s*(\S)|'
-                         r'\bQImageReader\s*[({]\s*(\S)')
+                         r'\bQImageReader\s*[({]\s*(\S)|'
+                         r'\bstd::make_unique\s*<\s*QImageReader\s*>\s*\(\s*(\S)')
 _R18_EXIV_OPEN = re.compile(r'\bExiv2::ImageFactory::open\s*\(\s*')
 _R18_MEMORY = re.compile(r'reinterpret_cast\s*<\s*const\s+Exiv2::byte\s*\*\s*>')
 _R18_IMAGE_PATH = re.compile(r'\bQImage\s+(?:\*\s*)?\w+\s*[({]\s*(?:m_path|path|fileName|filePath)\b|'
@@ -737,7 +738,7 @@ def _r18_opens(text):
     code = _r17_code(text)
     hits = [(hit.start(), 'path-based content reader') for hit in _R18_PATH_DOORS.finditer(code)]
     for hit in _R18_READER.finditer(code):
-        if (hit.group(1) or hit.group(2)) != '&':
+        if (hit.group(1) or hit.group(2) or hit.group(3)) != '&':
             hits.append((hit.start(), 'QImageReader must receive a buffer device'))
     for hit in _R18_EXIV_OPEN.finditer(code):
         if not _R18_MEMORY.match(code, hit.end()):
@@ -751,12 +752,14 @@ def _r18_opens(text):
 # Pin both sides of the scanner: the old doors must be heard, while the
 # replacement and harmless metadata/output calls must not be mistaken for I/O.
 for snippet in ('QFile file(path);', 'QIcon icon(path);', 'QImageReader reader(path, format);',
-                'auto reader = new QImageReader(path);', 'reader.setFileName(path);',
+                'auto reader = new QImageReader(path);', 'std::make_unique<QImageReader>(path);',
+                'reader.setFileName(path);',
                 'db.mimeTypeForFile(path);', 'Exiv2::ImageFactory::open(path.toStdString());',
                 'QImage pixels(path, format);', 'ImageFactory::createImage(path, false, policy);'):
     if not _r18_opens(snippet):
         failures.append(f'R18 scanner missed a source-open fixture: {snippet}')
 for snippet in ('QBuffer buffer; QImageReader reader(&buffer, format);',
+                'std::make_unique<QImageReader>(&buffer, format);',
                 'db.mimeTypeForFileNameAndData(name, bytes);',
                 'Exiv2::ImageFactory::open(reinterpret_cast<const Exiv2::byte *>(bytes.constData()), bytes.size());',
                 'QFileInfo file(path); FileOperations::saveWithBackup(image, path, quality);',
@@ -775,6 +778,20 @@ for rel in sorted(R18_FILES):
     if rel not in {'sourcecontainers/documentinfo.cpp', 'components/editjob.cpp'} and re.search(
             r'\bFileOperations::readShared\s*\(', _r17_code(text)):
         failures.append(f'R18 {rel}: source capture belongs to DocumentInfo::capture, not another read')
+
+# Only the source decoder belongs to this boundary. The video helper reads an
+# mpv-created temporary PNG and must not be mistaken for a source path reader.
+thumb_rel = 'components/thumbnailer/thumbnailerrunnable.cpp'
+thumb_code = _r17_code(text_of(os.path.join(SRC, thumb_rel)))
+thumb_decode = re.search(r'\bThumbnailerRunnable::createThumbnail\s*\([^)]*\)\s*\{.*?^}',
+                         thumb_code, re.S | re.M)
+if not thumb_decode:
+    failures.append(f'R18 {thumb_rel}: source decoder moved — update its boundary before trusting the rule')
+else:
+    scanned['R18'] += 1
+    line_offset = thumb_code.count('\n', 0, thumb_decode.start())
+    for lineno, reason in _r18_opens(thumb_decode.group(0)):
+        failures.append(f'R18 {thumb_rel}:{line_offset + lineno}: {reason} — consume the captured bytes instead')
 
 if failures:
     print("architecture violations:")

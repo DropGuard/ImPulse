@@ -213,9 +213,20 @@ These bytes are an input snapshot, not an atomic filesystem transaction: the
 model's request identity/stamp checks and EditJob's final source-digest recheck
 still reject observed changes. EditJob's fresh decode and its initial digest
 consume the same captured input; digest-only validation also uses shared reads.
-Animation playback, thumbnail decoding and the save metadata source have not
-yet moved to this input boundary, so this does not claim that every source
-reader permits concurrent Windows rename.
+Animation playback and the save metadata source have not yet moved to this
+input boundary, so this does not claim that every source reader permits
+concurrent Windows rename.
+
+**Thumbnail source handles end before decoding.** After a cache miss, the
+non-video decoder reads through `readShared`, closes the source, then uses a
+`QBuffer`. The scaled-read failure fallback rewinds that same buffer instead of
+reopening the path. Existing header/classification probes and the cache lookup
+stay in place; this adds no full source read to cache hits. Scaled decoding,
+indexed-color conversion, orientation, aspect-preserved buckets and display-only
+cropping retain their existing behavior. Each active source decode temporarily
+holds its compressed bytes, released on return. R18 guards this source-decoder
+function, not the separate mpv temporary-frame reader; videos are not captured
+whole.
 
 **An edit is a draft against a row, never a mutation of a file.** `DirectoryModel`
 holds the edited pixels keyed by draft id, and the draft names the row it was

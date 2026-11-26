@@ -1,7 +1,9 @@
 #include "thumbnailerrunnable.h"
 
 #include "qimgv_engine.h"
+#include "utils/fileoperations.h"
 
+#include <QBuffer>
 #include <QCoreApplication>
 #include <QDeadlineTimer>
 #include <QFileInfo>
@@ -218,7 +220,14 @@ std::pair<std::unique_ptr<QImage>, QSize> ThumbnailerRunnable::createThumbnail(c
     // null here would be dereferenced two statements later.
     if(cancel && cancel->requested())
         return std::make_pair(std::make_unique<QImage>(), QSize());
-    QImageReader *reader = new QImageReader(path, format);
+    FileOpResult readResult;
+    auto bytes = FileOperations::readShared(path, readResult);
+    if(!bytes)
+        return std::make_pair(std::make_unique<QImage>(), QSize());
+    // No source handle survives into the decoder, including its retry below.
+    QBuffer buffer(&*bytes);
+    buffer.open(QIODevice::ReadOnly);
+    auto reader = std::make_unique<QImageReader>(&buffer, format);
     std::unique_ptr<QImage> result;
     QSize originalSize;
     bool indexed = (reader->imageFormat() == QImage::Format_Indexed8);
@@ -236,9 +245,9 @@ std::pair<std::unique_ptr<QImage>, QSize> ThumbnailerRunnable::createThumbnail(c
             result.reset();
             // Force reset reader because it is really finicky
             // and can fail on the second read attempt (yeah wtf)
-            reader->setFileName("");
-            delete reader;
-            reader = new QImageReader(path, format);
+            reader.reset();
+            buffer.seek(0);
+            reader = std::make_unique<QImageReader>(&buffer, format);
         }
     }
     if(manualResize) { // manual resize. slower but should just work
@@ -254,9 +263,6 @@ std::pair<std::unique_ptr<QImage>, QSize> ThumbnailerRunnable::createThumbnail(c
         result = std::make_unique<QImage>(
             fullSize->scaled(boundedBox(fullSize->size(), box), Qt::KeepAspectRatio, Qt::SmoothTransformation));
     }
-    // force reader to close file so it can be deleted later
-    reader->setFileName("");
-    delete reader;
     return std::make_pair(std::move(result), originalSize);
 }
 
