@@ -10,8 +10,7 @@ include(GoogleTest)
 # The one gtest entry point (qt_gtest_main.cpp): offscreen platform, the
 # application object, InitGoogleTest. Test-wide setup is added there once, not
 # in fifteen copies of main; a binary's own pre-run step is a
-# ::testing::Environment in its sources (engine_stack_main.cpp). A static
-# library, so main is linked in because the executable needs it, never twice.
+# ::testing::Environment in its sources (engine_stack_main.cpp).
 add_library(qimgv_gtest_main STATIC qt_gtest_main.cpp)
 # qimgv_sanitizers: main was compiled inside each suite's own TU before, and so
 # instrumented with the rest of it in a sanitizer tree; it stays instrumented.
@@ -69,6 +68,24 @@ if(WIN32)
 else()
     set(TEST_ENV "${TSAN_ENV}")
 endif()
+# The last element is a sentinel. It makes TEST_ENV a list of at least two on
+# every platform, so TEST_ENV_REACHES_EVERY_CASE always has an element after
+# the first to lose -- the position CMake 4.2's gtest_discover_tests drops.
+list(APPEND TEST_ENV "QIMGV_TEST_ENV=1")
+
+# Every gtest binary registers through here. gtest_discover_tests serializes
+# PROPERTIES into one flat list, and on this tree's Linux CMake (4.2) an
+# ENVIRONMENT value with several elements becomes ENVIRONMENT <first> plus
+# stray "properties" named after the rest (measured: the discovered cases got
+# TSAN_OPTIONS and nothing else). Escaping each separator keeps the value one
+# list element through that serialization; ctest unescapes it on delivery, the
+# same mechanism the Windows PATH element already relies on for its own `;`s.
+# Whether every discovered case really receives every element is not assumed:
+# TEST_ENV_REACHES_EVERY_CASE reads ctest's own record of each case.
+function(qimgv_gtest_discover target)
+    string(REPLACE ";" "\\;" escaped_env "${TEST_ENV}")
+    gtest_discover_tests(${target} DISCOVERY_TIMEOUT 60 PROPERTIES ENVIRONMENT "${escaped_env}" TIMEOUT 300)
+endfunction()
 
 add_test(NAME ENGINE_CONTRACT COMMAND engine_contract_tests)
 set_tests_properties(ENGINE_CONTRACT PROPERTIES ENVIRONMENT "${TEST_ENV}" TIMEOUT 300)
@@ -99,14 +116,14 @@ add_executable(engine_stack_tests
 # USE_EXIV2 arrives with qimgv_nongui's PUBLIC compile definitions: one answer
 # to "is Exiv2 available" for every target, instead of each restating it.
 target_link_libraries(engine_stack_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_nongui)
-gtest_discover_tests(engine_stack_tests DISCOVERY_TIMEOUT 60 PROPERTIES ENVIRONMENT "${TEST_ENV}" TIMEOUT 300)
+qimgv_gtest_discover(engine_stack_tests)
 
 # Core-level navigation: links the widget tree too, so a real Core can be built
 # and driven under the offscreen platform. OBJECT libraries do not re-export each
 # other's objects, so both are listed — the same pair the executable links.
 add_executable(core_nav_tests core_nav_tests.cpp core_test_helpers.h)
 target_link_libraries(core_nav_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_gui qimgv_nongui)
-gtest_discover_tests(core_nav_tests DISCOVERY_TIMEOUT 60 PROPERTIES ENVIRONMENT "${TEST_ENV}" TIMEOUT 300)
+qimgv_gtest_discover(core_nav_tests)
 
 # The scheduling trail (utils/schedlog.h) is armed by the shared main
 # (qt_gtest_main.cpp), and it must actually reach a test's output: a rule that
@@ -174,7 +191,7 @@ endforeach()
 foreach(suite grid_tests slideshow_tests clipboard_tests print_tests overlay_keys_tests crop_tests presenter_tests edit_save_tests shortcut_scope_tests)
     add_executable(${suite} ${suite}.cpp core_test_helpers.h)
     target_link_libraries(${suite} PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_gui qimgv_nongui)
-    gtest_discover_tests(${suite} DISCOVERY_TIMEOUT 60 PROPERTIES ENVIRONMENT "${TEST_ENV}" TIMEOUT 300)
+    qimgv_gtest_discover(${suite})
 endforeach()
 
 # Core's file operations: copy, move, rename, delete and trash driven through
@@ -182,7 +199,7 @@ endforeach()
 # read, so it runs as its own binary with its own fixture domain.
 add_executable(core_fileops_tests core_fileops_tests.cpp core_test_helpers.h)
 target_link_libraries(core_fileops_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_gui qimgv_nongui)
-gtest_discover_tests(core_fileops_tests DISCOVERY_TIMEOUT 60 PROPERTIES ENVIRONMENT "${TEST_ENV}" TIMEOUT 300)
+qimgv_gtest_discover(core_fileops_tests)
 
 # The widget surfaces: overlays, panels, the grid's keyboard and drag, the
 # settings dialog. Same object libraries, but nothing here builds a Core — this
@@ -190,7 +207,7 @@ gtest_discover_tests(core_fileops_tests DISCOVERY_TIMEOUT 60 PROPERTIES ENVIRONM
 # a watcher and an async listing, and so a failure names the surface.
 add_executable(gui_widget_tests gui_widget_tests.cpp core_test_helpers.h)
 target_link_libraries(gui_widget_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_gui qimgv_nongui)
-gtest_discover_tests(gui_widget_tests DISCOVERY_TIMEOUT 60 PROPERTIES ENVIRONMENT "${TEST_ENV}" TIMEOUT 300)
+qimgv_gtest_discover(gui_widget_tests)
 
 # Every Python test runs under PEP 597: an I/O call that falls back to the
 # locale's encoding (cp936 on the Windows box, UTF-8 here) raises instead of
@@ -217,7 +234,7 @@ set_tests_properties(ARCH_RULES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 
 # macros are poisoned in a gtest TU by gtest_qt.h (see that header).
 add_executable(dispatch_probe_tests dispatch_probe_tests.cpp)
 target_link_libraries(dispatch_probe_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test Qt6::Widgets)
-gtest_discover_tests(dispatch_probe_tests DISCOVERY_TIMEOUT 60 PROPERTIES ENVIRONMENT "${TEST_ENV}" TIMEOUT 300)
+qimgv_gtest_discover(dispatch_probe_tests)
 
 # The harness proving itself: that a timed-out wait is a real failure and that
 # QTest's assertion macros are unusable in a gtest translation unit. Without
@@ -225,7 +242,7 @@ gtest_discover_tests(dispatch_probe_tests DISCOVERY_TIMEOUT 60 PROPERTIES ENVIRO
 # no-op would look exactly like a green suite.
 add_executable(harness_sanity_tests harness_sanity_tests.cpp)
 target_link_libraries(harness_sanity_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test Qt6::Widgets)
-gtest_discover_tests(harness_sanity_tests DISCOVERY_TIMEOUT 60 PROPERTIES ENVIRONMENT "${TEST_ENV}" TIMEOUT 300)
+qimgv_gtest_discover(harness_sanity_tests)
 
 # the tree's style, as a test rather than only as a pre-commit stage: a
 # skipped hook leaves no trace in the history (that is how the Windows port's
@@ -255,6 +272,13 @@ set_tests_properties(LINT_JOBS PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 6
 add_test(NAME ENCODING_RULES
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/encoding_rules.py)
 set_tests_properties(ENCODING_RULES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 60)
+
+# every registered case received TEST_ENV whole: read from ctest's own record
+# of each case, not from either registration path (test_env_rules.py says why)
+add_test(NAME TEST_ENV_REACHES_EVERY_CASE
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/test_env_rules.py ${CMAKE_CTEST_COMMAND}
+         WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+set_tests_properties(TEST_ENV_REACHES_EVERY_CASE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 60)
 
 # the splitter scripts/verify-windows.sh hands the Windows LastTest.log to:
 # CRLF, codepage bytes, --repeat duplicates, a log cut off mid-test. Pure
