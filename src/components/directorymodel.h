@@ -7,8 +7,10 @@
 #include <deque>
 #include <functional>
 #include <optional>
+#include <variant>
 #include "cache/cache.h"
 #include "directorymanager/directorymanager.h"
+#include "documentinput.h"
 #include "editdraftstore.h"
 #include "fullpixelsjob.h"
 #include "savejob.h"
@@ -135,32 +137,19 @@ class DirectoryModel : public QObject {
     void saveStateChanged();
 
   private:
-    struct DiskStamp {
-        bool isFile = false;
-        QDateTime modified;
-        qint64 size = -1;
-        bool operator==(const DiskStamp &other) const {
-            return isFile == other.isFile && modified == other.modified && size == other.size;
-        }
-    };
+    using TaskTicket = DocumentInput::TaskTicket;
+    using EntryRef = DocumentInput::EntryRef;
+    using DiskStamp = DocumentInput::DiskStamp;
+    using OperationContext = DocumentInput::OperationContext;
     struct FullPixelsFlight {
-        quint64 ticket = 0;
-        quint64 directoryEpoch = 0;
-        quint64 entryId = 0;
+        TaskTicket ticket;
+        EntryRef requested;
         QString path;
         QPointer<QObject> receiver;
         PixelCompletion completion;
-        bool started = false;
-        quint64 contentRevision = 0;
-        DiskStamp diskStamp;
-        bool awaitingMirrorCatchup = false;
-        bool contentChanged = false;
-        std::optional<SaveJob::Receipt> saveReceipt;
-        bool saveIdentityPending = false;
-        quint64 draftRevision = 0;
-        QUuid draftId;
-        std::shared_ptr<ImageStatic> draftImage;
-        std::shared_ptr<const QImage> draftPixels;
+        DocumentInput::ExecutionPhase phase = DocumentInput::ExecutionPhase::Queued;
+        DocumentInput::SourceBinding source;
+        DocumentInput::InputVersion input;
     };
 
     WorkerPool &m_pool;
@@ -181,9 +170,10 @@ class DirectoryModel : public QObject {
     quint64 m_nextDraftRevision = 0;
     quint64 m_directoryEpoch = 0;
     static DiskStamp stampFor(const QString &path);
-    static bool mirrorMatchesStamp(const FSEntry &entry, const DiskStamp &stamp);
-    bool catchUpSavedIdentity(FullPixelsFlight &flight);
-    void startFullPixels(quint64 ticket);
+    EntryRef entryRefAt(const QString &path) const;
+    DocumentInput::MirrorSnapshot mirrorAt(const QString &path) const;
+    DocumentInput::DraftSnapshot draftAt(const QString &path) const;
+    void startFullPixels(quint64 ticket, const OperationContext &context);
     void submitFullPixels(quint64 ticket, PixelResult held);
     void queueFullPixelsResult(quint64 ticket, PixelResult result);
     void finishFullPixels(quint64 ticket, PixelResult result);
@@ -206,18 +196,41 @@ class DirectoryModel : public QObject {
     void finishEdit(const QUuid &id);
     void onListingOpened();
 
-    // One file's edit/save pipeline: a job known by ticket, and the steps
-    // queued behind it, interleaved in the order they arrived.
-    struct EditStep {
-        EditTransform transform;       // a keystroke
-        std::function<void()> command; // or a command waiting on the ones before it
-        quint64 fullPixelsTicket = 0;  // identifies a command eligible for save handoff
+    // A FIFO keeps its lineage through every predecessor, synchronous command
+    // and completion. Full-pixels steps copy that lineage when they start.
+    struct EditKeystroke {
+        EditTransform transform;
     };
+    struct Continuation {
+        std::function<void()> command;
+    };
+    struct SaveStep {
+        QString destination;
+        SaveCompletion completion;
+    };
+    struct FullPixelsStep {
+        TaskTicket ticket;
+    };
+    struct EditStep {
+        EntryRef requested;
+        std::variant<EditKeystroke, Continuation, SaveStep, FullPixelsStep> action;
+    };
+    struct EditPipeline {
+        EditPipeline(EntryRef requested, const QString &path) : context(requested, path) {
+        }
+        OperationContext context;
+        std::deque<EditStep> queued;
+        std::deque<EditStep> reentrant;
+        bool dispatching = false;
+        bool inContinuation = false;
+        unsigned deliveries = 0;
+    };
+    QHash<QString, std::shared_ptr<EditPipeline>> m_editPipelines;
+    unsigned m_editDeliveries = 0;
     struct EditFlight {
-        quint64 ticket = 0;
+        TaskTicket ticket;
         bool firstEdit = false;
-        quint64 entryId = 0; // the row the edit or save was aimed at
-        quint64 directoryEpoch = 0;
+        DocumentInput::InputVersion input;
         bool saving = false;
         bool replacingSource = false;
         SaveJob::Receipt saveReceipt;
@@ -228,13 +241,15 @@ class DirectoryModel : public QObject {
         QSet<QString> changedPaths;
         QSet<QString> refreshingPaths;
         std::optional<SaveResult> saveResult;
-        std::deque<EditStep> queued;
     };
     QHash<QString, EditFlight> m_editFlights;
     quint64 m_nextEditTicket = 0;
     void enqueueEditStep(const QString &path, EditStep step);
-    bool startEdit(const QString &path, EditTransform transform);
-    void startSave(const QString &path, const QString &destination, SaveCompletion completion);
+    void dispatchEditSteps(const QString &path);
+    void retireEditPipeline(const QString &path, const std::shared_ptr<EditPipeline> &pipeline);
+    bool startEdit(const QString &path, EditTransform transform, OperationContext &context, EntryRef requested);
+    void startSave(const QString &path, const QString &destination, SaveCompletion completion,
+                   OperationContext &context, EntryRef requested);
     void onSaveFinished(quint64 ticket, const QString &path, SaveResult result, SaveJob::Receipt receipt);
     void reloadSaveImage(quint64 ticket, const QString &path, const QString &changed);
     bool saveRefreshPending(const QString &path) const;

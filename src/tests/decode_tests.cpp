@@ -690,6 +690,84 @@ TEST_F(TestDecode, fullPixelsWaitsBehindEditAndSourceSave) {
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
 }
 
+TEST_F(TestDecode, aRetiredPixelInputDoesNotHideALaterSaveSourceConflict) {
+    resetFixture();
+    const QString path = m_fixtureDir + "/save-conflict-lineage.png";
+    ASSERT_TRUE(writeBigImage(path, "png", QSize(16, 12)));
+    ASSERT_TRUE(writeStampedFile(path, readTestFile(path), QDateTime::currentDateTime().addSecs(-120)));
+    EngineBridge bridge;
+    WorkerPool pool(1);
+    DirectoryModel model(pool, bridge);
+    ASSERT_TRUE(model.setDirectory(m_fixtureDir));
+    ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(path) && model.listing().isSettled(), 10000);
+    QSignalBlocker notifications(&bridge);
+    EngineBridge::Snapshot snapshot;
+    ASSERT_TRUE(bridge.readSnapshot(snapshot));
+    bool publishedSave = false;
+    bool firstSaved = false;
+    bool externalChange = false;
+    std::optional<DirectoryModel::SaveResult> secondSave;
+    const int uiDecodes = UiDecodePermit::unpermittedDecodes();
+    QObject::connect(&model, &DirectoryModel::imageReady, &model,
+                     [&](std::shared_ptr<Image>, const QString &readyPath, bool) {
+                         if(readyPath != path || publishedSave || !model.savePending(path) || model.hasEdit(path))
+                             return;
+                         publishedSave = true;
+                         const QFileInfo info(path);
+                         ASSERT_TRUE(advanceFileSnapshot(snapshot, path, info.lastModified().toMSecsSinceEpoch(),
+                                                         static_cast<quint64>(info.size())));
+                         DirectoryManagerTestPeer::publish(model.listing(), snapshot);
+                     });
+    QObject::connect(&model, &DirectoryModel::imageUpdated, &model, [&](const QString &changed) {
+        if(changed != path || !firstSaved || externalChange || !model.hasEdit(path))
+            return;
+        // landEdit emits before the dispatcher starts the following save. A
+        // same-row external rewrite retires the earlier input, not the user's
+        // draft or SaveJob's more precise SourceChanged result.
+        externalChange = true;
+        QImage replacement(16, 12, QImage::Format_RGB32);
+        replacement.fill(Qt::green);
+        ASSERT_TRUE(replacement.save(path, "PNG"));
+        ASSERT_TRUE(writeStampedFile(path, readTestFile(path), QDateTime::currentDateTime().addSecs(60)));
+        const QFileInfo info(path);
+        ASSERT_TRUE(advanceFileSnapshot(snapshot, path, info.lastModified().toMSecsSinceEpoch(),
+                                        static_cast<quint64>(info.size())));
+        DirectoryManagerTestPeer::publish(model.listing(), snapshot);
+    });
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+    ASSERT_TRUE(model.editImage(path, [](std::shared_ptr<const QImage> source) {
+        QImage result = *source;
+        result.fill(Qt::blue);
+        return std::make_unique<const QImage>(std::move(result));
+    }));
+    model.saveFile(path, path, [&](DirectoryModel::SaveResult result) {
+        EXPECT_EQ(result, DirectoryModel::SaveResult::Saved);
+        firstSaved = true;
+    });
+    ASSERT_TRUE(model.editImage(path, [](std::shared_ptr<const QImage> source) {
+        QImage result = *source;
+        result.fill(Qt::red);
+        return std::make_unique<const QImage>(std::move(result));
+    }));
+    model.saveFile(path, path, [&](DirectoryModel::SaveResult result) {
+        EXPECT_TRUE(model.editBusy());
+        secondSave = result;
+    });
+    hold.release();
+    ASSERT_TRY_TRUE_TIMEOUT(secondSave.has_value() && !model.editBusy() && !model.loaderBusy(), 10000);
+    EXPECT_TRUE(publishedSave);
+    EXPECT_TRUE(firstSaved);
+    EXPECT_TRUE(externalChange);
+    EXPECT_EQ(*secondSave, DirectoryModel::SaveResult::SourceChanged);
+    EXPECT_TRUE(model.hasEdit(path));
+    EXPECT_EQ(QImage(path).pixelColor(0, 0), QColor(Qt::green));
+    const auto draft = model.cachedImage(path);
+    ASSERT_TRUE(draft);
+    EXPECT_EQ(draft->getImage()->pixelColor(0, 0), QColor(Qt::red));
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
+}
+
 void TestDecode::checkOwnSaveFullPixels(OwnSavePublication publication) {
     resetFixture();
     const bool publishAfterStart = publication == OwnSavePublication::BeforePixelsDelivery ||

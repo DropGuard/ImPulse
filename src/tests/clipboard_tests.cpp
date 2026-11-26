@@ -18,6 +18,47 @@
 #include "components/scriptmanager/scriptmanager.h"
 #include "utils/inputmap.h"
 #include "gui/dialogs/settingsdialog.h"
+#include "gui/idirectoryview.h"
+#include "utils/imagelib.h"
+
+class ClipboardDirectoryView final : public QObject, public IDirectoryView {
+    Q_OBJECT
+    Q_INTERFACES(IDirectoryView)
+  public:
+    void populate(int) override {
+    }
+    void applyRows(const QList<DirectoryViewRow> &) override {
+    }
+    void setThumbnail(int, std::shared_ptr<Thumbnail>) override {
+    }
+    void select(QList<int> indexes) override {
+        m_selection = std::move(indexes);
+    }
+    void select(int index) override {
+        m_selection = {index};
+    }
+    void focusOn(int) override {
+    }
+    void focusOnSelection() override {
+    }
+    QList<int> selection() override {
+        return m_selection;
+    }
+    void setDirectoryPath(QString) override {
+    }
+    void setDragHover(int) override {
+    }
+
+  signals:
+    void itemActivated(int index);
+    void thumbnailsRequested(QList<int> indexes, int priority, bool force, bool clearTasks);
+    void draggedOut();
+    void draggedOver(int index);
+    void droppedInto(const QMimeData *data, QObject *source, int targetIndex);
+
+  private:
+    QList<int> m_selection;
+};
 
 class TestClipboard : public ::testing::Test {
   protected:
@@ -432,6 +473,139 @@ TEST_F(TestClipboard, aCopyQueuedBehindSaveUsesTheCommittedPixelsAndOriginalUrl)
     EXPECT_EQ(QApplication::clipboard()->image().size(), QSize(8, 8));
 }
 
+TEST_F(TestClipboard, multipleEditsSavedBeforeCopyKeepOrderedPixelsAndOriginalUrl) {
+    WorkerPool pool(1);
+    Core core(headlessDeps(pool));
+    const QString file = QDir(uniqueDir("copy-after-edits")).filePath("ordered.png");
+    coretest::writeRectImage(file);
+    ASSERT_TRUE(core.loadPath(file));
+    ASSERT_TRUE(waitLoaded(core));
+    const int uiDecodes = UiDecodePermit::unpermittedDecodes();
+
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+    QApplication::clipboard()->setText("unchanged");
+    bool saveFinished = false;
+    DirectoryModel::SaveResult saveResult = DirectoryModel::SaveResult::Failed;
+    core.editing().rotateRight();
+    core.editing().flipV();
+    core.directoryModel()->saveFile(file, file, [&](DirectoryModel::SaveResult result) {
+        saveResult = result;
+        saveFinished = true;
+    });
+    core.directoryModel()->afterEdits(file, [&core, file] {
+        core.directoryModel()->unload(file);
+    });
+    core.transfer().copyFileClipboard();
+    QCoreApplication::processEvents();
+    EXPECT_FALSE(saveFinished);
+    EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
+    EXPECT_TRUE(core.directoryModel()->pixelsBusy());
+    hold.release();
+
+    ASSERT_TRUE(waitLoaded(core));
+    ASSERT_TRUE(saveFinished);
+    EXPECT_EQ(saveResult, DirectoryModel::SaveResult::Saved);
+    EXPECT_FALSE(core.directoryModel()->hasEdit(file));
+    const QImage committed(file);
+    ASSERT_EQ(committed.size(), QSize(8, 16));
+    // writeRectImage is red on the left and blue on the right. The ordered
+    // rotate-then-flip sequence puts blue at the top; reversing the edits would
+    // leave it at the bottom.
+    EXPECT_EQ(committed.pixelColor(4, 3), QColor(Qt::blue));
+    EXPECT_EQ(committed.pixelColor(4, 12), QColor(Qt::red));
+
+    const auto *mime = QApplication::clipboard()->mimeData();
+    ASSERT_TRUE(mime->hasImage());
+    ASSERT_TRUE(mime->hasUrls());
+    EXPECT_EQ(mime->urls().constFirst(), QUrl::fromLocalFile(file));
+    const QImage copied = QApplication::clipboard()->image();
+    ASSERT_EQ(copied.size(), QSize(8, 16));
+    EXPECT_EQ(copied.pixelColor(4, 3), QColor(Qt::blue));
+    EXPECT_EQ(copied.pixelColor(4, 12), QColor(Qt::red));
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
+}
+
+TEST_F(TestClipboard, copyAfterSaveUsesLaterDraftAndCapturedFileAfterFolderSelectionChanges) {
+    WorkerPool pool(1);
+    ClipboardDirectoryView folderView;
+    Core core(headlessDeps(pool));
+    core.folderPresenter().setView(&folderView);
+    const QString dir = uniqueDir("copy-after-save-edit");
+    const QString a = QDir(dir).filePath("a.png");
+    const QString b = QDir(dir).filePath("b.png");
+    coretest::writeRectImage(a);
+    ASSERT_TRUE(makeImageFile(b, QSize(4, 4), "PNG", Qt::green));
+    ASSERT_TRUE(core.loadPath(a));
+    ASSERT_TRUE(waitLoaded(core));
+    const int uiDecodes = UiDecodePermit::unpermittedDecodes();
+
+    core.enableFolderView();
+    ASSERT_EQ(core.viewState().viewMode.value(), MODE_FOLDERVIEW);
+    core.folderPresenter().selectAndFocus(a);
+    ASSERT_EQ(core.selection().selectedPath(), a);
+
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+    QApplication::clipboard()->setText("unchanged");
+    bool saveFinished = false;
+    DirectoryModel::SaveResult saveResult = DirectoryModel::SaveResult::Failed;
+    const auto model = core.directoryModel();
+    ASSERT_TRUE(model->editImage(a, [](std::shared_ptr<const QImage> source) {
+        return ImageLib::flippedH(source);
+    }));
+    model->saveFile(a, a, [&](DirectoryModel::SaveResult result) {
+        saveResult = result;
+        saveFinished = true;
+    });
+    ASSERT_TRUE(model->editImage(a, [](std::shared_ptr<const QImage> source) {
+        return ImageLib::rotated(source, 90);
+    }));
+    core.transfer().copyFileClipboard();
+    // A user navigation command would be refused while A's edit is pending.
+    // Keep the real Core in its already-entered folder view and change the
+    // DirectoryPresenter selection instead; the transfer controller reads it
+    // synchronously, without cancelling the queued A save/edit/copy sequence.
+    core.folderPresenter().selectAndFocus(b);
+    ASSERT_EQ(core.selection().selectedPath(), b);
+    QCoreApplication::processEvents();
+    EXPECT_FALSE(saveFinished);
+    EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
+    EXPECT_TRUE(model->pixelsBusy());
+    hold.release();
+
+    ASSERT_TRUE(waitLoaded(core));
+    ASSERT_TRUE(saveFinished);
+    EXPECT_EQ(saveResult, DirectoryModel::SaveResult::Saved);
+    EXPECT_TRUE(model->hasEdit(a)) << "the post-save edit was lost";
+    EXPECT_EQ(core.selection().selectedPath(), b);
+    const QImage saved(a);
+    ASSERT_EQ(saved.size(), QSize(16, 8));
+    EXPECT_EQ(saved.pixelColor(0, 0), QColor(Qt::blue));
+    EXPECT_EQ(saved.pixelColor(15, 0), QColor(Qt::red));
+    EXPECT_EQ(QImage(b).pixelColor(0, 0), QColor(Qt::green));
+
+    const auto *mime = QApplication::clipboard()->mimeData();
+    ASSERT_TRUE(mime->hasImage());
+    ASSERT_TRUE(mime->hasUrls());
+    const QString exported = mime->urls().value(0).toLocalFile();
+    EXPECT_TRUE(exported.startsWith(settings->tmpDir()));
+    EXPECT_NE(exported, a);
+    EXPECT_NE(exported, b);
+    EXPECT_TRUE(QFileInfo::exists(exported));
+    const QImage copied = QApplication::clipboard()->image();
+    ASSERT_EQ(copied.size(), QSize(8, 16));
+    // The save leaves A blue-left/red-right on disk; its later rotation is
+    // blue-top/red-bottom in the temp export, unlike the selected green B.
+    EXPECT_EQ(copied.pixelColor(4, 3), QColor(Qt::blue));
+    EXPECT_EQ(copied.pixelColor(4, 12), QColor(Qt::red));
+    EXPECT_EQ(QImage(exported).pixelColor(4, 3), QColor(Qt::blue));
+    EXPECT_EQ(QImage(exported).pixelColor(4, 12), QColor(Qt::red));
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
+    QApplication::clipboard()->clear();
+    EXPECT_FALSE(QFileInfo::exists(exported));
+}
+
 TEST_F(TestClipboard, copyingAnimationsAndVideosDoesNotReadPixelsOnTheUi) {
     FreshSettings fresh;
     settings->setVideoPlayback(true);
@@ -710,3 +884,5 @@ int main(int argc, char **argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
 }
+
+#include "clipboard_tests.moc"

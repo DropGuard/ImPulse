@@ -74,6 +74,7 @@ add_executable(engine_stack_tests
     wire_format_tests.cpp
     folder_boundary_tests.cpp
     decode_tests.cpp
+    document_input_tests.cpp
     settings_tests.cpp
     filelog_tests.cpp
     machinery_tests.cpp
