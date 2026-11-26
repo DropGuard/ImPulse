@@ -213,9 +213,21 @@ These bytes are an input snapshot, not an atomic filesystem transaction: the
 model's request identity/stamp checks and EditJob's final source-digest recheck
 still reject observed changes. EditJob's fresh decode and its initial digest
 consume the same captured input; digest-only validation also uses shared reads.
-Animation playback and the save metadata source have not yet moved to this
-input boundary, so this does not claim that every source reader permits
-concurrent Windows rename.
+The save metadata source has not yet moved to this input boundary, so this
+does not claim that every source reader permits concurrent Windows rename.
+
+**Animation playback retains the captured input.** The factory passes its
+existing encoded bytes to `ImageAnimated`; neither playback nor its static
+first-frame getter reopens the source path. The movie owns a read-only
+`QBuffer` with its own byte-array value, so a view retaining the shared movie
+can still step and rewind after the image container or source file is gone.
+The first-frame getter uses a separate buffer and reader and leaves playback's
+cursor untouched. R18 guards this animation input boundary without permitting
+path readers in the static-input files. Existing cache mode, frame stepping,
+looping and worker/UI delivery stay in place; this is not background frame
+decoding. Unlike static decode, the animation retains compressed input until
+the image and any separately retained movie are released. It adds no full
+source read beyond the existing capture and makes no measured speedup claim.
 
 **Thumbnail source handles end before decoding.** After a cache miss, the
 non-video decoder reads through `readShared`, closes the source, then uses a

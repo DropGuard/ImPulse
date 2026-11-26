@@ -49,7 +49,7 @@ std::optional<std::shared_ptr<Image>> createCapturedImage(DocumentInfo::Source s
         return std::nullopt;
     }
     if(type == ANIMATED) {
-        auto image = std::make_shared<ImageAnimated>(std::move(docInfo));
+        auto image = std::make_shared<ImageAnimated>(std::move(docInfo), std::move(source.bytes));
         if(!image->getImage() || image->getImage()->isNull())
             return std::nullopt;
         return image;

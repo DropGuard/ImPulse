@@ -711,10 +711,10 @@ for path in r17_files:
 # R18 static decode consumes captured bytes. Classification, EXIF, pixels and
 # ICO must not quietly regain independent source-file opens. EditJob hashes
 # that same input before a fresh decode; its separate source-change recheck
-# uses readShared, never a path decoder. Thumbnail source decoding has the same
-# boundary; its video frame is a separate temporary output, not a source open.
-# Animation and save metadata are deliberately not claimed by this rule yet.
-R18_FILES = {
+# uses readShared, never a path decoder. Thumbnail source decoding and animation
+# have the same boundary; a video's temporary frame and save metadata do not.
+R18_ANIMATION_FILES = {'sourcecontainers/imageanimated.h', 'sourcecontainers/imageanimated.cpp'}
+R18_FILES = R18_ANIMATION_FILES | {
     'sourcecontainers/documentinfo.h', 'sourcecontainers/documentinfo.cpp',
     'sourcecontainers/imagestatic.h', 'sourcecontainers/imagestatic.cpp',
     'utils/imagefactory.h', 'utils/imagefactory.cpp',
@@ -727,6 +727,9 @@ _R18_PATH_DOORS = re.compile(
 _R18_READER = re.compile(r'\bQImageReader\s+(?:\*\s*)?\w+\s*[({]\s*(\S)|'
                          r'\bQImageReader\s*[({]\s*(\S)|'
                          r'\bstd::make_unique\s*<\s*QImageReader\s*>\s*\(\s*(\S)')
+_R18_MOVIE = re.compile(r'\bQMovie\s+(?:\*\s*)?\w+\s*[({]\s*(\S)|'
+                        r'\bQMovie\s*[({]\s*(\S)|'
+                        r'\bstd::make_(?:unique|shared)\s*<\s*QMovie\s*>\s*\(\s*(\S)')
 _R18_EXIV_OPEN = re.compile(r'\bExiv2::ImageFactory::open\s*\(\s*')
 _R18_MEMORY = re.compile(r'reinterpret_cast\s*<\s*const\s+Exiv2::byte\s*\*\s*>')
 _R18_IMAGE_PATH = re.compile(r'\bQImage\s+(?:\*\s*)?\w+\s*[({]\s*(?:m_path|path|fileName|filePath)\b|'
@@ -734,9 +737,14 @@ _R18_IMAGE_PATH = re.compile(r'\bQImage\s+(?:\*\s*)?\w+\s*[({]\s*(?:m_path|path|
 _R18_FACTORY_PATH = re.compile(r'\bImageFactory::createImage\s*\(\s*(?:m_path|path|fileName|filePath)\b', re.I)
 
 
-def _r18_opens(text):
+def _r18_opens(text, animation=False):
     code = _r17_code(text)
-    hits = [(hit.start(), 'path-based content reader') for hit in _R18_PATH_DOORS.finditer(code)]
+    hits = [(hit.start(), 'path-based content reader') for hit in _R18_PATH_DOORS.finditer(code)
+            if not (animation and hit.group(0) == 'QMovie')]
+    if animation:
+        for hit in _R18_MOVIE.finditer(code):
+            if (hit.group(1) or hit.group(2) or hit.group(3)) not in {'&', ')', '}'}:
+                hits.append((hit.start(), 'QMovie must not reopen the source'))
     for hit in _R18_READER.finditer(code):
         if (hit.group(1) or hit.group(2) or hit.group(3)) != '&':
             hits.append((hit.start(), 'QImageReader must receive a buffer device'))
@@ -766,6 +774,17 @@ for snippet in ('QBuffer buffer; QImageReader reader(&buffer, format);',
                 'ImageFactory::createImage(std::move(*source), false, policy);'):
     if _r18_opens(snippet):
         failures.append(f'R18 scanner rejected an in-memory/metadata/output fixture: {snippet}')
+for snippet in ('QMovie movie(path);', 'QMovie(path);', 'new QMovie(path);',
+                'std::make_shared<QMovie>(path);', 'std::make_unique<QMovie>(path);',
+                'movie.setFileName(path);', 'QImage image(path);', 'QImageReader reader(path);'):
+    if not _r18_opens(snippet, animation=True):
+        failures.append(f'R18 scanner missed an animation source-open fixture: {snippet}')
+for snippet in ('#include <QMovie>\nstd::shared_ptr<QMovie> getMovie();',
+                'QMovie movie; QMovie other(&buffer);', 'new QMovie();',
+                'std::make_shared<QMovie>(); movie->setDevice(buffer);',
+                'QBuffer buffer; QImageReader reader(&buffer, format);'):
+    if _r18_opens(snippet, animation=True):
+        failures.append(f'R18 scanner rejected a buffer-backed animation fixture: {snippet}')
 for rel in sorted(R18_FILES):
     path = os.path.join(SRC, rel)
     if not os.path.isfile(path):
@@ -773,7 +792,7 @@ for rel in sorted(R18_FILES):
         continue
     scanned['R18'] = scanned.get('R18', 0) + 1
     text = text_of(path)
-    for lineno, reason in _r18_opens(text):
+    for lineno, reason in _r18_opens(text, animation=rel in R18_ANIMATION_FILES):
         failures.append(f'R18 {rel}:{lineno}: {reason} — consume the captured bytes instead')
     if rel not in {'sourcecontainers/documentinfo.cpp', 'components/editjob.cpp'} and re.search(
             r'\bFileOperations::readShared\s*\(', _r17_code(text)):

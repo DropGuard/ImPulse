@@ -1,9 +1,12 @@
 #include "imageanimated.h"
+#include <QBuffer>
 #include <time.h>
+#include <utility>
 
 // TODO: this class is kinda useless now. redesign?
 
-ImageAnimated::ImageAnimated(std::unique_ptr<DocumentInfo> _info) : Image(std::move(_info)) {
+ImageAnimated::ImageAnimated(std::unique_ptr<DocumentInfo> _info, QByteArray bytes)
+    : Image(std::move(_info)), m_sourceBytes(std::move(bytes)) {
     m_size.setWidth(0);
     m_size.setHeight(0);
     load();
@@ -21,7 +24,12 @@ void ImageAnimated::load() {
 
 void ImageAnimated::loadMovie() {
     m_movie.reset(new QMovie());
-    m_movie->setFileName(m_path);
+    // The view can retain the movie after this ImageAnimated is gone. Its
+    // child buffer owns a byte-array value, not a pointer into this object.
+    auto *buffer = new QBuffer(m_movie.get());
+    buffer->setData(m_sourceBytes);
+    buffer->open(QIODevice::ReadOnly);
+    m_movie->setDevice(buffer);
     m_movie->setFormat(m_docInfo->format().toStdString().c_str());
     m_movie->jumpToFrame(0);
     m_size = m_movie->frameRect().size();
@@ -32,11 +40,14 @@ int ImageAnimated::frameCount() {
     return m_frameCount;
 }
 
-// in case of gif returns current frame
+// Decode a static first frame without changing the playback cursor.
 
 std::shared_ptr<const QImage> ImageAnimated::getImage() {
-    std::shared_ptr<const QImage> img(new QImage(m_path, m_docInfo->format().toStdString().c_str()));
-    return img;
+    QBuffer buffer;
+    buffer.setData(m_sourceBytes);
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer, m_docInfo->format().toLatin1());
+    return std::make_shared<QImage>(reader.read());
 }
 
 std::shared_ptr<QMovie> ImageAnimated::getMovie() {

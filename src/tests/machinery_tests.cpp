@@ -17,11 +17,19 @@
 #include <QImage>
 
 #include <atomic>
+#include <utility>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <time.h>
 
 namespace {
+
+QByteArray twoFrameGif() {
+    // Minimal red/blue two-frame GIF89a, generated at fixture authoring time.
+    return QByteArray::fromBase64("R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACw"
+                                  "AAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQ"
+                                  "QEAA7");
+}
 
 // occupies its worker until released, so a test decides what stays queued
 class HoldJob : public PoolJob {
@@ -639,32 +647,110 @@ TEST_F(TestMachinery, everyInputMapNameIsQtParseable) {
         QStringLiteral(" names checked):\n  ") + unparseable.join(QStringLiteral("\n  ")));
 }
 
-// ImageAnimated had no coverage at all: the QMovie-based loader and the
-// direct frame decode behind getImage() now run against a real two-frame
-// GIF.
-
-// ImageAnimated had no coverage at all: the QMovie-based loader and the
-// direct frame decode behind getImage() now run against a real two-frame
-// GIF.
+// Playback and static first-frame reads have independent cursors and retain
+// the captured input, even when only the view's shared movie is left alive.
 TEST_F(TestMachinery, imageAnimatedLoadsFramesFromAGif) {
     resetFixture();
-    // minimal two-frame GIF89a (PIL-generated at authoring time)
-    const QByteArray gif =
-        QByteArray::fromBase64("R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACw"
-                               "AAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQ"
-                               "QEAA7");
-    QFile f(m_fixtureDir + "/anim.gif");
-    EXPECT_TRUE(f.open(QIODevice::WriteOnly));
-    f.write(gif);
+    const QString path = m_fixtureDir + QStringLiteral("/动画.gif");
+    const QString moved = path + QStringLiteral(".moved");
+    const QByteArray gif = twoFrameGif();
+    QFile f(path);
+    ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+    ASSERT_EQ(f.write(gif), gif.size());
     f.close();
 
-    auto image = *ImageFactory::createImage(m_fixtureDir + "/anim.gif", false, loadPolicy());
-    EXPECT_EQ(image->type(), DocumentType::ANIMATED);
-    auto animated = std::dynamic_pointer_cast<ImageAnimated>(image);
-    EXPECT_TRUE(animated != nullptr);
-    EXPECT_TRUE(animated->frameCount() >= 1);
-    EXPECT_TRUE(animated->getImage() != nullptr);
-    EXPECT_TRUE(!animated->getImage()->isNull());
+    auto image = ImageFactory::createImage(path, false, loadPolicy());
+    ASSERT_TRUE(image.has_value());
+    EXPECT_EQ((*image)->type(), DocumentType::ANIMATED);
+    auto animated = std::dynamic_pointer_cast<ImageAnimated>(*image);
+    ASSERT_NE(animated, nullptr);
+    EXPECT_EQ(animated->size(), QSize(2, 2));
+    EXPECT_EQ(animated->frameCount(), 2);
+    auto movie = animated->getMovie();
+    ASSERT_NE(movie, nullptr);
+    ASSERT_TRUE(movie->isValid());
+    EXPECT_EQ(movie->cacheMode(), QMovie::CacheNone);
+    EXPECT_EQ(movie->currentFrameNumber(), 0);
+    EXPECT_EQ(movie->currentImage().pixelColor(0, 0), QColor(Qt::red));
+
+    // The decoder is alive: this is more than a rename after job completion.
+    ASSERT_TRUE(QFile::rename(path, moved));
+    QImage replacement(7, 3, QImage::Format_RGB32);
+    replacement.fill(Qt::green);
+    ASSERT_TRUE(replacement.save(path, "PNG"));
+    ASSERT_TRUE(movie->jumpToNextFrame());
+    EXPECT_EQ(movie->currentFrameNumber(), 1);
+    EXPECT_EQ(movie->currentImage().pixelColor(0, 0), QColor(Qt::blue));
+    const auto first = animated->getImage();
+    ASSERT_NE(first, nullptr);
+    ASSERT_FALSE(first->isNull());
+    EXPECT_EQ(first->size(), QSize(2, 2));
+    EXPECT_EQ(first->pixelColor(0, 0), QColor(Qt::red));
+    EXPECT_EQ(movie->currentFrameNumber(), 1);
+
+    ASSERT_TRUE(QFile::remove(path));
+    ASSERT_TRUE(QFile::remove(moved));
+    const auto afterDeletion = animated->getImage();
+    ASSERT_NE(afterDeletion, nullptr);
+    EXPECT_EQ(*afterDeletion, *first);
+    animated.reset();
+    image.reset();
+    for(int loop = 0; loop < 2; ++loop) {
+        ASSERT_TRUE(movie->jumpToFrame(0));
+        EXPECT_EQ(movie->currentImage().pixelColor(0, 0), QColor(Qt::red));
+        ASSERT_TRUE(movie->jumpToNextFrame());
+        EXPECT_EQ(movie->currentImage().pixelColor(0, 0), QColor(Qt::blue));
+    }
+}
+
+TEST_F(TestMachinery, capturedAnimationKeepsItsFramesWhenThePathChanges) {
+    resetFixture();
+    const LoadPolicy policy = loadPolicy();
+    for(const bool replace : {false, true}) {
+        SCOPED_TRACE(replace ? "replaced before decode" : "deleted before decode");
+        const QString path =
+            m_fixtureDir + (replace ? QStringLiteral("/替换动画.gif") : QStringLiteral("/删除动画.gif"));
+        const QByteArray gif = twoFrameGif();
+        QFile file(path);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        ASSERT_EQ(file.write(gif), gif.size());
+        file.close();
+        const QDateTime modified = QFileInfo(path).lastModified();
+        auto source = DocumentInfo::capture(path, policy);
+        ASSERT_TRUE(source.has_value());
+        ASSERT_TRUE(QFile::remove(path));
+        if(replace) {
+            QImage replacement(9, 5, QImage::Format_RGB32);
+            replacement.fill(Qt::green);
+            ASSERT_TRUE(replacement.save(path, "PNG"));
+            auto fresh = ImageFactory::createImage(path, false, policy);
+            ASSERT_TRUE(fresh.has_value());
+            EXPECT_EQ((*fresh)->type(), DocumentType::STATIC);
+            ASSERT_NE((*fresh)->getImage(), nullptr);
+            EXPECT_EQ(*(*fresh)->getImage(), replacement);
+        }
+
+        auto image = ImageFactory::createImage(std::move(*source), false, policy);
+        source.reset(); // no caller-owned capture may keep the input alive
+        ASSERT_TRUE(image.has_value());
+        EXPECT_EQ((*image)->type(), DocumentType::ANIMATED);
+        EXPECT_EQ((*image)->filePath(), path);
+        EXPECT_EQ((*image)->fileSize(), gif.size());
+        EXPECT_EQ((*image)->lastModified(), modified);
+        auto animated = std::dynamic_pointer_cast<ImageAnimated>(*image);
+        ASSERT_NE(animated, nullptr);
+        EXPECT_EQ(animated->size(), QSize(2, 2));
+        EXPECT_EQ(animated->frameCount(), 2);
+        const auto first = animated->getImage();
+        ASSERT_NE(first, nullptr);
+        ASSERT_FALSE(first->isNull());
+        EXPECT_EQ(first->pixelColor(0, 0), QColor(Qt::red));
+        auto movie = animated->getMovie();
+        ASSERT_TRUE(movie->jumpToNextFrame());
+        EXPECT_EQ(movie->currentImage().pixelColor(0, 0), QColor(Qt::blue));
+        ASSERT_TRUE(movie->jumpToFrame(0));
+        EXPECT_EQ(movie->currentImage().pixelColor(0, 0), QColor(Qt::red));
+    }
 }
 
 // ThemeStore resolves every scheme with a valid tid and derived contrast
