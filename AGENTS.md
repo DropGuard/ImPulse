@@ -13,8 +13,7 @@ directory is an include root, and a layer compiles against only the roots
 seeing the engine bridge, or R17 a controller reaching `core.h` or
 `gui/mainwindow.h` through any chain is a compile error; the engine's C ABI
 header visible to `qimgv_engine_access` alone) and
-`src/tests/architecture_rules.py` (R2 FFI vocabulary whitelist, R4 settings deref, R5 ABI pin, R7 mirror-writer
-monopoly, R8 settings-table keys, R9
+`src/tests/architecture_rules.py` (R2 FFI vocabulary whitelist, R4 settings deref, R5 ABI pin, R8 settings-table keys, R9
 single-Thumbnailer owner, R10 fd-shell purity (both shells: `fd.rs`,
 `fd_windows.rs`), R11 key-door whitelist, R11b
 ShortcutOverride-claim whitelist, R12 action-connect completeness (addAction ↔

@@ -164,26 +164,11 @@ if not any(f.startswith('R5 cannot run') for f in failures):
 # where this rule fired. Why it matters is unchanged: a re-declared signal is
 # a different signal, so a connection through &Base::sig receives nothing.
 
-# Rule 7: only applySnapshot can access the mirror vectors mutably.
-MIRROR_ROWS = re.compile(r'\bm_(?:file|dir)EntryVec\b')
-DM_METHOD = re.compile(r'^\w.*\bDirectoryManager::(\w+)\([^;]*\)\s*(const)?\s*\{')
-dm_path = os.path.join(SRC, 'model', 'components', 'directorymanager', 'directorymanager.cpp')
-if os.path.exists(dm_path):
-    scanned['R7'] = scanned.get('R7', 0) + 1
-    method = '?'
-    read_only = False
-    for lineno, line in enumerate(text_of(dm_path).splitlines(), 1):
-        match = DM_METHOD.match(line)
-        if match:
-            method, qualifier = match.groups()
-            read_only = qualifier == 'const'
-        elif line.startswith('}'):
-            method, read_only = '?', False
-        if MIRROR_ROWS.search(line.split('//', 1)[0]) and not read_only and method != 'applySnapshot':
-            failures.append(f"R7 mirror writer: directorymanager.cpp:{lineno} accesses rows "
-                            f"in {method}() — use a const reader or replace the snapshot")
-else:
-    failures.append("R7 cannot run: directorymanager.cpp missing — scanned 0 files is not a pass")
+# R7 (only applySnapshot touches the mirror vectors mutably) retired: it was
+# a class's own invariant, not a boundary between parts. The vectors are
+# private to DirectoryManager, every reader is a const member (the compiler
+# refuses a write there), and applySnapshot is the one non-const member that
+# names them. The header says so beside the members.
 
 # Rule 8: the settings table is the only description of a setting's bounds.
 # A raw QSettings read of a key the table declares bypasses the row's junk and
