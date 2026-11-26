@@ -200,7 +200,9 @@ reopen the path. EXIF is parsed on the decoding worker and its getters only
 observe cached tags. The static image retains no compressed input after decode;
 JPEG tier-1/full decoding, orientation and palette handling keep their existing
 semantics. ICO chooses the first frame with the greatest width, without QIcon
-or QPixmap. R18 guards these six static-input files against path-read doors.
+or QPixmap. R18 guards these static-input files and EditJob against path decoders;
+EditJob's independent source-digest recheck is allowed only through the shared
+reader.
 
 Video classification only captures a 16 KiB shared prefix (also with playback
 disabled), never the whole video; mpv still opens its own playback path. Qt's
@@ -208,10 +210,12 @@ content MIME name for the synthetic ISO-BMFF fixture is `video/mp4` on Linux
 and `video/quicktime` on Windows, so the bounded-input test carries the detected
 video MIME in its policy rather than treating one database's label as an ABI.
 These bytes are an input snapshot, not an atomic filesystem transaction: the
-model's request identity/stamp checks and EditJob's two digest checks still reject
-observed changes. Animation playback, thumbnail decoding, edit digests and the
-save metadata source have not yet moved to this input boundary, so this does
-not claim that every source reader permits concurrent Windows rename.
+model's request identity/stamp checks and EditJob's final source-digest recheck
+still reject observed changes. EditJob's fresh decode and its initial digest
+consume the same captured input; digest-only validation also uses shared reads.
+Animation playback, thumbnail decoding and the save metadata source have not
+yet moved to this input boundary, so this does not claim that every source
+reader permits concurrent Windows rename.
 
 **An edit is a draft against a row, never a mutation of a file.** `DirectoryModel`
 holds the edited pixels keyed by draft id, and the draft names the row it was
@@ -228,11 +232,16 @@ export-new rather than clobbering.
 
 An edit's pixels are computed on the pool (`EditJob`, owner `Editor`), never
 on the UI thread: the model hands over the draft, or a cached full-resolution
-original whose stamp matches the listing, or nothing, and then the job decodes
-the original itself between two digests. A cached original is held to its
-stamp again on the worker, after the digest: a file rewritten between the
-keystroke and the job is decoded afresh rather than edited from the stale
-frame. Edits of one file run one at a time;
+original whose stamp matches the listing, or nothing. A first edit captures
+encoded bytes through `DocumentInfo::capture`, hashes them, and passes that
+same source to the factory when a fresh decode is needed. The final shared
+read/hash still cancels a fresh decode if its source changed; it no longer
+serves as evidence that separately read pixels and a digest came from one input.
+A cached original keeps its existing worker-side mtime gate after capture: a
+rewrite with a different stamp forces a fresh decode. This gate is not a content
+receipt; the cache has no digest proving equivalence after an otherwise
+unobserved same-stamp replacement. Subsequent edits use their draft without
+recapturing the source. Edits of one file run one at a time;
 keystrokes and the commands behind them (save, discard) queue per file in
 arrival order, so a save writes the keystroke before it. An edit or save in
 flight unsettles `Core::isSettled()` and denies navigation exactly as a draft

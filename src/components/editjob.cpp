@@ -1,9 +1,10 @@
 #include "editjob.h"
 
 #include <QCryptographicHash>
-#include <QFile>
 #include <QFileInfo>
 #include <utility>
+#include "sourcecontainers/documentinfo.h"
+#include "utils/fileoperations.h"
 #include "utils/imagefactory.h"
 
 EditJob::EditJob(quint64 ticket, QString path, bool firstEdit, std::shared_ptr<ImageStatic> source,
@@ -15,9 +16,9 @@ EditJob::EditJob(quint64 ticket, QString path, bool firstEdit, std::shared_ptr<I
 QByteArray EditJob::sourceDigest(const QString &path) {
     if(!QFileInfo(path).isFile())
         return {};
-    QFile file(path);
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    return file.open(QIODevice::ReadOnly) && hash.addData(&file) ? hash.result() : QByteArray();
+    FileOpResult result;
+    const auto bytes = FileOperations::readShared(path, result);
+    return bytes ? QCryptographicHash::hash(*bytes, QCryptographicHash::Sha256) : QByteArray();
 }
 
 void EditJob::run() {
@@ -30,26 +31,21 @@ void EditJob::run() {
         emit finished(m_ticket, m_path, base, digest, pixels);
     };
     if(m_firstEdit) {
-        digest = sourceDigest(m_path);
-        if(digest.isEmpty()) {
+        auto source = DocumentInfo::capture(m_path, m_policy);
+        if(!source) {
             base.reset();
             return report();
         }
-        // A cached original arrives when the model saw its stamp match the
-        // disk at the keystroke, but the digest above is taken later, here.
-        // It is the bytes just digested only if the disk still carries that
-        // stamp after the digest: a rewrite in between moves it, and the
-        // cached frame is dropped for a decode of what the disk holds now -
-        // a draft of the old pixels pinned to the new bytes would pass the
-        // save's unchanged-source check and write over the rewrite. Without
-        // a cached original the decode is bracketed by a second digest: a
-        // file rewritten during it yields no draft rather than a draft
-        // pinned to bytes it was not cut from.
+        digest = QCryptographicHash::hash(source->bytes, QCryptographicHash::Sha256);
+        // Preserve the cached-original stamp gate. A fresh decode consumes
+        // exactly the bytes hashed above, not a second read of the path.
         if(base && QFileInfo(m_path).lastModified() != m_sourceStamp)
             base.reset();
         if(!base) {
-            auto decoded = ImageFactory::createImage(m_path, false, m_policy);
+            auto decoded = ImageFactory::createImage(std::move(*source), false, m_policy);
             base = decoded ? std::dynamic_pointer_cast<ImageStatic>(*decoded) : nullptr;
+            // Same-input decoding does not mean the source stayed unchanged:
+            // retain the existing cancellation when it changes during decode.
             if(!base || sourceDigest(m_path) != digest) {
                 base.reset();
                 digest.clear();

@@ -709,14 +709,16 @@ for path in r17_files:
             failures.append(f"R17 a controller names {named.group(1)}: {rel}:{lineno} — ask through a seam instead")
 
 # R18 static decode consumes captured bytes. Classification, EXIF, pixels and
-# ICO must not quietly regain independent source-file opens. File metadata and
-# saving the output remain legal; the only content-read door is readShared in
-# DocumentInfo::capture. Animation, thumbnails and save metadata have separate
-# lifetimes and are deliberately not claimed by this rule yet.
+# ICO must not quietly regain independent source-file opens. EditJob hashes
+# that same input before a fresh decode; its separate source-change recheck
+# uses readShared, never a path decoder. File metadata and saving remain legal.
+# Animation, thumbnails and save metadata have separate lifetimes and are
+# deliberately not claimed by this rule yet.
 R18_FILES = {
     'sourcecontainers/documentinfo.h', 'sourcecontainers/documentinfo.cpp',
     'sourcecontainers/imagestatic.h', 'sourcecontainers/imagestatic.cpp',
     'utils/imagefactory.h', 'utils/imagefactory.cpp',
+    'components/editjob.h', 'components/editjob.cpp',
 }
 _R18_PATH_DOORS = re.compile(
     r'\b(?:QFile|QIcon|QMovie|QPixmap|CreateFile[AW]?|fopen|_wfopen)\b|'
@@ -728,6 +730,7 @@ _R18_EXIV_OPEN = re.compile(r'\bExiv2::ImageFactory::open\s*\(\s*')
 _R18_MEMORY = re.compile(r'reinterpret_cast\s*<\s*const\s+Exiv2::byte\s*\*\s*>')
 _R18_IMAGE_PATH = re.compile(r'\bQImage\s+(?:\*\s*)?\w+\s*[({]\s*(?:m_path|path|fileName|filePath)\b|'
                              r'\bQImage\s*[({]\s*(?:m_path|path|fileName|filePath)\b', re.I)
+_R18_FACTORY_PATH = re.compile(r'\bImageFactory::createImage\s*\(\s*(?:m_path|path|fileName|filePath)\b', re.I)
 
 
 def _r18_opens(text):
@@ -740,6 +743,8 @@ def _r18_opens(text):
         if not _R18_MEMORY.match(code, hit.end()):
             hits.append((hit.start(), 'Exiv2 must receive encoded bytes'))
     hits.extend((hit.start(), 'QImage must not reopen the source') for hit in _R18_IMAGE_PATH.finditer(code))
+    hits.extend((hit.start(), 'ImageFactory must receive the captured source')
+                for hit in _R18_FACTORY_PATH.finditer(code))
     return [(code.count('\n', 0, pos) + 1, reason) for pos, reason in sorted(hits)]
 
 
@@ -748,13 +753,14 @@ def _r18_opens(text):
 for snippet in ('QFile file(path);', 'QIcon icon(path);', 'QImageReader reader(path, format);',
                 'auto reader = new QImageReader(path);', 'reader.setFileName(path);',
                 'db.mimeTypeForFile(path);', 'Exiv2::ImageFactory::open(path.toStdString());',
-                'QImage pixels(path, format);'):
+                'QImage pixels(path, format);', 'ImageFactory::createImage(path, false, policy);'):
     if not _r18_opens(snippet):
         failures.append(f'R18 scanner missed a source-open fixture: {snippet}')
 for snippet in ('QBuffer buffer; QImageReader reader(&buffer, format);',
                 'db.mimeTypeForFileNameAndData(name, bytes);',
                 'Exiv2::ImageFactory::open(reinterpret_cast<const Exiv2::byte *>(bytes.constData()), bytes.size());',
-                'QFileInfo file(path); FileOperations::saveWithBackup(image, path, quality);'):
+                'QFileInfo file(path); FileOperations::saveWithBackup(image, path, quality);',
+                'ImageFactory::createImage(std::move(*source), false, policy);'):
     if _r18_opens(snippet):
         failures.append(f'R18 scanner rejected an in-memory/metadata/output fixture: {snippet}')
 for rel in sorted(R18_FILES):
@@ -766,7 +772,8 @@ for rel in sorted(R18_FILES):
     text = text_of(path)
     for lineno, reason in _r18_opens(text):
         failures.append(f'R18 {rel}:{lineno}: {reason} — consume the captured bytes instead')
-    if rel != 'sourcecontainers/documentinfo.cpp' and re.search(r'\bFileOperations::readShared\s*\(', _r17_code(text)):
+    if rel not in {'sourcecontainers/documentinfo.cpp', 'components/editjob.cpp'} and re.search(
+            r'\bFileOperations::readShared\s*\(', _r17_code(text)):
         failures.append(f'R18 {rel}: source capture belongs to DocumentInfo::capture, not another read')
 
 if failures:

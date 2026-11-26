@@ -2,6 +2,7 @@
 #include <utility>
 #include <QSignalSpy>
 #include <QApplication>
+#include <QFile>
 #include <QThread>
 #include <QTimer>
 #include <atomic>
@@ -682,46 +683,57 @@ TEST_F(TestEditSave, anEditInFlightHoldsNavigationAndSettlesOnlyWhenItLands) {
 // pre-rewrite image over the rewrite. The job holds the disk to the cached
 // stamp after its digest, and decodes what the disk holds when they differ.
 TEST_F(TestEditSave, aRewriteBeforeTheEditRunsIsWhatTheEditApplies) {
-    const QString img = QDir(uniqueDir("rewrite")).filePath("rect.png");
-    coretest::writeRectImage(img);
+    for(const bool cached : {true, false}) {
+        SCOPED_TRACE(cached ? "cached original" : "uncached original");
+        const QString img = QDir(uniqueDir(cached ? "rewrite-cached" : "rewrite-uncached")).filePath("rect.png");
+        coretest::writeRectImage(img);
+        // Separate the stamps explicitly, independent of filesystem tick size.
+        QFile original(img);
+        ASSERT_TRUE(original.open(QIODevice::ReadWrite));
+        ASSERT_TRUE(
+            original.setFileTime(QDateTime::currentDateTime().addSecs(-120), QFileDevice::FileModificationTime));
+        original.close();
+        const auto stamp = QFileInfo(img).lastModified();
 
-    WorkerPool pool(1);
-    Core::Deps deps = headlessDeps();
-    deps.pool = &pool;
-    Core core(deps);
-    PoolHold hold;
+        WorkerPool pool(1);
+        Core::Deps deps = headlessDeps();
+        deps.pool = &pool;
+        Core core(deps);
+        PoolHold hold;
 
-    ASSERT_TRUE(core.loadPath(img));
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
-    const auto &model = core.directoryModel();
-    const auto held = model->cachedImage(img);
-    ASSERT_TRUE(held);
-    // the cached path is the one under test: a tier-1 frame would send the
-    // edit to the decode path and the probe below would pass vacuously
-    ASSERT_FALSE(held->isScaledResult());
-    ASSERT_NE(held->size(), QSize(4, 2));
+        ASSERT_TRUE(core.loadPath(img));
+        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+        const auto &model = core.directoryModel();
+        const auto held = model->cachedImage(img);
+        ASSERT_TRUE(held);
+        ASSERT_FALSE(held->isScaledResult());
+        ASSERT_NE(held->size(), QSize(4, 2));
+        if(!cached) {
+            model->unload(img);
+            ASSERT_FALSE(model->isLoaded(img));
+        }
 
-    hold.hold(pool);
-    ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
-    core.editing().flipH();
-    ASSERT_TRUE(model->editPending(img)) << "the flip did not wait behind the hold";
-    // separate the stamps: the stamp is the signal
-    QTest::qWait(150);
-    QImage rewritten(4, 2, QImage::Format_RGB32);
-    rewritten.fill(Qt::green);
-    ASSERT_TRUE(rewritten.save(img, "png"));
-    hold.release();
+        hold.hold(pool);
+        ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+        core.editing().flipH();
+        ASSERT_TRUE(model->editPending(img)) << "the flip did not wait behind the hold";
+        QImage rewritten(4, 2, QImage::Format_RGB32);
+        rewritten.fill(Qt::green);
+        ASSERT_TRUE(rewritten.save(img, "png"));
+        ASSERT_NE(QFileInfo(img).lastModified(), stamp);
+        hold.release();
 
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
-    const auto draft = model->cachedImage(img);
-    ASSERT_TRUE(draft && draft->isEdited());
-    EXPECT_EQ(draft->size(), QSize(4, 2)) << "the edit applied to the frame cached before the rewrite";
-    EXPECT_EQ(draft->getImage()->pixelColor(0, 0), QColor(Qt::green));
+        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
+        const auto draft = model->cachedImage(img);
+        ASSERT_TRUE(draft && draft->isEdited());
+        EXPECT_EQ(draft->size(), QSize(4, 2)) << "the edit applied to pixels from before the rewrite";
+        EXPECT_EQ(draft->getImage()->pixelColor(0, 0), QColor(Qt::green));
 
-    core.editing().saveCurrentFile();
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !model->hasEdit(img), 10000);
-    EXPECT_EQ(QImage(img).size(), QSize(4, 2)) << "the save wrote the pre-rewrite image over the rewrite";
-    EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
+        core.editing().saveCurrentFile();
+        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !model->hasEdit(img), 10000);
+        EXPECT_EQ(QImage(img).size(), QSize(4, 2)) << "the save wrote the pre-rewrite image over the rewrite";
+        EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
+    }
 }
 
 // A held pool makes this a scheduling contract, not a large-image timing test.

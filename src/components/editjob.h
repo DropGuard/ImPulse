@@ -14,8 +14,9 @@
 // hands over the image the edit applies to: the draft for a file already
 // edited, else the full-resolution original when the cache holds one, else
 // nothing - and then the job decodes the original itself. A first edit also
-// pins the draft to the bytes it was cut from: the digest is taken here, on
-// the worker, and a decode is bracketed by two of them.
+// pins the draft to its source bytes on the worker. A fresh decode consumes
+// the same captured input as its digest; a final source recheck still cancels
+// a decode whose source changed while it was running.
 //
 // It always reports, exactly once, failure included: the model runs one edit
 // per file at a time, and this report is what frees the file for the next.
@@ -32,7 +33,7 @@ class EditJob : public QObject, public PoolJob {
             const LoadPolicy &policy, Transform transform);
     void run() override;
 
-    // SHA-256 of the file's bytes; empty when it is not a readable file
+    // SHA-256 through a closed-before-return shared read; empty on failure
     static QByteArray sourceDigest(const QString &path);
 
   signals:
