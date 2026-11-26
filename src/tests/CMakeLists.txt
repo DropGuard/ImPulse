@@ -255,11 +255,20 @@ qimgv_gtest_discover(gui_widget_tests)
 # ENCODING_RULES below is the static half, for branches that never run here.
 set(PY_TEST_ENV "PYTHONPATH=;PYTHONWARNDEFAULTENCODING=1;PYTHONWARNINGS=error::EncodingWarning;${TEST_ENV}")
 
-# executable architecture rules (ArchUnit-style): gui isolation, FFI caller
-# allowlist, rust internal seal
+# executable architecture rules (ArchUnit-style) that are about text: the FFI
+# vocabulary, settings derefs off the UI thread, key doors, owners
 add_test(NAME ARCH_RULES
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/architecture_rules.py)
 set_tests_properties(ARCH_RULES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 300)
+
+# include direction between the layer libraries, read from ninja's record of
+# what the compiler opened (include_rules.py says why). It reads the build it
+# runs in, so it skips (77) under a generator that keeps no such record, and
+# fails rather than trusting a record older than the sources.
+add_test(NAME INCLUDE_RULES
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/include_rules.py
+                 ${CMAKE_MAKE_PROGRAM} ${CMAKE_BINARY_DIR})
+set_tests_properties(INCLUDE_RULES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT 300)
 
 # Dispatch probes: QShortcutMap behavior pinned against the offscreen platform
 # with local QShortcuts only — no Core, no ActionManager, so it links neither

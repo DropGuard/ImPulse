@@ -6,8 +6,14 @@ the worst place to store rules. Read it before editing it.
 ## What this repo is
 
 ImPulse — a qimgv-fork lineage (KDE/Qt6-first, GPL, Linux + Windows). The binary is `impulse`. the Rust trunk is `engine/`. The architecture law is stated once in [DEVELOPING.md](DEVELOPING.md) and enforced mechanically by
-`src/tests/architecture_rules.py` (R1 gui isolation, R2 FFI caller
-whitelist, R3 rust seal, R4 settings deref, R5 ABI pin, R7 mirror-writer
+the build (five layer libraries, each linking only those below it, checked by
+the `layer_link_*` programs; the engine's C ABI header visible to
+`qimgv_engine_access` alone), `src/tests/include_rules.py` (include
+direction between layers from ninja's dependency record: no upward include,
+R1 the widget tree never sees the engine bridge, R17 no controller reaches
+`core.h` or `gui/mainwindow.h` through any chain, nothing opens a file under
+`engine/` but EngineBridge's C ABI header) and
+`src/tests/architecture_rules.py` (R2 FFI vocabulary whitelist, R4 settings deref, R5 ABI pin, R7 mirror-writer
 monopoly, R8 settings-table keys, R9
 single-Thumbnailer owner, R10 fd-shell purity (both shells: `fd.rs`,
 `fd_windows.rs`), R11 key-door whitelist, R11b
@@ -21,12 +27,7 @@ assertion macro in a gtest TU in ANY preprocessor branch — the compile-time
 poison cannot see a branch this platform does not preprocess, R15 single
 thumbnail-window owner — `delete`/`addItem`/`removeItem` in a file that
 handles ThumbnailWidgets belong to `thumbnailwindow.cpp` alone, because a
-QGraphicsWidget lives in the scene's ownership, not the QObject tree, R16
-no gui/ file includes `core.h` — core.h holds the window, so that include
-is a cycle; State and the title assembly live in `appstate.h`, R17
-controller boundary — every `src/*controller.*` and `selectionquery.*`
-reaches neither `core.h` nor `gui/mainwindow.h` through any chain of
-includes and names neither `MW` nor `Core` in code: a controller sees the
+QGraphicsWidget lives in the scene's ownership, not the QObject tree, R17 controllers name neither `MW` nor `Core` in code: a controller sees the
 coordinator only through the seams it is handed)
 — **structural rules live in the
 test suites, not in prose**. Two ownership rules are absolute and are

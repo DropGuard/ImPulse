@@ -32,24 +32,19 @@ def text_of(path):
 failures = []
 scanned = {}
 
-# Rule 1: the widget tree never speaks to the engine. The gui layer talks to
-# Core / DirectoryModel only; engine access lives behind the components layer.
-# The filter is on the path, not the file name — gui/ files are named
-# mainwindow.cpp, viewerwidget.cpp and friends.
-# Matched by header, not by the substring "engine": QPaintEngine and friends are
-# ordinary Qt includes and the loose version of this rule flagged them.
-ENGINE_ENTRY_POINTS = re.compile(r'(?:^|/)(?:qimgv_engine|enginebridge)\.h$')
-for path, rel in sources():
-    if not rel.startswith('gui/'):
-        continue
-    scanned['R1'] = scanned.get('R1', 0) + 1
-    for inc in re.findall(r'#include\s+[<"]([^">]+)[">]', text_of(path)):
-        if ENGINE_ENTRY_POINTS.search(inc):
-            failures.append(f"R1 gui must not touch the engine: {rel} includes {inc}")
+# R1 (the widget tree never sees the engine bridge), R3 (nothing opens a file
+# under engine/ but the C ABI header), R16 (the widget tree does not include
+# core.h) and the include half of R17 retired to include_rules.py, which reads
+# what the compiler opened (ninja's dependency record) instead of #include
+# lines: transitive, after macros and include paths, so a chain of headers or
+# a relative path does not get past it.
 
-# Rule 2: the FFI header has a fixed set of authorized callers. Anything else
-# including qimgv_engine.h must join this list consciously — that review is
-# the point of the rule.
+# Rule 2: the engine's C ABI has a fixed set of authorized speakers. Anything
+# else that names it must join this list consciously: that review is the
+# point of the rule. Including the header is a compile error outside
+# qimgv_engine_access (its include directory is PRIVATE there) and an
+# include_rules.py failure by any other path; what is left here is the
+# vocabulary, which no include check sees.
 #
 # The rule used to look ONLY at #include lines, which is a check on one door
 # and not on the room: the FFI type reached other files through a PUBLIC
@@ -83,13 +78,6 @@ for path, rel in sources():
             failures.append(f"R2 unauthorized FFI mention: {rel}:{hits[0]} names the engine's C ABI "
                             "(add to ALLOWED_FFI_CALLERS only after review; prefer hiding it "
                             "behind an owner type)")
-
-# Rule 3: Rust internals are invisible to C++. The engine is reachable only
-# through its C ABI header; no source file may reach into the crate sources.
-for path, rel in sources():
-    scanned['R3'] = scanned.get('R3', 0) + 1
-    if re.search(r'#include\s+.*(qimgv-engine/src|engine/qimgv-engine/src)', text_of(path)):
-        failures.append(f"R3 Rust internals leaked: {rel}")
 
 # Rule 4: code that runs off the UI thread never dereferences the settings
 # global. One shared QSettings instance touched from several threads is a data
@@ -573,63 +561,14 @@ for path, rel in sources():
                             "every window widget belong to ThumbnailWindow; go through adopt/destroy/"
                             "destroyOutside/clear/rekey")
 
-# Rule 16: the widget tree does not include the composition root. core.h
-# includes the window (gui/mainwindow.h) to hold it, so a gui/ file that
-# includes core.h makes the two headers depend on each other: every edit to
-# Core recompiles the window, and nothing stops a widget from reaching back
-# into Core's commands. The window and the crop controller only ever wanted
-# State and the title assembly; those live in appstate.h, which includes no
-# component and no gui header. Matched on the include line itself.
-CORE_INCLUDE = re.compile(r'^\s*#\s*include\s*"core\.h"')
-for path, rel in sources():
-    if not rel.startswith('gui/'):
-        continue
-    scanned['R16'] = scanned.get('R16', 0) + 1
-    for lineno, line in enumerate(text_of(path).splitlines(), 1):
-        if CORE_INCLUDE.search(line):
-            failures.append(f"R16 gui includes the composition root: {rel}:{lineno} includes core.h \u2014 "
-                            "core.h includes the window, so this closes an include cycle; State and the "
-                            "title assembly are in appstate.h")
-
-
-# R17 controller boundary: the controllers Core composes, and the selection
-# query they share, see the coordinator only through the seams it hands them.
-# None may reach core.h or gui/mainwindow.h through ANY chain of quoted
-# includes, and none may name MW or Core in code. Transitive on purpose: the
-# direct form would have missed the case that motivated the rule —
-# navigationcontroller.cpp still carried gui/crop/cropcontroller.h from its
-# days as part of Core, and that header includes the window. The set is every
-# src/*controller.{h,cpp} plus selectionquery.*, globbed so a new controller
-# is covered the day it lands; the floor is the "rule went blind" alarm.
+# R17 controller boundary, the name half: the controllers Core composes, and
+# the selection query they share, name neither MW nor Core in code; they see
+# the coordinator through the seams it hands them. The include half (no chain
+# of includes reaches core.h or gui/mainwindow.h) is include_rules.py's. The
+# set is every src/*controller.{h,cpp} plus selectionquery.*, globbed so a new
+# controller is covered the day it lands; the floor is the "rule went blind"
+# alarm.
 import glob as _glob
-_R17_INC = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.M)
-_R17_FORBIDDEN = {os.path.join(SRC, 'core.h'), os.path.join(SRC, 'gui', 'mainwindow.h')}
-
-
-def _r17_resolve(name, frm):
-    for base in (os.path.dirname(frm), SRC):
-        candidate = os.path.normpath(os.path.join(base, name))
-        if os.path.isfile(candidate):
-            return candidate
-    return None
-
-
-def _r17_chain(start):
-    parent = {start: None}
-    stack = [start]
-    while stack:
-        here = stack.pop()
-        if here in _R17_FORBIDDEN:
-            hops = [here]
-            while parent[hops[-1]]:
-                hops.append(parent[hops[-1]])
-            return ' -> '.join(os.path.relpath(h, SRC) for h in reversed(hops))
-        for name in _R17_INC.findall(text_of(here)):
-            found = _r17_resolve(name, here)
-            if found and found not in parent:
-                parent[found] = here
-                stack.append(found)
-    return None
 
 
 def _r17_code(text):
@@ -650,11 +589,6 @@ if len(r17_files) < R17_FLOOR:
 for path in r17_files:
     scanned['R17'] = scanned.get('R17', 0) + 1
     rel = os.path.relpath(path, SRC)
-    via = _r17_chain(path)
-    if via:
-        failures.append(f"R17 a controller reaches the composition root: {via} — a controller sees the "
-                        "coordinator through the seams it is handed (INavigationHost, ICoreView, IOverlayHost, "
-                        "...), never through core.h or the window")
     for lineno, line in enumerate(_r17_code(text_of(path)).splitlines(), 1):
         named = re.search(r'\b(MW|Core)\b', line)
         if named:
