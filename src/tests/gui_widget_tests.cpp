@@ -211,14 +211,7 @@ TEST_F(TestGuiWidgets, pendingRegistryHoldsOnlyTypedButUnsubmittedInput) {
     EXPECT_TRUE(makeImageFile(img, QSize(8, 8)));
     Core core;
     EXPECT_TRUE(core.loadPath(img));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.isSettled();
-            },
-            10000);
-        EXPECT_TRUE(core.isSettled()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
 
     auto *overlays = core.mainWindow()->overlays();
     ASSERT_TRUE(overlays);

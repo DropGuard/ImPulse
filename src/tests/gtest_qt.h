@@ -59,49 +59,58 @@ inline void PrintTo(const QString &s, std::ostream *os) {
 // ASSERT_* rather than EXPECT_*: a timed-out wait means the state the rest of
 // the test observes never arrived, so continuing would assert against whatever
 // happened to be there.
+// Each macro is ONE statement that ends in the gtest assertion itself, so a
+// caller streams context onto it exactly as onto EXPECT_TRUE:
+//
+//   EXPECT_TRY_TRUE_TIMEOUT(selection().count() == 2, 10000) << "precondition broken";
+//
+// The do/while(false) form these had could not take a message, and that is
+// why 80 waits were hand-expanded into a block with a `qt_test_held` flag and
+// a generic "the condition did not hold" string instead. The leading switch is
+// gtest's own dangling-else blocker (GTEST_AMBIGUOUS_ELSE_BLOCKER_); the
+// if-with-initializer scopes the wait's result to the statement.
+#define QIMGV_TRY_WAIT_(cond, timeout_ms)                                                                              \
+    QTest::qWaitFor(                                                                                                   \
+        [&]() {                                                                                                        \
+            return bool(cond);                                                                                         \
+        },                                                                                                             \
+        (timeout_ms))
+
 #define ASSERT_TRY_TRUE_TIMEOUT(expr, timeout_ms)                                                                      \
-    do {                                                                                                               \
-        const bool _qt_ok = QTest::qWaitFor(                                                                           \
-            [&]() {                                                                                                    \
-                return bool(expr);                                                                                     \
-            },                                                                                                         \
-            (timeout_ms));                                                                                             \
-        ASSERT_TRUE(_qt_ok) << "timed out after " << (timeout_ms) << "ms waiting for: " #expr;                         \
-    } while(false)
+    switch(0)                                                                                                          \
+    case 0:                                                                                                            \
+    default:                                                                                                           \
+        if(const bool _qt_ok = QIMGV_TRY_WAIT_(expr, timeout_ms); false) {                                             \
+        } else                                                                                                         \
+            ASSERT_TRUE(_qt_ok) << "timed out after " << (timeout_ms) << "ms waiting for: " #expr "; "
 
 #define ASSERT_TRY_TRUE(expr) ASSERT_TRY_TRUE_TIMEOUT(expr, 5000)
 
 // Polls equality, then asserts the settled value: the wait alone cannot say
 // WHICH side was wrong, and the comparison is what a failure needs to show.
 #define ASSERT_TRY_EQ_TIMEOUT(actual, expected, timeout_ms)                                                            \
-    do {                                                                                                               \
-        (void)QTest::qWaitFor(                                                                                         \
-            [&]() {                                                                                                    \
-                return (actual) == (expected);                                                                         \
-            },                                                                                                         \
-            (timeout_ms));                                                                                             \
-        ASSERT_EQ((actual), (expected)) << "timed out after " << (timeout_ms) << "ms";                                 \
-    } while(false)
+    switch(0)                                                                                                          \
+    case 0:                                                                                                            \
+    default:                                                                                                           \
+        if((void)QIMGV_TRY_WAIT_((actual) == (expected), timeout_ms); false) {                                         \
+        } else                                                                                                         \
+            ASSERT_EQ((actual), (expected)) << "timed out after " << (timeout_ms) << "ms; "
 
 #define ASSERT_TRY_EQ(actual, expected) ASSERT_TRY_EQ_TIMEOUT(actual, expected, 5000)
 
 // The non-fatal twins, for a wait whose failure the test can still learn from.
 #define EXPECT_TRY_TRUE_TIMEOUT(expr, timeout_ms)                                                                      \
-    do {                                                                                                               \
-        const bool _qt_ok = QTest::qWaitFor(                                                                           \
-            [&]() {                                                                                                    \
-                return bool(expr);                                                                                     \
-            },                                                                                                         \
-            (timeout_ms));                                                                                             \
-        EXPECT_TRUE(_qt_ok) << "timed out after " << (timeout_ms) << "ms waiting for: " #expr;                         \
-    } while(false)
+    switch(0)                                                                                                          \
+    case 0:                                                                                                            \
+    default:                                                                                                           \
+        if(const bool _qt_ok = QIMGV_TRY_WAIT_(expr, timeout_ms); false) {                                             \
+        } else                                                                                                         \
+            EXPECT_TRUE(_qt_ok) << "timed out after " << (timeout_ms) << "ms waiting for: " #expr "; "
 
 #define EXPECT_TRY_EQ_TIMEOUT(actual, expected, timeout_ms)                                                            \
-    do {                                                                                                               \
-        (void)QTest::qWaitFor(                                                                                         \
-            [&]() {                                                                                                    \
-                return (actual) == (expected);                                                                         \
-            },                                                                                                         \
-            (timeout_ms));                                                                                             \
-        EXPECT_EQ((actual), (expected)) << "timed out after " << (timeout_ms) << "ms";                                 \
-    } while(false)
+    switch(0)                                                                                                          \
+    case 0:                                                                                                            \
+    default:                                                                                                           \
+        if((void)QIMGV_TRY_WAIT_((actual) == (expected), timeout_ms); false) {                                         \
+        } else                                                                                                         \
+            EXPECT_EQ((actual), (expected)) << "timed out after " << (timeout_ms) << "ms; "

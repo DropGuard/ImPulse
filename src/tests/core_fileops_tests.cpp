@@ -150,26 +150,10 @@ TEST_F(TestCoreFileOps, quickCopyLandsInTheConfiguredFolder) {
     QString img = QDir(m_base).filePath("qc.png");
     writeImage(img);
     EXPECT_TRUE(core().loadPath(img));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (core().currentFilePath()) == (img);
-            },
-            10000);
-        EXPECT_EQ(core().currentFilePath(), img)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(core().currentFilePath(), img, 10000);
 
     actionManager->invokeAction(QStringLiteral("quickCopy"));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (QFileInfo::exists(QDir(dest).filePath("qc.png"))) == (true);
-            },
-            10000);
-        EXPECT_EQ(QFileInfo::exists(QDir(dest).filePath("qc.png")), true)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(QFileInfo::exists(QDir(dest).filePath("qc.png")), true, 10000);
 
     // second press: the same-name file is skipped, still exactly one copy
     actionManager->invokeAction(QStringLiteral("quickCopy"));
@@ -184,14 +168,7 @@ TEST_F(TestCoreFileOps, moveCurrentFileRelandsOnDiskAndCopyKeepsTheOriginal) {
     writeImage(file);
 
     EXPECT_TRUE(core().loadPath(file));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core().isSettled();
-            },
-            10000);
-        EXPECT_TRUE(core().isSettled()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
 
     core().fileOps().copyCurrentFile(copyDst);
     EXPECT_TRUE(QFileInfo::exists(copyDst + QStringLiteral("/moving.png")))
@@ -205,15 +182,7 @@ TEST_F(TestCoreFileOps, moveCurrentFileRelandsOnDiskAndCopyKeepsTheOriginal) {
     // blocks on a real modal dialog — the test does not fail, it hangs
     // until the QTest watchdog kills the process at 300 s.
     core().fileOps().moveCurrentFile(moveDst);
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return !QFileInfo::exists(file);
-            },
-            10000);
-        EXPECT_TRUE(!QFileInfo::exists(file)) << "move left the original behind"
-                                              << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(!QFileInfo::exists(file), 10000) << "move left the original behind";
     EXPECT_TRUE(QFileInfo::exists(moveDst + QStringLiteral("/moving.png")));
     EXPECT_EQ(m_ui.confirmCalls, 0); // no collision on this path
 }
@@ -229,14 +198,7 @@ TEST_F(TestCoreFileOps, declinedCollisionLeavesBothFilesWhereTheyWere) {
 
     m_ui.confirmAnswer = false; // the overwrite question is answered NO
     EXPECT_TRUE(core().loadPath(file));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core().isSettled();
-            },
-            10000);
-        EXPECT_TRUE(core().isSettled()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
 
     core().fileOps().moveCurrentFile(dst);
 
@@ -517,27 +479,12 @@ TEST_F(TestCoreFileOps, directoryMoveKeepsDottedNamesAndRefusesSelfMoves) {
 // the on-screen file may announce its own failure.
 TEST_F(TestCoreFileOps, removePermanentDeletesAfterScriptedConfirmation) {
     EXPECT_TRUE(core().loadPath(QDir(m_alpha).filePath("a.png")));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core().isSettled();
-            },
-            10000);
-        EXPECT_TRUE(core().isSettled()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     const int before = core().directoryModel()->listing().fileCount();
 
     core().fileOps().removePermanent();
 
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return static_cast<int>(core().directoryModel()->listing().fileCount()) == (before - 1);
-            },
-            10000);
-        EXPECT_EQ(core().directoryModel()->listing().fileCount(), before - 1)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(static_cast<int>(core().directoryModel()->listing().fileCount()), before - 1, 10000);
     EXPECT_TRUE(!QFileInfo::exists(QDir(m_alpha).filePath("a.png"))) << "the confirmed removal never reached the disk";
     EXPECT_EQ(m_ui.confirmCalls, 1);
 }
@@ -659,14 +606,7 @@ TEST_F(TestCoreFileOps, commandsAboutTheImageOnScreenDecodeNothingOnTheUiThread)
 // to the old host. This pins that a replacement reaches the file operations.
 TEST_F(TestCoreFileOps, aSeamReplacedAfterConstructionReachesTheFileOperations) {
     EXPECT_TRUE(core().loadPath(QDir(m_alpha).filePath("a.png")));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core().isSettled();
-            },
-            10000);
-        EXPECT_TRUE(core().isSettled()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
 
     coretest::FakeInteractions replacementUi;
     replacementUi.confirmAnswer = false; // the fixture's fake would say yes
@@ -697,14 +637,7 @@ TEST_F(TestCoreFileOps, aSeamReplacedAfterConstructionReachesTheFileOperations) 
 TEST_F(TestCoreFileOps, moveToTrashKeepsFilesWhenConfirmationDeclined) {
     m_ui.confirmAnswer = false;
     EXPECT_TRUE(core().loadPath(QDir(m_alpha).filePath("a.png")));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core().isSettled();
-            },
-            10000);
-        EXPECT_TRUE(core().isSettled()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     const int before = core().directoryModel()->listing().fileCount();
 
     core().fileOps().moveToTrash();
@@ -720,14 +653,7 @@ TEST_F(TestCoreFileOps, saveRequestTravelingTheInjectedHostWritesTheEdit) {
     writeImage(img);
 
     EXPECT_TRUE(core().loadPath(img));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core().isSettled();
-            },
-            10000);
-        EXPECT_TRUE(core().isSettled()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
 
     // an in-memory crop: the disk still carries the full-size file (a
     // uniform-color fixture would make flipH byte-identical, so the edit
@@ -743,15 +669,7 @@ TEST_F(TestCoreFileOps, saveRequestTravelingTheInjectedHostWritesTheEdit) {
     m_overlays.saveOverlayHides = 0;
 
     emit m_overlays.saveRequested();
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (QImage(img).size()) == (QSize(6, 8));
-            },
-            10000);
-        EXPECT_EQ(QImage(img).size(), QSize(6, 8))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(QImage(img).size(), QSize(6, 8), 10000);
     EXPECT_EQ(m_overlays.saveOverlayShows, 0); // the request leg saves; it never opens the prompt
 }
 
@@ -765,23 +683,8 @@ TEST_F(TestCoreFileOps, headlessCoreConstructsWithoutAnyWidget) {
     // the overlay fake — the full file-ops contract without a single widget
     const QString img = QDir(m_alpha).filePath("a.png");
     EXPECT_TRUE(core().loadPath(img));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (core().currentFilePath()) == (img);
-            },
-            10000);
-        EXPECT_EQ(core().currentFilePath(), img)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (m_view.showImageCalls) == (1);
-            },
-            10000);
-        EXPECT_EQ(m_view.showImageCalls, 1) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(core().currentFilePath(), img, 10000);
+    EXPECT_TRY_EQ_TIMEOUT(m_view.showImageCalls, 1, 10000);
     EXPECT_EQ(m_view.lastImageSize, QSize(8, 8));
 
     core().fileOps().copyCurrentFile(QStringLiteral("/nonexistent-dir-xyz/nowhere"));
@@ -793,14 +696,7 @@ TEST_F(TestCoreFileOps, headlessCoreConstructsWithoutAnyWidget) {
 
 TEST_F(TestCoreFileOps, renameCurrentSelectionForcesAfterScriptedConfirmation) {
     EXPECT_TRUE(core().loadPath(QDir(m_alpha).filePath("a.png")));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core().isSettled();
-            },
-            10000);
-        EXPECT_TRUE(core().isSettled()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     // the collision the rename will hit: renamed.png already exists
     const QString colliding = QDir(m_alpha).filePath("renamed.png");
     writeImage(colliding);
@@ -808,15 +704,7 @@ TEST_F(TestCoreFileOps, renameCurrentSelectionForcesAfterScriptedConfirmation) {
 
     core().fileOps().renameCurrentSelection("renamed.png");
 
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return !QFileInfo::exists(QDir(m_alpha).filePath("a.png"));
-            },
-            10000);
-        EXPECT_TRUE(!QFileInfo::exists(QDir(m_alpha).filePath("a.png")))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(!QFileInfo::exists(QDir(m_alpha).filePath("a.png")), 10000);
     EXPECT_TRUE(QFileInfo::exists(colliding));
     // a forced rename moves the bytes, so the colliding name now holds
     // exactly what the old name held
@@ -831,15 +719,7 @@ TEST_F(TestCoreFileOps, renamingTheCurrentFileConvergesTheListingAndLandsOnTheNe
     writeImage(from);
     writeImage(QDir(dir).filePath("zzz.png"));
     EXPECT_TRUE(core().loadPath(from));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core().directoryModel()->listing().containsFile(from);
-            },
-            10000);
-        EXPECT_TRUE(core().directoryModel()->listing().containsFile(from))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core().directoryModel()->listing().containsFile(from), 10000);
     EXPECT_EQ(core().directoryModel()->listing().fileCount(), 2);
 
     core().fileOps().renameCurrentSelection("renamed.png");
@@ -847,26 +727,10 @@ TEST_F(TestCoreFileOps, renamingTheCurrentFileConvergesTheListingAndLandsOnTheNe
     // isSettled() cannot wait for this: it asks about pending model work,
     // not about whether the watch events arrived, and it is already true
     // the moment the rename returns. Wait on the facts themselves.
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core().directoryModel()->listing().containsFile(to);
-            },
-            10000);
-        EXPECT_TRUE(core().directoryModel()->listing().containsFile(to))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core().directoryModel()->listing().containsFile(to), 10000);
     EXPECT_TRUE(!core().directoryModel()->listing().containsFile(from));
     EXPECT_EQ(core().directoryModel()->listing().fileCount(), 2); // lossless: nothing dropped
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core().currentFilePath() == to;
-            },
-            10000);
-        EXPECT_TRUE(core().currentFilePath() == to)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core().currentFilePath() == to, 10000);
     // the path moving is not the frame landing: navigation is asynchronous,
     // and isSettled() includes the frame for the file on screen
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
@@ -889,28 +753,12 @@ TEST_F(TestCoreFileOps, externallyRenamingTheCurrentFileKeepsItTheCurrentFile) {
     writeImage(from);
     writeImage(QDir(dir).filePath("zzz.png"));
     EXPECT_TRUE(core().loadPath(from));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core().directoryModel()->listing().containsFile(from);
-            },
-            10000);
-        EXPECT_TRUE(core().directoryModel()->listing().containsFile(from))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core().directoryModel()->listing().containsFile(from), 10000);
     EXPECT_EQ(core().currentFilePath(), from);
 
     EXPECT_TRUE(std::rename(from.toLocal8Bit().constData(), to.toLocal8Bit().constData()) == 0);
 
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core().currentFilePath() == to;
-            },
-            10000);
-        EXPECT_TRUE(core().currentFilePath() == to)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core().currentFilePath() == to, 10000);
     // the path moving is not the frame landing: navigation is asynchronous,
     // and isSettled() includes the frame for the file on screen
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
@@ -930,15 +778,7 @@ TEST_F(TestCoreFileOps, externalModificationFollowsTheDiskButNeverClobbersEdits)
     const QString file = QDir(dir).filePath("watched.png");
     writeImage(file);
     EXPECT_TRUE(core().loadPath(file));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (core().currentFilePath()) == (file);
-            },
-            10000);
-        EXPECT_EQ(core().currentFilePath(), file)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(core().currentFilePath(), file, 10000);
     // the first frame must be on screen before the disk changes: navigation is
     // asynchronous, and a rewrite that lands before the first decode reads the
     // file is simply the first frame, not an external modification
@@ -959,27 +799,14 @@ TEST_F(TestCoreFileOps, externalModificationFollowsTheDiskButNeverClobbersEdits)
     bigger.fill(Qt::blue);
     EXPECT_TRUE(bigger.save(file, "png"));
     {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                const auto image = model->cachedImage(file);
-                return image && image->size() == QSize(20, 10);
-            },
-            30000);
+        EXPECT_TRY_TRUE_TIMEOUT(model->cachedImage(file) && model->cachedImage(file)->size() == QSize(20, 10), 30000);
         const auto image = model->cachedImage(file);
-        ASSERT_TRUE(image) << (qt_test_held ? "" : "the condition did not hold before the deadline");
+        ASSERT_TRUE(image);
         EXPECT_EQ(image->size(), QSize(20, 10));
     }
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), syncBeforeExternalReload)
         << "the watcher reload decoded on the UI thread";
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return m_view.showImageCalls >= 2;
-            },
-            30000);
-        EXPECT_TRUE(m_view.showImageCalls >= 2)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    } // the repaint rode itemUpdated, same event
+    EXPECT_TRY_TRUE_TIMEOUT(m_view.showImageCalls >= 2, 30000); // the repaint rode itemUpdated, same event
     // (and the flip below must not race it)
     EXPECT_EQ(m_overlays.messageCalls, messageBaseline); // silent: nothing held
 
@@ -1245,15 +1072,7 @@ TEST_F(TestCoreFileOps, pendingSurfacesLockFolderEntryAndNavigation) {
     writeImage(b);
 
     EXPECT_TRUE(core().loadPath(a));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (core().currentFilePath()) == (a);
-            },
-            10000);
-        EXPECT_EQ(core().currentFilePath(), a)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(core().currentFilePath(), a, 10000);
     // the path moving is not the frame landing: navigation is asynchronous,
     // and isSettled() includes the frame for the file on screen
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
@@ -1273,43 +1092,23 @@ TEST_F(TestCoreFileOps, pendingSurfacesLockFolderEntryAndNavigation) {
 
     m_overlays.pendingSurfaces = false;
     EXPECT_TRUE(core().loadPath(b)); // resolved: the walk is open again
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (core().currentFilePath()) == (b);
-            },
-            10000);
-        EXPECT_EQ(core().currentFilePath(), b)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(core().currentFilePath(), b, 10000);
 
     // the STATE-held leg: an uncommitted edit locks navigation even with
     // no visible surface (the save prompt may be settings-off — the work
     // exists regardless of its rendering). discard resolves it.
     EXPECT_TRUE(core().loadPath(b)); // settle on b
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (core().currentFilePath()) == (b);
-            },
-            10000);
-        EXPECT_EQ(core().currentFilePath(), b)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(core().currentFilePath(), b, 10000);
     // the path moving is not the frame landing: navigation is asynchronous,
     // and isSettled() includes the frame for the file on screen
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     core().editing().flipH();
     {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                const auto image = core().directoryModel()->cachedImage(b);
-                return image && image->isEdited();
-            },
-            10000);
+        EXPECT_TRY_TRUE_TIMEOUT(
+            core().directoryModel()->cachedImage(b) && core().directoryModel()->cachedImage(b)->isEdited(), 10000);
         const auto edited = core().directoryModel()->cachedImage(b);
-        ASSERT_TRUE(edited) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-        EXPECT_TRUE(edited->isEdited()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
+        ASSERT_TRUE(edited);
+        EXPECT_TRUE(edited->isEdited());
     }
     EXPECT_TRUE(!core().loadPath(b)); // the walk away is denied: the edit is uncommitted
     EXPECT_EQ(core().currentFilePath(), b);
@@ -1345,24 +1144,8 @@ TEST_F(TestCoreFileOps, navigationControllerConstructsAndWalksStandalone) {
     writeImage(b);
 
     EXPECT_TRUE(nav.loadPath(a));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (state.currentFilePath.value()) == (a);
-            },
-            10000);
-        EXPECT_EQ(state.currentFilePath.value(), a)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return host.guiSetImageCalls >= 1;
-            },
-            10000);
-        EXPECT_TRUE(host.guiSetImageCalls >= 1)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(state.currentFilePath.value(), a, 10000);
+    EXPECT_TRY_TRUE_TIMEOUT(host.guiSetImageCalls >= 1, 10000);
     EXPECT_TRUE(host.updateInfoStringCalls >= 1);
     // State's default delayModel IS the cold-open handshake: the first
     // ready item raises the GUI — the controller honoring the state, not
@@ -1370,15 +1153,7 @@ TEST_F(TestCoreFileOps, navigationControllerConstructsAndWalksStandalone) {
     EXPECT_EQ(host.showGuiCalls, 1);
 
     nav.nextImage();
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (state.currentFilePath.value()) == (b);
-            },
-            10000);
-        EXPECT_EQ(state.currentFilePath.value(), b)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(state.currentFilePath.value(), b, 10000);
     EXPECT_EQ(host.showGuiCalls, 1); // the handshake is spent; later items do not re-raise
     // the path moving is not the frame landing: navigation is asynchronous
     ASSERT_TRY_TRUE_TIMEOUT(!nav.framePending() && !model.loaderBusy(), 10000);
@@ -1424,15 +1199,7 @@ TEST_F(TestCoreFileOps, scalingResultsAreDeliveredForTheCurrentPathOnly) {
     EXPECT_CALL(mockView, onSortingChanged).Times(::testing::AnyNumber());
     EXPECT_CALL(mockView, showWindowDefault).Times(::testing::AnyNumber());
     EXPECT_TRUE(core.loadPath(img));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (core.currentFilePath()) == (img);
-            },
-            10000);
-        EXPECT_EQ(core.currentFilePath(), img)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), img, 10000);
     // the path moving is not the frame landing: navigation is asynchronous,
     // and isSettled() includes the frame for the file on screen
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);

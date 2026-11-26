@@ -211,46 +211,14 @@ TEST_F(TestCoreNav, titleFollowsTheProjection) {
     writeImage(QDir(m_base).filePath("t.png"));
     Core core;
     EXPECT_TRUE(core.loadPath(QDir(m_base).filePath("t.png")));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (core.currentFilePath()) == (QDir(m_base).filePath("t.png"));
-            },
-            10000);
-        EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("t.png"))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.mainWindow()->windowTitle().contains(QStringLiteral("t.png"));
-            },
-            10000);
-        EXPECT_TRUE(core.mainWindow()->windowTitle().contains(QStringLiteral("t.png")))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), QDir(m_base).filePath("t.png"), 10000);
+    EXPECT_TRY_TRUE_TIMEOUT(core.mainWindow()->windowTitle().contains(QStringLiteral("t.png")), 10000);
 
     // the slideshow toggle rides the same wiring
     core.toggleSlideshow();
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.mainWindow()->windowTitle().contains(QStringLiteral("[slideshow]"));
-            },
-            10000);
-        EXPECT_TRUE(core.mainWindow()->windowTitle().contains(QStringLiteral("[slideshow]")))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core.mainWindow()->windowTitle().contains(QStringLiteral("[slideshow]")), 10000);
     core.toggleSlideshow();
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return !core.mainWindow()->windowTitle().contains(QStringLiteral("[slideshow]"));
-            },
-            10000);
-        EXPECT_TRUE(!core.mainWindow()->windowTitle().contains(QStringLiteral("[slideshow]")))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(!core.mainWindow()->windowTitle().contains(QStringLiteral("[slideshow]")), 10000);
 }
 
 TEST_F(TestCoreNav, theDisplayedFileFollowsItsOwnRenameWhenAnOldNameIsReused) {
@@ -295,29 +263,14 @@ TEST_F(TestCoreNav, folderViewFollowsTheDirectoryState) {
     QDir().mkpath(QDir(m_base).filePath("projdir"));
     Core core;
     EXPECT_TRUE(core.loadPath(QDir(m_base).filePath("projdir")));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (core.mainWindow()->getFolderView()->directoryPath()) == (QDir(m_base).filePath("projdir"));
-            },
-            10000);
-        EXPECT_EQ(core.mainWindow()->getFolderView()->directoryPath(), QDir(m_base).filePath("projdir"))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(core.mainWindow()->getFolderView()->directoryPath(), QDir(m_base).filePath("projdir"), 10000);
 }
 
 TEST_F(TestCoreNav, cropSurfaceHintsItsKeys) {
     writeImage(QDir(m_base).filePath("cropkeys.png"));
     Core core;
     EXPECT_TRUE(core.loadPath(QDir(m_base).filePath("cropkeys.png")));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.isSettled();
-            },
-            10000);
-        EXPECT_TRUE(core.isSettled()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
 
     core.mainWindow()->crop()->toggle();
     EXPECT_TRUE(core.mainWindow()->crop()->isActive());
@@ -388,24 +341,8 @@ TEST_F(TestCoreNav, cropSurfaceHintsItsKeys) {
     // on them proves nothing)
     ASSERT_TRY_TRUE_TIMEOUT(widthBox->maximum() == originalWidth - 1 && heightBox->maximum() == originalHeight - 1,
                             10000);
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (widthBox->value()) == (originalWidth - 1);
-            },
-            10000);
-        EXPECT_EQ(widthBox->value(), originalWidth - 1)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (heightBox->value()) == (originalHeight - 1);
-            },
-            10000);
-        EXPECT_EQ(heightBox->value(), originalHeight - 1)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(widthBox->value(), originalWidth - 1, 10000);
+    EXPECT_TRY_EQ_TIMEOUT(heightBox->value(), originalHeight - 1, 10000);
     EXPECT_EQ(widthBox->maximum(), originalWidth - 1); // the readout tracks the new ground truth
     EXPECT_EQ(heightBox->maximum(), originalHeight - 1);
 
@@ -420,16 +357,8 @@ TEST_F(TestCoreNav, cropSurfaceHintsItsKeys) {
                     0u);
     QApplication::sendEvent(overlay, &ctrlS);
     EXPECT_EQ(applied2.count(), 1); // the chord commits the pending crop...
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (QImage(QDir(m_base).filePath("cropkeys.png")).size()) ==
-                       (QSize(originalWidth - 2, originalHeight - 2));
-            },
-            10000);
-        EXPECT_EQ(QImage(QDir(m_base).filePath("cropkeys.png")).size(), QSize(originalWidth - 2, originalHeight - 2))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    } // ...and writes it
+    EXPECT_TRY_EQ_TIMEOUT(QImage(QDir(m_base).filePath("cropkeys.png")).size(),
+                          QSize(originalWidth - 2, originalHeight - 2), 10000); // ...and writes it
     EXPECT_TRUE(core.mainWindow()->crop()->isActive())
         << "the write went through the global save action, which does not own the surface — Esc is the only exit";
 }
@@ -444,30 +373,14 @@ TEST_F(TestCoreNav, zoomInWorksAndFitSwitchCollapsesFreeZoom) {
     EXPECT_TRUE(img.save(QDir(m_base).filePath("small.png"), "PNG"));
     Core core;
     EXPECT_TRUE(core.loadPath(QDir(m_base).filePath("small.png")));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (core.currentFilePath()) == (QDir(m_base).filePath("small.png"));
-            },
-            10000);
-        EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("small.png"))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), QDir(m_base).filePath("small.png"), 10000);
     // the path moving is not the frame landing: navigation is asynchronous,
     // and isSettled() includes the frame for the file on screen
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     auto *viewer = core.mainWindow()->findChild<ViewerWidget *>();
     ASSERT_TRUE(viewer);
     core.mainWindow()->fitOriginal();
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (viewer->fitMode()) == (FIT_ORIGINAL);
-            },
-            5000);
-        EXPECT_EQ(viewer->fitMode(), FIT_ORIGINAL)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(viewer->fitMode(), FIT_ORIGINAL, 5000);
     EXPECT_TRUE(qFuzzyCompare(viewer->currentScale(), 1.0f));
 
     viewer->zoomIn();
@@ -476,15 +389,7 @@ TEST_F(TestCoreNav, zoomInWorksAndFitSwitchCollapsesFreeZoom) {
     EXPECT_TRUE(qFuzzyCompare(viewer->currentScale(), 1.44f));
 
     core.mainWindow()->switchFitMode();
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (viewer->fitMode()) == (FIT_WINDOW);
-            },
-            5000);
-        EXPECT_EQ(viewer->fitMode(), FIT_WINDOW)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(viewer->fitMode(), FIT_WINDOW, 5000);
     EXPECT_TRUE(qFuzzyCompare(viewer->currentScale(), 1.0f));
 }
 
@@ -515,102 +420,32 @@ TEST_F(TestCoreNav, preloaderFollowsTheDirectionOfTravel) {
     deps.bridge = &bridge;
     Core core(deps);
     EXPECT_TRUE(core.loadPath(files.at(0)));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return sawDir(listed, seq);
-            },
-            10000);
-        EXPECT_TRUE(sawDir(listed, seq)) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(sawDir(listed, seq), 10000);
     // the cold-open load rides whenListed: it fires against a landed
     // listing, so the first preload has a real neighbor to decode
 
     // one flip forward: from b the forward neighbor c decodes
     actionManager->action("nextImage")->trigger();
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (core.currentFilePath()) == (files.at(1));
-            },
-            10000);
-        EXPECT_EQ(core.currentFilePath(), files.at(1))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.directoryModel()->isLoaded(files.at(2));
-            },
-            10000);
-        EXPECT_TRUE(core.directoryModel()->isLoaded(files.at(2)))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), files.at(1), 10000);
+    EXPECT_TRY_TRUE_TIMEOUT(core.directoryModel()->isLoaded(files.at(2)), 10000);
 
     // another flip forward: from c the forward neighbor is d
     actionManager->action("nextImage")->trigger();
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (core.currentFilePath()) == (files.at(2));
-            },
-            10000);
-        EXPECT_EQ(core.currentFilePath(), files.at(2))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.directoryModel()->isLoaded(files.at(3));
-            },
-            10000);
-        EXPECT_TRUE(core.directoryModel()->isLoaded(files.at(3)))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), files.at(2), 10000);
+    EXPECT_TRY_TRUE_TIMEOUT(core.directoryModel()->isLoaded(files.at(3)), 10000);
 
     // jump to the last file: still a forward move, so the backward
     // neighbor b must not decode — and the cache trim drops it
     EXPECT_TRUE(core.loadPath(files.at(3)));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (core.currentFilePath()) == (files.at(3));
-            },
-            10000);
-        EXPECT_EQ(core.currentFilePath(), files.at(3))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.isSettled();
-            },
-            10000);
-        EXPECT_TRUE(core.isSettled()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), files.at(3), 10000);
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     EXPECT_TRUE(!core.directoryModel()->isLoaded(files.at(1)));
 
     // one backward move: the preload must follow the travel direction and
     // decode b, which a forward-facing policy would never have touched
     actionManager->action("prevImage")->trigger();
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (core.currentFilePath()) == (files.at(2));
-            },
-            10000);
-        EXPECT_EQ(core.currentFilePath(), files.at(2))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.directoryModel()->isLoaded(files.at(1));
-            },
-            10000);
-        EXPECT_TRUE(core.directoryModel()->isLoaded(files.at(1)))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), files.at(2), 10000);
+    EXPECT_TRY_TRUE_TIMEOUT(core.directoryModel()->isLoaded(files.at(1)), 10000);
 }
 
 // The full-res upgrade is a dwell decision, not a reflex: a file that
@@ -638,14 +473,7 @@ TEST_F(TestCoreNav, theFullResUpgradeWaitsForTheDwell) {
     deps.bridge = &bridge;
     Core core(deps);
     EXPECT_TRUE(core.loadPath(files.at(0)));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return sawDir(listed, dir);
-            },
-            10000);
-        EXPECT_TRUE(sawDir(listed, dir)) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(sawDir(listed, dir), 10000);
 
     QElapsedTimer clock;
     clock.start();
@@ -664,25 +492,9 @@ TEST_F(TestCoreNav, theFullResUpgradeWaitsForTheDwell) {
     // the flip away — either way the dwell decides its upgrade), and c
     // holds the view
     actionManager->action("nextImage")->trigger();
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (core.currentFilePath()) == (files.at(1));
-            },
-            10000);
-        EXPECT_EQ(core.currentFilePath(), files.at(1))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), files.at(1), 10000);
     actionManager->action("nextImage")->trigger();
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (core.currentFilePath()) == (files.at(2));
-            },
-            10000);
-        EXPECT_EQ(core.currentFilePath(), files.at(2))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), files.at(2), 10000);
 
     // the deterministic contract of the dwell: the full-res pass of the
     // file that holds the view starts no earlier than the dwell after its
@@ -713,14 +525,7 @@ TEST_F(TestCoreNav, theFullResUpgradeWaitsForTheDwell) {
     EXPECT_TRUE(dwellGap >= 300) << qPrintable(
         QStringLiteral("the full-res pass started before the dwell elapsed (gap %1ms)").arg(dwellGap));
     EXPECT_TRUE(dwellGap <= 10000) << "the full-res pass took absurdly long";
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.isSettled();
-            },
-            10000);
-        EXPECT_TRUE(core.isSettled()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
 }
 
 // A cold open whose file does not decode must still show the window. The
@@ -850,29 +655,13 @@ TEST_F(TestCoreNav, coldOpenKeepsTheWindowHiddenUntilTheFirstFrame) {
         core.showGui();
     EXPECT_TRUE(!core.mainWindow()->isVisible());
 
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return !core.firstFramePending();
-            },
-            10000);
-        EXPECT_TRUE(!core.firstFramePending())
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(!core.firstFramePending(), 10000);
     EXPECT_TRUE(core.mainWindow()->isVisible());
     EXPECT_EQ(core.currentFilePath(), files.at(0));
     // the heavy panels arrive with the window's own first show (shownOnce,
     // not a timer): crop panel existence is the probe — it is built in
     // setupFullUi and nowhere else
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.mainWindow()->findChild<CropPanel *>();
-            },
-            10000);
-        EXPECT_TRUE(core.mainWindow()->findChild<CropPanel *>())
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core.mainWindow()->findChild<CropPanel *>(), 10000);
 }
 
 // The scaling timing contract: requests are suppressed while the window
@@ -899,32 +688,9 @@ TEST_F(TestCoreNav, scalingWaitsForTheWindowThenActs) {
 
     // the frame arrives (the QTRY pumps the loop): the handshake raises
     // the window, and the show itself triggers the fresh scaling pass
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (core.currentFilePath()) == (path);
-            },
-            10000);
-        EXPECT_EQ(core.currentFilePath(), path)
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.mainWindow()->isVisible();
-            },
-            10000);
-        EXPECT_TRUE(core.mainWindow()->isVisible())
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return requests.count() >= 1;
-            },
-            10000);
-        EXPECT_TRUE(requests.count() >= 1) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    } // ready → act
+    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), path, 10000);
+    EXPECT_TRY_TRUE_TIMEOUT(core.mainWindow()->isVisible(), 10000);
+    EXPECT_TRY_TRUE_TIMEOUT(requests.count() >= 1, 10000); // ready → act
 }
 
 TEST_F(TestCoreNav, gotoAdjacentAtFolderEndEntersNextFolder) {
@@ -937,38 +703,15 @@ TEST_F(TestCoreNav, gotoAdjacentAtFolderEndEntersNextFolder) {
     Core core;
     EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
     // opening a file defers the folder listing until the image is ready
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return sawDir(listed, m_alpha);
-            },
-            10000);
-        EXPECT_TRUE(sawDir(listed, m_alpha)) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(sawDir(listed, m_alpha), 10000);
     EXPECT_EQ(core.currentFilePath(), QDir(m_alpha).filePath("a.png"));
 
     const int before = listed.count();
     actionManager->action("nextImage")->trigger();
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return sawDir(listed, m_beta, before);
-            },
-            10000);
-        EXPECT_TRUE(sawDir(listed, m_beta, before))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(sawDir(listed, m_beta, before), 10000);
     // it must land on the new folder's image, not on whatever the previous
     // folder's mirror still had at index 0
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (core.currentFilePath()) == (QDir(m_beta).filePath("b.png"));
-            },
-            10000);
-        EXPECT_EQ(core.currentFilePath(), QDir(m_beta).filePath("b.png"))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), QDir(m_beta).filePath("b.png"), 10000);
 }
 
 TEST_F(TestCoreNav, noActionAtFolderEndStaysInThisFolder) {
@@ -978,27 +721,13 @@ TEST_F(TestCoreNav, noActionAtFolderEndStaysInThisFolder) {
     QSignalSpy listed(&EngineBridge::instance(), &EngineBridge::dirListed);
     Core core;
     EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return sawDir(listed, m_alpha);
-            },
-            10000);
-        EXPECT_TRUE(sawDir(listed, m_alpha)) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(sawDir(listed, m_alpha), 10000);
 
     const int before = listed.count();
     actionManager->action("nextImage")->trigger();
     // settled = nothing outstanding *and* no deferred hop armed; the old
     // 500ms sleep could only hope the 40ms one was slow enough to be seen
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.isSettled();
-            },
-            10000);
-        EXPECT_TRUE(core.isSettled()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     EXPECT_EQ(listed.count(), before);
     EXPECT_TRUE(!sawDir(listed, m_beta, before));
     EXPECT_EQ(core.currentFilePath(), QDir(m_alpha).filePath("a.png"));
@@ -1090,50 +819,22 @@ TEST_F(TestCoreNav, adjacentDirectoryNavigationMovesBetweenSiblingFolders) {
 
     Core core;
     EXPECT_TRUE(core.loadPath(dirB + QStringLiteral("/two.png")));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.isSettled();
-            },
-            10000);
-        EXPECT_TRUE(core.isSettled()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     EXPECT_EQ(core.directoryModel()->listing().directoryPath(), dirB);
 
     core.prevDirectory(false);
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.isSettled();
-            },
-            10000);
-        EXPECT_TRUE(core.isSettled()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     EXPECT_EQ(core.currentFilePath(), dirA + QStringLiteral("/one.png"));
     EXPECT_EQ(core.directoryModel()->listing().directoryPath(), dirA);
 
     core.nextDirectory();
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.isSettled();
-            },
-            10000);
-        EXPECT_TRUE(core.isSettled()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     EXPECT_EQ(core.currentFilePath(), dirB + QStringLiteral("/two.png"));
 
     // selectLast is the folder-view contract: arriving from the end of a
     // folder must land on the last file, not the first
     core.prevDirectory(true);
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.isSettled();
-            },
-            10000);
-        EXPECT_TRUE(core.isSettled()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     EXPECT_EQ(core.currentFilePath(), dirA + QStringLiteral("/one.png"));
 }
 
@@ -1161,14 +862,7 @@ TEST_F(TestCoreNav, settingsBusWaitsOnlyForThePipelineItsSettingsActuallyFeed) {
     std::atomic_bool gate{false};
     std::atomic_int holds{0};
     core.executor().submit(PoolOwner::Loader, 0, std::make_unique<DeadlineJob>(&gate, &holds));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (holds.load()) == (1);
-            },
-            10000);
-        EXPECT_EQ(holds.load(), 1) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(holds.load(), 1, 10000);
 
     QElapsedTimer t;
     t.start();
@@ -1180,14 +874,7 @@ TEST_F(TestCoreNav, settingsBusWaitsOnlyForThePipelineItsSettingsActuallyFeed) {
                                                              "owner-scoped waits for work none of its settings feed")
                                                   .arg(elapsed));
     gate = true;
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (holds.load()) == (0);
-            },
-            10000);
-        EXPECT_EQ(holds.load(), 0) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(holds.load(), 0, 10000);
 }
 
 TEST_F(TestCoreNav, settingsBusReachesTheThumbnailStripThroughThePanelChain) {
@@ -1222,41 +909,18 @@ TEST_F(TestCoreNav, gridActionsDriveTheGridThroughTheFullChain) {
 
     Core core;
     EXPECT_TRUE(core.loadPath(QDir(dir).filePath("a.png")));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.isSettled();
-            },
-            10000);
-        EXPECT_TRUE(core.isSettled()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     core.enableFolderView();
     core.folderPresenter().selectAndFocus(0);
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.selection().currentSelection().count() == 1;
-            },
-            10000);
-        EXPECT_TRUE(core.selection().currentSelection().count() == 1)
-            << "precondition broken: the folder view holds no selection"
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core.selection().currentSelection().count() == 1, 10000)
+        << "precondition broken: the folder view holds no selection";
 
     EXPECT_TRUE(actionManager->invokeAction(QStringLiteral("gridSelectNext")));
     EXPECT_EQ(core.selection().currentSelection().count(), 1);
     EXPECT_EQ(core.selection().currentSelection().constFirst(), QDir(dir).filePath("b.png"));
 
     EXPECT_TRUE(actionManager->invokeAction(QStringLiteral("gridOpen")));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return (core.currentFilePath()) == (QDir(dir).filePath("b.png"));
-            },
-            10000);
-        EXPECT_EQ(core.currentFilePath(), QDir(dir).filePath("b.png"))
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), QDir(dir).filePath("b.png"), 10000);
 }
 
 // #467's silent half: a batch reported only its successes. Qt's moveToTrash
@@ -1327,27 +991,12 @@ TEST_F(TestCoreNav, batchTrashReportsHowManyFailed) {
     fake.confirmAnswer = true;
     core.setUserInteractions(&fake);
     EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.isSettled();
-            },
-            10000);
-        EXPECT_TRUE(core.isSettled()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
 
     core.enableFolderView();
     core.mainWindow()->getFolderView()->select(QList<int>{0, 1});
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.selection().currentSelection().count() == 2;
-            },
-            10000);
-        EXPECT_TRUE(core.selection().currentSelection().count() == 2)
-            << "precondition broken: the folder view holds no two-file selection"
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core.selection().currentSelection().count() == 2, 10000)
+        << "precondition broken: the folder view holds no two-file selection";
 
     core.fileOps().moveToTrash();
 
@@ -1382,27 +1031,12 @@ TEST_F(TestCoreNav, batchTrashAllSuccessStillReportsTheCount) {
     fake.confirmAnswer = true;
     core.setUserInteractions(&fake);
     EXPECT_TRUE(core.loadPath(QDir(dir).filePath("a.png")));
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.isSettled();
-            },
-            10000);
-        EXPECT_TRUE(core.isSettled()) << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
 
     core.enableFolderView();
     core.mainWindow()->getFolderView()->select(QList<int>{0, 1});
-    {
-        const bool qt_test_held = QTest::qWaitFor(
-            [&] {
-                return core.selection().currentSelection().count() == 2;
-            },
-            10000);
-        EXPECT_TRUE(core.selection().currentSelection().count() == 2)
-            << "precondition broken: the folder view holds no two-file selection"
-            << (qt_test_held ? "" : "the condition did not hold before the deadline");
-    }
+    EXPECT_TRY_TRUE_TIMEOUT(core.selection().currentSelection().count() == 2, 10000)
+        << "precondition broken: the folder view holds no two-file selection";
 
     core.fileOps().moveToTrash();
 

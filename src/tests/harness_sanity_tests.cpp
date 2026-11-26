@@ -48,6 +48,28 @@ TEST(HarnessSanity, EXPECTTRYTIMEOUTReportsWithoutAborting) {
     EXPECT_NONFATAL_FAILURE(EXPECT_TRY_EQ_TIMEOUT(1, 2, 10), "timed out after");
 }
 
+// A wait carries the caller's context the way EXPECT_TRUE does. The old
+// do/while form could not, which is why 80 waits were hand-expanded into
+// blocks that printed only "the condition did not hold before the deadline".
+TEST(HarnessSanity, aTimedOutWaitReportsTheCallersStreamedContext) {
+    EXPECT_NONFATAL_FAILURE(EXPECT_TRY_TRUE_TIMEOUT(false, 10) << "ctx-true", "ctx-true");
+    EXPECT_NONFATAL_FAILURE(EXPECT_TRY_EQ_TIMEOUT(1, 2, 10) << "ctx-eq", "ctx-eq");
+    EXPECT_FATAL_FAILURE(ASSERT_TRY_TRUE_TIMEOUT(false, 10) << "ctx-assert", "ctx-assert");
+    EXPECT_FATAL_FAILURE(ASSERT_TRY_EQ_TIMEOUT(1, 2, 10) << "ctx-assert-eq", "ctx-assert-eq");
+}
+
+// One statement, safe under an unbraced if/else: the else must bind to the
+// caller's if, not to an if inside the macro (gtest's own blocker shape).
+TEST(HarnessSanity, aWaitIsOneStatementUnderAnUnbracedIfElse) {
+    bool elseRan = false;
+    const bool takeIf = false;
+    if(takeIf)
+        EXPECT_TRY_TRUE_TIMEOUT(true, 10) << "never";
+    else
+        elseRan = true;
+    EXPECT_TRUE(elseRan) << "the caller's else bound to the macro's internals";
+}
+
 // The success path stays silent — otherwise every passing wait would be a
 // failure, which is the opposite mistake and just as hard to notice.
 TEST(HarnessSanity, ATRYTIMEOUTSucceedsWhenTheConditionHolds) {
