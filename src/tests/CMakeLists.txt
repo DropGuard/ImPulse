@@ -203,6 +203,16 @@ add_custom_target(check
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
     DEPENDS ${CPP_TEST_TARGETS}
     USES_TERMINAL)
+# Not only the test binaries: two checks are about the rest of the build. The
+# layer_link_* programs fail at link time, so they are only a check if check
+# builds them, and INCLUDE_RULES reads every production object, the
+# executable's included. Measured: with the test binaries alone, the Windows
+# check never compiled main.cpp or one layer_link program, and INCLUDE_RULES
+# refused to run on 133 of 135 objects.
+add_dependencies(check qimgv)
+foreach(layer base engine_access model widgets app)
+    add_dependencies(check layer_link_${layer})
+endforeach()
 
 foreach(t IN LISTS CPP_TEST_TARGETS)
     add_custom_target(check-${t}
