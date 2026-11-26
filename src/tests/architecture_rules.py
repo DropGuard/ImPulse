@@ -807,36 +807,12 @@ for name in ('saveWithBackup', 'carryMetadata'):
         failures.append(f'R18 {save_rel}: {name} must receive an already captured metadata input')
 scanned['R18'] += 1
 
-# R19 one gtest main. Every GoogleTest binary enters through
-# tests/qt_gtest_main.cpp, linked via QIMGV_GTEST_TARGETS. Fifteen hand-copied
-# mains meant test-wide setup (a logging rule, a watchdog) had no single place
-# to live, and a copy that drifted (another application type, a pre-run step)
-# was invisible beside fourteen that did not. A binary's own pre-run step is a
-# ::testing::Environment, not a second main. Programs that are not gtest
-# binaries (flipbench, the C-ABI contract test) keep their own main and are
-# recognized by not touching RUN_ALL_TESTS/InitGoogleTest.
-R19_MAIN = re.compile(r'^\s*int\s+main\s*\(', re.M)
-R19_GTEST = re.compile(r'\b(RUN_ALL_TESTS|InitGoogleTest)\b')
-R19_OWNER = 'tests/qt_gtest_main.cpp'
-r19_owner_seen = False
-for path, rel in sources():
-    if not rel.startswith('tests/'):
-        continue
-    code = _r17_code(text_of(path))
-    if not R19_MAIN.search(code):
-        continue
-    scanned['R19'] = scanned.get('R19', 0) + 1
-    if rel.replace('\\', '/') == R19_OWNER:
-        # the owner must carry BOTH calls: matching either one let a main that
-        # lost RUN_ALL_TESTS (and so runs nothing) pass as the entry point
-        r19_owner_seen = all(re.search(rf'\b{w}\b', code) for w in ('RUN_ALL_TESTS', 'InitGoogleTest'))
-        continue
-    if R19_GTEST.search(code):
-        failures.append(f"R19 a second gtest main: {rel} — every gtest binary enters through {R19_OWNER}; "
-                        "put a binary's pre-run step in a ::testing::Environment")
-if not r19_owner_seen:
-    failures.append(f"R19 cannot run: {R19_OWNER} defines no gtest main — the shared entry point moved or "
-                    "changed shape; fix the rule before trusting the tree")
+# R19 (one gtest main) retired to the build: qimgv_gtest_main is an OBJECT
+# library linked into every gtest binary, so a second main is a duplicate
+# symbol at link time (measured: a main appended to crop_tests.cpp failed the
+# link with "multiple definition of `main'"). A shared main that stops calling
+# RUN_ALL_TESTS registers no case, and TEST_ENV_REACHES_EVERY_CASE fails on its
+# 400-case floor.
 
 if failures:
     print("architecture violations:")

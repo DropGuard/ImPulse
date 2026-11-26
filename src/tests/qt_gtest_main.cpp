@@ -6,8 +6,8 @@
 // side. Test-wide setup therefore had no home: arming a logging category or a
 // watchdog for "every test" meant editing fifteen files and hoping none was
 // missed. It lives here now, once (the scheduling trail below is the first
-// such setup); R19 in architecture_rules.py keeps it the
-// only gtest main.
+// such setup); the OBJECT library it is built as
+// makes a second gtest main a link error.
 //
 // A binary that needs work before its tests run registers a
 // ::testing::Environment at namespace scope

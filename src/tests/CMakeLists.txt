@@ -11,7 +11,13 @@ include(GoogleTest)
 # application object, InitGoogleTest. Test-wide setup is added there once, not
 # in fifteen copies of main; a binary's own pre-run step is a
 # ::testing::Environment in its sources (engine_stack_main.cpp).
-add_library(qimgv_gtest_main STATIC qt_gtest_main.cpp)
+#
+# OBJECT, not STATIC: every gtest binary links this object whether or not it
+# needs a main, so a second `int main` anywhere in a suite is a duplicate
+# symbol at link time ("multiple definition of `main'", measured). The linker
+# owns the one-main rule; a static archive would only pull main in when the
+# binary lacked one, silently letting a second main win.
+add_library(qimgv_gtest_main OBJECT qt_gtest_main.cpp)
 # qimgv_sanitizers: main was compiled inside each suite's own TU before, and so
 # instrumented with the rest of it in a sanitizer tree; it stays instrumented.
 target_link_libraries(qimgv_gtest_main PUBLIC GTest::gtest Qt6::Widgets PRIVATE qimgv_sanitizers)
