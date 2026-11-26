@@ -1,9 +1,8 @@
 ## SOURCES FOR QIMGV GUI
 
-target_sources(qimgv_gui PRIVATE
+target_sources(qimgv_widgets PRIVATE
     centralwidget.cpp
     contextmenu.cpp
-    idirectoryview.cpp
     ioverlayhost.cpp
     ioverlayhost.h
     mainwindow.cpp
@@ -82,7 +81,7 @@ target_sources(qimgv_gui PRIVATE
 
 # UI Files
 
-target_sources(qimgv_gui PRIVATE
+target_sources(qimgv_widgets PRIVATE
     contextmenu.ui
 
     dialogs/filereplacedialog.ui

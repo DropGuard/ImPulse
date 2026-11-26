@@ -115,7 +115,8 @@ add_test(NAME ENGINE_CONTRACT COMMAND engine_contract_tests)
 set_tests_properties(ENGINE_CONTRACT PROPERTIES ENVIRONMENT "${TEST_ENV}" TIMEOUT 300)
 
 # Engine stack integration: EngineBridge pump + DirectoryManager async wiring.
-# Links qimgv_nongui — the same objects the executable is built from — so a test
+# Links qimgv_model (and the layers below it) — the same objects the executable
+# is built from — so a test
 # that touches another component costs nothing to add.
 # One class per domain, one binary. 49 slots in a single 1371-line TU meant every
 # edit recompiled the whole suite, and the fifteen "layer" comments in it were
@@ -137,16 +138,19 @@ add_executable(engine_stack_tests
     image_ops_tests.cpp
     edit_draft_store_tests.cpp
     infra_tests.cpp)
-# USE_EXIV2 arrives with qimgv_nongui's PUBLIC compile definitions: one answer
+# USE_EXIV2 arrives with qimgv_base's PUBLIC compile definitions: one answer
 # to "is Exiv2 available" for every target, instead of each restating it.
-target_link_libraries(engine_stack_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_nongui)
+target_link_libraries(engine_stack_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_model)
+# engine_stack_fixture.h audits the C ABI directly, so these suites name the
+# FFI include directory themselves: no layer hands it out any more.
+target_include_directories(engine_stack_tests PRIVATE ${CMAKE_SOURCE_DIR}/engine/qimgv-engine-ffi/include)
 qimgv_gtest_discover(engine_stack_tests)
 
 # Core-level navigation: links the widget tree too, so a real Core can be built
 # and driven under the offscreen platform. OBJECT libraries do not re-export each
 # other's objects, so both are listed — the same pair the executable links.
 add_executable(core_nav_tests core_nav_tests.cpp core_test_helpers.h)
-target_link_libraries(core_nav_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_gui qimgv_nongui)
+target_link_libraries(core_nav_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
 qimgv_gtest_discover(core_nav_tests)
 
 # The scheduling trail (utils/schedlog.h) is armed by the shared main
@@ -166,6 +170,16 @@ add_test(NAME SCHED_LOG_REACHES_OUTPUT
 set_tests_properties(SCHED_LOG_REACHES_OUTPUT PROPERTIES ENVIRONMENT "${TEST_ENV}" TIMEOUT 300
     PASS_REGULAR_EXPRESSION "qimgv\\.sched\\.nav: dwell scheduled"
     FAIL_REGULAR_EXPRESSION "\\[  FAILED  \\]")
+
+# Link-level layering, in the default build. Each layer is linked alone,
+# whole-archive, into a program that does nothing: every object file of the
+# layer is pulled in, so a call into a layer it does not link (a higher one)
+# is an undefined symbol and the build fails. A normal static link would only
+# pull the objects something references and could not see it.
+foreach(layer base engine_access model widgets app)
+    add_executable(layer_link_${layer} layer_link_main.cpp)
+    target_link_libraries(layer_link_${layer} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,qimgv_${layer}>")
+endforeach()
 
 # ---- the LLVM idiom: the tests are build targets, and the check targets fuse
 # the build in front of the run. A green suite on a stale binary is not
@@ -205,7 +219,7 @@ endforeach()
 # runs crop tests and not the world.
 foreach(suite)
     add_executable(${suite} ${suite}.cpp core_test_helpers.h)
-    target_link_libraries(${suite} PRIVATE Qt6::Test qimgv_gui qimgv_nongui)
+    target_link_libraries(${suite} PRIVATE Qt6::Test qimgv_app qimgv_resources)
     add_test(NAME ${suite} COMMAND ${suite})
     set_tests_properties(${suite} PROPERTIES ENVIRONMENT "${TEST_ENV}" TIMEOUT 300)
 endforeach()
@@ -214,7 +228,7 @@ endforeach()
 # framework's now (see dispatch_probe_tests for the full rationale).
 foreach(suite grid_tests slideshow_tests clipboard_tests print_tests overlay_keys_tests crop_tests presenter_tests edit_save_tests shortcut_scope_tests)
     add_executable(${suite} ${suite}.cpp core_test_helpers.h)
-    target_link_libraries(${suite} PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_gui qimgv_nongui)
+    target_link_libraries(${suite} PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
     qimgv_gtest_discover(${suite})
 endforeach()
 
@@ -222,7 +236,8 @@ endforeach()
 # scripted dialogs. Same object libraries as CORE_NAV, but no engine listing is
 # read, so it runs as its own binary with its own fixture domain.
 add_executable(core_fileops_tests core_fileops_tests.cpp core_test_helpers.h)
-target_link_libraries(core_fileops_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_gui qimgv_nongui)
+target_link_libraries(core_fileops_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
+target_include_directories(core_fileops_tests PRIVATE ${CMAKE_SOURCE_DIR}/engine/qimgv-engine-ffi/include)
 qimgv_gtest_discover(core_fileops_tests)
 
 # The widget surfaces: overlays, panels, the grid's keyboard and drag, the
@@ -230,7 +245,7 @@ qimgv_gtest_discover(core_fileops_tests)
 # suite exists so the checks that only need a widget do not pay for an engine,
 # a watcher and an async listing, and so a failure names the surface.
 add_executable(gui_widget_tests gui_widget_tests.cpp core_test_helpers.h)
-target_link_libraries(gui_widget_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_gui qimgv_nongui)
+target_link_libraries(gui_widget_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
 qimgv_gtest_discover(gui_widget_tests)
 
 # Every Python test runs under PEP 597: an I/O call that falls back to the
@@ -317,4 +332,4 @@ set_tests_properties(CTEST_FAILURES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIME
 # velocity-window and decode-seam candidates in notes/hardening.md wait on.
 # Not a test: it asserts nothing, and its runtime is fixture-generation bound.
 add_executable(flipbench EXCLUDE_FROM_ALL flipbench.cpp)
-target_link_libraries(flipbench PRIVATE Qt6::Test qimgv_gui qimgv_nongui)
+target_link_libraries(flipbench PRIVATE Qt6::Test qimgv_app qimgv_resources)

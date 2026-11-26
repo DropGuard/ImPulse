@@ -1,3 +1,3 @@
-target_sources(qimgv_nongui PRIVATE
+target_sources(qimgv_model PRIVATE
     cvmatandqimage.cpp
 )

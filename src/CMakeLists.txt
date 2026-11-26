@@ -22,9 +22,8 @@ list(TRANSFORM TS_FILES PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/res/translations/)
 set_source_files_properties(${TS_FILES} PROPERTIES OUTPUT_LOCATION ${PROJECT_BINARY_DIR}/src/translations)
 
 # ADD EXECUTABLE
-# Everything that does not need the widget tree lives in the qimgv_nongui object
-# library below, so test binaries can link the real components instead of a
-# hand-copied list of source files.
+# main.cpp alone: everything else is the layer libraries below, which the test
+# binaries link too, instead of a hand-copied list of source files.
 add_executable(qimgv
     main.cpp
     qimgv.rc
@@ -37,67 +36,101 @@ qt_add_lupdate(qimgv TS_FILES ${TS_FILES})
 qt_add_lrelease(qimgv TS_FILES ${TS_FILES})
 
 # ADD SOURCES
-# An OBJECT library rather than a static one: the sources below stay compiled
-# once and are consumed directly by both the executable and the test binaries.
-add_library(qimgv_nongui OBJECT)
+# The application is a stack of STATIC libraries, one per layer, and each links
+# only the layers below it:
+#   qimgv_base           settings, themes, shared resources, shortcuts, input
+#                        map, scripts, the version: what every layer stands on
+#   qimgv_engine_access  EngineBridge, the one translation unit that sees the
+#                        engine's C ABI. The FFI include directory is PRIVATE
+#                        here, so any other file that includes qimgv_engine.h
+#                        does not compile.
+#   qimgv_model          components/, sourcecontainers/, utils/: listing,
+#                        decode, caches, the pool, file operations
+#   qimgv_widgets        gui/: the widget tree
+#   qimgv_app            Core and its controllers, the composition root
+# A lower layer that calls into a higher one has no library to resolve it from.
+# src/tests links every layer alone, whole-archive, into a do-nothing program
+# (layer_link_*), so such a call fails the default build at link time rather
+# than waiting for a script to notice. These were two OBJECT libraries before
+# (nongui, gui): an object library's objects are not transitive, and nothing in
+# the build stopped any file from depending on any other.
+#
+# A header belongs to the layer of the file that defines it. Three moved with
+# their definitions rather than their directory: utils/inputmap and
+# utils/script are base (settings and the shortcut builder use them), and
+# gui/idirectoryview is model (DirectoryPresenter drives views through it).
+#
+# qimgv_resources stays OBJECT on purpose: the compiled .qrc registers itself
+# from a static initializer that nothing references by name, and a static
+# archive would let the linker drop it. An object library is linked whole.
 
-target_sources(qimgv_nongui PRIVATE
+add_library(qimgv_base STATIC
     appversion.cpp
     settings.cpp
     settings_theme.cpp
     sharedresources.cpp
     shortcutbuilder.cpp
     themestore.cpp
+    utils/inputmap.cpp
+    utils/script.cpp
 )
-
-target_include_directories(qimgv_nongui PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_CURRENT_SOURCE_DIR}/../engine/qimgv-engine-ffi/include)
-target_link_libraries(qimgv_nongui PUBLIC
+target_include_directories(qimgv_base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# The external dependencies ride on the bottom layer, PUBLIC, exactly as they
+# rode on qimgv_nongui: narrowing them per layer is a separate change.
+target_link_libraries(qimgv_base PUBLIC
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
     Qt6::Svg
     Qt6::PrintSupport
     Qt6::DBus
-    qimgv_engine_ffi
     qimgv_sanitizers
     # the thumbnail store's key reader inflates zTXt/iTXt payloads itself:
     # qUncompress wants Qt's own length prefix, which a PNG chunk does not carry
     ZLIB::ZLIB)
-
-# OPTION DEFINITIONS, LINKING (mirrored from the executable below: these are the
-# same translation units that used to be compiled as part of the qimgv target)
 if(EXIV2)
     # PUBLIC, not PRIVATE: this macro is a property of "is Exiv2 available",
-    # and every consumer of qimgv_nongui that compiles a TU including exiv2
-    # headers needs the same answer. Declared once here, it reaches qimgv_gui,
-    # the executable and the test binaries by inheritance — a second
-    # `target_compile_definitions(... PRIVATE USE_EXIV2)` anywhere is a second
-    # source of truth that can disagree with this one.
-    target_link_libraries(qimgv_nongui PUBLIC PkgConfig::Exiv2)
-    target_compile_definitions(qimgv_nongui PUBLIC USE_EXIV2)
+    # and every consumer that compiles a TU including exiv2 headers (the test
+    # binaries among them) needs the same answer. Declared once here, it
+    # reaches every layer, the executable and the tests by inheritance.
+    target_link_libraries(qimgv_base PUBLIC PkgConfig::Exiv2)
+    target_compile_definitions(qimgv_base PUBLIC USE_EXIV2)
 endif()
 if(KDE_SUPPORT)
-    target_link_libraries(qimgv_nongui PUBLIC KF6::WindowSystem)
-    target_compile_definitions(qimgv_nongui PRIVATE USE_KDE_BLUR)
+    target_link_libraries(qimgv_base PUBLIC KF6::WindowSystem)
 endif()
 if(VIDEO_SUPPORT)
-    # PUBLIC, same rule as USE_EXIV2 below the executable's mirror: the macro
-    # answers "is libmpv available", and the test binaries that compile
-    # settings tests need the same answer the video.cpp TU got — the mime
-    # policy test's positive half only exists where the toggle does.
-    target_compile_definitions(qimgv_nongui PUBLIC USE_MPV)
+    # PUBLIC, same rule as USE_EXIV2: the test binaries that compile settings
+    # tests need the answer the video.cpp TU got.
+    target_compile_definitions(qimgv_base PUBLIC USE_MPV)
 endif()
 if(OPENCV_SUPPORT)
-    target_link_libraries(qimgv_nongui PUBLIC ${OpenCV_LIBS})
-    target_compile_definitions(qimgv_nongui PRIVATE USE_OPENCV)
+    target_link_libraries(qimgv_base PUBLIC ${OpenCV_LIBS})
 endif()
 
-# The widget tree plus Core: its own object library so that a test binary can
-# construct a real Core and drive its navigation without a display server.
-add_library(qimgv_gui OBJECT)
-target_sources(qimgv_gui PRIVATE
+add_library(qimgv_engine_access STATIC components/directorymanager/enginebridge.cpp)
+target_include_directories(qimgv_engine_access PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../engine/qimgv-engine-ffi/include)
+# PRIVATE: the engine's symbols still reach every executable's link line (a
+# static library's private links are carried as link-only), but no consumer
+# compiles against the ABI by inheriting it.
+target_link_libraries(qimgv_engine_access PUBLIC qimgv_base PRIVATE qimgv_engine_ffi)
+
+add_library(qimgv_model STATIC
+    components/documentinput.cpp
+    components/fullpixelsjob.cpp
+    gui/idirectoryview.cpp
+)
+target_link_libraries(qimgv_model PUBLIC qimgv_engine_access)
+
+add_library(qimgv_widgets STATIC
+    gui/windowshell.cpp
+    gui/overlayhost.cpp
+    gui/dialoghost.cpp
+    gui/crop/cropcontroller.cpp
+)
+target_link_libraries(qimgv_widgets PUBLIC qimgv_model Qt6::OpenGLWidgets)
+
+add_library(qimgv_app STATIC
     core.cpp
     navigationcontroller.cpp
     fileopscontroller.cpp
@@ -105,29 +138,23 @@ target_sources(qimgv_gui PRIVATE
     editcontroller.cpp
     transfercontroller.cpp
     proxystyle.cpp
-    resources.qrc
-    gui/windowshell.cpp
-    gui/overlayhost.cpp
-    gui/dialoghost.cpp
-    gui/crop/cropcontroller.cpp
 )
-target_link_libraries(qimgv_gui PUBLIC qimgv_nongui qimgv_sanitizers Qt6::OpenGLWidgets)
-if(KDE_SUPPORT)
-    target_compile_definitions(qimgv_gui PRIVATE USE_KDE_BLUR)
-endif()
-if(VIDEO_SUPPORT)
-    target_compile_definitions(qimgv_gui PRIVATE USE_MPV)
-endif()
-if(OPENCV_SUPPORT)
-    target_compile_definitions(qimgv_gui PRIVATE USE_OPENCV)
-endif()
+target_link_libraries(qimgv_app PUBLIC qimgv_widgets)
 
-target_sources(qimgv_nongui PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/components/documentinput.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/components/documentinput.h
-    ${CMAKE_CURRENT_SOURCE_DIR}/components/fullpixelsjob.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/components/fullpixelsjob.h
-)
+add_library(qimgv_resources OBJECT resources.qrc)
+target_link_libraries(qimgv_resources PRIVATE Qt6::Core qimgv_sanitizers)
+
+# The private feature macros every production TU compiled with before the
+# split (qimgv_nongui and qimgv_gui both set them PRIVATE): unchanged in scope.
+foreach(layer qimgv_base qimgv_engine_access qimgv_model qimgv_widgets qimgv_app)
+    if(KDE_SUPPORT)
+        target_compile_definitions(${layer} PRIVATE USE_KDE_BLUR)
+    endif()
+    if(OPENCV_SUPPORT)
+        target_compile_definitions(${layer} PRIVATE USE_OPENCV)
+    endif()
+endforeach()
+
 add_subdirectory(components)
 add_subdirectory(sourcecontainers)
 add_subdirectory(utils)
@@ -140,11 +167,10 @@ endif()
 # C++ STANDARD
 
 # LINK STUFF
-target_link_libraries(qimgv PRIVATE qimgv_gui qimgv_nongui qimgv_sanitizers)
+target_link_libraries(qimgv PRIVATE qimgv_app qimgv_resources qimgv_sanitizers)
 target_link_libraries(qimgv PRIVATE Qt6::Core Qt6::Widgets Qt6::Svg Qt6::PrintSupport)
-# Rust engine (corrosion-imported; target name normalized to underscores)
-target_link_libraries(qimgv PRIVATE qimgv_engine_ffi)
-target_include_directories(qimgv PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../engine/qimgv-engine-ffi/include)
+# The Rust engine arrives through qimgv_engine_access (link-only): main.cpp does
+# not compile against its C ABI.
 # OPTION DEFINITIONS, LINKING
 if(EXIV2)
     target_link_libraries(qimgv PRIVATE PkgConfig::Exiv2)

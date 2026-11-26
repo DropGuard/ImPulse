@@ -1,6 +1,6 @@
 ## SOURCES FOR QIMGV CONTAINER CLASSES
 
-target_sources(qimgv_nongui PRIVATE
+target_sources(qimgv_model PRIVATE
     fsentry.cpp
     documentinfo.cpp
     image.cpp

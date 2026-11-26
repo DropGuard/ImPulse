@@ -1,5 +1,6 @@
 # qimgv root
-cmake_minimum_required(VERSION 3.22)  # Corrosion 0.6 requires 3.22; Qt 6.6 requires 3.16
+cmake_minimum_required(VERSION 3.24)  # $<LINK_LIBRARY:WHOLE_ARCHIVE> (the layer link checks) needs 3.24;
+                                      # Corrosion 0.6 requires 3.22, Qt 6.6 3.16
 project(impulse
     VERSION 0.1.0
     HOMEPAGE_URL "https://github.com/DropGuard/ImPulse"

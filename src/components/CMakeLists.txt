@@ -1,6 +1,6 @@
 ## SOURCES FOR QIMGV COMPONENTS
 
-target_sources(qimgv_nongui PRIVATE
+target_sources(qimgv_model PRIVATE
     directorymodel.cpp
     directorypresenter.cpp
     editdraftstore.cpp
@@ -26,5 +26,4 @@ target_sources(qimgv_nongui PRIVATE
     workerpool/workerpool.cpp
 
     directorymanager/directorymanager.cpp
-    directorymanager/enginebridge.cpp
 )
