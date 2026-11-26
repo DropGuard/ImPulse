@@ -49,6 +49,19 @@ fi
 
 ssh_opts="-o BatchMode=yes -o ConnectTimeout=15"
 
+# The check runs at the lowest priority, as the pre-commit hook does here:
+# msys2's nice maps onto Windows priority classes (0 Normal, 5-10 BelowNormal,
+# 15-19 Idle, measured on the box) and the class is inherited through bash,
+# cmd /C, ninja and ctest. An idle box still gives the run every core; a box
+# someone is using keeps its desktop. Priority covers CPU only -- memory and
+# I/O stay with LINT_JOBS. QIMGV_HOOK_NICE=0 opts out, the hook's own switch,
+# for a run that must not yield (timing-sensitive tests under foreground load).
+if [ "${QIMGV_HOOK_NICE:-1}" = 0 ]; then
+    run_nice=''
+else
+    run_nice='nice -n 19'
+fi
+
 # one ledger line per run, early exits included: an unreachable box is a fact
 # about the run too
 record() {
@@ -98,7 +111,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "\$(cygpath -w ~/bin/keep-aw
 awake=\$!
 echo "verify-windows: \$(git log --oneline -1) (was on \${orig:-detached HEAD})"
 touch $remote_dir/started
-cmake --build build --target check > $remote_dir/check.log 2>&1
+echo "verify-windows: priority ${run_nice:-normal (QIMGV_HOOK_NICE=0)}"
+$run_nice cmake --build build --target check > $remote_dir/check.log 2>&1
 rc=\$?
 if [ build/Testing/Temporary/LastTest.log -nt $remote_dir/started ]; then
     cp build/Testing/Temporary/LastTest.log $remote_dir/LastTest.log
