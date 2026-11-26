@@ -1,4 +1,5 @@
 #include "loader.h"
+#include "utils/schedlog.h"
 
 #include <vector>
 #include <utility>
@@ -96,6 +97,8 @@ void Loader::loadWindow(const QString &target, const QSet<QString> &window, cons
             kept.emplace_back(static_cast<LoaderRunnable *>(job.release()));
         // else: outside the window, dies with the vector
     }
+    qCDebug(lcSchedLoader) << "flip window" << target << "kept" << kept.size() << "promoted" << bool(promote)
+                           << "dropped" << (dropped.size() - kept.size() - (promote ? 1 : 0));
     // the target goes last: its 2 outranks whatever the flight left queued,
     // and submission order cannot weaken that
     for(auto &job : kept)
@@ -114,6 +117,7 @@ void Loader::resubmit(std::unique_ptr<LoaderRunnable> job, int priority) {
 
 void Loader::doLoadAsync(const QString &path, int priority, bool scaled, const LoadPolicy &policy) {
     if(isLoading(path)) {
+        qCDebug(lcSchedLoader) << "already loading" << path << (scaled ? "tier-1" : "full");
         return;
     }
 
@@ -126,6 +130,9 @@ void Loader::doLoadAsync(const QString &path, int priority, bool scaled, const L
         [this, generation](std::optional<std::shared_ptr<Image>> image, const QString &loadPath, bool resultScaled) {
             if(generation == currentGeneration(loadPath))
                 onLoadFinished(std::move(image), loadPath, resultScaled);
+            else
+                qCDebug(lcSchedLoader) << "stale result dropped" << loadPath << "generation" << generation << "current"
+                                       << currentGeneration(loadPath);
         });
     resubmit(std::move(job), priority);
 }

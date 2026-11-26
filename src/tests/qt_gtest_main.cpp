@@ -5,7 +5,8 @@
 // and two of them grew a different application type or a pre-run step on the
 // side. Test-wide setup therefore had no home: arming a logging category or a
 // watchdog for "every test" meant editing fifteen files and hoping none was
-// missed. It lives here now, once; R19 in architecture_rules.py keeps it the
+// missed. It lives here now, once (the scheduling trail below is the first
+// such setup); R19 in architecture_rules.py keeps it the
 // only gtest main.
 //
 // A binary that needs work before its tests run registers a
@@ -20,12 +21,22 @@
 // segfaults on the first action. QApplication is the superset; the offscreen
 // platform keeps every run headless.
 #include <QApplication>
+#include <QLoggingCategory>
 
 #include <gtest/gtest.h>
 
 int main(int argc, char **argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
+    // The scheduling trail (utils/schedlog.h), on in every test, with process
+    // time and thread id: a case that fails once already holds the order of
+    // its decisions in its own output, so the first failure is diagnosable and
+    // a stress loop is not the instrument. QT_LOGGING_RULES and
+    // QT_MESSAGE_PATTERN still override both, by Qt's own precedence. The
+    // pattern changes how a line prints, never what a message handler
+    // receives, so tests that capture warnings see the same text.
+    QLoggingCategory::setFilterRules(QStringLiteral("qimgv.sched.*.debug=true"));
+    qSetMessagePattern(QStringLiteral("%{time process} t%{threadid} %{if-category}%{category}: %{endif}%{message}"));
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
 }

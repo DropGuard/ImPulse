@@ -1,4 +1,5 @@
 #include "directorymodel.h"
+#include "utils/schedlog.h"
 
 #include "components/directorymanager/enginebridge.h"
 #include "editjob.h"
@@ -113,8 +114,10 @@ bool DirectoryModel::loaderBusy() const {
 }
 
 void DirectoryModel::onImageReady(std::shared_ptr<Image> img, const QString &path, bool scaled) {
-    if(saveRefreshPending(path) || m_reloads.contains(path))
+    if(saveRefreshPending(path) || m_reloads.contains(path)) {
+        qCDebug(lcSchedModel) << "frame withheld: a save or reload owns" << path;
         return;
+    }
     if(!publishImage(img, path, scaled))
         m_loader.reloadAsync(path, scaled, LoadPolicy::fromSettings());
 }
@@ -135,6 +138,8 @@ bool DirectoryModel::publishImage(const std::shared_ptr<Image> &img, const QStri
     const QDateTime onDisk = m_dirManager.lastModified(path);
     if(onDisk.isValid() && onDisk != img->lastModified() && m_staleRetried.value(path) != onDisk) {
         m_staleRetried.insert(path, onDisk);
+        qCDebug(lcSchedModel) << "stale frame, one retry" << path << "decoded" << img->lastModified() << "disk"
+                              << onDisk;
         return false;
     }
     m_staleRetried.remove(path);
@@ -987,6 +992,13 @@ void DirectoryModel::preload(const QString &filePath) {
 
 // tier-2: full-res re-decode of a tier-1 cached image
 void DirectoryModel::upgradeToFull(const QString &filePath) {
-    if(m_dirManager.containsFile(filePath) && !m_loader.isLoading(filePath) && m_scaledCache.contains(filePath))
+    // the three conditions are pure queries; evaluated apart so a refusal names which one held it
+    const bool listed = m_dirManager.containsFile(filePath);
+    const bool loading = listed && m_loader.isLoading(filePath);
+    const bool scaledCached = m_scaledCache.contains(filePath);
+    if(listed && !loading && scaledCached)
         m_loader.loadAsyncFull(filePath, LoadPolicy::fromSettings());
+    else
+        qCDebug(lcSchedModel) << "upgrade refused" << filePath << "listed" << listed << "loading" << loading
+                              << "scaledCached" << scaledCached;
 }

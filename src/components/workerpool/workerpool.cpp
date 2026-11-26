@@ -1,4 +1,5 @@
 #include "workerpool.h"
+#include "utils/schedlog.h"
 
 WorkerPool::WorkerPool(int threadCount) {
     if(threadCount < 1)
@@ -26,24 +27,32 @@ WorkerPool::~WorkerPool() {
 }
 
 void WorkerPool::submit(PoolOwner owner, int priority, std::unique_ptr<PoolJob> job) {
+    unsigned long seq = 0;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_queue.push_back(Entry{owner, priority, m_nextSeq++, std::move(job)});
+        seq = m_nextSeq++;
+        m_queue.push_back(Entry{owner, priority, seq, std::move(job)});
     }
     m_workAvailable.notify_one();
+    // logged outside the lock: a stderr write must not pace the workers
+    qCDebug(lcSchedPool) << "submit owner" << static_cast<int>(owner) << "prio" << priority << "seq" << seq;
 }
 
 std::vector<std::unique_ptr<PoolJob>> WorkerPool::drain(PoolOwner owner) {
-    std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<std::unique_ptr<PoolJob>> taken;
-    for(auto it = m_queue.begin(); it != m_queue.end();) {
-        if(it->owner == owner) {
-            taken.push_back(std::move(it->job));
-            it = m_queue.erase(it);
-        } else {
-            ++it;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for(auto it = m_queue.begin(); it != m_queue.end();) {
+            if(it->owner == owner) {
+                taken.push_back(std::move(it->job));
+                it = m_queue.erase(it);
+            } else {
+                ++it;
+            }
         }
     }
+    if(!taken.empty())
+        qCDebug(lcSchedPool) << "drain owner" << static_cast<int>(owner) << "took" << taken.size();
     return taken;
 }
 
@@ -116,13 +125,15 @@ void WorkerPool::workerLoop() {
         if(job->cancelRequested()) {
             m_idle.notify_all(); // the queue just shrank: waiters re-check
             lock.unlock();
+            qCDebug(lcSchedPool) << "discard cancelled owner" << static_cast<int>(entry.owner) << "seq" << entry.seq;
             entry.job.reset(); // destroyed outside the lock, like every job
             lock.lock();
             continue;
         }
         m_running.push_back(Running{entry.owner, job});
         lock.unlock(); // the lock never spans run()
-        job->run();    // queued signal delivery needs nothing from us
+        qCDebug(lcSchedPool) << "run owner" << static_cast<int>(entry.owner) << "seq" << entry.seq;
+        job->run(); // queued signal delivery needs nothing from us
         // Retire the record and the job in that order, with the record going
         // under the lock: cancel() reaches a job only through a record and only
         // while it holds this mutex, so a live record always names a live job

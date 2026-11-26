@@ -8,6 +8,7 @@ target_sources(qimgv_nongui PRIVATE
     imagelib.cpp
     inputmap.cpp
     randomizer.cpp
+    schedlog.cpp
     script.cpp
     sleep.cpp
     stallwatch.cpp

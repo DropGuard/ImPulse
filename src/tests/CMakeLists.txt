@@ -108,6 +108,24 @@ add_executable(core_nav_tests core_nav_tests.cpp core_test_helpers.h)
 target_link_libraries(core_nav_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_gui qimgv_nongui)
 gtest_discover_tests(core_nav_tests DISCOVERY_TIMEOUT 60 PROPERTIES ENVIRONMENT "${TEST_ENV}" TIMEOUT 300)
 
+# The scheduling trail (utils/schedlog.h) is armed by the shared main
+# (qt_gtest_main.cpp), and it must actually reach a test's output: a rule that
+# silently stopped applying would leave every future failure as unreadable as
+# before. One real case, its output searched for the nav layer's line; its own
+# [ FAILED ] still fails it, since a pass regex alone ignores the exit code.
+#
+# Not armed through TEST_ENV: gtest_discover_tests flattens PROPERTIES into
+# key/value pairs, so a multi-element ENVIRONMENT list loses every element
+# after the first. Measured on Linux with this block's first version: the
+# discovered cases received TSAN_OPTIONS alone and a property literally named
+# "QT_LOGGING_RULES=...", while this add_test case got all three - a green
+# self-check over a trail no gtest case had.
+add_test(NAME SCHED_LOG_REACHES_OUTPUT
+         COMMAND core_nav_tests --gtest_filter=TestCoreNav.theFullResUpgradeWaitsForTheDwell)
+set_tests_properties(SCHED_LOG_REACHES_OUTPUT PROPERTIES ENVIRONMENT "${TEST_ENV}" TIMEOUT 300
+    PASS_REGULAR_EXPRESSION "qimgv\\.sched\\.nav: dwell scheduled"
+    FAIL_REGULAR_EXPRESSION "\\[  FAILED  \\]")
+
 # ---- the LLVM idiom: the tests are build targets, and the check targets fuse
 # the build in front of the run. A green suite on a stale binary is not
 # evidence — three encounters in one session were the prompt — so "run the
