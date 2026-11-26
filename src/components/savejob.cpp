@@ -17,7 +17,7 @@ void SaveJob::run() {
     const auto report = [&](Result result) {
         Receipt receipt;
         if(result == Result::Saved && m_request.replacingSource) {
-            // Capture after saveWithBackup's metadata pass, with no live source
+            // Capture after the complete output commit, with no live source
             // handle travelling to the UI. A failed capture cannot authorize a
             // row handoff, but does not turn an already committed save red.
             const QFileInfo before(m_request.destination);
@@ -48,24 +48,32 @@ void SaveJob::run() {
                           ? Result::Saved
                           : Result::Failed);
 
+    // Hash and metadata must describe the same captured input, not two
+    // independent opens around encoding. No source handle spans preparation.
+    FileOpResult readResult;
+    const auto source = FileOperations::readShared(m_request.sourcePath, readResult);
+    const bool sourceMatches =
+        source && QCryptographicHash::hash(*source, QCryptographicHash::Sha256) == m_request.sourceDigest;
     const auto sourceUnchanged = [&] {
         return EditJob::sourceDigest(m_request.sourcePath) == m_request.sourceDigest;
     };
     bool saved = false;
     if(m_request.replacingSource) {
+        if(!sourceMatches)
+            return report(Result::SourceChanged);
         bool conflict = false;
-        // Recheck after encoding, immediately before commit: an external
-        // rewrite must not be overwritten by the draft's older pixels.
-        saved = FileOperations::saveWithBackup(*m_request.pixels, m_request.destination, m_request.jpegQuality,
-                                               m_request.sourcePath, [&] {
+        // Recheck after encoding and metadata assembly, immediately before
+        // commit: an external rewrite must not be overwritten by older pixels.
+        saved = FileOperations::saveWithBackup(*m_request.pixels, m_request.destination, m_request.jpegQuality, *source,
+                                               [&] {
                                                    conflict = !sourceUnchanged();
                                                    return !conflict;
                                                });
         if(conflict)
             return report(Result::SourceChanged);
-    } else if(sourceUnchanged()) {
-        saved = FileOperations::saveWithBackup(*m_request.pixels, m_request.destination, m_request.jpegQuality,
-                                               m_request.sourcePath);
+    } else if(sourceMatches) {
+        saved =
+            FileOperations::saveWithBackup(*m_request.pixels, m_request.destination, m_request.jpegQuality, *source);
     } else {
         // Detached pixels may only become a new PNG, never replace a file
         // or carry metadata from bytes they no longer describe.

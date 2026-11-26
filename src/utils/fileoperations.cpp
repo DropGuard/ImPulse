@@ -2,6 +2,7 @@
 
 #include "utils/stuff.h"
 
+#include <QBuffer>
 #include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
@@ -24,6 +25,8 @@
 #include <atomic>
 #include <cerrno>
 #include <cstdio> // ::rename — the atomic step in rename()
+#include <limits>
+#include <utility>
 
 // A sibling path that belongs to THIS process. Used for the temporary a
 // forced overwrite moves the old file to, before the new one is written under
@@ -510,12 +513,10 @@ void FileOperations::moveToTrash(const QString &filePath, FileOpResult &result) 
     return;
 }
 
-// One question, one place: the encoder for this suffix, and the quality it
-// deserves. png gets libpng's flat 30 (levels 3-6 perform as well as 9 here),
-// jpeg gets the user's setting, anything else is left to the default and will
-// simply fail to encode.
-static bool writeImageTo(const QImage &image, const QString &destPath, int jpegQuality,
-                         const std::function<bool()> &canCommit) {
+// Prepare the complete image before the one commit. The captured metadata
+// input remains valid even when the destination is the original source path.
+bool FileOperations::saveWithBackup(const QImage &image, const QString &destPath, int jpegQuality,
+                                    const QByteArray &metadataSource, const std::function<bool()> &canCommit) {
     const QString ext = QFileInfo(destPath).suffix();
     int quality = 95;
     if(ext.compare("png", Qt::CaseInsensitive) == 0)
@@ -523,52 +524,44 @@ static bool writeImageTo(const QImage &image, const QString &destPath, int jpegQ
     else if(ext.compare("jpg", Qt::CaseInsensitive) == 0 || ext.compare("jpeg", Qt::CaseInsensitive) == 0)
         quality = jpegQuality;
 
-    // QSaveFile writes a uniquely named temporary in the SAME directory and
-    // rename(2)s it into place on commit, so the old, hand-rolled
-    // "copy the original aside, write over it, rename the copy back on failure"
-    // is gone. That scheme had three defects this replaces by construction:
-    // the backup's name was a fixed md5 of the path (two processes overwriting
-    // the same file deleted each other's backup), a SIGKILL left the backup on
-    // disk forever, and a failed write was undone by a second filesystem
-    // operation that could itself fail.
-    //
-    // The guarantees now: the destination holds either its previous contents or
-    // the complete new image, never a partial write, and a failure leaves no
-    // residue. QSaveFile preserves an existing file's permissions on commit
-    // (measured), so chmod through a save is not a behaviour change.
+#ifdef USE_EXIV2
+    const bool prepareMetadata = !metadataSource.isEmpty();
+#else
+    const bool prepareMetadata = false;
+#endif
+    // Pixel-only saves still encode directly into QSaveFile's temporary.
+    // Exiv2 needs random access, so only a metadata-bearing request stages
+    // its encoding in memory. Neither Exiv2 input is a filename.
+    QByteArray encoded;
+    QBuffer buffer(&encoded);
     QSaveFile out(destPath);
     if(!out.open(QIODevice::WriteOnly))
         return false;
-    if(!image.save(&out, ext.toStdString().c_str(), quality)) {
-        // cancelWriting(), not just returning: the temporary must go, and on
-        // this path it would otherwise be removed only by the destructor — the
-        // same effect, stated once where a reader looks for it
+    if(prepareMetadata && !buffer.open(QIODevice::WriteOnly)) {
         out.cancelWriting();
         return false;
     }
-    return (!canCommit || canCommit()) && out.commit();
-}
-
-bool FileOperations::saveWithBackup(const QImage &image, const QString &destPath, int jpegQuality,
-                                    const QString &metadataSource, const std::function<bool()> &canCommit) {
-    if(!writeImageTo(image, destPath, jpegQuality, canCommit))
+    QIODevice *output = prepareMetadata ? static_cast<QIODevice *>(&buffer) : &out;
+    if(!image.save(output, ext.toStdString().c_str(), quality)) {
+        out.cancelWriting();
         return false;
-    // Pixels first, metadata second, and the order is load-bearing: Qt's
-    // writers emit no EXIF/XMP/IPTC at all, so the file is complete but bare at
-    // this point, and Exiv2 edits it in place afterwards. Doing it the other
-    // way round is impossible — QImage::save truncates the destination.
-    //
-    // A failure here does NOT fail the save. The pixels are on disk and the
-    // user's edit is not lost; reporting failure would send them looking for a
-    // problem with a file that opens fine. It is logged instead.
-    if(!metadataSource.isEmpty() && QFileInfo::exists(metadataSource)) {
-        // Orientation is reset because the caller has already rotated the
-        // pixels: carrying the old value would make every viewer rotate them a
-        // second time.
-        if(!carryMetadata(metadataSource, destPath, /*resetOrientation=*/true))
-            qDebug() << "[FileOperations] no metadata carried from" << metadataSource << "to" << destPath;
     }
-    return true;
+    if(prepareMetadata) {
+        buffer.close();
+        if(auto prepared = carryMetadata(metadataSource, encoded, /*resetOrientation=*/true))
+            encoded = std::move(*prepared);
+        if(out.write(encoded) != encoded.size()) {
+            out.cancelWriting();
+            return false;
+        }
+    }
+    // This is after encoding AND metadata assembly. A refused commit leaves
+    // the old destination byte-identical; no post-commit writer can bypass it.
+    if(canCommit && !canCommit()) {
+        out.cancelWriting();
+        return false;
+    }
+    return out.commit();
 }
 
 // Copy EXIF, XMP and IPTC as whole blocks. All three, because they are
@@ -580,17 +573,24 @@ bool FileOperations::saveWithBackup(const QImage &image, const QString &destPath
 // dangling IFD pointers behind (drop GPSLatitude and Exif.Image.GPSTag still
 // points at an empty GPS IFD — measured on a real fixture), and a whitelist
 // drops more than it keeps. The only tag that must change is Orientation.
-bool FileOperations::carryMetadata(const QString &source, const QString &dest, bool resetOrientation) {
+std::optional<QByteArray> FileOperations::carryMetadata(const QByteArray &source, const QByteArray &pixels,
+                                                        bool resetOrientation) {
 #ifdef USE_EXIV2
+    if(source.isEmpty() || pixels.isEmpty())
+        return std::nullopt;
     try {
-        // exiv2 0.28 takes the UTF-8 narrow string on every platform (the
-        // 0.27 unicode-path overloads are gone); QString::toStdString is it
-        const std::unique_ptr<Exiv2::Image> from = Exiv2::ImageFactory::open(source.toStdString());
+        const std::unique_ptr<Exiv2::Image> from =
+            Exiv2::ImageFactory::open(reinterpret_cast<const Exiv2::byte *>(source.constData()), source.size());
+        if(!from)
+            return std::nullopt;
         from->readMetadata();
         if(from->exifData().empty() && from->xmpData().empty() && from->iptcData().empty())
-            return false;
+            return std::nullopt;
 
-        const std::unique_ptr<Exiv2::Image> to = Exiv2::ImageFactory::open(dest.toStdString());
+        const std::unique_ptr<Exiv2::Image> to =
+            Exiv2::ImageFactory::open(reinterpret_cast<const Exiv2::byte *>(pixels.constData()), pixels.size());
+        if(!to)
+            return std::nullopt;
         to->readMetadata();
         to->setExifData(from->exifData());
         to->setXmpData(from->xmpData());
@@ -607,19 +607,27 @@ bool FileOperations::carryMetadata(const QString &source, const QString &dest, b
             if(xmpOrientation != to->xmpData().end())
                 xmpOrientation->setValue("1");
         }
+        // MemIo writes to its own storage. Copy the complete result before
+        // destroying Exiv2; the caller's pixel encoding remains a safe fallback.
         to->writeMetadata();
-        return true;
+        const auto size = to->io().size();
+        if(size == 0 || static_cast<quint64>(size) > static_cast<quint64>(std::numeric_limits<qsizetype>::max()))
+            return std::nullopt;
+        const auto *data = to->io().mmap();
+        if(!data)
+            return std::nullopt;
+        return QByteArray(reinterpret_cast<const char *>(data), static_cast<qsizetype>(size));
     } catch(const Exiv2::Error &e) {
-        // an unsupported format, a read-only file, or a block Exiv2 cannot
-        // encode: the pixels are saved, so this is a note, not a failure
+        // Keep the untouched pixel encoding if this format or metadata block
+        // cannot be rewritten. Nothing has been committed to the destination.
         qDebug() << "[FileOperations] metadata carry failed:" << e.what();
-        return false;
+        return std::nullopt;
     }
 #else
     Q_UNUSED(source)
-    Q_UNUSED(dest)
+    Q_UNUSED(pixels)
     Q_UNUSED(resetOrientation)
-    return false;
+    return std::nullopt;
 #endif
 }
 

@@ -58,7 +58,7 @@ Feature availability on this toolchain, measured rather than assumed:
 
 | Option | msys2 clang64 | note |
 | --- | --- | --- |
-| `EXIV2` | ON | package `mingw-w64-clang-x86_64-exiv2`; static decode uses its memory API. Narrow filename opens in this build cannot open the Chinese fixture path; metadata fixtures are authored at ASCII names before Qt renames them. The save-source path remains a follow-up. |
+| `EXIV2` | ON | package `mingw-w64-clang-x86_64-exiv2`; static decode and save metadata use its memory API. Narrow filename opens in this build cannot open the Chinese fixture path; metadata fixtures are authored at ASCII names before Qt renames them. Actual save inputs and outputs use Qt paths, not Exiv2 filename IO. |
 | `VIDEO_SUPPORT` | ON | package `mingw-w64-clang-x86_64-mpv`; the plugin builds as `build/plugins/player_mpv/player_mpv.dll` |
 | `OPENCV_SUPPORT` | ON | package `mingw-w64-clang-x86_64-opencv` |
 
@@ -213,8 +213,28 @@ These bytes are an input snapshot, not an atomic filesystem transaction: the
 model's request identity/stamp checks and EditJob's final source-digest recheck
 still reject observed changes. EditJob's fresh decode and its initial digest
 consume the same captured input; digest-only validation also uses shared reads.
-The save metadata source has not yet moved to this input boundary, so this
-does not claim that every source reader permits concurrent Windows rename.
+
+**Saves prepare one complete output before commit.** An edited `SaveJob` uses
+one shared capture for both its source-digest comparison and metadata input.
+The synchronous `ImageStatic::save` entry also captures before writing, including
+an overwrite of its own source. `saveWithBackup` receives bytes, not a metadata
+filename: Exiv2 reads that capture and rewrites the encoded output in memory.
+EXIF/XMP/IPTC and the existing EXIF/XMP orientation reset are assembled before
+`QSaveFile::commit`; no metadata writer reopens the destination afterwards.
+A metadata-free request still encodes directly into QSaveFile's temporary.
+When metadata input is supplied, saving temporarily retains the source capture,
+the encoded output and Exiv2's working/result storage. This is an explicit
+memory cost, not a measured speedup claim.
+
+Missing/corrupt metadata and unsupported formats remain best effort: the
+untouched pixel encoding is the fallback. Encoding, writing, authorization or
+commit failure leaves an existing target intact. The existing `canCommit`
+source recheck runs after metadata preparation, immediately before commit;
+this does not turn the check and replacement into an atomic compare-and-swap
+against external writers. R18 guards the two save functions against path
+readers and recapture, with only a function-scoped shared-read exception for
+`ImageStatic::save`, never its decoder. Animated file copies and queued-save
+lineage, conflict, receipt and draft-consumption rules are unchanged.
 
 **Animation playback retains the captured input.** The factory passes its
 existing encoded bytes to `ImageAnimated`; neither playback nor its static

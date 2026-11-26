@@ -712,7 +712,8 @@ for path in r17_files:
 # ICO must not quietly regain independent source-file opens. EditJob hashes
 # that same input before a fresh decode; its separate source-change recheck
 # uses readShared, never a path decoder. Thumbnail source decoding and animation
-# have the same boundary; a video's temporary frame and save metadata do not.
+# have the same boundary. Saving consumes captured metadata and assembles its
+# output in memory before commit; only a video's temporary frame stays by path.
 R18_ANIMATION_FILES = {'sourcecontainers/imageanimated.h', 'sourcecontainers/imageanimated.cpp'}
 R18_FILES = R18_ANIMATION_FILES | {
     'sourcecontainers/documentinfo.h', 'sourcecontainers/documentinfo.cpp',
@@ -757,12 +758,25 @@ def _r18_opens(text, animation=False):
     return [(code.count('\n', 0, pos) + 1, reason) for pos, reason in sorted(hits)]
 
 
+def _r18_recaptures(text, static_save=False):
+    code = _r17_code(text)
+    if static_save:
+        save = re.search(r'\bImageStatic::save\s*\(.*?^}', code, re.S | re.M)
+        if save:
+            # The synchronous save captures its metadata before encoding. This
+            # exception must not admit a second capture in the static decoder.
+            allowed = re.sub(r'\bFileOperations::readShared\s*\(\s*m_path\s*,', '', save.group(0))
+            code = code[:save.start()] + allowed + code[save.end():]
+    return bool(re.search(r'\bFileOperations::readShared\s*\(', code))
+
+
 # Pin both sides of the scanner: the old doors must be heard, while the
 # replacement and harmless metadata/output calls must not be mistaken for I/O.
 for snippet in ('QFile file(path);', 'QIcon icon(path);', 'QImageReader reader(path, format);',
                 'auto reader = new QImageReader(path);', 'std::make_unique<QImageReader>(path);',
                 'reader.setFileName(path);',
                 'db.mimeTypeForFile(path);', 'Exiv2::ImageFactory::open(path.toStdString());',
+                'Exiv2::ImageFactory::open(dest.toStdString());',
                 'QImage pixels(path, format);', 'ImageFactory::createImage(path, false, policy);'):
     if not _r18_opens(snippet):
         failures.append(f'R18 scanner missed a source-open fixture: {snippet}')
@@ -771,6 +785,7 @@ for snippet in ('QBuffer buffer; QImageReader reader(&buffer, format);',
                 'db.mimeTypeForFileNameAndData(name, bytes);',
                 'Exiv2::ImageFactory::open(reinterpret_cast<const Exiv2::byte *>(bytes.constData()), bytes.size());',
                 'QFileInfo file(path); FileOperations::saveWithBackup(image, path, quality);',
+                'QSaveFile output(dest); output.write(bytes); output.commit();',
                 'ImageFactory::createImage(std::move(*source), false, policy);'):
     if _r18_opens(snippet):
         failures.append(f'R18 scanner rejected an in-memory/metadata/output fixture: {snippet}')
@@ -785,6 +800,14 @@ for snippet in ('#include <QMovie>\nstd::shared_ptr<QMovie> getMovie();',
                 'QBuffer buffer; QImageReader reader(&buffer, format);'):
     if _r18_opens(snippet, animation=True):
         failures.append(f'R18 scanner rejected a buffer-backed animation fixture: {snippet}')
+for snippet, rejected in (
+        ('bool ImageStatic::save() { FileOperations::readShared(m_path, result);\n}', False),
+        ('void ImageStatic::load() { FileOperations::readShared(m_path, result);\n}', True),
+        ('bool ImageStatic::save() { FileOperations::readShared(otherPath, result);\n}', True),
+        ('bool ImageStatic::save() { FileOperations::readShared(m_path, result);\n}\n'
+         'void ImageStatic::load() { FileOperations::readShared(m_path, result);\n}', True)):
+    if _r18_recaptures(snippet, static_save=True) != rejected:
+        failures.append(f'R18 scanner misplaced a synchronous save capture: {snippet}')
 for rel in sorted(R18_FILES):
     path = os.path.join(SRC, rel)
     if not os.path.isfile(path):
@@ -794,9 +817,9 @@ for rel in sorted(R18_FILES):
     text = text_of(path)
     for lineno, reason in _r18_opens(text, animation=rel in R18_ANIMATION_FILES):
         failures.append(f'R18 {rel}:{lineno}: {reason} — consume the captured bytes instead')
-    if rel not in {'sourcecontainers/documentinfo.cpp', 'components/editjob.cpp'} and re.search(
-            r'\bFileOperations::readShared\s*\(', _r17_code(text)):
-        failures.append(f'R18 {rel}: source capture belongs to DocumentInfo::capture, not another read')
+    if rel not in {'sourcecontainers/documentinfo.cpp', 'components/editjob.cpp'} and _r18_recaptures(
+            text, static_save=rel == 'sourcecontainers/imagestatic.cpp'):
+        failures.append(f'R18 {rel}: source capture belongs to DocumentInfo::capture, not another decode read')
 
 # Only the source decoder belongs to this boundary. The video helper reads an
 # mpv-created temporary PNG and must not be mistaken for a source path reader.
@@ -811,6 +834,23 @@ else:
     line_offset = thumb_code.count('\n', 0, thumb_decode.start())
     for lineno, reason in _r18_opens(thumb_decode.group(0)):
         failures.append(f'R18 {thumb_rel}:{line_offset + lineno}: {reason} — consume the captured bytes instead')
+
+# The save pipeline may write QSaveFile, but Exiv2 only sees captured source
+# and encoded output bytes. Do not scan unrelated file operations or grant an
+# output-path exception to Exiv2: there is no post-commit metadata writer.
+save_rel = 'utils/fileoperations.cpp'
+save_code = _r17_code(text_of(os.path.join(SRC, save_rel)))
+for name in ('saveWithBackup', 'carryMetadata'):
+    save_function = re.search(r'\bFileOperations::' + name + r'\s*\(.*?^}', save_code, re.S | re.M)
+    if not save_function:
+        failures.append(f'R18 {save_rel}: {name} moved — update the save input boundary before trusting the rule')
+        continue
+    line_offset = save_code.count('\n', 0, save_function.start())
+    for lineno, reason in _r18_opens(save_function.group(0)):
+        failures.append(f'R18 {save_rel}:{line_offset + lineno}: {reason} — prepare captured input before commit')
+    if _r18_recaptures(save_function.group(0)):
+        failures.append(f'R18 {save_rel}: {name} must receive an already captured metadata input')
+scanned['R18'] += 1
 
 if failures:
     print("architecture violations:")

@@ -1,5 +1,6 @@
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
+#include "sourcecontainers/imagestatic.h"
 #include "utils/stuff.h"
 #include <QBuffer>
 #include <QDataStream>
@@ -935,14 +936,17 @@ TEST_F(TestImageOps, capturedExifAndPixelsIgnoreAReplacementAndTagsStayCached) {
 // into a JPEG — which is the point of the test, not a shortcut.
 TEST_F(TestImageOps, editingAnImageCarriesItsExifXmpAndIptcOntoTheSavedFile) {
     resetFixture();
-    const QString source = m_fixtureDir + "/shot.jpg";
+    const QString fixture = m_fixtureDir + "/shot.jpg";
+    const QString dir = m_fixtureDir + QStringLiteral("/元数据保存");
+    ASSERT_TRUE(QDir().mkpath(dir));
+    const QString source = dir + QStringLiteral("/原图.jpg");
     QImage img(64, 32, QImage::Format_RGB32);
     img.fill(qRgb(200, 10, 10));
-    EXPECT_TRUE(img.save(source, "JPEG", 95));
+    ASSERT_TRUE(img.save(fixture, "JPEG", 95));
 
 #ifdef USE_EXIV2
     {
-        auto meta = Exiv2::ImageFactory::open(source.toStdString()); // exiv2 0.28: UTF-8 everywhere
+        auto meta = Exiv2::ImageFactory::open(fixture.toStdString());
         meta->readMetadata();
         Exiv2::ExifData &exif = meta->exifData();
         exif["Exif.Image.Make"] = "Canon";
@@ -954,19 +958,58 @@ TEST_F(TestImageOps, editingAnImageCarriesItsExifXmpAndIptcOntoTheSavedFile) {
         meta->iptcData()["Iptc.Application2.Keywords"] = "beach";
         meta->writeMetadata();
     }
+    ASSERT_TRUE(QFile::rename(fixture, source));
+    FileOpResult readResult;
+    const auto captured = FileOperations::readShared(source, readResult);
+    ASSERT_TRUE(captured.has_value()) << qPrintable(readResult.detail);
 
-    // the edit: rotate the pixels, as ImageLib::exifRotated does for a
-    // camera whose EXIF says "rotate 90 CW"
-    const QString dest = m_fixtureDir + "/edited.jpg";
     const QImage rotated = img.transformed(QTransform().rotate(90), Qt::SmoothTransformation);
-    EXPECT_TRUE(FileOperations::saveWithBackup(rotated, dest, 95, source));
+    // The synchronous wrapper must capture before overwriting its own source.
+    auto loaded = ImageFactory::createImage(source, false, loadPolicy());
+    ASSERT_TRUE(loaded.has_value());
+    const auto original = std::dynamic_pointer_cast<ImageStatic>(*loaded);
+    ASSERT_NE(original, nullptr);
+    auto edited = original->editedCopy(source, std::make_shared<QImage>(rotated));
+    ASSERT_TRUE(edited->save(source, 95));
+    EXPECT_FALSE(edited->isEdited());
+    {
+        const QByteArray saved = readBytes(source);
+        auto metadata =
+            Exiv2::ImageFactory::open(reinterpret_cast<const Exiv2::byte *>(saved.constData()), saved.size());
+        metadata->readMetadata();
+        const auto make = metadata->exifData().findKey(Exiv2::ExifKey("Exif.Image.Make"));
+        ASSERT_NE(make, metadata->exifData().end());
+        EXPECT_EQ(make->toString(), "Canon");
+    }
+    ASSERT_TRUE(QFile::remove(source)); // only the capture may supply metadata now
 
-    auto check = Exiv2::ImageFactory::open(dest.toStdString()); // exiv2 0.28: UTF-8 everywhere
+    const QString dest = dir + QStringLiteral("/另存.jpg");
+    ASSERT_TRUE(img.save(dest, "JPEG", 95));
+    const QByteArray before = readBytes(dest);
+    const auto namesBefore = QDir(dir).entryList(QDir::Files | QDir::Hidden, QDir::Name);
+    for(const bool commit : {false, true}) {
+        int checks = 0;
+        EXPECT_EQ(FileOperations::saveWithBackup(rotated, dest, 95, *captured,
+                                                 [&] {
+                                                     ++checks;
+                                                     EXPECT_EQ(readBytes(dest), before)
+                                                         << "the destination changed before commit authorization";
+                                                     return commit;
+                                                 }),
+                  commit);
+        EXPECT_EQ(checks, 1);
+        if(!commit) {
+            EXPECT_EQ(readBytes(dest), before);
+        }
+        EXPECT_EQ(QDir(dir).entryList(QDir::Files | QDir::Hidden, QDir::Name), namesBefore);
+    }
+    const QByteArray saved = readBytes(dest);
+    auto check = Exiv2::ImageFactory::open(reinterpret_cast<const Exiv2::byte *>(saved.constData()), saved.size());
     check->readMetadata();
     const Exiv2::ExifData &exif = check->exifData();
     EXPECT_TRUE(!exif.empty()) << "the saved file carries no EXIF at all";
     auto make = exif.findKey(Exiv2::ExifKey("Exif.Image.Make"));
-    EXPECT_TRUE(make != exif.end());
+    ASSERT_TRUE(make != exif.end());
     EXPECT_EQ(QString::fromStdString(make->value().toString()), QStringLiteral("Canon"));
     // provenance survives, including the GPS block the crop/rotate does not
     // invalidate
@@ -976,16 +1019,16 @@ TEST_F(TestImageOps, editingAnImageCarriesItsExifXmpAndIptcOntoTheSavedFile) {
     // the XMP twin of the orientation tag resets with the EXIF one, while
     // the rest of the XMP block carries intact
     auto xmpOrientation = check->xmpData().findKey(Exiv2::XmpKey("Xmp.tiff.Orientation"));
-    EXPECT_TRUE(xmpOrientation != check->xmpData().end()) << "the saved XMP dropped the tiff:Orientation outright";
+    ASSERT_TRUE(xmpOrientation != check->xmpData().end()) << "the saved XMP dropped the tiff:Orientation outright";
     EXPECT_EQ(QString::fromStdString(xmpOrientation->value().toString()), QStringLiteral("1"));
     auto subject = check->xmpData().findKey(Exiv2::XmpKey("Xmp.dc.subject"));
-    EXPECT_TRUE(subject != check->xmpData().end()) << "the saved XMP lost the dc.subject it carried";
+    ASSERT_TRUE(subject != check->xmpData().end()) << "the saved XMP lost the dc.subject it carried";
     EXPECT_EQ(QString::fromStdString(subject->value().toString()), QStringLiteral("holiday"));
 
     // and the orientation is reset: the pixels already carry the rotation,
     // so a carried "rotate 90 CW" would make every viewer rotate them again
     auto orientation = exif.findKey(Exiv2::ExifKey("Exif.Image.Orientation"));
-    EXPECT_TRUE(orientation != exif.end()) << "orientation was dropped instead of reset";
+    ASSERT_TRUE(orientation != exif.end()) << "orientation was dropped instead of reset";
     // toString, not toInt64/toUint32: the integer accessors differ across
     // Exiv2 versions (0.27's Exifdatum has neither; 0.28 added toInt64 and
     // hides the Metadatum ones), while toString is a Metadatum pure virtual in
@@ -996,14 +1039,26 @@ TEST_F(TestImageOps, editingAnImageCarriesItsExifXmpAndIptcOntoTheSavedFile) {
     QImage back(dest);
     EXPECT_TRUE(!back.isNull()) << "the metadata write left an unreadable file";
     EXPECT_EQ(back.size(), QSize(32, 64));
+
+    const QString unsupported = dir + "/saved.unknownsuffix";
+    ASSERT_TRUE(QFile::copy(dest, unsupported));
+    const QByteArray unsupportedBefore = readBytes(unsupported);
+    EXPECT_FALSE(FileOperations::saveWithBackup(rotated, unsupported, 95, *captured));
+    EXPECT_EQ(readBytes(unsupported), unsupportedBefore);
+
+    // Qt can encode BMP but Exiv2 cannot carry these blocks into it. A failed
+    // in-memory rewrite must leave a complete, untouched pixel encoding.
+    const QString bitmap = dir + QStringLiteral("/像素.bmp");
+    EXPECT_TRUE(FileOperations::saveWithBackup(rotated, bitmap, 95, *captured));
+    EXPECT_EQ(QImage(bitmap), rotated);
 #else
     GTEST_SKIP() << "built without Exiv2: the metadata path is compiled out";
 #endif
 }
 
 // A source with no metadata must not fail the save, and neither must a
-// format Exiv2 cannot write into: the pixels are already on disk, so a
-// failed carry is a note, never a failed save.
+// format Exiv2 cannot write into: retain the untouched pixel encoding when
+// metadata preparation fails, then commit the complete pixel-only output.
 TEST_F(TestImageOps, aSaveWithoutMetadataStillSucceeds) {
     resetFixture();
     const QString source = m_fixtureDir + "/plain.jpg";
@@ -1012,9 +1067,18 @@ TEST_F(TestImageOps, aSaveWithoutMetadataStillSucceeds) {
     img.fill(Qt::blue);
     EXPECT_TRUE(img.save(source, "JPEG", 95));
 
-    EXPECT_TRUE(FileOperations::saveWithBackup(img, dest, 95, source));
-    EXPECT_TRUE(QFile::exists(dest));
-    EXPECT_TRUE(!QImage(dest).isNull());
+    const QByteArray captured = readBytes(source);
+    ASSERT_FALSE(captured.isEmpty());
+    const QImage expected = QImage::fromData(captured);
+    ASSERT_FALSE(expected.isNull());
+    for(const auto &metadata : {captured, QByteArray(), QByteArrayLiteral("not an image or metadata")}) {
+        EXPECT_TRUE(FileOperations::saveWithBackup(img, dest, 95, metadata));
+        EXPECT_TRUE(QFile::exists(dest));
+        const QImage saved(dest);
+        ASSERT_FALSE(saved.isNull());
+        EXPECT_EQ(saved.size(), img.size());
+        EXPECT_EQ(saved, expected);
+    }
 
     // and the no-source form the clipboard import uses is unchanged
     EXPECT_TRUE(FileOperations::saveWithBackup(img, m_fixtureDir + "/nosrc.jpg", 95));

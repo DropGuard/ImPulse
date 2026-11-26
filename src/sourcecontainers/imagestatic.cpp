@@ -131,15 +131,19 @@ void ImageStatic::loadICO(const QByteArray &bytes) {
 }
 
 bool ImageStatic::save(const QString &destPath, int jpegQuality) {
-    // The backup, the extension/quality decision and the rollback live in
-    // FileOperations::saveWithBackup now, shared with the clipboard import:
-    // two copies of that sequence had already diverged once.
     const bool wasEdited = isEdited();
-    // The source is where the metadata comes from, and it is deliberately the
-    // ORIGINAL path even when saving elsewhere: an edit changes pixels, not
-    // provenance, so a Save As copy keeps the camera and GPS the file was shot
-    // with. An edit that never happened has nothing to carry.
-    const QString metadataSource = wasEdited ? m_path : QString();
+    // Capture before writing, including when saving back onto the original.
+    // The single save implementation never reopens a metadata source path.
+    QByteArray metadataSource;
+#ifdef USE_EXIV2
+    if(wasEdited) {
+        FileOpResult result;
+        if(auto bytes = FileOperations::readShared(m_path, result))
+            metadataSource = std::move(*bytes);
+        else
+            qDebug() << "[ImageStatic] metadata source read failed:" << result.detail;
+    }
+#endif
     const bool success =
         FileOperations::saveWithBackup(*(wasEdited ? m_imageEdited : m_image), destPath, jpegQuality, metadataSource);
     // An edit is consumed by a write that actually happened. Swapping and

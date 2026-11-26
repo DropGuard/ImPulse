@@ -6,6 +6,11 @@
 #include <QThread>
 #include <QTimer>
 #include <atomic>
+#include <QBuffer>
+
+#ifdef USE_EXIV2
+#include <exiv2/exiv2.hpp>
+#endif
 
 #include "core_test_helpers.h"
 #include "testhelpers.h"
@@ -926,6 +931,100 @@ TEST_F(TestEditSave, aFailedSaveKeepsItsDraftAndCanBeRetried) {
     EXPECT_EQ(saved->getImage()->pixelColor(0, 0), QColor(Qt::blue));
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), decodes);
     EXPECT_EQ(m_overlays.successCalls, 1);
+}
+
+TEST_F(TestEditSave, editedSavesKeepMetadataOnUnicodePaths) {
+#ifndef USE_EXIV2
+    GTEST_SKIP() << "built without Exiv2: the metadata path is compiled out";
+#else
+    const QString dir = uniqueDir(QStringLiteral("保存目录"));
+    const QString fixture = QDir(m_base).filePath("metadata-fixture.jpg");
+    const QString source = QDir(dir).filePath(QStringLiteral("原图.jpg"));
+    const QString copy = QDir(dir).filePath(QStringLiteral("另存.jpg"));
+    QImage original(32, 16, QImage::Format_RGB32);
+    original.fill(Qt::red);
+    for(int y = 0; y < original.height(); ++y)
+        for(int x = original.width() / 2; x < original.width(); ++x)
+            original.setPixelColor(x, y, Qt::blue);
+    ASSERT_TRUE(original.save(fixture, "JPEG", 95));
+    {
+        // Only fixture authoring uses Exiv2's filename API. Both real save
+        // paths and the read-back below must work without its narrow paths.
+        auto metadata = Exiv2::ImageFactory::open(fixture.toStdString());
+        ASSERT_NE(metadata, nullptr);
+        metadata->readMetadata();
+        metadata->exifData()["Exif.Image.Make"] = "Save Snapshot Camera";
+        metadata->exifData()["Exif.Image.Orientation"] = uint16_t(6);
+        metadata->exifData()["Exif.GPSInfo.GPSLatitude"] = "31/1 11/1 60/1";
+        metadata->xmpData()["Xmp.dc.subject"] = "holiday";
+        metadata->xmpData()["Xmp.tiff.Orientation"] = 6;
+        metadata->iptcData()["Iptc.Application2.Keywords"] = "beach";
+        metadata->writeMetadata();
+    }
+    ASSERT_TRUE(QFile::rename(fixture, source));
+    WorkerPool pool(1);
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    Core core(deps);
+    ASSERT_TRUE(core.loadPath(source));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    const auto &model = core.directoryModel();
+    for(const bool saveAs : {false, true}) {
+        SCOPED_TRACE(saveAs ? "Save As" : "overwrite");
+        core.editing().flipH();
+        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(source), 10000);
+        const auto draft = model->cachedImage(source);
+        ASSERT_NE(draft, nullptr);
+        const auto pixels = draft->getImage();
+        ASSERT_NE(pixels, nullptr);
+        QByteArray expectedBytes;
+        QBuffer expectedBuffer(&expectedBytes);
+        ASSERT_TRUE(expectedBuffer.open(QIODevice::WriteOnly));
+        ASSERT_TRUE(pixels->save(&expectedBuffer, "JPEG", settings->JPEGSaveQuality()));
+        const QImage expected = QImage::fromData(expectedBytes);
+        ASSERT_FALSE(expected.isNull());
+        const QByteArray sourceBefore = coretest::contentOf(source);
+        const int successes = m_overlays.successCalls;
+        const int decodes = UiDecodePermit::unpermittedDecodes();
+        if(saveAs)
+            core.editing().saveCurrentFileAs(copy);
+        else
+            core.editing().saveCurrentFile();
+        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && m_overlays.successCalls == successes + 1, 10000);
+        EXPECT_FALSE(model->hasEdit(source));
+        EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), decodes);
+        const QString output = saveAs ? copy : source;
+        EXPECT_EQ(QImage(output), expected);
+        if(saveAs) {
+            EXPECT_EQ(coretest::contentOf(source), sourceBefore);
+        }
+        const QByteArray bytes = coretest::contentOf(output);
+        auto metadata =
+            Exiv2::ImageFactory::open(reinterpret_cast<const Exiv2::byte *>(bytes.constData()), bytes.size());
+        ASSERT_NE(metadata, nullptr);
+        metadata->readMetadata();
+        const auto &exif = metadata->exifData();
+        const auto make = exif.findKey(Exiv2::ExifKey("Exif.Image.Make"));
+        ASSERT_NE(make, exif.end()) << "saving stripped the camera metadata";
+        EXPECT_EQ(make->toString(), "Save Snapshot Camera");
+        EXPECT_NE(exif.findKey(Exiv2::ExifKey("Exif.GPSInfo.GPSLatitude")), exif.end());
+        const auto orientation = exif.findKey(Exiv2::ExifKey("Exif.Image.Orientation"));
+        ASSERT_NE(orientation, exif.end());
+        EXPECT_EQ(orientation->toString(), "1");
+        const auto &xmp = metadata->xmpData();
+        const auto subject = xmp.findKey(Exiv2::XmpKey("Xmp.dc.subject"));
+        ASSERT_NE(subject, xmp.end());
+        EXPECT_EQ(subject->toString(), "holiday");
+        const auto xmpOrientation = xmp.findKey(Exiv2::XmpKey("Xmp.tiff.Orientation"));
+        ASSERT_NE(xmpOrientation, xmp.end());
+        EXPECT_EQ(xmpOrientation->toString(), "1");
+        const auto &iptc = metadata->iptcData();
+        const auto keywords = iptc.findKey(Exiv2::IptcKey("Iptc.Application2.Keywords"));
+        ASSERT_NE(keywords, iptc.end());
+        EXPECT_EQ(keywords->toString(), "beach");
+    }
+    EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
+#endif
 }
 
 TEST_F(TestEditSave, aSourceRewriteBeforeSaveRunsKeepsTheDraftForANewPng) {

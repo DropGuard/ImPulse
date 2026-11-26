@@ -130,28 +130,25 @@ class FileOperations {
     // overwriting the original.
     static QString nextFreeVariantPath(const QString &filePath);
 
-    // The one implementation of "overwrite a file from memory, and put the old
-    // contents back if the write fails". Both ImageStatic::save() and the
-    // clipboard import carried their own copy; the copies had already diverged,
-    // and the clipboard one still held the rollback bug the other fixed - it
-    // deleted the original, then deleted the backup even when the restore
-    // itself failed, turning "save failed" into "your file is gone".
+    // Prepare pixels and optional metadata before one QSaveFile commit. A
+    // reported failure leaves an existing destination intact, with no backup
+    // or post-commit metadata write. canCommit runs after all preparation.
     //
-    // `metadataSource`, when it names an existing file, is where the metadata
-    // to carry over is read from: Qt writes pixels and nothing else (its
-    // writers emit no EXIF, XMP or IPTC), so an edit that goes through here
-    // would otherwise strip everything the camera recorded. Empty for a source
-    // that has none — the clipboard import, a brand-new file.
+    // metadataSource is a closed capture, never a path to reopen after encoding
+    // or overwrite. SaveJob validates it against the edit's source digest.
+    // Empty means pixels only. Metadata remains best effort: an absent/corrupt
+    // block or an unsupported output format does not lose the user's pixels.
     static bool saveWithBackup(const QImage &image, const QString &destPath, int jpegQuality,
-                               const QString &metadataSource = QString(), const std::function<bool()> &canCommit = {});
+                               const QByteArray &metadataSource = QByteArray(),
+                               const std::function<bool()> &canCommit = {});
 
   private:
     friend class FileOperationsTestPeer;
     static bool openShared(QFile &file, const QString &path, FileOpResult &result);
     static QString describe(FileOpResult::Code code);
-    // Copies EXIF, XMP and IPTC from `source` onto the file at `dest`, which
-    // must already hold the written pixels. Returns false when the source has
-    // no metadata to carry or the format cannot hold it; the pixels are
-    // already saved either way, so a false here is never a failed save.
-    static bool carryMetadata(const QString &source, const QString &dest, bool resetOrientation);
+    // Return complete encoded pixels plus EXIF/XMP/IPTC, or nullopt to retain
+    // the untouched pixel encoding. Neither input is a path or modified on
+    // failure; the returned value owns its bytes beyond Exiv2's lifetime.
+    static std::optional<QByteArray> carryMetadata(const QByteArray &source, const QByteArray &pixels,
+                                                   bool resetOrientation);
 };
