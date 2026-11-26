@@ -12,6 +12,7 @@
 #include "core_test_helpers.h"
 #include "testhelpers.h"
 #include "core.h"
+#include "navigationcontroller.h"
 #include "settings.h"
 #include "sharedresources.h"
 #include "components/actionmanager/actionmanager.h"
@@ -103,11 +104,29 @@ class TestClipboard : public ::testing::Test {
     // whose failure path is a bare return that reports nothing outside a
     // QTest::qExec run — measured in this migration.
     static bool waitLoaded(Core &core) {
-        return QTest::qWaitFor(
+        const bool loaded = QTest::qWaitFor(
             [&core] {
                 return core.isSettled();
             },
             10000);
+        if(!loaded) {
+            // Name the unfinished leg before another navigation resets it.
+            qInfo() << "[clipboard waitLoaded] path" << core.currentFilePath() << "pendingListedToken"
+                    << core.viewState().pendingListedToken.value();
+            const auto &model = core.directoryModel();
+            qInfo() << "[clipboard waitLoaded] model" << bool(model);
+            if(model) {
+                qInfo() << "[clipboard waitLoaded] listingSettled" << model->listing().isSettled() << "appliedRevision"
+                        << model->listing().appliedRevision() << "loaderBusy" << model->loaderBusy() << "editBusy"
+                        << model->editBusy() << "pixelsBusy" << model->pixelsBusy();
+            }
+            const auto *navigation = core.findChild<NavigationController *>();
+            if(navigation)
+                qInfo() << "[clipboard waitLoaded] framePending" << navigation->framePending();
+            else
+                qInfo() << "[clipboard waitLoaded] navigation unavailable";
+        }
+        return loaded;
     }
 };
 
@@ -142,10 +161,10 @@ TEST_F(TestClipboard, dropIntoTheAppOpensTheDroppedFileAndIgnoresItself) {
 // MW::getSaveFileName), and the offscreen platform does provide a working
 // clipboard.
 //
-// (Suite note: this whole suite stays on QApplication-under-offscreen on
-// purpose — two of its tests have the platform clipboard as their very
-// subject, and QClipboard needs a QGuiApplication. The suite builds no
-// widgets; the app type is the platform minimum, not a window dependency.) Each of the three ways in is pinned: a local file url opens it,
+// The suite stays on QApplication-under-offscreen: QClipboard needs a
+// QGuiApplication, and default Core construction also builds the real window.
+// Only cases supplying headlessDeps omit that window tree.
+// Each of the three ways in is pinned: a local file url opens it,
 // a non-local url is refused with the current file untouched, and a
 // text-only clipboard does nothing at all.
 TEST_F(TestClipboard, clipboardUrlOpensThatFileAndOtherFormsAreRefused) {
