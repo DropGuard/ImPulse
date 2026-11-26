@@ -7,8 +7,8 @@ the worst place to store rules. Read it before editing it.
 
 ImPulse — a qimgv-fork lineage (KDE/Qt6-first, GPL, Linux + Windows). The binary is `impulse`. the Rust trunk is `engine/`. The architecture law is stated once in [DEVELOPING.md](DEVELOPING.md) and enforced mechanically by
 `src/tests/architecture_rules.py` (R1 gui isolation, R2 FFI caller
-whitelist, R3 rust seal, R4 settings deref, R5 ABI pin, R6 signal
-redeclaration, R7 mirror-writer monopoly, R8 settings-table keys, R9
+whitelist, R3 rust seal, R4 settings deref, R5 ABI pin, R7 mirror-writer
+monopoly, R8 settings-table keys, R9
 single-Thumbnailer owner, R10 fd-shell purity (both shells: `fd.rs`,
 `fd_windows.rs`), R11 key-door whitelist, R11b
 ShortcutOverride-claim whitelist, R12 action-connect completeness (addAction ↔

@@ -46,7 +46,8 @@ class VideoPlayerMpv : public VideoPlayer {
     // playbackFinished() comes from VideoPlayer — re-declaring it here would
     // make this class' signal a different one, and consumers connect through
     // &VideoPlayer::playbackFinished (viewerwidget.cpp:53). A re-declaration is
-    // silent: the base-pointer connection receives nothing. Rule R6.
+    // silent: the base-pointer connection receives nothing. clazy's
+    // overridden-signal check (the lint gate) rejects it.
 
   private:
     MpvWidget *m_mpv;

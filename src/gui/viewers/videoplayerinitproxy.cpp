@@ -87,7 +87,7 @@ inline bool VideoPlayerInitProxy::initPlayer() {
     setFocusProxy(m_player);
     // signal-to-signal forwarding, pointer form: both endpoints are the same
     // four VideoPlayer signals (this class inherits them and must not
-    // re-declare them — R6), and the compiler now checks every name/signature
+    // re-declare them — clazy overridden-signal), and the compiler now checks every name/signature
     connect(m_player, &VideoPlayer::durationChanged, this, &VideoPlayer::durationChanged);
     connect(m_player, &VideoPlayer::positionChanged, this, &VideoPlayer::positionChanged);
     connect(m_player, &VideoPlayer::videoPaused, this, &VideoPlayer::videoPaused);
