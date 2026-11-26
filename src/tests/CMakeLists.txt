@@ -206,11 +206,10 @@ add_custom_target(check
     DEPENDS ${CPP_TEST_TARGETS}
     USES_TERMINAL)
 # Not only the test binaries: two checks are about the rest of the build. The
-# layer_link_* programs fail at link time, so they are only a check if check
-# builds them, and INCLUDE_RULES reads every production object, the
-# executable's included. Measured: with the test binaries alone, the Windows
-# check never compiled main.cpp or one layer_link program, and INCLUDE_RULES
-# refused to run on 133 of 135 objects.
+# layer_link_* programs fail at link time, and an upward include fails at
+# compile time, so both are only a check if check builds every layer and the
+# executable. Measured: with the test binaries alone, the Windows check never
+# compiled main.cpp or one layer_link program.
 add_dependencies(check qimgv)
 foreach(layer base engine_access model widgets controllers app)
     add_dependencies(check layer_link_${layer})
@@ -273,14 +272,24 @@ add_test(NAME ARCH_RULES
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/architecture_rules.py)
 set_tests_properties(ARCH_RULES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 300)
 
-# include direction between the layer libraries, read from ninja's record of
-# what the compiler opened (include_rules.py says why). It reads the build it
-# runs in, so it skips (77) under a generator that keeps no such record, and
-# fails rather than trusting a record older than the sources.
-add_test(NAME INCLUDE_RULES
-         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/include_rules.py
-                 ${CMAKE_MAKE_PROGRAM} ${CMAKE_BINARY_DIR})
-set_tests_properties(INCLUDE_RULES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT 300)
+# Include direction between the layers: each layer is a directory and an
+# include root, so what a layer can include is its set of include directories
+# (src/CMakeLists.txt). CMake knows that set at generate time, transitive
+# usage requirements included; this writes it out per layer, and
+# layer_roots.py compares it with the table a reviewer reads. The compiler
+# enforces the set on every include line; the spellings that get around it
+# ("../", absolute, macro) are R20 in architecture_rules.py.
+set(_layer_roots "")
+foreach(layer base engine_access model widgets controllers app)
+    string(APPEND _layer_roots
+        "${layer}\t$<JOIN:$<TARGET_PROPERTY:qimgv_${layer},INCLUDE_DIRECTORIES>,\t>\n")
+endforeach()
+string(APPEND _layer_roots "exe\t$<JOIN:$<TARGET_PROPERTY:qimgv,INCLUDE_DIRECTORIES>,\t>\n")
+file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/layer_roots.txt CONTENT "${_layer_roots}")
+add_test(NAME LAYER_ROOTS
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/layer_roots.py
+                 ${CMAKE_BINARY_DIR}/layer_roots.txt ${CMAKE_BINARY_DIR})
+set_tests_properties(LAYER_ROOTS PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 300)
 
 # Dispatch probes: QShortcutMap behavior pinned against the offscreen platform
 # with local QShortcuts only — no Core, no ActionManager, so it links neither

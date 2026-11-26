@@ -6,13 +6,13 @@ the worst place to store rules. Read it before editing it.
 ## What this repo is
 
 ImPulse — a qimgv-fork lineage (KDE/Qt6-first, GPL, Linux + Windows). The binary is `impulse`. the Rust trunk is `engine/`. The architecture law is stated once in [DEVELOPING.md](DEVELOPING.md) and enforced mechanically by
-the build (five layer libraries, each linking only those below it, checked by
-the `layer_link_*` programs; the engine's C ABI header visible to
-`qimgv_engine_access` alone), `src/tests/include_rules.py` (include
-direction between layers from ninja's dependency record: no upward include,
-R1 the widget tree never sees the engine bridge, R17 no controller reaches
-`core.h` or `gui/mainwindow.h` through any chain, nothing opens a file under
-`engine/` but EngineBridge's C ABI header) and
+the build (seven layers, each a directory under `src/` and a STATIC library
+linking only those below it, checked by the `layer_link_*` programs; each
+directory is an include root, and a layer compiles against only the roots
+`src/tests/layer_roots.py` allows it, so an upward include, R1 the widget tree
+seeing the engine bridge, or R17 a controller reaching `core.h` or
+`gui/mainwindow.h` through any chain is a compile error; the engine's C ABI
+header visible to `qimgv_engine_access` alone) and
 `src/tests/architecture_rules.py` (R2 FFI vocabulary whitelist, R4 settings deref, R5 ABI pin, R7 mirror-writer
 monopoly, R8 settings-table keys, R9
 single-Thumbnailer owner, R10 fd-shell purity (both shells: `fd.rs`,
@@ -28,7 +28,8 @@ poison cannot see a branch this platform does not preprocess, R15 single
 thumbnail-window owner — `delete`/`addItem`/`removeItem` in a file that
 handles ThumbnailWidgets belong to `thumbnailwindow.cpp` alone, because a
 QGraphicsWidget lives in the scene's ownership, not the QObject tree, R17 controllers name neither `MW` nor `Core` in code: a controller sees the
-coordinator only through the seams it is handed)
+coordinator only through the seams it is handed, R20 no include goes around the
+include roots — no `../`, no absolute path, no macro include)
 — **structural rules live in the
 test suites, not in prose**. Two ownership rules are absolute and are
 enforced by construction rather than by discipline: the QObject parent tree

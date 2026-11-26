@@ -34,16 +34,17 @@ scanned = {}
 
 # R1 (the widget tree never sees the engine bridge), R3 (nothing opens a file
 # under engine/ but the C ABI header), R16 (the widget tree does not include
-# core.h) and the include half of R17 retired to include_rules.py, which reads
-# what the compiler opened (ninja's dependency record) instead of #include
-# lines: transitive, after macros and include paths, so a chain of headers or
-# a relative path does not get past it.
+# core.h) and the include half of R17 retired to the build: each layer is a
+# directory and an include root, a layer compiles against only the roots
+# LAYER_ROOTS (layer_roots.py) allows it, and a header outside them is "No such
+# file or directory", through any chain of headers. R20 below refuses the
+# spellings that go around the roots.
 
 # Rule 2: the engine's C ABI has a fixed set of authorized speakers. Anything
 # else that names it must join this list consciously: that review is the
 # point of the rule. Including the header is a compile error outside
-# qimgv_engine_access (its include directory is PRIVATE there) and an
-# include_rules.py failure by any other path; what is left here is the
+# qimgv_engine_access (its include directory is PRIVATE there, and
+# LAYER_ROOTS pins that no other layer has it); what is left here is the
 # vocabulary, which no include check sees.
 #
 # The rule used to look ONLY at #include lines, which is a check on one door
@@ -564,7 +565,8 @@ for path, rel in sources():
 # R17 controller boundary, the name half: the controllers Core composes, and
 # the selection query they share, name neither MW nor Core in code; they see
 # the coordinator through the seams it hands them. The include half (no chain
-# of includes reaches core.h or gui/mainwindow.h) is include_rules.py's. The
+# of includes reaches core.h or gui/mainwindow.h) is the build's: the
+# controllers compile against widgets_api and no root above it. The
 # set is every src/*controller.{h,cpp} plus selectionquery.*, globbed so a new
 # controller is covered the day it lands; the floor is the "rule went blind"
 # alarm.
@@ -744,6 +746,48 @@ scanned['R18'] += 1
 # link with "multiple definition of `main'"). A shared main that stops calling
 # RUN_ALL_TESTS registers no case, and TEST_ENV_REACHES_EVERY_CASE fails on its
 # 400-case floor.
+
+# R20 an include names its header from an include root, never around the roots.
+# Include direction is the build's: each layer is a directory and an include
+# root, and LAYER_ROOTS pins which roots each layer compiles against. The
+# compiler then holds it on every include line except three spellings that do
+# not go through a root: a "../" segment walks out of the file's own directory
+# into another layer, an absolute path names any file, and a macro hides the
+# name from every reader. Measured on afe18ec9: base/settings.cpp including
+# "../widgets_api/gui/dialogs/dialogresult.h" compiled. tests/ is out of scope:
+# the suites are not a layer, they link the whole stack.
+R20_INCLUDE = re.compile(r'^\s*#\s*include\b\s*(?:"([^"]*)"|<([^>]*)>|(\S.*))')
+
+
+def _r20_reason(line):
+    m = R20_INCLUDE.match(line)
+    if not m:
+        return None
+    if m.group(3) is not None:
+        return 'a macro include hides the header name'
+    name = (m.group(1) if m.group(1) is not None else m.group(2)).replace('\\', '/')
+    if '..' in name.split('/'):
+        return "a '../' segment walks out of the file's directory, past the include roots"
+    if name.startswith('/') or re.match(r'^[A-Za-z]:', name):
+        return 'an absolute path bypasses the include roots'
+    return None
+
+
+for snippet, bad in (('#include "gui/x.h"', False), ('#include <QWidget>', False),
+                     ('#include "dir..name/x.h"', False), ('#include_next <x.h>', False),
+                     ('#include "../app/core.h"', True), ('#  include "a/../b.h"', True),
+                     ('#include <../x.h>', True), ('#include "/abs/x.h"', True),
+                     ('#include "C:/x.h"', True), ('#include HEADER', True)):
+    if (_r20_reason(snippet) is not None) != bad:
+        failures.append(f'R20 scanner misjudged: {snippet}')
+for path, rel in sources():
+    if rel.startswith('tests/'):
+        continue
+    scanned['R20'] = scanned.get('R20', 0) + 1
+    for lineno, line in enumerate(text_of(path).splitlines(), 1):
+        why = _r20_reason(line)
+        if why:
+            failures.append(f"R20 {rel}:{lineno}: {why}; name the header from its layer's include root")
 
 if failures:
     print("architecture violations:")
