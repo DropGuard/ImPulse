@@ -67,10 +67,7 @@ for path, rel in sources():
 # Comments count as mentions on purpose: a header that documents "takes a
 # qimgv_engine*" is teaching the next reader to write one.
 ALLOWED_FFI_CALLERS = {
-    'main.cpp',
     'components/directorymanager/enginebridge.cpp',
-    'components/directorymanager/directorymanager.cpp',
-    'components/thumbnailer/thumbnailerrunnable.cpp',
 }
 # the FFI vocabulary as it appears in code or prose: the type name in any form,
 # its functions, and the header

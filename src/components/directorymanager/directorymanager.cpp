@@ -7,7 +7,6 @@
 #include <QScopedValueRollback>
 
 #include "enginebridge.h"
-#include "qimgv_engine.h"
 #include "utils/stuff.h"
 
 #include <algorithm>
@@ -52,8 +51,8 @@ bool DirectoryManager::setDirectory(const QString &dirPath) {
     // vectors keep serving the previous directory until then. A *refused* request
     // is not asynchronous though: nothing will ever arrive, so it has to fail
     // here rather than leave the caller staring at a silently empty folder.
-    if(!m_bridge.openDir(dirPath, engineSortMode(m_sortingMode), m_showHiddenFiles)) {
-        qWarning() << "[DirectoryManager] engine refused" << dirPath << (qimgv_last_error() ? qimgv_last_error() : "");
+    if(!m_bridge.openDir(dirPath, EngineBridge::sortCode(m_sortingMode), m_showHiddenFiles)) {
+        qWarning() << "[DirectoryManager] engine refused" << dirPath << EngineBridge::lastError();
         return false;
     }
     m_directoryPath = dirPath;
@@ -295,7 +294,7 @@ void DirectoryManager::setSortingMode(SortingMode mode) {
         return;
     m_sortingMode = mode;
     if(m_requestedSession != 0)
-        m_bridge.setSort(engineSortMode(mode));
+        m_bridge.setSort(EngineBridge::sortCode(mode));
 }
 
 SortingMode DirectoryManager::sortingMode() const {
@@ -305,18 +304,6 @@ SortingMode DirectoryManager::sortingMode() const {
 bool DirectoryManager::isSettled() const {
     return !m_snapshotDirty &&
            (m_requestedSession == 0 || (m_requestedSession == m_appliedSession && m_appliedSort == m_sortingMode));
-}
-
-int DirectoryManager::engineSortMode(SortingMode mode) {
-    switch(mode) {
-    case SORT_NAME: return QIMGV_SORT_NAME;
-    case SORT_NAME_DESC: return QIMGV_SORT_NAME_DESC;
-    case SORT_SIZE: return QIMGV_SORT_SIZE;
-    case SORT_SIZE_DESC: return QIMGV_SORT_SIZE_DESC;
-    case SORT_TIME: return QIMGV_SORT_TIME;
-    case SORT_TIME_DESC: return QIMGV_SORT_TIME_DESC;
-    }
-    return QIMGV_SORT_NAME;
 }
 
 // C++17 has no clock_cast; anchor the file clock against the system clock.
@@ -386,16 +373,6 @@ void DirectoryManager::onEngineOpenFailed(const QString &dirPath, int code) {
 }
 
 void DirectoryManager::applySnapshot(EngineBridge::Snapshot snapshot) {
-    const auto sortFromEngine = [](int sort) {
-        switch(sort) {
-        case QIMGV_SORT_NAME_DESC: return SORT_NAME_DESC;
-        case QIMGV_SORT_SIZE: return SORT_SIZE;
-        case QIMGV_SORT_SIZE_DESC: return SORT_SIZE_DESC;
-        case QIMGV_SORT_TIME: return SORT_TIME;
-        case QIMGV_SORT_TIME_DESC: return SORT_TIME_DESC;
-        default: return SORT_NAME;
-        }
-    };
     const auto makeEntries = [](std::vector<EngineBridge::EngineEntry> rows) {
         std::vector<FSEntry> entries;
         entries.reserve(rows.size());
@@ -410,7 +387,7 @@ void DirectoryManager::applySnapshot(EngineBridge::Snapshot snapshot) {
     };
 
     const bool opened = snapshot.session != m_appliedSession;
-    const auto sort = sortFromEngine(snapshot.sort);
+    const auto sort = EngineBridge::sortingMode(snapshot.sort);
     const bool resorted = sort != m_appliedSort;
     const auto previousFiles = std::exchange(m_fileEntryVec, makeEntries(std::move(snapshot.files)));
     m_dirEntryVec = makeEntries(std::move(snapshot.dirs));

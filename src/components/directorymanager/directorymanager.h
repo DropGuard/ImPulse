@@ -91,11 +91,6 @@ class DirectoryManager : public QObject {
     QString dirPathAt(int index) const;
     QString dirNameAt(int index) const;
 
-    // The one place qimgv's SortingMode becomes a QIMGV_SORT_* code. Public so a
-    // test can pin it against the header constants: the two enums are ordered
-    // differently, so a positional mistake sorts by the wrong column silently.
-    static int engineSortMode(SortingMode mode);
-
   private:
     // Tests replay captured snapshots through the same sole mirror writer.
     friend class DirectoryManagerTestPeer;

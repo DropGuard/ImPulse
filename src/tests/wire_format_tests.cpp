@@ -167,10 +167,14 @@ TEST_F(TestWireFormat, sortModeMappingMatchesTheWireCodes) {
     EXPECT_EQ(QIMGV_SORT_SIZE, 4);
     EXPECT_EQ(QIMGV_SORT_SIZE_DESC, 5);
 
-    EXPECT_EQ(DirectoryManager::engineSortMode(SORT_NAME), QIMGV_SORT_NAME);
-    EXPECT_EQ(DirectoryManager::engineSortMode(SORT_NAME_DESC), QIMGV_SORT_NAME_DESC);
-    EXPECT_EQ(DirectoryManager::engineSortMode(SORT_TIME), QIMGV_SORT_TIME);
-    EXPECT_EQ(DirectoryManager::engineSortMode(SORT_TIME_DESC), QIMGV_SORT_TIME_DESC);
-    EXPECT_EQ(DirectoryManager::engineSortMode(SORT_SIZE), QIMGV_SORT_SIZE);
-    EXPECT_EQ(DirectoryManager::engineSortMode(SORT_SIZE_DESC), QIMGV_SORT_SIZE_DESC);
+    EXPECT_EQ(EngineBridge::sortCode(SORT_NAME), QIMGV_SORT_NAME);
+    EXPECT_EQ(EngineBridge::sortCode(SORT_NAME_DESC), QIMGV_SORT_NAME_DESC);
+    EXPECT_EQ(EngineBridge::sortCode(SORT_TIME), QIMGV_SORT_TIME);
+    EXPECT_EQ(EngineBridge::sortCode(SORT_TIME_DESC), QIMGV_SORT_TIME_DESC);
+    EXPECT_EQ(EngineBridge::sortCode(SORT_SIZE), QIMGV_SORT_SIZE);
+    EXPECT_EQ(EngineBridge::sortCode(SORT_SIZE_DESC), QIMGV_SORT_SIZE_DESC);
+    // and back: a snapshot's code names the mode it was sorted by
+    for(SortingMode mode : {SORT_NAME, SORT_NAME_DESC, SORT_TIME, SORT_TIME_DESC, SORT_SIZE, SORT_SIZE_DESC})
+        EXPECT_EQ(EngineBridge::sortingMode(EngineBridge::sortCode(mode)), mode);
+    EXPECT_EQ(EngineBridge::sortingMode(99), SORT_NAME);
 }

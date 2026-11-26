@@ -1,6 +1,6 @@
 #include "thumbnailerrunnable.h"
 
-#include "qimgv_engine.h"
+#include "components/directorymanager/enginebridge.h"
 #include "utils/fileoperations.h"
 
 #include <QBuffer>
@@ -86,24 +86,11 @@ std::shared_ptr<Thumbnail> ThumbnailerRunnable::generate(ThumbnailCache *cache, 
     QString format;
     int orientation = 1;
     QSize probeSize;
-    qimgv_probe_result pr{};
-    if(qimgv_engine_probe(fileInfo.absoluteFilePath().toUtf8().constData(), &pr) == QIMGV_OK &&
-       pr.format != QIMGV_FMT_UNKNOWN) {
-        switch(pr.format) {
-        case QIMGV_FMT_JPEG: format = "jpg"; break;
-        case QIMGV_FMT_PNG: format = "png"; break;
-        case QIMGV_FMT_GIF: format = "gif"; break;
-        case QIMGV_FMT_WEBP: format = "webp"; break;
-        case QIMGV_FMT_AVIF: format = "avif"; break;
-        case QIMGV_FMT_JXL: format = "jxl"; break;
-        case QIMGV_FMT_BMP: format = "bmp"; break;
-        case QIMGV_FMT_TIFF: format = "tiff"; break;
-        default: break;
-        }
-        type = pr.animated ? DocumentType::ANIMATED : DocumentType::STATIC;
-        orientation = (pr.orientation >= 1 && pr.orientation <= 8) ? pr.orientation : 1;
-        if(pr.width > 0 && pr.height > 0)
-            probeSize = QSize(pr.width, pr.height);
+    if(const auto pr = EngineBridge::probe(fileInfo.absoluteFilePath())) {
+        format = pr->format;
+        type = pr->animated ? DocumentType::ANIMATED : DocumentType::STATIC;
+        orientation = pr->orientation;
+        probeSize = pr->size;
     } else {
         imgInfo = std::make_unique<DocumentInfo>(path, policy);
         type = imgInfo->type();

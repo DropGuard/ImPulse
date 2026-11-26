@@ -20,8 +20,6 @@
 #include "utils/filelog.h"
 #include "utils/stallwatch.h"
 
-#include "qimgv_engine.h"
-
 //------------------------------------------------------------------------------
 void saveSettings() {
     delete settings;

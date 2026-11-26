@@ -349,3 +349,54 @@ void EngineBridge::drainEvents() {
     if(failure != QIMGV_OK && m_sessionEpoch == session)
         emit openFailed(dir, failure);
 }
+
+int EngineBridge::sortCode(SortingMode mode) {
+    switch(mode) {
+    case SORT_NAME: return QIMGV_SORT_NAME;
+    case SORT_NAME_DESC: return QIMGV_SORT_NAME_DESC;
+    case SORT_SIZE: return QIMGV_SORT_SIZE;
+    case SORT_SIZE_DESC: return QIMGV_SORT_SIZE_DESC;
+    case SORT_TIME: return QIMGV_SORT_TIME;
+    case SORT_TIME_DESC: return QIMGV_SORT_TIME_DESC;
+    }
+    return QIMGV_SORT_NAME;
+}
+
+SortingMode EngineBridge::sortingMode(int code) {
+    switch(code) {
+    case QIMGV_SORT_NAME_DESC: return SORT_NAME_DESC;
+    case QIMGV_SORT_SIZE: return SORT_SIZE;
+    case QIMGV_SORT_SIZE_DESC: return SORT_SIZE_DESC;
+    case QIMGV_SORT_TIME: return SORT_TIME;
+    case QIMGV_SORT_TIME_DESC: return SORT_TIME_DESC;
+    default: return SORT_NAME;
+    }
+}
+
+QString EngineBridge::lastError() {
+    const char *err = qimgv_last_error();
+    return err ? QString::fromUtf8(err) : QString();
+}
+
+std::optional<EngineBridge::Probe> EngineBridge::probe(const QString &path) {
+    qimgv_probe_result pr{};
+    if(qimgv_engine_probe(path.toUtf8().constData(), &pr) != QIMGV_OK || pr.format == QIMGV_FMT_UNKNOWN)
+        return std::nullopt;
+    Probe out;
+    switch(pr.format) {
+    case QIMGV_FMT_JPEG: out.format = "jpg"; break;
+    case QIMGV_FMT_PNG: out.format = "png"; break;
+    case QIMGV_FMT_GIF: out.format = "gif"; break;
+    case QIMGV_FMT_WEBP: out.format = "webp"; break;
+    case QIMGV_FMT_AVIF: out.format = "avif"; break;
+    case QIMGV_FMT_JXL: out.format = "jxl"; break;
+    case QIMGV_FMT_BMP: out.format = "bmp"; break;
+    case QIMGV_FMT_TIFF: out.format = "tiff"; break;
+    default: break;
+    }
+    out.animated = pr.animated != 0;
+    out.orientation = (pr.orientation >= 1 && pr.orientation <= 8) ? pr.orientation : 1;
+    if(pr.width > 0 && pr.height > 0)
+        out.size = QSize(pr.width, pr.height);
+    return out;
+}

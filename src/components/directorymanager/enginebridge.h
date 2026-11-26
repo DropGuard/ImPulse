@@ -1,11 +1,13 @@
 #pragma once
 
 #include <QObject>
+#include <QSize>
 #include <QString>
 
 #include "settings.h" // SortingMode
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 // The engine handle, owned by value. Its destructor is the ONLY place
@@ -95,7 +97,7 @@ class EngineBridge : public QObject {
 
     // Accepted asynchronously (returns false only if the engine is dead);
     // results arrive later via dirListed()/openFailed(). sortMode uses the
-    // QIMGV_SORT_* codes; the caller maps qimgv's SortingMode explicitly.
+    // engine sort codes; the caller maps qimgv's SortingMode through sortCode().
     bool openDir(const QString &path, int sortMode, bool showHidden);
     quint64 session() const {
         return m_sessionEpoch;
@@ -142,6 +144,28 @@ class EngineBridge : public QObject {
     // that differ only in case, which made sibling navigation land on a
     // different folder than the one next to it on screen.
     static int compareNames(const QString &a, const QString &b, SortingMode mode);
+
+    // The one place qimgv's SortingMode becomes the engine's sort code (what
+    // openDir and setSort take). Public so a test can pin it against the C
+    // header's constants: the two enums are ordered differently, so a
+    // positional mistake sorts by the wrong column silently.
+    static int sortCode(SortingMode mode);
+    // Its inverse, for the sort a snapshot reports; an unknown code is name order.
+    static SortingMode sortingMode(int code);
+    // The engine's last error on the calling thread; empty when it has none.
+    static QString lastError();
+    // The engine's single-open header probe: format, animation, EXIF
+    // orientation (1..8) and pixel size. nullopt when the file cannot be read
+    // or its format is not one the probe knows; the caller then falls back to
+    // a full classification. Stateless and thread-safe: the thumbnailer calls
+    // it from pool workers.
+    struct Probe {
+        QString format; // "jpg", "png", ... ; empty for a code this build does not name
+        bool animated = false;
+        int orientation = 1;
+        QSize size; // invalid when the header did not say
+    };
+    static std::optional<Probe> probe(const QString &path);
 
     // The event-path trace, on when QIMGV_ENGINE_TRACE is set to anything but
     // "0". The engine reads the same variable name on its side, so a line
