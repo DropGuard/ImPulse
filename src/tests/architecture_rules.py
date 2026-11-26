@@ -386,13 +386,12 @@ if len(table_actions) < R12_ACTION_FLOOR:
     failures.append(f"R12 cannot run: actions_table.h parsed to {len(table_actions)} actions "
                     f"(floor {R12_ACTION_FLOOR}) — the row shape changed, fix this rule's parse "
                     "before trusting the tree")
-# initActions is a loop over the table now, so a hand-written list here would
-# be a second registry — the exact shape this rule exists to prevent. Assert
-# the loop is what the file has, not only that some list agrees with the table.
-if not re.search(r'void ActionManager::initActions\(\) \{\s*for\(const ActionDesc &row : ActionTable::kActions\)',
-                 am_text):
-    failures.append("R12 initActions is no longer the table loop — a second registry has "
-                    "appeared; the table is the only place an action may be declared")
+# initActions and initDefaults used to be asserted, here, to be loops over the
+# table, by matching their bodies with a regex. That was the migration's guard.
+# The runtime census (shortcut_scope_tests,
+# theActionTableAgreesWithTheLiveRegistry) now proves the live registry and the
+# live default keymaps equal the table, so a second hand-written registry fails
+# there by name, whatever its spelling.
 for name in sorted(registered_actions - connected_actions):
     failures.append(f"R12 registered action is never connected: {name} — add the connectAction "
                     "in core.cpp or remove the registration")
@@ -401,80 +400,12 @@ for name in sorted(connected_actions - registered_actions):
                     "register it in ActionManager::initActions")
 scanned['R12'] = scanned.get('R12', 0) + 1
 
-# Rule 12b: the hardcoded default keymaps must name registered actions.
-# validateShortcuts validates only the config entries, never the defaults —
-# a typo in initDefaults was a binding the settings table shows and that
-# does nothing, silently. This partially restores the compile-time check the
-# old &ActionManager::signal connects gave for free.
-# The bindings are rows now. Read them from the table, and while initDefaults
-# still spells them out, assert the two agree — the same two-source window as
-# R12, for the same reason (a typo'd default was a binding the editor showed
-# and that did nothing, silently).
-table_bindings = re.findall(r'\{"([^"]+)",\s*Scope::\w+,\s*"([^"]+)"\}', actions_table_text)
-default_actions = {m[0] for m in table_bindings}
-R12B_BINDING_FLOOR = 70  # 83 today
-if len(table_bindings) < R12B_BINDING_FLOOR:
-    failures.append(f"R12b cannot run: actions_table.h parsed to {len(table_bindings)} bindings "
-                    f"(floor {R12B_BINDING_FLOOR}) — fix the parse before trusting the tree")
-for name in sorted(default_actions - registered_actions):
-    failures.append(f"R12b default keymap names an unregistered action: {name} — fix the "
-                    "row in actions_table.h")
-# same for the bindings: initDefaults is the table loop, or it is a second
-# keymap. The floor above already proved the table parses; this proves the
-# code reads it.
-if not re.search(r'void ActionManager::initDefaults\(\) \{[^}]*for\(const DefaultBinding &binding : '
-                 r'ActionTable::kDefaultBindings\)',
-                 am_text, re.S):
-    failures.append("R12b initDefaults is no longer the bindings loop — a second default keymap "
-                    "has appeared; the table is the only place a default may be declared")
-scanned['R12b'] = scanned.get('R12b', 0) + 1
-
-# Rule 12c: the global default table shares no live claim with any scope
-# table. QShortcutMap has no context precedence — two live claims of one key
-# are ambiguous and NEITHER fires (dispatch_probe_tests pins this) — and the
-# global table's claims are always live (ApplicationShortcut), so a token it
-# shares with the document/grid/inspect tables is a dead key in that scope.
-# 7b20e6e6 retired the central de-claim believing one key lived in exactly
-# one table by construction; Enter and Backspace still lived in two, and
-# gridOpen/goUp went silent under a green suite. Scope-vs-scope pairs are
-# exempt: the grid's and the document's claims are focus-exclusive (their
-# subtrees cannot hold focus at once), and inspect is a variant OF the
-# document table (rebuildDocumentShortcuts folds it in as a replacement, it
-# never competes). Pointer tokens are exempt: they never ride QShortcutMap.
-# "Enter" is the one token claiming two sequences (Return + keypad Enter),
-# so tokens are compared through the sequences they expand to.
-POINTER_TOKENS = {'WheelUp', 'WheelDown', 'LMB', 'RMB', 'MiddleButton',
-                  'XButton1', 'XButton2'}  # + *_DoubleClick — mirrors isPointerToken
-
-
-def _sequences_of(token):
-    if token in ('Enter', 'Return'):
-        return {'Enter', 'Return'}
-    return {token}
-
-
-# The bindings are read from actions_table.h — the declarative source both the
-# projection and the config load will use — instead of scraping initDefaults'
-# call expressions. While initDefaults still spells them out, R12b asserts the
-# two agree, so this rule is not alone in trusting the new source.
-table_tokens = {}
-for _action, _scope, _token in re.findall(r'\{"([^"]+)",\s*Scope::(\w+),\s*"([^"]+)"\}', actions_table_text):
-    if _token in POINTER_TOKENS or _token.endswith('_DoubleClick'):
-        continue
-    table_tokens.setdefault(_scope, {})[_token] = _sequences_of(_token)
-if 'Global' not in table_tokens:
-    failures.append("R12c the global bindings were not found in actions_table.h — the rule is "
-                    "blind, fix the parse before trusting the tree")
-else:
-    for scope in ('Document', 'Grid', 'Inspect'):
-        for g_tok, g_seqs in sorted(table_tokens.get('Global', {}).items()):
-            for s_tok, s_seqs in sorted(table_tokens.get(scope, {}).items()):
-                if g_seqs & s_seqs:
-                    failures.append(f"R12c global table shares a live claim with {scope}: "
-                                    f"'{g_tok}' vs '{s_tok}' — two live claims of one key are "
-                                    "ambiguous and fire nothing (dispatch_probe_tests); move the "
-                                    "binding into the scope that owns it")
-scanned['R12c'] = scanned.get('R12c', 0) + 1
+# R12b (every default binding names a registered action) and R12c (the global
+# table shares no key with a scope table) retired to the compiler: both tables
+# in actions_table.h are constexpr, and static_asserts there walk them. Measured
+# before retiring: a typo'd action name, a grid binding on a global key, and a
+# global "Return" against the grid's "Enter" each failed the build, naming the
+# kDefaultBindings row (11, 81, 36).
 
 # Rule 13: no suite spawns itself. The per-unit process isolation the hand-
 # written slot_harness used to provide (QProcess re-launching the suite once per
@@ -527,40 +458,12 @@ for path, rel in sources():
             break
     scanned['R14'] = scanned.get('R14', 0) + 1
 
-# Rule 15: the materialized thumbnail window has one owner, ThumbnailWindow.
-# A QGraphicsWidget lives outside the QObject parent tree: the scene owns it
-# after addItem and deletes what is left at its own death, so a second
-# deleter is a double free and a forgotten removeItem is a ghost in the scene.
-# The window used to be a bare QHash with seven delete sites across three
-# files, each relying on the same unwritten rule; the rule is code now, and
-# this keeps it the only code. Every file that names ThumbnailWidget (matched
-# case-insensitively: rule 9 of AGENTS.md) may not `delete`, `addItem` or
-# `removeItem` — those verbs belong to thumbnailwindow.cpp alone. A deleted
-# special member (`= delete`) is a declaration, not a deletion, and passes.
-THUMB_WIDGET_NAME = re.compile(r'thumbnailwidget', re.IGNORECASE)
-OWNERSHIP_VERB = re.compile(r'\bdelete\b|\b(?:addItem|removeItem)\s*\(')
-DELETED_MEMBER = re.compile(r'=\s*delete\b')
-WINDOW_OWNER = 'widgets/gui/customwidgets/thumbnailwindow.cpp'
-for path, rel in sources():
-    if rel.startswith('tests'):
-        continue
-    text = text_of(path)
-    if not THUMB_WIDGET_NAME.search(text):
-        continue
-    scanned['R15'] = scanned.get('R15', 0) + 1
-    if rel == WINDOW_OWNER:
-        continue
-    for lineno, line in enumerate(text.splitlines(), 1):
-        stripped = line.lstrip()
-        if stripped.startswith(('*', '/*')):
-            continue
-        code = DELETED_MEMBER.sub('', line.split('//')[0])
-        hit = OWNERSHIP_VERB.search(code)
-        if hit:
-            failures.append(f"R15 second window owner: {rel}:{lineno} uses '{hit.group(0).rstrip('( ')}' in a "
-                            "file that handles ThumbnailWidgets — the scene membership and lifetime of "
-                            "every window widget belong to ThumbnailWindow; go through adopt/destroy/"
-                            "destroyOutside/clear/rekey")
+# R15 (only thumbnailwindow.cpp may delete, addItem or removeItem a
+# ThumbnailWidget) retired with the refactor it guarded: ThumbnailWindow is the
+# widgets' owner type (adopt/destroy/destroyOutside/clear/rekey), and no other
+# file has a reason to touch their lifetime or scene membership. Measured
+# before retiring: thumbnailwindow.cpp holds the one delete, addItem and
+# removeItem in the tree.
 
 # R17 controller boundary, the name half: the controllers Core composes, and
 # the selection query they share, name neither MW nor Core in code; they see

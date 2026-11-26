@@ -244,6 +244,99 @@ constexpr DefaultBinding kDefaultBindings[] = {
     {"scrollRight", Scope::Inspect, "Right"},
 };
 
+// ---- what the compiler checks about the two tables ---------------------------
+//
+// Both tables are constexpr, so their consistency is a compile-time fact, and
+// a row that breaks it fails the build of every file that includes this one.
+// These replaced two text rules (R12b, R12c in architecture_rules.py) that
+// re-parsed this file with regexes. Each check answers the index of the first
+// offending binding, or -1; on failure GCC and clang print the comparison
+// ("N == -1"), so N is the kDefaultBindings row to look at.
+
+namespace Check {
+
+constexpr bool same(const char *a, const char *b) {
+    while(*a && *a == *b) {
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+
+constexpr bool endsWith(const char *s, const char *suffix) {
+    int n = 0, m = 0;
+    while(s[n])
+        ++n;
+    while(suffix[m])
+        ++m;
+    return n >= m && same(s + n - m, suffix);
+}
+
+// mirrors isPointerToken (actionmanager.cpp): pointer tokens never ride
+// QShortcutMap, so they cannot collide there
+constexpr bool isPointer(const char *t) {
+    return same(t, "WheelUp") || same(t, "WheelDown") || same(t, "LMB") || same(t, "RMB") || same(t, "MiddleButton") ||
+           same(t, "XButton1") || same(t, "XButton2") || endsWith(t, "_DoubleClick");
+}
+
+// "Enter" claims two sequences (Return and keypad Enter), so it collides with
+// a "Return" claim too
+constexpr bool sameKey(const char *a, const char *b) {
+    const auto enterish = [](const char *t) {
+        return same(t, "Enter") || same(t, "Return");
+    };
+    return same(a, b) || (enterish(a) && enterish(b));
+}
+
+// R12b: a default binding names a registered action. validateShortcuts only
+// ever checked the config file, so a typo here was a binding the editor showed
+// and that did nothing.
+constexpr int firstUnregisteredBinding() {
+    int i = 0;
+    for(const DefaultBinding &b : kDefaultBindings) {
+        bool known = false;
+        for(const ActionDesc &row : kActions)
+            known = known || same(b.action, row.name);
+        if(!known)
+            return i;
+        ++i;
+    }
+    return -1;
+}
+
+// R12c: no key claimed by the global table is claimed by a scope table too.
+// QShortcutMap has no context precedence: two live claims of one key are
+// ambiguous and NEITHER fires (dispatch_probe_tests pins this), and a global
+// claim is always live, so a shared key is dead in that scope. 7b20e6e6 lost
+// gridOpen and goUp that way under a green suite. Scope-vs-scope pairs are
+// exempt: the grid's and the document's claims are focus-exclusive, and
+// inspect replaces the document table rather than competing with it.
+constexpr int firstGlobalScopeCollision() {
+    int i = 0;
+    for(const DefaultBinding &s : kDefaultBindings) {
+        if(s.scope != Scope::Global && !isPointer(s.token))
+            for(const DefaultBinding &g : kDefaultBindings)
+                if(g.scope == Scope::Global && sameKey(g.token, s.token))
+                    return i;
+        ++i;
+    }
+    return -1;
+}
+
+// the checks themselves must see a fault, or a pass says nothing
+static_assert(same("Ctrl+O", "Ctrl+O") && !same("Ctrl+O", "Ctrl+") && !same("A", "B"));
+static_assert(endsWith("LMB_DoubleClick", "_DoubleClick") && !endsWith("Click", "_DoubleClick"));
+static_assert(isPointer("RMB") && isPointer("XButton1_DoubleClick") && !isPointer("Enter"));
+static_assert(sameKey("Enter", "Return") && sameKey("F2", "F2") && !sameKey("F2", "F3"));
+
+} // namespace Check
+
+static_assert(Check::firstUnregisteredBinding() == -1,
+              "kDefaultBindings[N] names an action that is not a row of kActions");
+static_assert(Check::firstGlobalScopeCollision() == -1,
+              "kDefaultBindings[N] (a scope binding) claims a key the global table also claims: "
+              "two live claims of one key fire nothing; move the binding into the scope that owns it");
+
 // ---- derived views ----------------------------------------------------------
 //
 // The rows are the data; these are the three questions the UI asks of them.
