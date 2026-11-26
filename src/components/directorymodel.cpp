@@ -15,6 +15,7 @@ DirectoryModel::DirectoryModel(WorkerPool &pool, EngineBridge &bridge, QObject *
     : QObject(parent), scaler(std::make_unique<Scaler>(&m_cache, pool)), m_pool(pool), m_dirManager(bridge),
       m_loader(pool), m_draftStore(pool) {
     qRegisterMetaType<PixelResult>("FullPixelsJob::Result");
+    qRegisterMetaType<SaveJob::Receipt>("SaveJob::Receipt");
     connect(&m_dirManager, &DirectoryManager::loaded, this, &DirectoryModel::onListingOpened);
     connect(&m_dirManager, &DirectoryManager::filesChanged, this, &DirectoryModel::onFilesChanged);
     connect(&m_dirManager, &DirectoryManager::sortingChanged, this, &DirectoryModel::onSortingChanged);
@@ -180,24 +181,29 @@ void DirectoryModel::startSave(const QString &path, const QString &destination, 
     EditFlight flight;
     flight.ticket = ++m_nextEditTicket;
     flight.saving = true;
+    flight.entryId = m_dirManager.fileEntryAt(m_dirManager.indexOfFile(path)).id;
+    flight.directoryEpoch = m_directoryEpoch;
+    flight.replacingSource = request.replacingSource;
     flight.draftId = id;
     flight.destination = destination;
     flight.savedPixels = request.pixels;
     flight.completed = std::move(completion);
     auto job = std::make_unique<SaveJob>(flight.ticket, std::move(request));
-    connect(job.get(), &SaveJob::finished, this, [this, path](quint64 ticket, SaveResult result) {
-        onSaveFinished(ticket, path, result);
-    });
+    connect(job.get(), &SaveJob::finished, this,
+            [this, path](quint64 ticket, SaveResult result, SaveJob::Receipt receipt) {
+                onSaveFinished(ticket, path, result, std::move(receipt));
+            });
     m_editFlights.insert(path, std::move(flight));
     m_pool.submit(PoolOwner::Saver, 2, std::move(job));
     emit saveStateChanged();
 }
 
-void DirectoryModel::onSaveFinished(quint64 ticket, const QString &path, SaveResult result) {
+void DirectoryModel::onSaveFinished(quint64 ticket, const QString &path, SaveResult result, SaveJob::Receipt receipt) {
     const auto it = m_editFlights.find(path);
     if(it == m_editFlights.end() || it->ticket != ticket || !it->saving || it->saveResult)
         return;
     it->saveResult = result;
+    it->saveReceipt = std::move(receipt);
     if(result == SaveResult::Saved) {
         const auto draft = m_edits.constFind(it->draftId);
         if(draft != m_edits.cend() && draft->image->getImage() == it->savedPixels)
@@ -268,6 +274,30 @@ void DirectoryModel::completeSave(quint64 ticket, const QString &path) {
     const SaveResult result = *saveResult;
     EditFlight flight = std::move(*it);
     m_editFlights.erase(it);
+    // Only commands actually queued behind this successful source save may
+    // follow its replacement row. Never rebind every request sharing a path.
+    const auto &receipt = flight.saveReceipt;
+    if(result == SaveResult::Saved && flight.replacingSource && flight.entryId != 0 &&
+       flight.directoryEpoch == m_directoryEpoch && receipt.path == flight.destination && receipt.modified.isValid() &&
+       receipt.size >= 0 && !receipt.digest.isEmpty()) {
+        for(const auto &step : flight.queued) {
+            auto pixels = m_fullPixelsFlights.find(step.fullPixelsTicket);
+            if(pixels == m_fullPixelsFlights.end() || pixels->started || pixels->contentChanged ||
+               pixels->directoryEpoch != flight.directoryEpoch || pixels->entryId != flight.entryId ||
+               pixels->path != path)
+                continue;
+            pixels->saveReceipt = receipt;
+            pixels->diskStamp = {true, receipt.modified, receipt.size};
+            pixels->saveIdentityPending = true;
+            const int index = m_dirManager.indexOfFile(path);
+            if(index >= 0) {
+                const auto &entry = m_dirManager.fileEntryAt(index);
+                pixels->contentRevision = entry.contentRevision;
+                pixels->awaitingMirrorCatchup = !mirrorMatchesStamp(entry, pixels->diskStamp);
+            }
+            catchUpSavedIdentity(*pixels);
+        }
+    }
     // Register later work before the completion can try to navigate: a new
     // edit queued during Save As must not be discarded by switching files.
     for(auto &step : flight.queued)
@@ -299,6 +329,15 @@ void DirectoryModel::onListingOpened() {
 void DirectoryModel::onFilesChanged(const ListingFileChanges &changes) {
     bool detached = false;
     for(const auto &file : changes.displaced) {
+        for(auto &flight : m_fullPixelsFlights) {
+            if(!flight.saveReceipt || flight.directoryEpoch != m_directoryEpoch || flight.path != file.oldPath ||
+               flight.entryId != file.id)
+                continue;
+            if(!catchUpSavedIdentity(flight)) {
+                flight.contentChanged = true;
+                flight.saveIdentityPending = false;
+            }
+        }
         m_loader.invalidate(file.oldPath);
         m_reloads.remove(file.oldPath);
         unload(file.oldPath);
@@ -330,8 +369,8 @@ void DirectoryModel::onFilesChanged(const ListingFileChanges &changes) {
         if(index >= 0) {
             const auto &entry = m_dirManager.fileEntryAt(index);
             for(auto flight = m_fullPixelsFlights.begin(); flight != m_fullPixelsFlights.end(); ++flight) {
-                if(!flight->started || flight->contentChanged || flight->directoryEpoch != m_directoryEpoch ||
-                   flight->path != path || flight->entryId != entry.id ||
+                if((!flight->started && !flight->saveReceipt) || flight->contentChanged ||
+                   flight->directoryEpoch != m_directoryEpoch || flight->path != path || flight->entryId != entry.id ||
                    flight->contentRevision == entry.contentRevision)
                     continue;
                 // The mirror can publish an older intermediate write before
@@ -341,8 +380,10 @@ void DirectoryModel::onFilesChanged(const ListingFileChanges &changes) {
                 if(flight->awaitingMirrorCatchup && entry.contentRevision > flight->contentRevision &&
                    stampFor(path) == flight->diskStamp) {
                     flight->contentRevision = entry.contentRevision;
-                    if(mirrorMatchesStamp(entry, flight->diskStamp))
+                    if(mirrorMatchesStamp(entry, flight->diskStamp)) {
                         flight->awaitingMirrorCatchup = false;
+                        flight->saveIdentityPending = false;
+                    }
                 } else {
                     flight->contentChanged = true;
                 }
@@ -429,13 +470,38 @@ void DirectoryModel::requestFullPixels(const QString &path, QObject *receiver, P
     flight.completion = std::move(completion);
     const quint64 ticket = flight.ticket;
     m_fullPixelsFlights.insert(ticket, std::move(flight));
-    afterEdits(path, [this, ticket] {
-        startFullPixels(ticket);
-    });
+    enqueueEditStep(path, {{},
+                           [this, ticket] {
+                               startFullPixels(ticket);
+                           },
+                           ticket});
 }
 
 bool DirectoryModel::pixelsBusy() const {
     return !m_fullPixelsFlights.isEmpty();
+}
+
+bool DirectoryModel::catchUpSavedIdentity(FullPixelsFlight &flight) {
+    if(!flight.saveIdentityPending || flight.contentChanged || flight.directoryEpoch != m_directoryEpoch)
+        return false;
+    if(!(stampFor(flight.path) == flight.diskStamp)) {
+        flight.contentChanged = true;
+        flight.saveIdentityPending = false;
+        return false;
+    }
+    const int index = m_dirManager.indexOfFile(flight.path);
+    if(index < 0)
+        return false;
+    const auto &entry = m_dirManager.fileEntryAt(index);
+    if(!mirrorMatchesStamp(entry, flight.diskStamp))
+        return false;
+    flight.entryId = entry.id;
+    flight.contentRevision = entry.contentRevision;
+    flight.awaitingMirrorCatchup = false;
+    // Exact catch-up consumes the authorization even when the engine retained
+    // the old ID. No later same-stamp replacement may reuse this save.
+    flight.saveIdentityPending = false;
+    return true;
 }
 
 void DirectoryModel::startFullPixels(quint64 ticket) {
@@ -459,8 +525,10 @@ void DirectoryModel::startFullPixels(quint64 ticket) {
         queueFullPixelsResult(ticket, std::move(result));
         return;
     }
+    catchUpSavedIdentity(*it);
     const int index = m_dirManager.indexOfFile(it->path);
-    if(index < 0 || m_dirManager.fileEntryAt(index).id != it->entryId) {
+    if(it->contentChanged || index < 0 || m_dirManager.fileEntryAt(index).id != it->entryId ||
+       (it->saveReceipt && !(stampFor(it->path) == it->diskStamp))) {
         result.state = FullPixelsJob::State::Cancelled;
         queueFullPixelsResult(ticket, std::move(result));
         return;
@@ -469,7 +537,8 @@ void DirectoryModel::startFullPixels(quint64 ticket) {
     const auto &entry = m_dirManager.fileEntryAt(index);
     it->started = true;
     it->contentRevision = entry.contentRevision;
-    it->diskStamp = stampFor(it->path);
+    if(!it->saveReceipt)
+        it->diskStamp = stampFor(it->path);
     it->awaitingMirrorCatchup = !mirrorMatchesStamp(entry, it->diskStamp);
     it->draftRevision = m_draftRevisions.value(it->path);
     it->draftId = editAt(it->path);
@@ -486,11 +555,13 @@ void DirectoryModel::startFullPixels(quint64 ticket) {
             result.state =
                 result.pixels && !result.pixels->isNull() ? FullPixelsJob::State::Ready : FullPixelsJob::State::Failed;
         }
-        queueFullPixelsResult(ticket, std::move(result));
-        return;
+        if(result.state != FullPixelsJob::State::Ready || !it->saveReceipt) {
+            queueFullPixelsResult(ticket, std::move(result));
+            return;
+        }
     }
 
-    if(it->diskStamp.isFile) {
+    if(it->draftId.isNull() && it->diskStamp.isFile) {
         const auto cached = std::dynamic_pointer_cast<ImageStatic>(m_cache.get(it->path));
         if(cached && cached->type() == DocumentType::STATIC && !cached->isScaledResult() &&
            cached->lastModified() == it->diskStamp.modified && cached->fileSize() == it->diskStamp.size) {
@@ -499,16 +570,36 @@ void DirectoryModel::startFullPixels(quint64 ticket) {
             result.pixels = cached->getImage();
             if(result.pixels && !result.pixels->isNull()) {
                 result.state = FullPixelsJob::State::Ready;
-                queueFullPixelsResult(ticket, std::move(result));
-                return;
+                if(!it->saveReceipt) {
+                    queueFullPixelsResult(ticket, std::move(result));
+                    return;
+                }
             }
         }
     }
 
-    auto job = std::make_unique<FullPixelsJob>(ticket, it->path, LoadPolicy::fromSettings());
+    submitFullPixels(ticket, std::move(result));
+}
+
+void DirectoryModel::submitFullPixels(quint64 ticket, PixelResult held) {
+    const auto it = m_fullPixelsFlights.constFind(ticket);
+    if(it == m_fullPixelsFlights.cend())
+        return;
+    const QByteArray digest = it->saveReceipt ? it->saveReceipt->digest : QByteArray{};
+    const quint64 entryId = it->entryId;
+    auto job = std::make_unique<FullPixelsJob>(ticket, it->path, LoadPolicy::fromSettings(), digest, std::move(held));
     connect(
         job.get(), &FullPixelsJob::finished, this,
-        [this](quint64 completedTicket, PixelResult completed) {
+        [this, entryId](quint64 completedTicket, PixelResult completed) {
+            const auto flight = m_fullPixelsFlights.constFind(completedTicket);
+            if(completed.state == FullPixelsJob::State::Ready && flight != m_fullPixelsFlights.cend() &&
+               flight->saveReceipt && flight->entryId != entryId && fullPixelsStillCurrent(*flight)) {
+                // A replacement row landed after this verification was sent.
+                // Verify again after that publication; a same-stamp external
+                // file must not borrow the earlier worker's proof. Keep pixels.
+                submitFullPixels(completedTicket, std::move(completed));
+                return;
+            }
             finishFullPixels(completedTicket, std::move(completed));
         },
         Qt::QueuedConnection);

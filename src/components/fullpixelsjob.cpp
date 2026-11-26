@@ -1,10 +1,16 @@
 #include "fullpixelsjob.h"
 
+#include <QCryptographicHash>
 #include <utility>
 #include "utils/imagefactory.h"
 
 FullPixelsJob::FullPixelsJob(quint64 ticket, QString path, LoadPolicy policy)
-    : m_ticket(ticket), m_path(std::move(path)), m_policy(std::move(policy)) {
+    : FullPixelsJob(ticket, std::move(path), std::move(policy), {}, {}) {
+}
+
+FullPixelsJob::FullPixelsJob(quint64 ticket, QString path, LoadPolicy policy, QByteArray expectedDigest, Result held)
+    : m_ticket(ticket), m_path(std::move(path)), m_policy(std::move(policy)),
+      m_expectedDigest(std::move(expectedDigest)), m_held(std::move(held)) {
 }
 
 void FullPixelsJob::run() {
@@ -19,7 +25,23 @@ void FullPixelsJob::run() {
     if(cancelRequested())
         return report(State::Cancelled);
 
-    auto decoded = ImageFactory::createImage(m_path, false, m_policy);
+    std::optional<DocumentInfo::Source> source;
+    if(!m_expectedDigest.isEmpty()) {
+        source = DocumentInfo::capture(m_path, m_policy);
+        if(!source || QCryptographicHash::hash(source->bytes, QCryptographicHash::Sha256) != m_expectedDigest)
+            return report(State::Cancelled);
+        if(cancelRequested())
+            return report(State::Cancelled);
+        if(m_held.state == State::Ready && m_held.pixels && !m_held.pixels->isNull()) {
+            result = std::move(m_held);
+            result.path = m_path;
+            return report(State::Ready);
+        }
+    }
+    // A receipt-checked decode consumes exactly the bytes just hashed, rather
+    // than reopening a path between verification and decode.
+    auto decoded = source ? ImageFactory::createImage(std::move(*source), false, m_policy)
+                          : ImageFactory::createImage(m_path, false, m_policy);
     if(cancelRequested())
         return report(State::Cancelled);
     if(!decoded)

@@ -30,7 +30,10 @@ class FullPixelsJob : public QObject, public PoolJob {
         bool edited = false;
     };
 
+    // A save continuation may reuse held pixels only after checking the encoded
+    // input against that save's receipt. The read and hash stay on the worker.
     FullPixelsJob(quint64 ticket, QString path, LoadPolicy policy);
+    FullPixelsJob(quint64 ticket, QString path, LoadPolicy policy, QByteArray expectedDigest, Result held);
     void run() override;
 
   signals:
@@ -40,6 +43,8 @@ class FullPixelsJob : public QObject, public PoolJob {
     const quint64 m_ticket;
     const QString m_path;
     const LoadPolicy m_policy;
+    const QByteArray m_expectedDigest;
+    Result m_held;
 };
 
 Q_DECLARE_METATYPE(FullPixelsJob::Result)

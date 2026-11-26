@@ -161,6 +161,21 @@ installation and the print dialog remain on the UI thread, and closing retires
 both commands. The model has no synchronous decode getter: `cachedImage()` is
 only an observation, and `requestFullPixels()` is the explicit asynchronous verb.
 
+An in-place save may replace the filesystem object, and Windows can publish that
+as removal and recreation with a new row ID. Only full-pixels commands tagged in
+that save's FIFO receive its ticket-bound handoff: the original directory and row
+must match, the save must succeed, and Save As never grants it. The saver observes
+the final encoded bytes and stamp after metadata writes; the full-pixels worker
+checks their SHA-256 before reusing held pixels or decoding that same captured
+input. No content read or hashing moves to the UI thread. A row arriving after a
+verification was submitted requires another worker verification, reusing pixels.
+Exact mirror catch-up consumes the handoff even if the original ID survived;
+later displacement or content changes are terminal, including after a restored
+stamp. A failed receipt capture cannot authorize replacement and does not undo
+an already successful save. This is an observed post-save snapshot, not an atomic
+filesystem transaction or an engine-origin marker: identical bytes and attributes
+alone cannot distinguish an otherwise unobserved external replacement.
+
 **Static decode has one captured input.** `DocumentInfo::capture` reads through
 `FileOperations::readShared`, then carries the original path, cached file
 metadata and encoded bytes. MIME/animation probes, orientation, EXIF tags,

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QByteArray>
+#include <QDateTime>
+#include <QMetaType>
 #include <QImage>
 #include <QObject>
 #include <QString>
@@ -22,6 +24,15 @@ class SaveJob : public QObject, public PoolJob {
     };
     Q_ENUM(Result)
 
+    // An observed post-save input, after metadata writes. Not an atomic
+    // filesystem identity: a consumer must verify the bytes on its worker.
+    struct Receipt {
+        QString path;
+        QDateTime modified;
+        qint64 size = -1;
+        QByteArray digest;
+    };
+
     struct Request {
         QString sourcePath;
         QString destination;
@@ -37,9 +48,11 @@ class SaveJob : public QObject, public PoolJob {
     void run() override;
 
   signals:
-    void finished(quint64 ticket, SaveJob::Result result);
+    void finished(quint64 ticket, SaveJob::Result result, SaveJob::Receipt receipt);
 
   private:
     quint64 m_ticket;
     Request m_request;
 };
+
+Q_DECLARE_METATYPE(SaveJob::Receipt)

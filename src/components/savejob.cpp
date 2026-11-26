@@ -1,6 +1,8 @@
 #include "savejob.h"
 
+#include <QCryptographicHash>
 #include <QFile>
+#include <QFileInfo>
 #include <utility>
 #include "editdraftstore.h"
 #include "editjob.h"
@@ -13,7 +15,27 @@ void SaveJob::run() {
     // the one exit: every path reports, including a refused overwrite or a
     // source changed since the edit's pixels were cut from it
     const auto report = [&](Result result) {
-        emit finished(m_ticket, result);
+        Receipt receipt;
+        if(result == Result::Saved && m_request.replacingSource) {
+            // Capture after saveWithBackup's metadata pass, with no live source
+            // handle travelling to the UI. A failed capture cannot authorize a
+            // row handoff, but does not turn an already committed save red.
+            const QFileInfo before(m_request.destination);
+            const bool wasFile = before.isFile();
+            const auto modified = before.lastModified();
+            const auto size = before.size();
+            FileOpResult readResult;
+            const auto bytes = FileOperations::readShared(m_request.destination, readResult);
+            const QFileInfo after(m_request.destination);
+            if(bytes && wasFile && after.isFile() && size == bytes->size() && size == after.size() &&
+               modified.isValid() && modified == after.lastModified()) {
+                receipt.path = m_request.destination;
+                receipt.modified = after.lastModified();
+                receipt.size = after.size();
+                receipt.digest = QCryptographicHash::hash(*bytes, QCryptographicHash::Sha256);
+            }
+        }
+        emit finished(m_ticket, result, std::move(receipt));
     };
     // An animation is its file: keep every frame, and keep QFile::copy's
     // refusal to overwrite an existing destination (including the source).

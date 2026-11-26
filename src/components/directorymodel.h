@@ -155,6 +155,8 @@ class DirectoryModel : public QObject {
         DiskStamp diskStamp;
         bool awaitingMirrorCatchup = false;
         bool contentChanged = false;
+        std::optional<SaveJob::Receipt> saveReceipt;
+        bool saveIdentityPending = false;
         quint64 draftRevision = 0;
         QUuid draftId;
         std::shared_ptr<ImageStatic> draftImage;
@@ -180,7 +182,9 @@ class DirectoryModel : public QObject {
     quint64 m_directoryEpoch = 0;
     static DiskStamp stampFor(const QString &path);
     static bool mirrorMatchesStamp(const FSEntry &entry, const DiskStamp &stamp);
+    bool catchUpSavedIdentity(FullPixelsFlight &flight);
     void startFullPixels(quint64 ticket);
+    void submitFullPixels(quint64 ticket, PixelResult held);
     void queueFullPixelsResult(quint64 ticket, PixelResult result);
     void finishFullPixels(quint64 ticket, PixelResult result);
     bool fullPixelsStillCurrent(const FullPixelsFlight &flight) const;
@@ -207,12 +211,16 @@ class DirectoryModel : public QObject {
     struct EditStep {
         EditTransform transform;       // a keystroke
         std::function<void()> command; // or a command waiting on the ones before it
+        quint64 fullPixelsTicket = 0;  // identifies a command eligible for save handoff
     };
     struct EditFlight {
         quint64 ticket = 0;
         bool firstEdit = false;
-        quint64 entryId = 0; // the row the keystroke was aimed at
+        quint64 entryId = 0; // the row the edit or save was aimed at
+        quint64 directoryEpoch = 0;
         bool saving = false;
+        bool replacingSource = false;
+        SaveJob::Receipt saveReceipt;
         QUuid draftId;
         QString destination;
         std::shared_ptr<const QImage> savedPixels;
@@ -227,7 +235,7 @@ class DirectoryModel : public QObject {
     void enqueueEditStep(const QString &path, EditStep step);
     bool startEdit(const QString &path, EditTransform transform);
     void startSave(const QString &path, const QString &destination, SaveCompletion completion);
-    void onSaveFinished(quint64 ticket, const QString &path, SaveResult result);
+    void onSaveFinished(quint64 ticket, const QString &path, SaveResult result, SaveJob::Receipt receipt);
     void reloadSaveImage(quint64 ticket, const QString &path, const QString &changed);
     bool saveRefreshPending(const QString &path) const;
     bool publishImage(const std::shared_ptr<Image> &img, const QString &path, bool scaled);
