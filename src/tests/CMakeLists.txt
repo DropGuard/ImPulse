@@ -79,18 +79,36 @@ endif()
 # the first to lose -- the position CMake 4.2's gtest_discover_tests drops.
 list(APPEND TEST_ENV "QIMGV_TEST_ENV=1")
 
-# Every gtest binary registers through here. gtest_discover_tests serializes
-# PROPERTIES into one flat list, and on this tree's Linux CMake (4.2) an
-# ENVIRONMENT value with several elements becomes ENVIRONMENT <first> plus
-# stray "properties" named after the rest (measured: the discovered cases got
-# TSAN_OPTIONS and nothing else). Escaping each separator keeps the value one
-# list element through that serialization; ctest unescapes it on delivery, the
-# same mechanism the Windows PATH element already relies on for its own `;`s.
-# Whether every discovered case really receives every element is not assumed:
-# TEST_ENV_REACHES_EVERY_CASE reads ctest's own record of each case.
+# Every gtest binary registers through here, because gtest_discover_tests
+# hands PROPERTIES to the discovery script in two different ways, measured on
+# the two dev boxes:
+#   - CMake 4.2 (Linux) splices them into set_tests_properties unquoted, so an
+#     ENVIRONMENT value of several elements became ENVIRONMENT <first> plus
+#     stray "properties" named after the rest; the discovered cases got
+#     TSAN_OPTIONS and nothing else. Escaping each `;` keeps the value one
+#     element, and ctest unescapes it on delivery.
+#   - CMake 4.5 (Windows) wraps each property in [[...]] (list(JOIN ...)), and
+#     set_tests_properties splits the bracketed value itself. There an escaped
+#     `;` survives literally and fuses the whole list into ONE element (the
+#     first version of this function did exactly that: 459 cases with a
+#     single "TSAN_OPTIONS=...;PATH=...;QIMGV_TEST_ENV=1" variable).
+# So the module installed with this CMake is asked which shape it has, rather
+# than a version number guessed. TEST_ENV_REACHES_EVERY_CASE checks the result
+# on whichever box runs it.
+file(READ "${CMAKE_ROOT}/Modules/GoogleTestAddTests.cmake" _gtest_add_tests_src)
+string(FIND "${_gtest_add_tests_src}" "list(JOIN arg_TEST_PROPERTIES" _gtest_brackets_properties)
+if(_gtest_brackets_properties EQUAL -1)
+    set(QIMGV_GTEST_ESCAPE_ENV ON)
+else()
+    set(QIMGV_GTEST_ESCAPE_ENV OFF)
+endif()
+message(STATUS "gtest discovery: escape TEST_ENV separators = ${QIMGV_GTEST_ESCAPE_ENV}")
 function(qimgv_gtest_discover target)
-    string(REPLACE ";" "\\;" escaped_env "${TEST_ENV}")
-    gtest_discover_tests(${target} DISCOVERY_TIMEOUT 60 PROPERTIES ENVIRONMENT "${escaped_env}" TIMEOUT 300)
+    set(env "${TEST_ENV}")
+    if(QIMGV_GTEST_ESCAPE_ENV)
+        string(REPLACE ";" "\;" env "${TEST_ENV}")
+    endif()
+    gtest_discover_tests(${target} DISCOVERY_TIMEOUT 60 PROPERTIES ENVIRONMENT "${env}" TIMEOUT 300)
 endfunction()
 
 add_test(NAME ENGINE_CONTRACT COMMAND engine_contract_tests)
