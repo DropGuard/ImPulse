@@ -14,6 +14,17 @@ class TestListing : public ::testing::Test, protected EngineStackFixture {
   protected:
     TestListing() : EngineStackFixture("listing") {
     }
+
+    static bool overwriteLanded(const DirectoryManager &dm, const QString &source, const QString &destination,
+                                quint64 movingId, quint64 size) {
+        if(dm.fileCount() != 3UL || dm.containsFile(source))
+            return false;
+        const int index = dm.indexOfFile(destination);
+        if(index < 0)
+            return false;
+        const auto entry = dm.fileEntryAt(index);
+        return entry.id == movingId && entry.size == size;
+    }
 };
 
 TEST_F(TestListing, engineBridgePumpDeliversListed) {
@@ -249,6 +260,53 @@ TEST_F(TestListing, liveRenameMovesTheSameEntryWithoutChangingItsContent) {
     assertMirrorMatchesEngineExport(dm);
 }
 
+TEST_F(TestListing, overwriteWaitRejectsAnIntermediateThreeRowSnapshot) {
+    resetFixture();
+    EngineBridge bridge;
+    DirectoryManager dm{bridge};
+    const QString source = m_fixtureDir + "/over.jpg";
+    const QString destination = m_fixtureDir + "/img1.jpg";
+    const auto entry = [&](const QString &name, quint64 id, quint64 size) {
+        EngineBridge::EngineEntry row;
+        row.name = name;
+        row.path = m_fixtureDir + "/" + name;
+        row.size = size;
+        row.id = id;
+        row.contentRevision = 1;
+        return row;
+    };
+    EngineBridge::Snapshot snapshot;
+    snapshot.directory = m_fixtureDir;
+    snapshot.session = 1;
+    snapshot.revision = 1;
+    snapshot.files = {entry("img1.jpg", 1, 1), entry("img2.jpg", 2, 1), entry("img10.jpg", 3, 1),
+                      entry("over.jpg", 4, 7)};
+    const quint64 movingId = snapshot.files.back().id;
+    DirectoryManagerTestPeer::publish(dm, snapshot);
+    ASSERT_EQ(dm.fileCount(), 4UL);
+    EXPECT_FALSE(overwriteLanded(dm, source, destination, movingId, 7));
+
+    // A destination deletion can publish three rows before the rename lands.
+    // A count alone accepts this state even though the source has not moved.
+    ++snapshot.revision;
+    snapshot.files.erase(snapshot.files.begin());
+    DirectoryManagerTestPeer::publish(dm, snapshot);
+    ASSERT_EQ(dm.fileCount(), 3UL);
+    ASSERT_TRUE(dm.containsFile(source));
+    ASSERT_LT(dm.indexOfFile(destination), 0);
+    EXPECT_FALSE(overwriteLanded(dm, source, destination, movingId, 7));
+
+    ++snapshot.revision;
+    auto moving = snapshot.files.back();
+    snapshot.files.pop_back();
+    moving.name = "img1.jpg";
+    moving.path = destination;
+    snapshot.files.insert(snapshot.files.begin(), moving);
+    DirectoryManagerTestPeer::publish(dm, std::move(snapshot));
+    ASSERT_EQ(dm.fileCount(), 3UL);
+    EXPECT_TRUE(overwriteLanded(dm, source, destination, movingId, 7));
+}
+
 TEST_F(TestListing, overwriteRenameReplacesTheListedRow) {
     // rename(2) onto a path that is already listed. The kernel sends
     // MOVED_FROM + MOVED_TO all the same, and until the pair was answered
@@ -287,13 +345,16 @@ TEST_F(TestListing, overwriteRenameReplacesTheListedRow) {
     EXPECT_EQ(std::rename(from.constData(), to.constData()), 0);
 #endif
 
-    // four rows became three: an overwrite consumes the destination entry,
-    // which is the whole difference between this and a plain rename
-    ASSERT_TRY_EQ_TIMEOUT(dm.fileCount(), 3UL, 10000);
-    EXPECT_TRUE(!dm.containsFile(m_fixtureDir + "/over.jpg"));
-    // and the surviving row now describes the file that is actually there
-    EXPECT_EQ(dm.fileEntryAt(dm.indexOfFile(m_fixtureDir + "/img1.jpg")).size, 7UL);
-    EXPECT_EQ(dm.fileEntryAt(dm.indexOfFile(m_fixtureDir + "/img1.jpg")).id, movingId);
+    // Removing the old destination already leaves three rows. Wait for the
+    // moving row to reach its destination, not that intermediate count.
+    ASSERT_TRY_TRUE_TIMEOUT(overwriteLanded(dm, m_fixtureDir + "/over.jpg", m_fixtureDir + "/img1.jpg", movingId, 7),
+                            10000);
+    EXPECT_EQ(dm.fileCount(), 3UL);
+    EXPECT_FALSE(dm.containsFile(m_fixtureDir + "/over.jpg"));
+    const int replaced = dm.indexOfFile(m_fixtureDir + "/img1.jpg");
+    ASSERT_GE(replaced, 0);
+    EXPECT_EQ(dm.fileEntryAt(replaced).size, 7UL);
+    EXPECT_EQ(dm.fileEntryAt(replaced).id, movingId);
     assertMirrorMatchesEngineExport(dm);
 }
 

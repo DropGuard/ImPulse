@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstring>
+#include <utility>
 
 #include <QDeadlineTimer> // the convergence deadline in assertMirrorMatchesEngineExport
 #include <QtEndian>
@@ -43,6 +44,15 @@
 #include "core_test_helpers.h"
 #include "testhelpers.h"
 #include "qimgv_engine.h"
+
+// Replays a historical publication without racing the live watcher. Rows still
+// enter the mirror only through DirectoryManager's production writer.
+class DirectoryManagerTestPeer {
+  public:
+    static void publish(DirectoryManager &manager, EngineBridge::Snapshot snapshot) {
+        manager.applySnapshot(std::move(snapshot));
+    }
+};
 
 class EngineStackFixture {
   public:

@@ -17,15 +17,6 @@
 #include "components/directorymanager/enginebridge.h"
 #include "components/directorymodel.h"
 
-// Replays a historical publication without racing the live watcher. Rows still
-// enter the mirror only through DirectoryManager's production writer.
-class DirectoryManagerTestPeer {
-  public:
-    static void publish(DirectoryManager &manager, EngineBridge::Snapshot snapshot) {
-        manager.applySnapshot(std::move(snapshot));
-    }
-};
-
 // Occupies the pool's only worker so Loader jobs stay deterministically
 // queued: the flight window's drop-and-promote is a queue operation, and a
 // queue operation cannot be asserted against a pool that drains itself.
