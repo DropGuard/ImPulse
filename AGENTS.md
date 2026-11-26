@@ -13,8 +13,7 @@ directory is an include root, and a layer compiles against only the roots
 seeing the engine bridge, or R17 a controller reaching `core.h` or
 `gui/mainwindow.h` through any chain is a compile error; the engine's C ABI
 header visible to `qimgv_engine_access` alone) and
-`src/tests/architecture_rules.py` (R2 FFI vocabulary whitelist, R4 settings deref, R5 ABI pin, R8 settings-table keys, R9
-single-Thumbnailer owner, R10 fd-shell purity (both shells: `fd.rs`,
+`src/tests/architecture_rules.py` (R2 FFI vocabulary whitelist, R4 settings deref, R5 ABI pin, R8 settings-table keys, R10 fd-shell purity (both shells: `fd.rs`,
 `fd_windows.rs`), R11 key-door whitelist, R11b
 ShortcutOverride-claim whitelist, R13 no-suite-
 spawns-itself — per-test process isolation is the test framework's job now,
@@ -26,7 +25,8 @@ include roots — no `../`, no absolute path, no macro include). The action
 table checks itself at compile time (`actions_table.h`: every default binding
 names a registered action; the global table shares no key with a scope table,
 because two live claims of one key fire nothing), and a Core-level test
-asserts every registered action is connected
+asserts every registered action is connected, and a second live Thumbnailer
+is a qFatal (the process has one, Core's)
 — **structural rules live in the
 test suites, not in prose**. Two ownership rules are absolute and are
 enforced by construction rather than by discipline: the QObject parent tree

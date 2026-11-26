@@ -30,7 +30,19 @@ class CacheSweepJob : public PoolJob {
 
 } // namespace
 
+// The process has one Thumbnailer, and Core owns it. The grid and the strip
+// each constructing their own made every broadcast thumbnail request run the
+// same decode twice, handed two mpv writers one frame file, and doubled every
+// report path; everything else takes Core's by reference. Counted here rather
+// than scanned for as text (it was R9 in architecture_rules.py), so a second
+// instance fails however it is spelled: a member, new, make_unique. The gtest
+// suites run each case in its own process, and none builds two.
+static std::atomic<int> s_liveThumbnailers{0};
+
 Thumbnailer::Thumbnailer(WorkerPool &_pool) : m_pool(_pool) {
+    if(s_liveThumbnailers.fetch_add(1) != 0)
+        qFatal("Thumbnailer: a second instance while one is alive; the process has one, "
+               "Core's, and everything else takes it by reference");
     // the shared freedesktop store, not an app-private directory: this is the
     // whole point of the format — a thumbnail Dolphin already made is a hit
     m_cache = new ThumbnailCache(ThumbnailCache::rootDir());
@@ -47,6 +59,7 @@ void Thumbnailer::scheduleSweep(int idleDays, qint64 byteCap, std::atomic<Qt::HA
 }
 
 Thumbnailer::~Thumbnailer() {
+    s_liveThumbnailers.fetch_sub(1);
     m_pool.drain(PoolOwner::Thumbnailer); // the queued jobs die with the returned vector
     // A frame extraction in progress would otherwise be waited out for its whole
     // 8 s timeout while the app sits in a destructor. Marking it frees the worker
