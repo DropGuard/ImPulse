@@ -3,8 +3,11 @@
 target_sources(qimgv_widgets PRIVATE
     centralwidget.cpp
     contextmenu.cpp
-    ioverlayhost.cpp
-    ioverlayhost.h
+    ${CMAKE_SOURCE_DIR}/src/widgets_api/gui/ioverlayhost.cpp
+    ${CMAKE_SOURCE_DIR}/src/widgets_api/gui/ioverlayhost.h
+    # dialoghost.h lives in widgets_api, apart from its .cpp: AUTOMOC pairs a
+    # header only with a same-directory .cpp, so it is listed here for moc
+    ${CMAKE_SOURCE_DIR}/src/widgets_api/gui/dialoghost.h
     mainwindow.cpp
 
     customwidgets/actionbutton.cpp

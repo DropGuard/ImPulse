@@ -36,22 +36,23 @@ ORDER = ['base', 'engine_access', 'model', 'widgets', 'app', 'exe']
 # the lowest layer that includes it; a header placed above its lowest includer
 # would be an upward include by construction.
 HEADER_ONLY = {
-    'settings_table.h': 'base',
-    'actions_table.h': 'model',
-    'components/scaler/scalerrequest.h': 'model',
-    'sourcecontainers/loadpolicy.h': 'model',
-    'appstate.h': 'widgets',                  # State and the title assembly: the window reads them
-    'gui/dialogs/dialogresult.h': 'widgets',
-    'gui/icoreview.h': 'widgets',
-    'gui/icropsurface.h': 'widgets',
-    'gui/ipendingsurface.h': 'widgets',
-    'gui/iuserinteractions.h': 'widgets',
-    'gui/overlays/cropanswer.h': 'widgets',
-    'utils/scheduler.h': 'app',               # only Core and the controllers schedule
+    'base/settings_table.h': 'base',
+    'model/actions_table.h': 'model',
+    'model/components/scaler/scalerrequest.h': 'model',
+    'model/sourcecontainers/loadpolicy.h': 'model',
+    'widgets_api/appstate.h': 'widgets',                  # State and the title assembly: the window reads them
+    'widgets_api/gui/dialogs/dialogresult.h': 'widgets',
+    'widgets_api/gui/icoreview.h': 'widgets',
+    'widgets_api/gui/icropsurface.h': 'widgets',
+    'widgets/gui/ipendingsurface.h': 'widgets',
+    'widgets_api/gui/iuserinteractions.h': 'widgets',
+    'widgets/gui/overlays/cropanswer.h': 'widgets',
+    'controllers/utils/scheduler.h': 'app',               # only Core and the controllers schedule
+    'widgets_api/gui/dialoghost.h': 'widgets',   # its .cpp is widgets/gui/dialoghost.cpp
 }
 
-R17_FORBIDDEN = ('core.h', 'gui/mainwindow.h')
-R17_SOURCE = re.compile(r'^(?:[a-z]*controller|selectionquery)\.cpp$')
+R17_FORBIDDEN = ('app/core.h', 'widgets/gui/mainwindow.h')
+R17_SOURCE = re.compile(r'^controllers/(?:[a-z]*controller|selectionquery)\.cpp$')
 R17_FLOOR = 5       # four controllers and the selection query
 OBJECT_FLOOR = 100  # 135 production objects today
 FFI_HEADER = 'engine/qimgv-engine-ffi/include/qimgv_engine.h'

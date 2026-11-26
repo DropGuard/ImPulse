@@ -498,7 +498,7 @@ everything rides inside: the engine, OpenCV, exiv2 and libmpv. The release
 step needs the real GitHub API and is only proven on a runner.
 
 A tag push lands a **draft** release with `ImPulse-<version>-x86_64.AppImage`
-and its sha256; the tag must match the version in `src/appversion.cpp`.
+and its sha256; the tag must match the version in `src/base/appversion.cpp`.
 Publish the draft only after the bundle has survived a start on a real
 desktop — that check is the one thing CI cannot do
 (`gh release edit <tag> --draft=false`, or the web UI).

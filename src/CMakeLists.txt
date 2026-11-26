@@ -65,16 +65,27 @@ qt_add_lrelease(qimgv TS_FILES ${TS_FILES})
 # archive would let the linker drop it. An object library is linked whole.
 
 add_library(qimgv_base STATIC
-    appversion.cpp
-    settings.cpp
-    settings_theme.cpp
-    sharedresources.cpp
-    shortcutbuilder.cpp
-    themestore.cpp
-    utils/inputmap.cpp
-    utils/script.cpp
+    base/appversion.cpp
+    base/settings.cpp
+    base/settings_theme.cpp
+    base/sharedresources.cpp
+    base/shortcutbuilder.cpp
+    base/themestore.cpp
+    base/utils/inputmap.cpp
+    base/utils/script.cpp
 )
-target_include_directories(qimgv_base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# One include root per layer directory. This commit only moves files: every
+# root is still public from the bottom layer, so every file resolves the same
+# includes it resolved from src/ before. Narrowing each layer to the roots below
+# it is the next change.
+target_include_directories(qimgv_base PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/base
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine_access
+    ${CMAKE_CURRENT_SOURCE_DIR}/model
+    ${CMAKE_CURRENT_SOURCE_DIR}/widgets_api
+    ${CMAKE_CURRENT_SOURCE_DIR}/widgets
+    ${CMAKE_CURRENT_SOURCE_DIR}/controllers
+    ${CMAKE_CURRENT_SOURCE_DIR}/app)
 # The external dependencies ride on the bottom layer, PUBLIC, exactly as they
 # rode on qimgv_nongui: narrowing them per layer is a separate change.
 target_link_libraries(qimgv_base PUBLIC
@@ -108,7 +119,7 @@ if(OPENCV_SUPPORT)
     target_link_libraries(qimgv_base PUBLIC ${OpenCV_LIBS})
 endif()
 
-add_library(qimgv_engine_access STATIC components/directorymanager/enginebridge.cpp)
+add_library(qimgv_engine_access STATIC engine_access/components/directorymanager/enginebridge.cpp)
 target_include_directories(qimgv_engine_access PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../engine/qimgv-engine-ffi/include)
 # PRIVATE: the engine's symbols still reach every executable's link line (a
 # static library's private links are carried as link-only), but no consumer
@@ -116,28 +127,28 @@ target_include_directories(qimgv_engine_access PRIVATE ${CMAKE_CURRENT_SOURCE_DI
 target_link_libraries(qimgv_engine_access PUBLIC qimgv_base PRIVATE qimgv_engine_ffi)
 
 add_library(qimgv_model STATIC
-    components/documentinput.cpp
-    components/fullpixelsjob.cpp
-    gui/idirectoryview.cpp
+    model/components/documentinput.cpp
+    model/components/fullpixelsjob.cpp
+    model/gui/idirectoryview.cpp
 )
 target_link_libraries(qimgv_model PUBLIC qimgv_engine_access)
 
 add_library(qimgv_widgets STATIC
-    gui/windowshell.cpp
-    gui/overlayhost.cpp
-    gui/dialoghost.cpp
-    gui/crop/cropcontroller.cpp
+    widgets/gui/windowshell.cpp
+    widgets/gui/overlayhost.cpp
+    widgets/gui/dialoghost.cpp
+    widgets/gui/crop/cropcontroller.cpp
 )
 target_link_libraries(qimgv_widgets PUBLIC qimgv_model Qt6::OpenGLWidgets)
 
 add_library(qimgv_app STATIC
-    core.cpp
-    navigationcontroller.cpp
-    fileopscontroller.cpp
-    selectionquery.cpp
-    editcontroller.cpp
-    transfercontroller.cpp
-    proxystyle.cpp
+    app/core.cpp
+    controllers/navigationcontroller.cpp
+    controllers/fileopscontroller.cpp
+    controllers/selectionquery.cpp
+    controllers/editcontroller.cpp
+    controllers/transfercontroller.cpp
+    app/proxystyle.cpp
 )
 target_link_libraries(qimgv_app PUBLIC qimgv_widgets)
 
@@ -155,13 +166,13 @@ foreach(layer qimgv_base qimgv_engine_access qimgv_model qimgv_widgets qimgv_app
     endif()
 endforeach()
 
-add_subdirectory(components)
-add_subdirectory(sourcecontainers)
-add_subdirectory(utils)
-add_subdirectory(gui)
+add_subdirectory(model/components)
+add_subdirectory(model/sourcecontainers)
+add_subdirectory(model/utils)
+add_subdirectory(widgets/gui)
 add_subdirectory(tests)
 if(OPENCV_SUPPORT)
-    add_subdirectory(3rdparty/QtOpenCV)
+    add_subdirectory(model/3rdparty/QtOpenCV)
 endif()
 
 # C++ STANDARD

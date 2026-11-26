@@ -71,9 +71,13 @@ def main():
             for line in entry['lines']:
                 slot[0 if line['count'] > 0 else 1] += 1
 
+    # k is src-relative and starts with its layer directory; the gui/ tree is
+    # whatever sits under gui/ inside a layer (widgets, widgets_api, model)
+    def is_gui(k):
+        return k.split('/', 1)[-1].startswith('gui/')
     logic = {k: v for k, v in stats.items()
-             if not k.startswith('gui/') and not k.startswith('tests/')}
-    gui = {k: v for k, v in stats.items() if k.startswith('gui/')}
+             if not is_gui(k) and not k.startswith('tests/')}
+    gui = {k: v for k, v in stats.items() if is_gui(k)}
     lc, lu = sum(v[0] for v in logic.values()), sum(v[1] for v in logic.values())
     g_c, g_u = sum(v[0] for v in gui.values()), sum(v[1] for v in gui.values())
     if lc + lu:

@@ -175,7 +175,7 @@ jobs:
           cmake --build build-appimage -j$(nproc)
       - name: assemble the AppDir
         run: |
-          VERSION=$(grep -oP 'appVersion\(\K[0-9,]+' src/appversion.cpp | tr ',' '.')
+          VERSION=$(grep -oP 'appVersion\(\K[0-9,]+' src/base/appversion.cpp | tr ',' '.')
           APPDIR=AppDir
           mkdir -p "$APPDIR/usr/bin/plugins" \
                    "$APPDIR/usr/share/applications" \
@@ -223,7 +223,7 @@ jobs:
                 AppDir/usr/lib/libstdc++.so*
       - name: pack
         run: |
-          VERSION=$(grep -oP 'appVersion\(\K[0-9,]+' src/appversion.cpp | tr ',' '.')
+          VERSION=$(grep -oP 'appVersion\(\K[0-9,]+' src/base/appversion.cpp | tr ',' '.')
           export APPIMAGE_EXTRACT_AND_RUN=1
           ./appimagetool.AppImage --appimage-extract-and-run AppDir "ImPulse-${VERSION}-x86_64.AppImage"
       - name: smoke (the bundle must survive a headless start)
@@ -242,7 +242,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION=$(grep -oP 'appVersion\(\K[0-9,]+' src/appversion.cpp | tr ',' '.')
+          VERSION=$(grep -oP 'appVersion\(\K[0-9,]+' src/base/appversion.cpp | tr ',' '.')
           # a tag that disagrees with the shipped version string would publish a lie
           test "v${VERSION}" = "${GITHUB_REF_NAME}" || {
               echo "tag ${GITHUB_REF_NAME} does not match appversion v${VERSION}" >&2

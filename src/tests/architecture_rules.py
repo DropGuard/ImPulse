@@ -20,7 +20,7 @@ def sources():
     # pre-commit hook ask: each gate used to name the main root itself, and
     # each therefore missed plugins/ — nine of these rules never saw plugin code.
     # root-relative, which is what every rule below was written against
-    # ('gui/overlays/x.cpp', 'core.h', 'tests/...'). The plugin files arrive
+    # ('widgets/gui/overlays/x.cpp', 'app/core.h', 'tests/...'). The plugin files arrive
     # as 'player_mpv/src/x.cpp' — no rule's prefix matches them, so they are
     # scanned (R2, R3, R10, R11, R14) without any rule changing meaning.
     for path, rel in tree_scope.sources(repo_relative=False):
@@ -62,7 +62,7 @@ scanned = {}
 # Comments count as mentions on purpose: a header that documents "takes a
 # qimgv_engine*" is teaching the next reader to write one.
 ALLOWED_FFI_CALLERS = {
-    'components/directorymanager/enginebridge.cpp',
+    'engine_access/components/directorymanager/enginebridge.cpp',
 }
 # the FFI vocabulary as it appears in code or prose: the type name in any form,
 # its functions, and the header
@@ -88,15 +88,15 @@ for path, rel in sources():
 # (thumbnailerrunnable, documentinfo, imagestatic, video); the rule is a pure
 # assertion now.
 OFFTHREAD = {
-    'components/fullpixelsjob.cpp',
-    'components/editjob.cpp',
-    'components/savejob.cpp',
-    'components/loader/loaderrunnable.cpp',
-    'components/scaler/scalerrunnable.cpp',
-    'components/thumbnailer/thumbnailerrunnable.cpp',
-    'sourcecontainers/documentinfo.cpp',
-    'sourcecontainers/imagestatic.cpp',
-    'sourcecontainers/video.cpp',
+    'model/components/fullpixelsjob.cpp',
+    'model/components/editjob.cpp',
+    'model/components/savejob.cpp',
+    'model/components/loader/loaderrunnable.cpp',
+    'model/components/scaler/scalerrunnable.cpp',
+    'model/components/thumbnailer/thumbnailerrunnable.cpp',
+    'model/sourcecontainers/documentinfo.cpp',
+    'model/sourcecontainers/imagestatic.cpp',
+    'model/sourcecontainers/video.cpp',
 }
 for path, rel in sources():
     if rel not in OFFTHREAD:
@@ -166,7 +166,7 @@ if not any(f.startswith('R5 cannot run') for f in failures):
 # Rule 7: only applySnapshot can access the mirror vectors mutably.
 MIRROR_ROWS = re.compile(r'\bm_(?:file|dir)EntryVec\b')
 DM_METHOD = re.compile(r'^\w.*\bDirectoryManager::(\w+)\([^;]*\)\s*(const)?\s*\{')
-dm_path = os.path.join(SRC, 'components', 'directorymanager', 'directorymanager.cpp')
+dm_path = os.path.join(SRC, 'model', 'components', 'directorymanager', 'directorymanager.cpp')
 if os.path.exists(dm_path):
     scanned['R7'] = scanned.get('R7', 0) + 1
     method = '?'
@@ -193,7 +193,7 @@ else:
 # deliberately, the way R2 lists authorized FFI callers: adding a name to this
 # set is the review, and the review has to be read.
 TABLE_KEYS = set()
-table_path = os.path.join(SRC, 'settings_table.h')
+table_path = os.path.join(SRC, 'base/settings_table.h')
 if os.path.exists(table_path):
     # The factory NAME is not part of the contract: a row is
     # `<anything>("key", ...)` assigned into a SettingDesc. Matching a fixed
@@ -211,7 +211,7 @@ MAPPING_EXEMPT = {
     'mpvBinary',      # resolves to a fallback binary by file existence
     'panelPosition',  # maps a string to an enum member, else-branch is the default
 }
-settings_path = os.path.join(SRC, 'settings.cpp')
+settings_path = os.path.join(SRC, 'base/settings.cpp')
 if len(TABLE_KEYS) < R8_KEY_FLOOR:
     failures.append(f"R8 cannot run: settings_table.h parsed to {len(TABLE_KEYS)} keys "
                     f"(floor {R8_KEY_FLOOR}) — the row shape changed, fix this rule's parse "
@@ -236,7 +236,7 @@ for path, rel in sources():
         continue
     scanned['R9'] = scanned.get('R9', 0) + 1
     for lineno, line in enumerate(text_of(path).splitlines(), 1):
-        if THUMB_VALUE_OWNER.search(line) and rel != 'core.h':
+        if THUMB_VALUE_OWNER.search(line) and rel != 'app/core.h':
             failures.append(f"R9 second Thumbnailer owner: {rel}:{lineno} declares a Thumbnailer "
                             "value member — the process has exactly one, owned by Core; "
                             "take it by reference")
@@ -307,21 +307,21 @@ else:
 # exactly how the up-arrow fit-width easter egg stayed invisible for years:
 # it intercepted keys before the action system, in a door no reader suspected.
 ALLOWED_KEY_DOORS = {
-    'gui/contextmenu.cpp',                   # popup: item navigation, no forwarding
-    'gui/folderview/foldergridview.cpp',     # widget-standard grid navigation
-    'gui/customwidgets/thumbnailview.cpp',   # shift state for range selection
-    'gui/folderview/treeviewcustom.cpp',     # widget-standard tree navigation
-    'gui/folderview/fvoptionspopup.cpp',     # Esc-only popup
-    'gui/crop/croppanel.cpp',    # modal editing surface: crop workflow keys
-    'gui/crop/cropoverlay.cpp',          # crop workflow keys; save chords commit the pending crop
-    'gui/overlays/renameoverlay.cpp',        # modal input with a curated passthrough
-    'gui/overlays/copyoverlay.cpp',          # modal surface with its own per-destination hotkeys
-    'gui/overlays/saveconfirmoverlay.cpp',   # modal prompt: its three answers + Esc, rest to the action system
-    'gui/dialogs/resizedialog.cpp',          # modal dialog: Enter applies, Esc rejects
-    'gui/overlays/changelogwindow.cpp',      # Esc-only window
-    'gui/customwidgets/styledcombobox.cpp',  # input routing (ignore-all)
-    'gui/customwidgets/spinboxinputfix.cpp', # numeric input guard
-    'gui/customwidgets/keysequenceedit.cpp', # the keymap's capture device
+    'widgets/gui/contextmenu.cpp',                   # popup: item navigation, no forwarding
+    'widgets/gui/folderview/foldergridview.cpp',     # widget-standard grid navigation
+    'widgets/gui/customwidgets/thumbnailview.cpp',   # shift state for range selection
+    'widgets/gui/folderview/treeviewcustom.cpp',     # widget-standard tree navigation
+    'widgets/gui/folderview/fvoptionspopup.cpp',     # Esc-only popup
+    'widgets/gui/crop/croppanel.cpp',    # modal editing surface: crop workflow keys
+    'widgets/gui/crop/cropoverlay.cpp',          # crop workflow keys; save chords commit the pending crop
+    'widgets/gui/overlays/renameoverlay.cpp',        # modal input with a curated passthrough
+    'widgets/gui/overlays/copyoverlay.cpp',          # modal surface with its own per-destination hotkeys
+    'widgets/gui/overlays/saveconfirmoverlay.cpp',   # modal prompt: its three answers + Esc, rest to the action system
+    'widgets/gui/dialogs/resizedialog.cpp',          # modal dialog: Enter applies, Esc rejects
+    'widgets/gui/overlays/changelogwindow.cpp',      # Esc-only window
+    'widgets/gui/customwidgets/styledcombobox.cpp',  # input routing (ignore-all)
+    'widgets/gui/customwidgets/spinboxinputfix.cpp', # numeric input guard
+    'widgets/gui/customwidgets/keysequenceedit.cpp', # the keymap's capture device
 }
 for path, rel in sources():
     if rel.startswith('tests/'):
@@ -335,17 +335,17 @@ for path, rel in sources():
 # a claim outside this list is a second easter-egg hatch: it can silently
 # suppress every binding in the table, from a door no reader suspected.
 ALLOWED_OVERRIDE_DOORS = {
-    'gui/overlays/saveconfirmoverlay.cpp',   # the walk/view/exit keys are the prompt's to consume
-    'gui/overlays/copyoverlay.cpp',          # digits 1-9 are its per-destination hotkeys
-    'gui/crop/cropoverlay.cpp',              # the save chord commits the pending crop first
-    'gui/customwidgets/spinboxinputfix.cpp', # the spin box owns its editing keys (arrows included)
-    'gui/overlays/changelogwindow.cpp',      # Esc-local what's-new popup (filter on the focused button)
-    'gui/contextmenu.cpp',                   # popup: owns its keyboard outright
-    'gui/folderview/fvoptionspopup.cpp',     # popup: owns its keyboard outright
-    'gui/customwidgets/keysequenceedit.cpp', # the capture device takes every raw key
-    'gui/overlays/renameoverlay.cpp',        # filter on the focused line edit; exit chords pass through
-    'gui/folderview/treeviewcustom.cpp',     # the tree owns its keys (navigation + search)
-    'gui/customwidgets/styledcombobox.cpp',  # ignore-all routing: every key must be delivered to be ignored
+    'widgets/gui/overlays/saveconfirmoverlay.cpp',   # the walk/view/exit keys are the prompt's to consume
+    'widgets/gui/overlays/copyoverlay.cpp',          # digits 1-9 are its per-destination hotkeys
+    'widgets/gui/crop/cropoverlay.cpp',              # the save chord commits the pending crop first
+    'widgets/gui/customwidgets/spinboxinputfix.cpp', # the spin box owns its editing keys (arrows included)
+    'widgets/gui/overlays/changelogwindow.cpp',      # Esc-local what's-new popup (filter on the focused button)
+    'widgets/gui/contextmenu.cpp',                   # popup: owns its keyboard outright
+    'widgets/gui/folderview/fvoptionspopup.cpp',     # popup: owns its keyboard outright
+    'widgets/gui/customwidgets/keysequenceedit.cpp', # the capture device takes every raw key
+    'widgets/gui/overlays/renameoverlay.cpp',        # filter on the focused line edit; exit chords pass through
+    'widgets/gui/folderview/treeviewcustom.cpp',     # the tree owns its keys (navigation + search)
+    'widgets/gui/customwidgets/styledcombobox.cpp',  # ignore-all routing: every key must be delivered to be ignored
 }
 for path, rel in sources():
     if rel.startswith('tests/'):
@@ -365,8 +365,8 @@ for path, rel in sources():
 # reports it earlier and by name. runScript is a plain signal carrier for the
 # dynamic script actions (no QAction exists for "s:<name>"), connects by the
 # signal idiom instead of connectAction, and is expected here.
-am_text = text_of(os.path.join(SRC, 'components', 'actionmanager', 'actionmanager.cpp'))
-connected_actions = set(re.findall(r'connectAction\("([^"]+)"', text_of(os.path.join(SRC, 'core.cpp'))))
+am_text = text_of(os.path.join(SRC, 'model', 'components', 'actionmanager', 'actionmanager.cpp'))
+connected_actions = set(re.findall(r'connectAction\("([^"]+)"', text_of(os.path.join(SRC, 'app/core.cpp'))))
 
 # The action census lives in actions_table.h now (actions_table.h's own
 # census test proves it equal to the live registry at runtime). R12 reads
@@ -377,7 +377,7 @@ connected_actions = set(re.findall(r'connectAction\("([^"]+)"', text_of(os.path.
 # When the registry loop replaces the hand-written list, the old list parse
 # goes away WITH its assertion, and the floor below keeps the rule from
 # passing on an empty parse.
-actions_table_text = text_of(os.path.join(SRC, 'actions_table.h'))
+actions_table_text = text_of(os.path.join(SRC, 'model/actions_table.h'))
 table_actions = set(re.findall(r'MAKE\("([^"]+)"', actions_table_text))
 registered_actions = table_actions
 R12_ACTION_FLOOR = 75  # 81 today; the floor is the "rule went blind" alarm
@@ -539,7 +539,7 @@ for path, rel in sources():
 THUMB_WIDGET_NAME = re.compile(r'thumbnailwidget', re.IGNORECASE)
 OWNERSHIP_VERB = re.compile(r'\bdelete\b|\b(?:addItem|removeItem)\s*\(')
 DELETED_MEMBER = re.compile(r'=\s*delete\b')
-WINDOW_OWNER = 'gui/customwidgets/thumbnailwindow.cpp'
+WINDOW_OWNER = 'widgets/gui/customwidgets/thumbnailwindow.cpp'
 for path, rel in sources():
     if rel.startswith('tests'):
         continue
@@ -581,8 +581,8 @@ def _r17_code(text):
 
 
 R17_FLOOR = 10  # 10 today: four controllers and the selection query, .h and .cpp
-r17_files = sorted(set(_glob.glob(os.path.join(SRC, '*controller.h')) + _glob.glob(os.path.join(SRC, '*controller.cpp')) +
-                       _glob.glob(os.path.join(SRC, 'selectionquery.*'))))
+r17_files = sorted(set(_glob.glob(os.path.join(SRC, 'controllers', '*controller.h')) + _glob.glob(os.path.join(SRC, 'controllers', '*controller.cpp')) +
+                       _glob.glob(os.path.join(SRC, 'controllers', 'selectionquery.*'))))
 if len(r17_files) < R17_FLOOR:
     failures.append(f"R17 cannot run: {len(r17_files)} controller files found (floor {R17_FLOOR}) — a controller "
                     "was renamed or moved; fix the glob before trusting the tree")
@@ -600,12 +600,12 @@ for path in r17_files:
 # uses readShared, never a path decoder. Thumbnail source decoding and animation
 # have the same boundary. Saving consumes captured metadata and assembles its
 # output in memory before commit; only a video's temporary frame stays by path.
-R18_ANIMATION_FILES = {'sourcecontainers/imageanimated.h', 'sourcecontainers/imageanimated.cpp'}
+R18_ANIMATION_FILES = {'model/sourcecontainers/imageanimated.h', 'model/sourcecontainers/imageanimated.cpp'}
 R18_FILES = R18_ANIMATION_FILES | {
-    'sourcecontainers/documentinfo.h', 'sourcecontainers/documentinfo.cpp',
-    'sourcecontainers/imagestatic.h', 'sourcecontainers/imagestatic.cpp',
-    'utils/imagefactory.h', 'utils/imagefactory.cpp',
-    'components/editjob.h', 'components/editjob.cpp',
+    'model/sourcecontainers/documentinfo.h', 'model/sourcecontainers/documentinfo.cpp',
+    'model/sourcecontainers/imagestatic.h', 'model/sourcecontainers/imagestatic.cpp',
+    'model/utils/imagefactory.h', 'model/utils/imagefactory.cpp',
+    'model/components/editjob.h', 'model/components/editjob.cpp',
 }
 _R18_PATH_DOORS = re.compile(
     r'\b(?:QFile|QIcon|QMovie|QPixmap|CreateFile[AW]?|fopen|_wfopen)\b|'
@@ -703,13 +703,13 @@ for rel in sorted(R18_FILES):
     text = text_of(path)
     for lineno, reason in _r18_opens(text, animation=rel in R18_ANIMATION_FILES):
         failures.append(f'R18 {rel}:{lineno}: {reason} — consume the captured bytes instead')
-    if rel not in {'sourcecontainers/documentinfo.cpp', 'components/editjob.cpp'} and _r18_recaptures(
-            text, static_save=rel == 'sourcecontainers/imagestatic.cpp'):
+    if rel not in {'model/sourcecontainers/documentinfo.cpp', 'model/components/editjob.cpp'} and _r18_recaptures(
+            text, static_save=rel == 'model/sourcecontainers/imagestatic.cpp'):
         failures.append(f'R18 {rel}: source capture belongs to DocumentInfo::capture, not another decode read')
 
 # Only the source decoder belongs to this boundary. The video helper reads an
 # mpv-created temporary PNG and must not be mistaken for a source path reader.
-thumb_rel = 'components/thumbnailer/thumbnailerrunnable.cpp'
+thumb_rel = 'model/components/thumbnailer/thumbnailerrunnable.cpp'
 thumb_code = _r17_code(text_of(os.path.join(SRC, thumb_rel)))
 thumb_decode = re.search(r'\bThumbnailerRunnable::createThumbnail\s*\([^)]*\)\s*\{.*?^}',
                          thumb_code, re.S | re.M)
@@ -724,7 +724,7 @@ else:
 # The save pipeline may write QSaveFile, but Exiv2 only sees captured source
 # and encoded output bytes. Do not scan unrelated file operations or grant an
 # output-path exception to Exiv2: there is no post-commit metadata writer.
-save_rel = 'utils/fileoperations.cpp'
+save_rel = 'model/utils/fileoperations.cpp'
 save_code = _r17_code(text_of(os.path.join(SRC, save_rel)))
 for name in ('saveWithBackup', 'carryMetadata'):
     save_function = re.search(r'\bFileOperations::' + name + r'\s*\(.*?^}', save_code, re.S | re.M)
