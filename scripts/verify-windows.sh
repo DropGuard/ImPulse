@@ -126,7 +126,10 @@ else
     echo "verify-windows: the check log did not come home; it is still in $remote:$remote_dir" >&2
 fi
 
-summary=$(grep -a -h -o -E '[0-9]+% tests passed, [0-9]+ tests? failed out of [0-9]+' "$evidence/check.log" 2>/dev/null | tail -1)
+# ctest drops the failed count when there is none: "100% tests passed out of
+# 467", not "..., 0 tests failed out of 467". The green run's ledger line read
+# "no ctest summary" until the count became optional.
+summary=$(grep -a -h -o -E '[0-9]+% tests passed(, [0-9]+ tests? failed)? out of [0-9]+' "$evidence/check.log" 2>/dev/null | tail -1)
 [ -n "$summary" ] || summary="no ctest summary"
 if [ -f "$evidence/LastTest.log" ]; then
     if command -v python3 > /dev/null 2>&1; then

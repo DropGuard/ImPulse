@@ -25,10 +25,17 @@
 # is not "Passed" is kept, a block with no status line included ("Unfinished":
 # a run cut off mid-test, or a log truncated in transit), because an
 # unrecognized outcome is exactly the one that must not be dropped silently.
+#
+# A test skipped through SKIP_REGULAR_EXPRESSION (gtest's "[  SKIPPED ]")
+# carries no "Test <status>." line at all: ctest writes "Test Pass Reason:"
+# and, on the next line, "Skip regular expression found in output.". It was
+# reported as Unfinished, four false entries on every Windows run. It is
+# "Skipped" now, and still written: the file holds the skip's reason.
 import os, re, sys
 
 START = re.compile(rb'^\d+/\d+ Testing: (.+)$')
 STATUS = re.compile(rb'^Test (?!time\b)([A-Za-z][A-Za-z ]*)\.$')
+SKIP_REASON = re.compile(rb'^Skip (regular expression found in output|return code)')
 
 
 def blocks(data):
@@ -52,6 +59,8 @@ def blocks(data):
         found = STATUS.match(line)
         if found:
             status = found.group(1).decode('ascii')
+        elif status is None and SKIP_REASON.match(line):
+            status = 'Skipped'
         if line.startswith(b'"' + name.encode('utf-8') + b'" time elapsed:'):
             yield name, status or 'Unfinished', lines
             name = None

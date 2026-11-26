@@ -26,7 +26,12 @@ def block(n, name, status, body=b'[ RUN      ] x\n', closed=True):
     lines = [f'{n}/9 Testing: {name}'.encode(), f'{n}/9 Test: {name}'.encode(),
              b'Command: "t.exe"', b'Output:', b'-' * 10, body.rstrip(b'\n'), b'<end of output>',
              b'Test time =   0.33 sec', b'-' * 10]
-    if status:
+    if status == 'skip-regex':
+        # ctest's own wording for a SKIP_REGULAR_EXPRESSION match: no
+        # "Test <status>." line, a reason line instead
+        lines += [b'Test Pass Reason:',
+                  b'Skip regular expression found in output. Regex=[\\[  SKIPPED \\]]']
+    elif status:
         lines.append(f'Test {status}.'.encode())
     if closed:
         lines.append(f'"{name}" end time: Nov 24 16:40 '.encode() + ZONE)
@@ -40,6 +45,7 @@ LOG = (b'Start testing: Nov 24 16:40 ' + ZONE + b'\r\n' + b'-' * 10 + b'\r\n'
        + block(2, 'Suite.fails', 'Failed', b'[probe] GetLastError 32\n')
        + block(3, 'Suite.fails', 'Failed')
        + block(4, 'Modes/Suite.param/name', 'Not Run')
+       + block(6, 'Suite.skipped', 'skip-regex', b'[  SKIPPED ] Suite.skipped (1 ms)\n')
        + block(5, 'Suite.cutOff', None, closed=False))
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -50,12 +56,14 @@ with tempfile.TemporaryDirectory() as tmp:
     os.makedirs(out)
     seen, written = ctest_failures.split(LOG, out)
 
-    expect(seen == 5, f'blocks seen: got {seen}, want 5')
+    expect(seen == 6, f'blocks seen: got {seen}, want 6')
     got = {os.path.basename(p): s for s, p in written}
     want = {
         'Suite.fails.log': 'Failed',
         'Suite.fails.2.log': 'Failed',  # the repeat is its own file, not an overwrite
         'Modes_Suite.param_name.log': 'Not Run',
+        'Suite.skipped.log': 'Skipped',  # a gtest skip, not a run cut off
+
         'Suite.cutOff.log': 'Unfinished',  # no status line: kept, not dropped
     }
     expect(got == want, f'files written: got {got}, want {want}')
