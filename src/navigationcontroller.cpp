@@ -35,9 +35,10 @@ inline constexpr int UpgradeDwellMs = 400;
 
 NavigationController::NavigationController(State *stateArg, INavigationHost *hostArg, ICoreView *viewArg,
                                            IOverlayHost *overlaysArg, DirectoryPresenter &thumbPresenterArg,
-                                           DirectoryPresenter &folderPresenterArg, QObject *parent)
+                                           DirectoryPresenter &folderPresenterArg, Scheduler &schedulerArg,
+                                           QObject *parent)
     : QObject(parent), m_state(stateArg), m_host(hostArg), m_view(viewArg), m_overlays(overlaysArg),
-      m_thumbPanelPresenter(thumbPresenterArg), m_folderViewPresenter(folderPresenterArg),
+      m_thumbPanelPresenter(thumbPresenterArg), m_folderViewPresenter(folderPresenterArg), m_scheduler(schedulerArg),
       m_folderEndAction(FOLDER_END_NO_ACTION), m_loopSlideshow(false) {
     m_slideshowTimer.setSingleShot(true);
     // the clock's tick is this controller's own pulse — wired here, where
@@ -636,7 +637,7 @@ void NavigationController::onModelItemReady(std::shared_ptr<Image> img, const QS
         // ever starting a decode; at rest the dwell is the only cost, and it
         // is invisible behind the tier-1 image already on screen.
         if(scaled)
-            QTimer::singleShot(UpgradeDwellMs, this, [this, path] {
+            m_scheduler.after(UpgradeDwellMs, this, [this, path] {
                 if(m_state->currentFilePath == path)
                     m_model->upgradeToFull(path);
             });

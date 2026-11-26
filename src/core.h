@@ -80,6 +80,10 @@ class Core : public QObject, public INavigationHost {
         // a recording sink: offscreen rendering and DESKTOP_SESSION do not
         // isolate Windows registry writes or SystemParametersInfoW.
         std::function<void(const QString &)> applyWallpaper;
+        // null -> the event loop's timers (QtScheduler). Tests that pin a
+        // time-based decision supply a scheduler they fire by hand, instead
+        // of sleeping on the wall clock and measuring the gap.
+        Scheduler *scheduler = nullptr;
     };
 
     // The no-argument form is the production assembly. Kept as a separate

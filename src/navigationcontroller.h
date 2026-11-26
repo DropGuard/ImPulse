@@ -12,6 +12,7 @@
 #include "settings.h" // ViewMode, SortingMode
 #include "utils/folderend.h"
 #include "utils/randomizer.h"
+#include "utils/scheduler.h"
 
 struct State;
 class Image;
@@ -42,7 +43,7 @@ class NavigationController : public QObject {
   public:
     explicit NavigationController(State *state, INavigationHost *host, ICoreView *view, IOverlayHost *overlays,
                                   DirectoryPresenter &thumbPanelPresenter, DirectoryPresenter &folderViewPresenter,
-                                  QObject *parent = nullptr);
+                                  Scheduler &scheduler, QObject *parent = nullptr);
     // the listing materializes on first load — the model arrives then
     void attachModel(DirectoryModel *model);
     // the coordinator pushes settings-derived policy on settingsChanged
@@ -144,6 +145,9 @@ class NavigationController : public QObject {
     DirectoryPresenter &m_thumbPanelPresenter;
     DirectoryPresenter &m_folderViewPresenter;
     DirectoryModel *m_model = nullptr; // arrives via attachModel
+    // deferred decisions (the full-res dwell) go through this, so a test can
+    // fire them by hand instead of sleeping on the wall clock
+    Scheduler &m_scheduler;
 
     // private state
     QTimer m_slideshowTimer;

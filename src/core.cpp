@@ -79,7 +79,7 @@ Core::Core(const Deps &deps)
     // the navigation object: both branches have set the seams it drives, so
     // it is constructed here, once — the listing arrives later, via attachModel
     m_nav = new NavigationController(&m_state, this, m_view, m_overlays, m_thumbPanelPresenter, m_folderViewPresenter,
-                                     this);
+                                     deps.scheduler ? *deps.scheduler : QtScheduler::instance(), this);
     m_fileOps = new FileOpsController(m_state, m_selection, this, m_view, m_dialogs, m_ui, m_overlays, this);
     m_transfer = new TransferController(m_selection, *m_nav, *m_fileOps, m_dialogs, m_overlays, this);
     m_editing =

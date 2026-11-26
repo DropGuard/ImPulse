@@ -1133,7 +1133,9 @@ TEST_F(TestCoreFileOps, navigationControllerConstructsAndWalksStandalone) {
     State state;
     RecordingNavHost host;
 
-    NavigationController nav(&state, &host, &m_view, &m_overlays, thumbPresenter, folderPresenter);
+    // no dwell is driven here: the production scheduler, as Core hands it
+    NavigationController nav(&state, &host, &m_view, &m_overlays, thumbPresenter, folderPresenter,
+                             QtScheduler::instance());
     DirectoryModel model(pool, bridge);
     nav.attachModel(&model);
 

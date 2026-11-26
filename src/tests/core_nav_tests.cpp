@@ -57,6 +57,7 @@
 #include "themestore.h"
 #include "core_test_helpers.h"
 #include "testhelpers.h"
+#include "manual_scheduler.h"
 #include "gui/customwidgets/floatingwidget.h"
 #include "gui/customwidgets/floatingwidgetcontainer.h"
 #include "gui/dialogs/resizedialog.h"
@@ -457,6 +458,16 @@ TEST_F(TestCoreNav, preloaderFollowsTheDirectionOfTravel) {
 // taskset-constrained cores, 2026-11-19: per-flip display latency ran to
 // ~1s at 2 cores).
 TEST_F(TestCoreNav, theFullResUpgradeWaitsForTheDwell) {
+    // The dwell is a decision, not a duration: a tier-1 frame landing for the
+    // file on screen SCHEDULES its full-res upgrade; when that deferred task
+    // runs, it upgrades only if the file still holds the view. The scheduler
+    // is handed in, so this test owns time: nothing fires until it says so.
+    // That replaces the old wall-clock pin (sleep, then assert the tier gap
+    // was >= 300 ms), which could not tell a late upgrade from a lost one and
+    // twice went red on a loaded Windows box. It also pins the half the old
+    // test had to leave out — a file left behind mid-flight never upgrades —
+    // because the left-behind dwells now fire at a moment the test chooses,
+    // not inside a pickup-vs-clearPool race.
     settings->setUsePreloader(true);
     QString dir = QDir(m_base).filePath("dwell");
     EXPECT_TRUE(QDir().mkpath(dir));
@@ -469,63 +480,53 @@ TEST_F(TestCoreNav, theFullResUpgradeWaitsForTheDwell) {
 
     EngineBridge bridge;
     QSignalSpy listed(&bridge, &EngineBridge::dirListed);
+    ManualScheduler scheduler;
     Core::Deps deps;
     deps.bridge = &bridge;
+    deps.scheduler = &scheduler;
     Core core(deps);
-    EXPECT_TRUE(core.loadPath(files.at(0)));
-    EXPECT_TRY_TRUE_TIMEOUT(sawDir(listed, dir), 10000);
 
-    QElapsedTimer clock;
-    clock.start();
-    qint64 scaledAt = -1, fullAt = -1;
+    QHash<QString, int> scaledFrames, fullFrames;
     QObject::connect(core.directoryModel().get(), &DirectoryModel::imageReady,
                      [&](std::shared_ptr<Image>, const QString &path, bool scaled) {
-                         if(path != files.at(2))
-                             return;
-                         if(scaled)
-                             scaledAt = clock.elapsed();
-                         else
-                             fullAt = clock.elapsed();
+                         ++(scaled ? scaledFrames : fullFrames)[path];
                      });
+    const auto tally = [&] {
+        QString out;
+        for(const QString &f : std::as_const(files))
+            out += QStringLiteral(" %1:scaled=%2,full=%3")
+                       .arg(QFileInfo(f).fileName())
+                       .arg(scaledFrames.value(f))
+                       .arg(fullFrames.value(f));
+        return out.toStdString() + " pending=" + std::to_string(scheduler.pending().size());
+    };
 
-    // b is left behind mid-flight (its tier-1 may or may not land before
-    // the flip away — either way the dwell decides its upgrade), and c
-    // holds the view
-    actionManager->action("nextImage")->trigger();
-    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), files.at(1), 10000);
-    actionManager->action("nextImage")->trigger();
-    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), files.at(2), 10000);
+    ASSERT_TRUE(core.loadPath(files.at(0)));
+    ASSERT_TRY_TRUE_TIMEOUT(sawDir(listed, dir), 10000);
+    // a is on screen at tier 1 before the flight starts: its dwell is pending
+    ASSERT_TRY_TRUE_TIMEOUT(scaledFrames.value(files.at(0)) == 1, 10000) << tally();
 
-    // the deterministic contract of the dwell: the full-res pass of the
-    // file that holds the view starts no earlier than the dwell after its
-    // tier-1 landed. The old code fired the upgrade in the same dispatch
-    // as the tier-1 delivery, so its gap was one decode (~35ms here); the
-    // dwell makes the gap dwell+decode. The "left-behind file never
-    // upgrades" half is NOT pinned here: its broken-code redness depends
-    // on a microsecond pickup-vs-clearPool race (the worker's job-destruction
-    // window), which would make this pin flaky in both directions.
-    // Wait for the full tier itself, not a fixed 2 s. The fixed sleep was the
-    // test's only wall-clock bound that load can break: twice in a full
-    // Windows check (3c6d64bc, 1752f706, both while ENGINE_RUST compiled
-    // beside -j4 suites) the full tier was simply not there yet at 2 s, and
-    // 25 stressed standalone runs could not say whether it was late or lost.
-    // A condition wait separates the two: late passes, lost still fails at the
-    // cap. The dwell bound below is a lower bound, which load can only widen.
-    (void)QTest::qWaitFor(
-        [&] {
-            return scaledAt >= 0 && fullAt >= 0;
-        },
-        10000);
-    // what a lost upgrade leaves behind, named at the moment of failure
-    EXPECT_TRUE(scaledAt >= 0 && fullAt >= 0)
-        << "c's two tiers never both arrived: scaledAt=" << scaledAt << " fullAt=" << fullAt
-        << " current=" << core.currentFilePath().toStdString() << " loaderBusy=" << core.directoryModel()->loaderBusy()
-        << " cLoaded=" << core.directoryModel()->isLoaded(files.at(2)) << " settled=" << core.isSettled();
-    const qint64 dwellGap = fullAt - scaledAt;
-    EXPECT_TRUE(dwellGap >= 300) << qPrintable(
-        QStringLiteral("the full-res pass started before the dwell elapsed (gap %1ms)").arg(dwellGap));
-    EXPECT_TRUE(dwellGap <= 10000) << "the full-res pass took absurdly long";
-    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    // b is passed mid-flight; c holds the view. Whatever b's tier-1 did,
+    // the flight settles with every dwell still unfired.
+    actionManager->action("nextImage")->trigger();
+    ASSERT_EQ(core.currentFilePath(), files.at(1));
+    actionManager->action("nextImage")->trigger();
+    ASSERT_EQ(core.currentFilePath(), files.at(2));
+    ASSERT_TRY_TRUE_TIMEOUT(scaledFrames.value(files.at(2)) == 1 && core.isSettled(), 10000) << tally();
+
+    // Before any dwell elapses, no file has been upgraded: the upgrade is
+    // deferred, not started. Every deferral is the dwell's length.
+    EXPECT_TRUE(fullFrames.isEmpty()) << "a full-res pass ran before any dwell elapsed:" << tally();
+    ASSERT_GE(scheduler.pending().size(), 2u) << "a's and c's tier-1 frames scheduled no dwell:" << tally();
+    for(const auto &deferred : scheduler.pending())
+        EXPECT_GE(deferred.ms, 300) << "a dwell shorter than the flight it exists to outlast";
+
+    // The dwells elapse. Only the file that held the view upgrades.
+    scheduler.fireAll();
+    ASSERT_TRY_TRUE_TIMEOUT(fullFrames.value(files.at(2)) == 1 && core.isSettled(), 10000) << tally();
+    EXPECT_EQ(fullFrames.value(files.at(0)), 0) << "a, left before its dwell elapsed, was upgraded:" << tally();
+    EXPECT_EQ(fullFrames.value(files.at(1)), 0) << "b, passed mid-flight, was upgraded:" << tally();
+    EXPECT_TRUE(scheduler.pending().empty()) << "the full-res frame scheduled another dwell:" << tally();
 }
 
 // A cold open whose file does not decode must still show the window. The
