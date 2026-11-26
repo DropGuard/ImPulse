@@ -46,15 +46,6 @@ pub enum DropReason {
     NoDirectory { kind: RawWatchKind },
     /// A subject-carrying record with no name in it.
     NoName { kind: RawWatchKind },
-    /// The destination's removal in an atomic replace. Windows reports
-    /// `MoveFileEx(REPLACE_EXISTING)` (every QSaveFile commit, every rename
-    /// over a listed name) as REMOVED for the destination, then the
-    /// rename pair onto it. inotify reports the same replace as the pair alone.
-    /// Reporting the removal would make the listing retire the row and admit a
-    /// new one under a new ID; folded, the pair lands on the listed name
-    /// exactly as it does on Linux: the row keeps its ID and its contents
-    /// change.
-    ReplacedByRename { name: String },
 }
 
 /// What one record (or the end of a batch) hands to the event stream, in order.
@@ -97,25 +88,14 @@ struct Held {
 /// stream order; `settle` closes a batch — a hold that reaches it never had
 /// its MOVED_TO beside it, because a 64 KiB read can in principle split a pair
 /// across its boundary.
-///
-/// A removal is held the same way, for the same reason: it may be the first
-/// act of an atomic replace (see [`DropReason::ReplacedByRename`]), whose
-/// other two acts are the very next records. The hold costs a removal only
-/// the wait until the next record of this stream or the end of the batch, and
-/// a removal that is not part of a replace is reported exactly as before and
-/// in stream order.
 #[derive(Default)]
 pub struct Pairer {
     held: Option<Held>,
-    held_delete: Option<RawWatchEvent>,
 }
 
 impl Pairer {
     pub fn new() -> Self {
-        Self {
-            held: None,
-            held_delete: None,
-        }
+        Self { held: None }
     }
 
     pub fn intake(&mut self, rec: Record, dir: Option<&Path>, live_wd: Option<i32>) -> Vec<Out> {
@@ -146,26 +126,6 @@ impl Pairer {
             && self.held.as_ref().is_some_and(|h| h.cookie == rec.cookie)
         {
             let held = self.held.take().expect("pairing just checked the hold");
-            // A removal held in front of this pair is the destination's own
-            // only when it names the destination in the same watch; anything
-            // else came before the move and reports first, in stream order.
-            if let Some(del) = self.held_delete.take() {
-                if del.wd == rec.wd
-                    && del.dir == dir
-                    && del.is_dir == is_dir
-                    && del.name.is_some()
-                    && del.name == name
-                {
-                    out.push(Out::Drop(DropReason::ReplacedByRename {
-                        name: del.name.unwrap_or_default(),
-                    }));
-                } else {
-                    out.push(Out::Report {
-                        ev: del,
-                        paired_cookie: None,
-                    });
-                }
-            }
             out.push(Out::Report {
                 ev: RawWatchEvent {
                     wd: rec.wd,
@@ -180,17 +140,7 @@ impl Pairer {
         }
         // Anything else that is part of this stream breaks the adjacency. A
         // MOVED_FROM holds instead of reporting — its pair may be the very
-        // next record — and so does a removal; everything else reports as
-        // itself. The one record that keeps a held removal held is the
-        // MOVED_FROM that may be the replace's second act, i.e. one with no
-        // move already held between them.
-        let keeps_delete = matches!(kind, RawWatchKind::MovedFrom) && self.held.is_none();
-        if !keeps_delete && let Some(del) = self.held_delete.take() {
-            out.push(Out::Report {
-                ev: del,
-                paired_cookie: None,
-            });
-        }
+        // next record — and everything else reports as itself.
         if let Some(held) = self.held.take() {
             out.push(Out::Unpaired {
                 ev: RawWatchEvent {
@@ -213,38 +163,24 @@ impl Pairer {
             });
             return out;
         }
-        let ev = RawWatchEvent {
-            wd: rec.wd,
-            dir: dir.to_path_buf(),
-            name,
-            is_dir,
-            kind,
-        };
-        if matches!(ev.kind, RawWatchKind::Deleted) {
-            self.held_delete = Some(ev);
-            return out;
-        }
         out.push(Out::Report {
-            ev,
+            ev: RawWatchEvent {
+                wd: rec.wd,
+                dir: dir.to_path_buf(),
+                name,
+                is_dir,
+                kind,
+            },
             paired_cookie: None,
         });
         out
     }
 
-    /// The batch ended. A hold reaching here never had the records that would
-    /// have folded it beside it. A held removal is always older than a held
-    /// move (a removal arriving behind a hold releases the hold first), so it
-    /// reports first.
+    /// The batch ended. A hold reaching here never had its MOVED_TO beside it.
     pub fn settle(&mut self) -> Vec<Out> {
-        let mut out = Vec::new();
-        if let Some(del) = self.held_delete.take() {
-            out.push(Out::Report {
-                ev: del,
-                paired_cookie: None,
-            });
-        }
-        if let Some(held) = self.held.take() {
-            out.push(Out::Unpaired {
+        match self.held.take() {
+            None => Vec::new(),
+            Some(held) => vec![Out::Unpaired {
                 ev: RawWatchEvent {
                     wd: held.wd,
                     dir: held.dir,
@@ -253,8 +189,7 @@ impl Pairer {
                     kind: RawWatchKind::MovedFrom,
                 },
                 cookie: held.cookie,
-            });
+            }],
         }
-        out
     }
 }

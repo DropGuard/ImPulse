@@ -286,7 +286,7 @@ pub fn apply_event_with_stats(
         },
         K::Created => arrive(state, &mut cx, ev, Arrival::Created),
         K::MovedTo => arrive(state, &mut cx, ev, Arrival::Moved),
-        K::Deleted | K::MovedFrom => remove_listed(state, dir, ev),
+        K::Deleted | K::MovedFrom => remove_listed(state, &cx, ev),
         K::Modified => {
             // A directory's own mtime carries no listing meaning (see the
             // canonical-dir note in `admit`), and no consumer mirrors it: the
@@ -428,12 +428,28 @@ fn admit(
     }
 }
 
-/// The path the record names is gone from the directory. Only the listing's own
-/// answer says whether that is a change: a delete for a path this listing never
-/// held is nothing, and saying so is what keeps a stale event from taking a row
-/// out of the wrong folder.
-fn remove_listed(state: &mut DirectoryState, dir: &Path, ev: &RawWatchEvent) -> WatchAction {
-    let path = subject_path(dir, ev.name.as_deref().unwrap_or(""));
+/// The record says the path left the directory. Only the listing's own answer
+/// says whether that is a change: a delete for a path this listing never held
+/// is nothing, and saying so is what keeps a stale event from taking a row out
+/// of the wrong folder.
+///
+/// The record is a hint and the disk is the fact. When the name is back on
+/// disk as the same kind of entry by the time the record is applied, the
+/// removal is history: something replaced the file behind the row, and the
+/// answer is the one an overwrite gets (`restat`: same row, new contents).
+/// This is what keeps an atomic replace one Modified on Windows, where
+/// `MoveFileEx(REPLACE_EXISTING)` reports REMOVED for the destination ahead of
+/// the rename pair onto it and a read may split the two across batches, so no
+/// rule about record order can fold them. inotify reports the same replace as
+/// the pair alone; on Linux this branch is reached only by a delete followed by
+/// a re-create of the name before the delete is applied, and it answers that
+/// the same way. A file whose deletion is still pending behind an open handle
+/// (Windows) fails its stat and is removed as before.
+fn remove_listed(state: &mut DirectoryState, cx: &Ctx<'_>, ev: &RawWatchEvent) -> WatchAction {
+    let path = subject_path(cx.dir, ev.name.as_deref().unwrap_or(""));
+    if !ev.is_dir && state.contains_path(&path) && cx.stats.stat(&path).is_ok_and(|m| m.is_file()) {
+        return restat(state, path, cx.stats);
+    }
     remove_or_ignore(state, path, ev.is_dir)
 }
 

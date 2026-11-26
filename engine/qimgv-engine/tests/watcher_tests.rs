@@ -1299,73 +1299,33 @@ fn a_directory_flag_rides_through_the_pairing() {
     }
 }
 
-// --- atomic replace: the destination's removal folds into the rename onto it --
+// --- atomic replace: a removal whose name is back on disk is an overwrite ------
 //
 // QSaveFile commits by renaming its temporary over the destination; std's
 // rename is the same call (rename(2) / MoveFileEx(REPLACE_EXISTING)). inotify
 // reports that as the move pair alone. ReadDirectoryChangesW reports the
-// destination's REMOVED first, then the pair. Unfolded, the listing retired the
-// row and admitted a new one under a new ID — the in-place save then looked
-// like a different file to everything keyed on the row.
+// destination's REMOVED first, then the pair, and a read may split them across
+// batches (19 of 40 runs under load on the Windows box), so no rule about record
+// order can fold them. The removal is decided by the disk instead: the name is
+// still there, so the row's file was replaced, not deleted.
 
-#[test]
-fn a_windows_replace_folds_the_destination_removal_into_the_rename() {
-    let mut p = Pairer::new();
-    let dir = Path::new("/A");
-    assert!(
-        p.intake(rec(7, 0x200, 0, Some("b.jpg")), Some(dir), Some(7))
-            .is_empty(),
-        "the removal holds: it may be a replace's first act"
-    );
-    assert!(
-        p.intake(rec(7, 0x40, 5, Some("b.jpg.tmp")), Some(dir), Some(7))
-            .is_empty(),
-        "the move's first half holds beside it"
-    );
-    let out = p.intake(rec(7, 0x80, 5, Some("b.jpg")), Some(dir), Some(7));
-    match out.as_slice() {
-        [
-            Out::Drop(DropReason::ReplacedByRename { name }),
-            Out::Report {
-                ev,
-                paired_cookie: Some(5),
-            },
-        ] => {
-            assert_eq!(name, "b.jpg");
-            assert_eq!(ev.name.as_deref(), Some("b.jpg"));
-            assert_eq!(
-                ev.kind,
-                RawWatchKind::Renamed {
-                    from: "b.jpg.tmp".into()
-                }
-            );
-        }
-        other => panic!("{other:?}"),
-    }
-    assert!(p.settle().is_empty(), "nothing is left held");
-}
-
-#[test]
-fn the_folded_replace_updates_the_listed_row_instead_of_replacing_it() {
-    // Pairer and apply_event together, on the real file system: the result is
-    // one Modified for the row that was there, which is the answer the Linux
-    // pair already gets (`an_unpaired_move_onto_a_listed_name_is_not_a_no_op`).
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("b.jpg"), b"b").unwrap();
-    let mut st = state_of(dir.path(), &["b.jpg"], &[], SortMode::Name);
+/// Pairer + apply_event over `records`, with a batch end after the records
+/// whose index is in `settle_after`; the applied changes in order.
+fn apply_records(
+    st: &mut qimgv_engine::DirectoryState,
+    dir: &std::path::Path,
+    records: &[Record],
+    settle_after: &[usize],
+) -> Vec<(Applied, String, u64)> {
     let filter = NameFilter::from_extensions(["jpg"]);
     let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
-    std::fs::write(dir.path().join("b.jpg.tmp"), b"bbbb").unwrap();
-    std::fs::rename(dir.path().join("b.jpg.tmp"), dir.path().join("b.jpg")).unwrap();
-
     let mut p = Pairer::new();
     let mut outs = Vec::new();
-    for r in [
-        rec(7, 0x200, 0, Some("b.jpg")),
-        rec(7, 0x40, 5, Some("b.jpg.tmp")),
-        rec(7, 0x80, 5, Some("b.jpg")),
-    ] {
-        outs.extend(p.intake(r, Some(dir.path()), Some(7)));
+    for (i, r) in records.iter().enumerate() {
+        outs.extend(p.intake(r.clone(), Some(dir), Some(7)));
+        if settle_after.contains(&i) {
+            outs.extend(p.settle());
+        }
     }
     outs.extend(p.settle());
     let mut applied = Vec::new();
@@ -1373,182 +1333,134 @@ fn the_folded_replace_updates_the_listed_row_instead_of_replacing_it() {
         if let Out::Report { ev, .. } | Out::Unpaired { ev, .. } = out
             && let WatchAction::Changed {
                 kind, path, size, ..
-            } = apply_event(&mut st, &filter, &mut overrides, false, &ev)
+            } = apply_event(st, &filter, &mut overrides, false, &ev)
         {
             applied.push((kind, path, size));
         }
     }
-    match applied.as_slice() {
-        [(Applied::Modified, path, 4)] => assert_eq!(path, &s(&dir.path().join("b.jpg"))),
-        other => panic!("one Modified for the listed row, not a removal and an arrival: {other:?}"),
+    applied
+}
+
+#[test]
+fn a_windows_replace_is_one_modified_whether_or_not_a_read_splits_it() {
+    // REMOVED b.jpg, OLD_NAME b.jpg.tmp, NEW_NAME b.jpg — as one batch, and
+    // with a batch end after the removal, which is the split seen live.
+    for settle_after in [&[][..], &[0][..], &[1][..]] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("b.jpg"), b"b").unwrap();
+        let mut st = state_of(dir.path(), &["b.jpg"], &[], SortMode::Name);
+        std::fs::write(dir.path().join("b.jpg.tmp"), b"bbbb").unwrap();
+        std::fs::rename(dir.path().join("b.jpg.tmp"), dir.path().join("b.jpg")).unwrap();
+        let applied = apply_records(
+            &mut st,
+            dir.path(),
+            &[
+                rec(7, 0x200, 0, Some("b.jpg")),
+                rec(7, 0x40, 5, Some("b.jpg.tmp")),
+                rec(7, 0x80, 5, Some("b.jpg")),
+            ],
+            settle_after,
+        );
+        match applied.as_slice() {
+            [(Applied::Modified, path, 4)] => assert_eq!(path, &s(&dir.path().join("b.jpg"))),
+            other => panic!(
+                "split {settle_after:?}: one Modified for the listed row, \
+                 not a removal and an arrival: {other:?}"
+            ),
+        }
+        assert_eq!(st.file_count(), 1);
     }
+}
+
+#[test]
+fn a_removal_of_a_name_still_on_disk_keeps_the_row_and_takes_the_new_contents() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("b.jpg"), b"bbbb").unwrap();
+    let mut st = state_of(dir.path(), &["b.jpg"], &[], SortMode::Name);
+    let filter = NameFilter::from_extensions(["jpg"]);
+    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    let ev = raw_event(dir.path(), Some("b.jpg"), false, RawWatchKind::Deleted);
+    match apply_event(&mut st, &filter, &mut overrides, false, &ev) {
+        WatchAction::Changed {
+            kind: Applied::Modified,
+            path,
+            size: 4,
+            ..
+        } => assert_eq!(path, s(&dir.path().join("b.jpg"))),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(st.file_count(), 1);
+    // the same removal again: the row already says what the disk says
+    assert_eq!(
+        apply_event(&mut st, &filter, &mut overrides, false, &ev),
+        WatchAction::Ignored(IgnoreReason::MtimeUnchanged)
+    );
+}
+
+#[test]
+fn a_delete_and_recreate_before_the_delete_is_applied_is_one_modified() {
+    // The Linux face of the same rule: DELETE then CREATE of the name, both
+    // applied after the new file is there. The row stays; the create finds it.
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("b.jpg");
+    std::fs::write(&p, b"b").unwrap();
+    let mut st = state_of(dir.path(), &["b.jpg"], &[], SortMode::Name);
+    std::fs::remove_file(&p).unwrap();
+    std::fs::write(&p, b"bbbbbb").unwrap();
+    let applied = apply_records(
+        &mut st,
+        dir.path(),
+        &[
+            rec(7, 0x200, 0, Some("b.jpg")),
+            rec(7, 0x100, 0, Some("b.jpg")),
+        ],
+        &[],
+    );
+    assert!(
+        matches!(applied.as_slice(), [(Applied::Modified, _, 6)]),
+        "{applied:?}"
+    );
     assert_eq!(st.file_count(), 1);
 }
 
 #[test]
-fn a_removal_that_is_not_a_replace_reports_as_before_and_in_order() {
-    let mut p = Pairer::new();
-    let dir = Path::new("/A");
-    let deleted = |out: &Out, n: &str| {
-        matches!(out, Out::Report { ev, paired_cookie: None }
-            if ev.kind == RawWatchKind::Deleted && ev.name.as_deref() == Some(n))
-    };
+fn a_removal_whose_name_is_gone_or_no_longer_a_file_still_removes_the_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let filter = NameFilter::from_extensions(["jpg"]);
+    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    let ev = raw_event(dir.path(), Some("b.jpg"), false, RawWatchKind::Deleted);
 
-    // alone in its batch: at the batch end
-    assert!(
-        p.intake(rec(7, 0x200, 0, Some("a.jpg")), Some(dir), Some(7))
-            .is_empty()
-    );
-    let out = p.settle();
-    assert!(out.len() == 1 && deleted(&out[0], "a.jpg"), "{out:?}");
-
-    // followed by an unrelated record: just before it
-    assert!(
-        p.intake(rec(7, 0x200, 0, Some("a.jpg")), Some(dir), Some(7))
-            .is_empty()
-    );
-    let out = p.intake(rec(7, 0x100, 0, Some("c.jpg")), Some(dir), Some(7));
-    assert!(
-        out.len() == 2
-            && deleted(&out[0], "a.jpg")
-            && matches!(&out[1], Out::Report { ev, .. } if ev.kind == RawWatchKind::Created),
-        "{out:?}"
-    );
-
-    // a second removal releases the first
-    assert!(
-        p.intake(rec(7, 0x200, 0, Some("a.jpg")), Some(dir), Some(7))
-            .is_empty()
-    );
-    let out = p.intake(rec(7, 0x200, 0, Some("b.jpg")), Some(dir), Some(7));
-    assert!(out.len() == 1 && deleted(&out[0], "a.jpg"), "{out:?}");
-    let out = p.settle();
-    assert!(out.len() == 1 && deleted(&out[0], "b.jpg"), "{out:?}");
-
-    // bookkeeping between does not release it (it is not part of the stream)
-    assert!(
-        p.intake(rec(7, 0x200, 0, Some("a.jpg")), Some(dir), Some(7))
-            .is_empty()
-    );
-    let out = p.intake(rec(7, 0x8000, 0, None), Some(dir), Some(7));
+    // gone
+    let mut st = state_of(dir.path(), &["b.jpg"], &[], SortMode::Name);
     assert!(matches!(
-        &out[..],
-        [Out::Drop(DropReason::Bookkeeping { .. })]
+        apply_event(&mut st, &filter, &mut overrides, false, &ev),
+        WatchAction::Changed {
+            kind: Applied::Removed,
+            ..
+        }
     ));
-    let out = p.settle();
-    assert!(out.len() == 1 && deleted(&out[0], "a.jpg"), "{out:?}");
-}
+    assert_eq!(st.file_count(), 0);
 
-#[test]
-fn a_removal_of_another_name_before_a_rename_reports_before_it() {
-    let mut p = Pairer::new();
-    let dir = Path::new("/A");
-    assert!(
-        p.intake(rec(7, 0x200, 0, Some("x.jpg")), Some(dir), Some(7))
-            .is_empty()
-    );
-    assert!(
-        p.intake(rec(7, 0x40, 3, Some("a.jpg")), Some(dir), Some(7))
-            .is_empty()
-    );
-    let out = p.intake(rec(7, 0x80, 3, Some("b.jpg")), Some(dir), Some(7));
-    assert!(
-        matches!(&out[..], [
-            Out::Report { ev: d, paired_cookie: None },
-            Out::Report { ev: r, paired_cookie: Some(3) },
-        ] if d.kind == RawWatchKind::Deleted && d.name.as_deref() == Some("x.jpg")
-            && r.kind == RawWatchKind::Renamed { from: "a.jpg".into() }),
-        "{out:?}"
-    );
-}
+    // a directory took the name: the file row goes, the directory arrives
+    // through its own create
+    std::fs::create_dir(dir.path().join("b.jpg")).unwrap();
+    let mut st = state_of(dir.path(), &["b.jpg"], &[], SortMode::Name);
+    assert!(matches!(
+        apply_event(&mut st, &filter, &mut overrides, false, &ev),
+        WatchAction::Changed {
+            kind: Applied::Removed,
+            ..
+        }
+    ));
+    assert_eq!(st.file_count(), 0);
 
-#[test]
-fn a_removal_before_a_move_that_never_pairs_reports_first() {
-    let mut p = Pairer::new();
-    let dir = Path::new("/A");
-    // the move goes out of the watch: batch end
-    assert!(
-        p.intake(rec(7, 0x200, 0, Some("b.jpg")), Some(dir), Some(7))
-            .is_empty()
-    );
-    assert!(
-        p.intake(rec(7, 0x40, 4, Some("t.jpg")), Some(dir), Some(7))
-            .is_empty()
-    );
-    let out = p.settle();
-    assert!(
-        matches!(&out[..], [
-            Out::Report { ev: d, .. },
-            Out::Unpaired { ev: u, cookie: 4 },
-        ] if d.kind == RawWatchKind::Deleted && u.name.as_deref() == Some("t.jpg")),
-        "{out:?}"
-    );
-
-    // an unrelated record breaks both holds, oldest first
-    assert!(
-        p.intake(rec(7, 0x200, 0, Some("b.jpg")), Some(dir), Some(7))
-            .is_empty()
-    );
-    assert!(
-        p.intake(rec(7, 0x40, 4, Some("t.jpg")), Some(dir), Some(7))
-            .is_empty()
-    );
-    let out = p.intake(rec(7, 0x2, 0, Some("c.jpg")), Some(dir), Some(7));
-    assert!(
-        matches!(&out[..], [
-            Out::Report { ev: d, .. },
-            Out::Unpaired { cookie: 4, .. },
-            Out::Report { ev: m, .. },
-        ] if d.kind == RawWatchKind::Deleted && m.kind == RawWatchKind::Modified),
-        "{out:?}"
-    );
-}
-
-#[test]
-fn a_replace_split_by_a_batch_end_or_another_watch_does_not_fold() {
-    let mut p = Pairer::new();
-    let dir = Path::new("/A");
-    // split by a read boundary: the declared loss is the old removal + rename
-    assert!(
-        p.intake(rec(7, 0x200, 0, Some("b.jpg")), Some(dir), Some(7))
-            .is_empty()
-    );
-    assert!(
-        matches!(&p.settle()[..], [Out::Report { ev, .. }] if ev.kind == RawWatchKind::Deleted)
-    );
-    assert!(
-        p.intake(rec(7, 0x40, 5, Some("b.jpg.tmp")), Some(dir), Some(7))
-            .is_empty()
-    );
-    let out = p.intake(rec(7, 0x80, 5, Some("b.jpg")), Some(dir), Some(7));
-    assert!(
-        matches!(
-            &out[..],
-            [Out::Report {
-                paired_cookie: Some(5),
-                ..
-            }]
-        ),
-        "{out:?}"
-    );
-
-    // the removal was seen in another watch: not this destination's
-    assert!(
-        p.intake(rec(7, 0x200, 0, Some("b.jpg")), Some(dir), Some(7))
-            .is_empty()
-    );
-    let other = Path::new("/B");
-    assert!(
-        p.intake(rec(9, 0x40, 6, Some("b.jpg.tmp")), Some(other), Some(9))
-            .is_empty()
-    );
-    let out = p.intake(rec(9, 0x80, 6, Some("b.jpg")), Some(other), Some(9));
-    assert!(
-        matches!(&out[..], [
-            Out::Report { ev: d, paired_cookie: None },
-            Out::Report { paired_cookie: Some(6), .. },
-        ] if d.kind == RawWatchKind::Deleted && d.dir == dir),
-        "{out:?}"
+    // a removal for a name never listed stays nothing, even if it exists
+    std::fs::write(dir.path().join("c.jpg"), b"c").unwrap();
+    let mut st = state_of(dir.path(), &[], &[], SortMode::Name);
+    let ev = raw_event(dir.path(), Some("c.jpg"), false, RawWatchKind::Deleted);
+    assert_eq!(
+        apply_event(&mut st, &filter, &mut overrides, false, &ev),
+        WatchAction::Ignored(IgnoreReason::NotListed)
     );
 }
 
@@ -1556,8 +1468,10 @@ fn a_replace_split_by_a_batch_end_or_another_watch_does_not_fold() {
 #[cfg_attr(miri, ignore = "drives the real fd machinery: no interpreter")]
 fn an_atomic_replace_of_a_listed_file_keeps_its_row() {
     // The live half, on both platforms: whatever the kernel reports for a
-    // rename over a listed name, the engine must answer one Modified for that
-    // path — a Removed+Added pair is the new-ID answer this fold exists to end.
+    // rename over a listed name, and however a read splits it, the engine must
+    // answer one Modified for that path — a Removed+Added pair is the new-ID
+    // answer the disk check exists to end. On Windows this needs CPU load to
+    // split the records; idle it passes either way.
     let (tx, _rx) = mpsc::channel::<()>();
     let engine = Engine::spawn(
         config(),
