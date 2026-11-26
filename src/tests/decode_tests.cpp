@@ -105,14 +105,16 @@ class TestDecode : public ::testing::Test, protected EngineStackFixture {
         return file.setFileTime(modified, QFileDevice::FileModificationTime);
     }
 
+    // How the save's own commit reaches the listing. The engine keeps a row's
+    // ID across an in-place replace on both platforms, so the own save is the
+    // same row catching up to the saved stamp; a different row is not it.
     enum class OwnSavePublication {
         BeforeSaveCompletion,
         BeforePixelsDelivery,
-        SecondReplacement,
+        NewRowWithSavedStamp,
         LaterContentRevision,
         OriginalRowCatchup,
-        DifferentBytes,
-        DifferentBytesAfterVerification
+        DifferentBytes
     };
     void checkOwnSaveFullPixels(OwnSavePublication publication);
 };
@@ -761,9 +763,8 @@ TEST_F(TestDecode, aRetiredPixelInputDoesNotHideALaterSaveSourceConflict) {
 
 void TestDecode::checkOwnSaveFullPixels(OwnSavePublication publication) {
     resetFixture();
-    const bool publishAfterStart = publication == OwnSavePublication::BeforePixelsDelivery ||
-                                   publication == OwnSavePublication::DifferentBytes ||
-                                   publication == OwnSavePublication::DifferentBytesAfterVerification;
+    const bool publishAfterStart =
+        publication == OwnSavePublication::BeforePixelsDelivery || publication == OwnSavePublication::DifferentBytes;
     const QString path = m_fixtureDir + "/own-save-handoff.png";
     ASSERT_TRUE(writeBigImage(path, "png", QSize(16, 12)));
     // The blocked mirror must describe the pre-save bytes even on a filesystem
@@ -820,10 +821,10 @@ void TestDecode::checkOwnSaveFullPixels(OwnSavePublication publication) {
                          pixelsHold.emplace(pool);
                          if(publishAfterStart)
                              return;
-                         if(publication == OwnSavePublication::OriginalRowCatchup) {
-                             ASSERT_TRUE(advanceFileSnapshot(snapshot, path, savedMs, savedSize));
-                         } else {
+                         if(publication == OwnSavePublication::NewRowWithSavedStamp) {
                              ASSERT_TRUE(replaceFileSnapshot(snapshot, path, savedMs, savedSize));
+                         } else {
+                             ASSERT_TRUE(advanceFileSnapshot(snapshot, path, savedMs, savedSize));
                          }
                          DirectoryManagerTestPeer::publish(model.listing(), snapshot);
                          EXPECT_TRUE(model.savePending(path));
@@ -858,20 +859,36 @@ void TestDecode::checkOwnSaveFullPixels(OwnSavePublication publication) {
     ASSERT_EQ(*saved, DirectoryModel::SaveResult::Saved);
     ASSERT_TRUE(redisplayed);
     ASSERT_TRUE(pixelsHold.has_value());
+    if(publication == OwnSavePublication::NewRowWithSavedStamp) {
+        // Refused from the mirror alone, on the UI thread, before any worker
+        // reads or hashes: a different row is never this save's output.
+        EXPECT_FALSE(pool.hasQueuedOrRunning<FullPixelsJob>(PoolOwner::FullPixels, [](const FullPixelsJob &) {
+            return true;
+        })) << "a new row must not reach a worker on the save's receipt";
+        ASSERT_TRY_TRUE_TIMEOUT(pixelsHold->started(), 5000);
+        pixelsHold->release();
+        ASSERT_TRY_TRUE_TIMEOUT(pixels.has_value(), 10000);
+        EXPECT_EQ(pixels->state, FullPixelsJob::State::Cancelled);
+        EXPECT_FALSE(pixels->pixels);
+        EXPECT_EQ(pixels->path, path);
+        EXPECT_FALSE(model.pixelsBusy());
+        EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
+        return;
+    }
     ASSERT_TRY_TRUE_TIMEOUT(pixelsHold->started(), 5000);
     ASSERT_FALSE(pixels.has_value());
     EXPECT_TRUE(pool.hasQueuedOrRunning<FullPixelsJob>(PoolOwner::FullPixels, [](const FullPixelsJob &) {
         return true;
     })) << "the receipt must be checked by a worker, including for cached redisplay pixels";
     const quint64 firstPublishedId = model.listing().fileEntryAt(index).id;
-    if(publishAfterStart || publication == OwnSavePublication::OriginalRowCatchup)
-        EXPECT_EQ(firstPublishedId, originalId);
-    else
+    if(publication == OwnSavePublication::NewRowWithSavedStamp)
         EXPECT_NE(firstPublishedId, originalId);
+    else
+        EXPECT_EQ(firstPublishedId, originalId);
 
-    if(publication == OwnSavePublication::SecondReplacement || publication == OwnSavePublication::OriginalRowCatchup) {
-        // An exact-stamp publication seals the receipt even if that first
-        // publication kept the old ID. It is not a permanent path exemption.
+    if(publication == OwnSavePublication::OriginalRowCatchup) {
+        // The row's exact-stamp catch-up seals the receipt. It is not a
+        // permanent path exemption: a later new row with that stamp is not it.
         ASSERT_TRUE(replaceFileSnapshot(snapshot, path, savedMs, savedSize));
         DirectoryManagerTestPeer::publish(model.listing(), snapshot);
         EXPECT_NE(model.listing().fileEntryAt(index).id, firstPublishedId);
@@ -896,9 +913,10 @@ void TestDecode::checkOwnSaveFullPixels(OwnSavePublication publication) {
         const auto last = differentBytes.size() - 1;
         differentBytes[last] = static_cast<char>(differentBytes.at(last) ^ 1);
         ASSERT_TRUE(writeStampedFile(path, differentBytes, savedModified));
-        ASSERT_TRUE(replaceFileSnapshot(snapshot, path, savedMs, savedSize));
+        // the same row, the saved stamp: only the worker's hash can tell
+        ASSERT_TRUE(advanceFileSnapshot(snapshot, path, savedMs, savedSize));
         DirectoryManagerTestPeer::publish(model.listing(), snapshot);
-        EXPECT_NE(model.listing().fileEntryAt(index).id, originalId);
+        EXPECT_EQ(model.listing().fileEntryAt(index).id, originalId);
     }
     EXPECT_EQ(QFileInfo(path).lastModified().toMSecsSinceEpoch(), savedMs);
     EXPECT_EQ(static_cast<quint64>(QFileInfo(path).size()), savedSize);
@@ -907,23 +925,14 @@ void TestDecode::checkOwnSaveFullPixels(OwnSavePublication publication) {
     pool.waitForOwner(PoolOwner::FullPixels);
     EXPECT_TRUE(model.pixelsBusy());
     EXPECT_FALSE(pixels.has_value()) << "worker completion must not deliver inline";
-    if(publication == OwnSavePublication::BeforePixelsDelivery ||
-       publication == OwnSavePublication::DifferentBytesAfterVerification) {
+    if(publication == OwnSavePublication::BeforePixelsDelivery) {
         // No event-loop turn between worker completion and this publication:
-        // the flight started against the old ID and a genuinely stale mirror.
+        // the flight started against a genuinely stale mirror of its row.
         ASSERT_EQ(model.listing().fileEntryAt(index).id, originalId);
         ASSERT_EQ(model.listing().fileEntryAt(index).mtimeMs, originalMs);
-        if(publication == OwnSavePublication::DifferentBytesAfterVerification) {
-            QByteArray differentBytes = savedBytes;
-            ASSERT_FALSE(differentBytes.isEmpty());
-            differentBytes[0] = static_cast<char>(differentBytes.at(0) ^ 1);
-            ASSERT_TRUE(writeStampedFile(path, differentBytes, savedModified));
-            ASSERT_EQ(QFileInfo(path).size(), static_cast<qint64>(savedSize));
-            ASSERT_EQ(QFileInfo(path).lastModified(), savedModified);
-        }
-        ASSERT_TRUE(replaceFileSnapshot(snapshot, path, savedMs, savedSize));
+        ASSERT_TRUE(advanceFileSnapshot(snapshot, path, savedMs, savedSize));
         DirectoryManagerTestPeer::publish(model.listing(), snapshot);
-        EXPECT_NE(model.listing().fileEntryAt(index).id, originalId);
+        EXPECT_EQ(model.listing().fileEntryAt(index).id, originalId);
     }
     ASSERT_TRY_TRUE_TIMEOUT(pixels.has_value(), 10000);
     if(publication == OwnSavePublication::BeforeSaveCompletion ||
@@ -943,16 +952,16 @@ void TestDecode::checkOwnSaveFullPixels(OwnSavePublication publication) {
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
 }
 
-TEST_F(TestDecode, ownSaveHandsFullPixelsToANewRowBeforeSaveCompletion) {
+TEST_F(TestDecode, ownSaveCatchupBeforeSaveCompletionKeepsFullPixels) {
     checkOwnSaveFullPixels(OwnSavePublication::BeforeSaveCompletion);
 }
 
-TEST_F(TestDecode, ownSaveHandsFullPixelsToANewRowBeforeQueuedDelivery) {
+TEST_F(TestDecode, ownSaveCatchupBeforeQueuedDeliveryKeepsFullPixels) {
     checkOwnSaveFullPixels(OwnSavePublication::BeforePixelsDelivery);
 }
 
-TEST_F(TestDecode, ownSaveHandoffCannotAuthorizeASecondRowWithTheSavedStamp) {
-    checkOwnSaveFullPixels(OwnSavePublication::SecondReplacement);
+TEST_F(TestDecode, aNewRowWithTheSavedStampIsNotTheOwnSave) {
+    checkOwnSaveFullPixels(OwnSavePublication::NewRowWithSavedStamp);
 }
 
 TEST_F(TestDecode, ownSaveHandoffCannotAuthorizeALaterContentRevisionEvenAfterRestoringItsStamp) {
@@ -963,12 +972,8 @@ TEST_F(TestDecode, ownSaveReceiptClosesWhenTheOriginalRowPublishesTheSavedStamp)
     checkOwnSaveFullPixels(OwnSavePublication::OriginalRowCatchup);
 }
 
-TEST_F(TestDecode, ownSaveHandoffRejectsDifferentBytesWithTheSavedStamp) {
+TEST_F(TestDecode, ownSaveReceiptRejectsDifferentBytesWithTheSavedStamp) {
     checkOwnSaveFullPixels(OwnSavePublication::DifferentBytes);
-}
-
-TEST_F(TestDecode, ownSaveHandoffRechecksBytesWhenTheNewRowArrivesAfterVerification) {
-    checkOwnSaveFullPixels(OwnSavePublication::DifferentBytesAfterVerification);
 }
 
 TEST_F(TestDecode, saveAsAndFailedSavesCannotAuthorizeANewSourceRow) {

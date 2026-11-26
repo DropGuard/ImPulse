@@ -550,21 +550,10 @@ void DirectoryModel::submitFullPixels(quint64 ticket, PixelResult held) {
         return;
     const auto input = it->source.version(it->input.draft);
     const QByteArray digest = it->source.receipt() ? it->source.receipt()->digest : QByteArray{};
-    const quint64 generation = it->source.verificationGeneration();
     auto job = std::make_unique<FullPixelsJob>(ticket, input.path, LoadPolicy::fromSettings(), digest, std::move(held));
     connect(
         job.get(), &FullPixelsJob::finished, this,
-        [this, generation](quint64 completedTicket, PixelResult completed) {
-            const auto flight = m_fullPixelsFlights.constFind(completedTicket);
-            if(completed.state == FullPixelsJob::State::Ready && flight != m_fullPixelsFlights.cend() &&
-               flight->source.receipt() && flight->source.verificationGeneration() != generation &&
-               fullPixelsStillCurrent(*flight)) {
-                // A replacement row landed after this verification was sent.
-                // Verify again after that publication; a same-stamp external
-                // file must not borrow the earlier worker's proof. Keep pixels.
-                submitFullPixels(completedTicket, std::move(completed));
-                return;
-            }
+        [this](quint64 completedTicket, PixelResult completed) {
             finishFullPixels(completedTicket, std::move(completed));
         },
         Qt::QueuedConnection);

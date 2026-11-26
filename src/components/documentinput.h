@@ -6,7 +6,6 @@
 #include <QUuid>
 #include <memory>
 #include <optional>
-#include <vector>
 #include "savejob.h"
 
 class ImageStatic;
@@ -105,15 +104,11 @@ class SourceBinding {
     SourceBinding(EntryRef requested, QString path);
 
     BindingState state() const;
-    EntryRef requestedEntry() const;
     EntryRef entry() const;
     const QString &path() const;
     const DiskStamp &stamp() const;
     quint64 contentRevision() const;
     const std::optional<SaveJob::Receipt> &receipt() const;
-    // Changes only when an authorized replacement row is adopted. A worker
-    // proof submitted before that change must be renewed, reusing held pixels.
-    quint64 verificationGeneration() const;
     InputVersion version(DraftSnapshot draft = {}) const;
     // Row lineage outlives one input version: a retired pixel snapshot does
     // not stop editing its still-live draft or reporting a save conflict.
@@ -132,21 +127,19 @@ class SourceBinding {
     // this transition. Running/delivering requests can never gain authority.
     bool acceptSave(const SaveOutput &output, ExecutionPhase phase, const MirrorSnapshot &mirror,
                     const DiskStamp &disk);
-    // Exact catch-up consumes own-save authority, even if the row ID survived.
-    // Disk changes, later revisions and unowned replacements are terminal.
+    // Exact catch-up on the same row consumes own-save authority. The engine
+    // keeps a row's ID across an in-place replace on both platforms, so a new
+    // row is never this save: it, disk changes and later revisions are terminal.
     bool observe(const MirrorSnapshot &mirror, const DiskStamp &disk);
     void retire();
 
   private:
-    EntryRef m_requested;
     EntryRef m_entry;
     QString m_path;
     BindingState m_state = BindingState::Uncaptured;
     quint64 m_contentRevision = 0;
     DiskStamp m_stamp;
     std::optional<SaveJob::Receipt> m_receipt;
-    std::vector<EntryRef> m_predecessors;
-    quint64 m_verificationGeneration = 0;
 };
 
 // One short-lived per-file FIFO's lineage. The model owns it, including during

@@ -176,21 +176,23 @@ conflict result. A new successful save produces a new binding value; an old
 retired request never revives. Running edits retain their captured-row guard;
 this layer does not grant an already-running EditJob a replacement row.
 
-An in-place save may replace the filesystem object, and Windows can publish that
-as removal and recreation with a new row ID. `SourceBinding` handles that
-one-shot transition separately from execution progress and ordinary mirror
-catch-up. The original operation context, directory and row must match. The
-saver observes the final encoded bytes and stamp after metadata writes; the
-full-pixels worker checks their SHA-256 before reusing held pixels or decoding
-that same captured input. No content read or hashing moves to the UI thread.
-A row arriving after a verification was submitted requires another worker
-verification, reusing pixels. Exact mirror catch-up consumes the handoff even
-if the original ID survived; later displacement or content changes are terminal,
-including after a restored stamp. A failed receipt capture cannot authorize
-replacement and does not undo an already successful save. This is an observed
-post-save snapshot, not an atomic filesystem transaction or an engine-origin
-marker: identical bytes and attributes alone cannot distinguish an otherwise
-unobserved external replacement.
+An in-place save replaces the filesystem object, and the engine keeps the row's
+ID across that replace on both platforms (the Windows REMOVED + rename pair is
+answered from the disk, see the watcher). A row ID says only that the file
+changed, not who changed it, so `SourceBinding` still needs the save's own
+receipt: the saver observes the final encoded bytes and stamp after metadata
+writes, and a queued successor accepts the same row catching up to exactly that
+stamp. A different row is never the own save and is refused from the mirror,
+before any worker runs. The full-pixels worker checks the receipt's SHA-256
+before reusing held pixels or decoding that same captured input, which is what
+rejects a same-stamp external rewrite (NTFS stamps collide inside ~10 ms). No
+content read or hashing moves to the UI thread. Exact catch-up consumes the
+receipt; later displacement or content changes are terminal, including after a
+restored stamp. A failed receipt capture cannot authorize anything and does not
+undo an already successful save. This is an observed post-save snapshot, not an
+atomic filesystem transaction or an engine-origin marker: identical bytes and
+attributes alone cannot distinguish an otherwise unobserved external
+replacement.
 
 **Static decode has one captured input.** `DocumentInfo::capture` reads through
 `FileOperations::readShared`, then carries the original path, cached file

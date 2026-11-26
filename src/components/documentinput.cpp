@@ -1,6 +1,5 @@
 #include "documentinput.h"
 
-#include <algorithm>
 #include <utility>
 
 namespace DocumentInput {
@@ -20,16 +19,11 @@ bool mirrorMatchesStamp(const MirrorSnapshot &mirror, const DiskStamp &stamp) {
            mirror.size == stamp.size && mirror.modifiedMs == stamp.modified.toMSecsSinceEpoch();
 }
 
-SourceBinding::SourceBinding(EntryRef requested, QString path)
-    : m_requested(requested), m_entry(requested), m_path(std::move(path)) {
+SourceBinding::SourceBinding(EntryRef requested, QString path) : m_entry(requested), m_path(std::move(path)) {
 }
 
 BindingState SourceBinding::state() const {
     return m_state;
-}
-
-EntryRef SourceBinding::requestedEntry() const {
-    return m_requested;
 }
 
 EntryRef SourceBinding::entry() const {
@@ -52,18 +46,14 @@ const std::optional<SaveJob::Receipt> &SourceBinding::receipt() const {
     return m_receipt;
 }
 
-quint64 SourceBinding::verificationGeneration() const {
-    return m_verificationGeneration;
-}
-
 InputVersion SourceBinding::version(DraftSnapshot draft) const {
     return {m_entry, m_path, m_contentRevision, m_stamp, std::move(draft)};
 }
 
 bool SourceBinding::recognizes(EntryRef requested) const {
-    return requested.entryId != 0 &&
-           (requested == m_requested || requested == m_entry ||
-            std::find(m_predecessors.cbegin(), m_predecessors.cend(), requested) != m_predecessors.cend());
+    // One row for the binding's whole life: the engine keeps the ID across an
+    // in-place replace, so there is no predecessor row to remember.
+    return requested.entryId != 0 && requested == m_entry;
 }
 
 bool SourceBinding::accepts(EntryRef requested) const {
@@ -75,9 +65,6 @@ std::optional<SourceBinding> SourceBinding::savedSuccessor(const SaveOutput &out
     if(!isSourceSave(output, phase, m_entry, m_path))
         return std::nullopt;
     SourceBinding successor(m_entry, m_path);
-    successor.m_requested = m_requested;
-    successor.m_predecessors = m_predecessors;
-    successor.m_verificationGeneration = m_verificationGeneration;
     successor.m_contentRevision = output.input.contentRevision;
     successor.acceptSave(output, phase, mirror, disk);
     return successor;
@@ -120,12 +107,7 @@ bool SourceBinding::observe(const MirrorSnapshot &mirror, const DiskStamp &disk)
         retire();
         return false;
     }
-    if(m_state == BindingState::AwaitingOwnSave && mirrorMatchesStamp(mirror, m_stamp)) {
-        if(mirror.entry != m_entry) {
-            m_predecessors.push_back(m_entry);
-            ++m_verificationGeneration;
-        }
-        m_entry = mirror.entry;
+    if(m_state == BindingState::AwaitingOwnSave && mirror.entry == m_entry && mirrorMatchesStamp(mirror, m_stamp)) {
         m_contentRevision = mirror.contentRevision;
         m_state = BindingState::Bound;
         return true;

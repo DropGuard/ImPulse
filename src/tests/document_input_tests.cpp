@@ -62,14 +62,14 @@ TEST(TestDocumentInput, aSaveCanHandOffOnlyWhileItsSuccessorIsQueued) {
     for(const auto phase : {ExecutionPhase::Running, ExecutionPhase::Delivering, ExecutionPhase::Finished}) {
         SCOPED_TRACE(static_cast<int>(phase));
         SourceBinding binding(original, path);
-        EXPECT_FALSE(binding.acceptSave(output, phase, mirror({7, 21}, 1, committed), committed));
-        EXPECT_EQ(binding.entry(), original);
+        EXPECT_FALSE(binding.acceptSave(output, phase, mirror(original, 2, committed), committed));
         EXPECT_FALSE(binding.receipt().has_value());
     }
     SourceBinding queued(original, path);
-    ASSERT_TRUE(queued.acceptSave(output, ExecutionPhase::Queued, mirror({7, 21}, 1, committed), committed));
-    EXPECT_EQ(queued.entry(), (EntryRef{7, 21}));
+    ASSERT_TRUE(queued.acceptSave(output, ExecutionPhase::Queued, mirror(original, 2, committed), committed));
+    EXPECT_EQ(queued.entry(), original);
     EXPECT_EQ(queued.state(), BindingState::Bound);
+    EXPECT_EQ(queued.contentRevision(), 2U);
 }
 
 TEST(TestDocumentInput, saveAsFailureConflictAndAnotherSourceCannotAuthorizeAReplacement) {
@@ -90,8 +90,10 @@ TEST(TestDocumentInput, saveAsFailureConflictAndAnotherSourceCannotAuthorizeARep
     for(size_t index = 0; index < invalid.size(); ++index) {
         SCOPED_TRACE(index);
         SourceBinding binding(original, path);
+        // the same row catching up to the committed stamp: only a valid own
+        // save could make that observation acceptable
         EXPECT_FALSE(
-            binding.acceptSave(invalid[index], ExecutionPhase::Queued, mirror({7, 21}, 1, committed), committed));
+            binding.acceptSave(invalid[index], ExecutionPhase::Queued, mirror(original, 2, committed), committed));
         EXPECT_EQ(binding.entry(), original);
         EXPECT_FALSE(binding.receipt().has_value());
     }
@@ -108,22 +110,21 @@ TEST(TestDocumentInput, theOriginalRowsExactSavedStampAlsoClosesTheHandoff) {
     EXPECT_EQ(binding.state(), BindingState::Retired);
 }
 
-TEST(TestDocumentInput, aLateReplacementRequiresANewWorkerVerification) {
+TEST(TestDocumentInput, aNewRowWithTheSavedStampIsNeverTheOwnSave) {
+    // The engine keeps a row's ID across an in-place replace on both platforms
+    // (the Windows REMOVED + rename pair included), so a different row bearing
+    // the committed stamp is someone else's file, whether it arrives before the
+    // save's own catch-up or after it.
     const QString path = QStringLiteral("/images/a.png");
     const auto committed = stamp(1700000002000LL);
     SourceBinding binding(original, path);
     ASSERT_TRUE(binding.acceptSave(saved(original, path, committed), ExecutionPhase::Queued,
                                    mirror(original, 1, stamp()), committed));
     EXPECT_EQ(binding.state(), BindingState::AwaitingOwnSave);
-    const auto submitted = binding.verificationGeneration();
-    const auto input = binding.version();
-    ASSERT_TRUE(binding.observe(mirror({7, 21}, 1, committed), committed));
-    EXPECT_GT(binding.verificationGeneration(), submitted);
-    EXPECT_EQ(binding.state(), BindingState::Bound);
-    EXPECT_EQ(input.entry, original);
-    EXPECT_EQ(binding.version().entry, (EntryRef{7, 21}));
-    ASSERT_TRUE(binding.receipt());
-    EXPECT_EQ(binding.receipt()->digest, QByteArray(32, 's'));
+    EXPECT_FALSE(binding.observe(mirror({7, 21}, 1, committed), committed));
+    EXPECT_EQ(binding.state(), BindingState::Retired);
+    EXPECT_EQ(binding.entry(), original);
+    EXPECT_FALSE(binding.accepts({7, 21}));
 }
 
 TEST(TestDocumentInput, anObservedDiskChangePermanentlyRetiresTheSavedInput) {
@@ -134,7 +135,7 @@ TEST(TestDocumentInput, anObservedDiskChangePermanentlyRetiresTheSavedInput) {
                                    mirror(original, 1, stamp()), committed));
     EXPECT_FALSE(binding.observe(mirror(original, 2, stamp()), stamp(1700000003000LL)));
     EXPECT_EQ(binding.state(), BindingState::Retired);
-    EXPECT_FALSE(binding.observe(mirror({7, 21}, 1, committed), committed));
+    EXPECT_FALSE(binding.observe(mirror(original, 3, committed), committed));
     EXPECT_EQ(binding.state(), BindingState::Retired);
 }
 
@@ -142,20 +143,19 @@ TEST(TestDocumentInput, aContextCannotRewriteAnAlreadyCapturedRequestsInput) {
     const QString path = QStringLiteral("/images/a.png");
     const auto first = stamp(1700000002000LL);
     OperationContext context(original, path);
-    context.applySave(saved(original, path, first), mirror({7, 21}, 1, first), first);
-    ASSERT_EQ(context.source.entry(), (EntryRef{7, 21}));
+    context.applySave(saved(original, path, first), mirror(original, 2, first), first);
+    ASSERT_EQ(context.source.state(), BindingState::Bound);
     SourceBinding running = context.source;
     const auto captured = running.version();
-    const auto submitted = running.verificationGeneration();
 
     const auto second = stamp(1700000004000LL);
-    context.applySave(saved({7, 21}, path, second), mirror({7, 42}, 1, second), second);
-    EXPECT_EQ(context.source.entry(), (EntryRef{7, 42}));
-    EXPECT_EQ(captured.entry, (EntryRef{7, 21}));
+    context.applySave(saved(original, path, second), mirror(original, 3, second), second);
+    EXPECT_EQ(context.source.stamp(), second);
+    EXPECT_EQ(context.source.contentRevision(), 3U);
     EXPECT_EQ(captured.stamp, first);
-    EXPECT_EQ(running.entry(), captured.entry);
+    EXPECT_EQ(captured.contentRevision, 2U);
     EXPECT_EQ(running.stamp(), captured.stamp);
-    EXPECT_EQ(running.verificationGeneration(), submitted);
+    EXPECT_EQ(running.contentRevision(), captured.contentRevision);
     ASSERT_TRUE(running.receipt());
     EXPECT_EQ(running.receipt()->modified, first.modified);
 }
@@ -169,26 +169,25 @@ TEST(TestDocumentInput, aReplacingSaveCanUseAnEquivalentDestinationSpelling) {
     output.destination = QStringLiteral("/images/./a.png");
     output.receipt.path = output.destination;
     SourceBinding binding(original, path);
-    ASSERT_TRUE(binding.acceptSave(output, ExecutionPhase::Queued, mirror({7, 21}, 1, committed), committed));
-    EXPECT_EQ(binding.entry(), (EntryRef{7, 21}));
+    ASSERT_TRUE(binding.acceptSave(output, ExecutionPhase::Queued, mirror(original, 2, committed), committed));
+    EXPECT_EQ(binding.state(), BindingState::Bound);
+    ASSERT_TRUE(binding.receipt());
 }
 
-TEST(TestDocumentInput, aLaterSaveRecognizesOnlyItsCausalPredecessors) {
+TEST(TestDocumentInput, aBindingRecognizesOnlyItsOwnRow) {
     const QString path = QStringLiteral("/images/a.png");
     const auto first = stamp(1700000002000LL);
     OperationContext context(original, path);
-    context.applySave(saved(original, path, first), mirror({7, 21}, 1, first), first);
+    context.applySave(saved(original, path, first), mirror(original, 2, first), first);
     const auto second = stamp(1700000004000LL);
-    context.applySave(saved({7, 21}, path, second), mirror({7, 42}, 1, second), second);
-    ASSERT_EQ(context.source.entry(), (EntryRef{7, 42}));
+    context.applySave(saved(original, path, second), mirror(original, 3, second), second);
     EXPECT_TRUE(context.source.accepts(original));
-    EXPECT_TRUE(context.source.accepts({7, 21}));
-    EXPECT_TRUE(context.source.accepts({7, 42}));
     EXPECT_FALSE(context.source.accepts({7, 99}));
-    EXPECT_FALSE(context.source.accepts({8, 21}));
+    EXPECT_FALSE(context.source.accepts({8, 10}));
+    EXPECT_FALSE(context.source.accepts({7, 0}));
     EXPECT_FALSE(context.source.observe(mirror({7, 99}, 1, second), second));
     EXPECT_FALSE(context.source.accepts(original));
-    EXPECT_FALSE(context.source.accepts({7, 21}));
+    EXPECT_TRUE(context.source.recognizes(original));
 }
 
 TEST(TestDocumentInput, retiringAnInputDoesNotEraseItsOperationsRowLineage) {
@@ -207,20 +206,20 @@ TEST(TestDocumentInput, aNewSuccessfulSaveCreatesANewVersionWithoutRevivingRetir
     const QString path = QStringLiteral("/images/a.png");
     const auto first = stamp(1700000002000LL);
     OperationContext context(original, path);
-    context.applySave(saved(original, path, first), mirror({7, 21}, 1, first), first);
+    context.applySave(saved(original, path, first), mirror(original, 2, first), first);
     SourceBinding running = context.source;
     const auto external = stamp(1700000003000LL);
-    EXPECT_FALSE(context.source.observe(mirror({7, 21}, 2, external), external));
-    EXPECT_FALSE(running.observe(mirror({7, 21}, 2, external), external));
+    EXPECT_FALSE(context.source.observe(mirror(original, 3, external), external));
+    EXPECT_FALSE(running.observe(mirror(original, 3, external), external));
     ASSERT_EQ(running.state(), BindingState::Retired);
 
     const auto second = stamp(1700000004000LL);
-    const auto output = saved({7, 21}, path, second);
-    context.applySave(output, mirror({7, 42}, 1, second), second);
+    const auto output = saved(original, path, second);
+    context.applySave(output, mirror(original, 4, second), second);
     EXPECT_EQ(context.source.state(), BindingState::Bound);
-    EXPECT_EQ(context.source.entry(), (EntryRef{7, 42}));
+    EXPECT_EQ(context.source.contentRevision(), 4U);
     EXPECT_TRUE(context.source.accepts(original));
     EXPECT_EQ(running.state(), BindingState::Retired);
-    EXPECT_FALSE(running.observe(mirror({7, 42}, 1, second), second));
-    EXPECT_FALSE(running.acceptSave(output, ExecutionPhase::Queued, mirror({7, 42}, 1, second), second));
+    EXPECT_FALSE(running.observe(mirror(original, 4, second), second));
+    EXPECT_FALSE(running.acceptSave(output, ExecutionPhase::Queued, mirror(original, 4, second), second));
 }
