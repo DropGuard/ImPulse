@@ -80,34 +80,12 @@ for path, rel in sources():
                             "(add to ALLOWED_FFI_CALLERS only after review; prefer hiding it "
                             "behind an owner type)")
 
-# Rule 4: code that runs off the UI thread never dereferences the settings
-# global. One shared QSettings instance touched from several threads is a data
-# race, and ambient reads cannot be pinned to the moment a request was made:
-# the value travels in the request instead — ScalerRequest::smoothUpscaling,
-# LoadPolicy for the decode/classification chain, explicit quality for saves.
-# The DEBT list that used to live here retired at zero on 2026-11-05
-# (thumbnailerrunnable, documentinfo, imagestatic, video); the rule is a pure
-# assertion now.
-OFFTHREAD = {
-    'model/components/fullpixelsjob.cpp',
-    'model/components/editjob.cpp',
-    'model/components/savejob.cpp',
-    'model/components/loader/loaderrunnable.cpp',
-    'model/components/scaler/scalerrunnable.cpp',
-    'model/components/thumbnailer/thumbnailerrunnable.cpp',
-    'model/sourcecontainers/documentinfo.cpp',
-    'model/sourcecontainers/imagestatic.cpp',
-    'model/sourcecontainers/video.cpp',
-}
-for path, rel in sources():
-    if rel not in OFFTHREAD:
-        continue
-    scanned['R4'] = scanned.get('R4', 0) + 1
-    lines = text_of(path).splitlines()
-    hits = [i + 1 for i, l in enumerate(lines) if re.search(r'\bsettings\s*->', l)]
-    if hits:
-        failures.append(f"R4 off-thread settings deref: {rel}:{hits[0]} — carry the "
-                        f"value in the request (see ScalerRequest::smoothUpscaling / LoadPolicy)")
+# R4 (code off the UI thread never reads settings) retired to the runtime:
+# settings.cpp routes every access to its three QSettings objects through
+# uiThreadOnly, which is a qFatal off the UI thread. The text rule scanned nine
+# hand-listed files for `settings->`; the guard covers every caller. Measured:
+# the whole suite makes no off-thread access, and a read planted in
+# LoaderRunnable::run died with "QSettings touched off the UI thread".
 
 # Rule 5: both sides of the ABI assert the same layout. qimgv_engine.h pins the
 # by-value structs with QIMGV_PIN, lib.rs mirrors the numbers with size_of/
