@@ -1455,19 +1455,3 @@ TEST_F(TestCoreFileOps, scalingResultsAreDeliveredForTheCurrentPathOnly) {
     const ScalerRequest stale(req.image, req.size, dir + "/elsewhere.png", req.filter, req.smoothUpscaling);
     emit core.directoryModel()->scaler->scalingFinished(result, stale);
 }
-
-int main(int argc, char **argv) {
-    // QApplication, not QCoreApplication: the tested paths still touch no
-    // widget, pixmap, movie frame or clipboard — but the action registry now
-    // carries QActions, and Qt's QAction constructor resolves its
-    // private-class factory through QGuiApplicationPrivate::self, which a
-    // bare QCoreApplication leaves null: the first action creation would
-    // segfault before any test could run. The stylesheet loader's
-    // QApplication guard now passes for Settings — offscreen keeps the run
-    // headless, and the QApplication suites have run that loader this way
-    // all along.
-    qputenv("QT_QPA_PLATFORM", "offscreen");
-    QApplication app(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

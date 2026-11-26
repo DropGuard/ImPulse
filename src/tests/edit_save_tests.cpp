@@ -427,21 +427,6 @@ TEST_F(TestEditSave, aHeadlessCoreOpensNeitherTheSaveDialogNorTheRecoveryPicker)
     EXPECT_EQ(m_overlays.successCalls, successes) << "a headless save-as went on to its dialog";
 }
 
-int main(int argc, char **argv) {
-    // QApplication, not QCoreApplication: the tested paths still touch no
-    // widget — the save contract is pinned through FakeInteractions, the mode
-    // through Core's own state — but the action registry now carries QActions,
-    // and Qt's QAction constructor resolves its private-class factory through
-    // QGuiApplicationPrivate::self, which a bare QCoreApplication leaves null:
-    // the first action creation would segfault before any test could run.
-    // Offscreen keeps the run headless, the same way the QApplication suites
-    // run it.
-    qputenv("QT_QPA_PLATFORM", "offscreen");
-    QApplication app(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}
-
 // The navigation gate asks one question — does the file on screen carry an
 // uncommitted edit? — and an edit only exists as a draft the model holds.
 // It used to ask by fetching the whole image: when the file on screen was not

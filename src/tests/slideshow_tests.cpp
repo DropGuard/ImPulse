@@ -267,10 +267,3 @@ TEST_F(TestSlideshow, anUndecodableFileDoesNotStopTheSlideshow) {
     core().nextImageSlideshow();
     EXPECT_EQ(core().currentFilePath(), files.at(2)) << "the show did not move past the broken file";
 }
-
-int main(int argc, char **argv) {
-    qputenv("QT_QPA_PLATFORM", "offscreen");
-    QApplication app(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

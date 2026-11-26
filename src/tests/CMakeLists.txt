@@ -7,10 +7,21 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 find_package(GTest CONFIG REQUIRED)
 include(GoogleTest)
 
+# The one gtest entry point (qt_gtest_main.cpp): offscreen platform, the
+# application object, InitGoogleTest. Test-wide setup is added there once, not
+# in fifteen copies of main; a binary's own pre-run step is a
+# ::testing::Environment in its sources (engine_stack_main.cpp). A static
+# library, so main is linked in because the executable needs it, never twice.
+add_library(qimgv_gtest_main STATIC qt_gtest_main.cpp)
+# qimgv_sanitizers: main was compiled inside each suite's own TU before, and so
+# instrumented with the rest of it in a sanitizer tree; it stays instrumented.
+target_link_libraries(qimgv_gtest_main PUBLIC GTest::gtest Qt6::Widgets PRIVATE qimgv_sanitizers)
+
 # gtest and gmock ship as separate packages (libgtest-dev / libgmock-dev) and
 # separate CMake targets. Every suite links both through this one name so a
-# new suite cannot silently end up without the mock library.
-set(QIMGV_GTEST_TARGETS GTest::gtest GTest::gmock)
+# new suite cannot silently end up without the mock library, or without the
+# shared main.
+set(QIMGV_GTEST_TARGETS qimgv_gtest_main GTest::gtest GTest::gmock)
 
 include_directories(${CMAKE_SOURCE_DIR})
 

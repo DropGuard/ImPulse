@@ -404,10 +404,3 @@ TEST_F(DispatchProbe, disabledShortcutDoesNotFire) {
     deliverKey(&host, Qt::Key_R, Qt::ControlModifier);
     EXPECT_EQ(fired.count(), 1);
 }
-
-int main(int argc, char **argv) {
-    qputenv("QT_QPA_PLATFORM", "offscreen");
-    QApplication app(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

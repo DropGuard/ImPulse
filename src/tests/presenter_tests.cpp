@@ -398,10 +398,3 @@ TEST_F(TestPresenter, disconnectViewAfterTheViewDiedIsSafe) {
     QMetaObject::invokeMethod(&second, "itemActivated", Q_ARG(int, 0));
     EXPECT_EQ(activated.count(), 1);
 }
-
-int main(int argc, char **argv) {
-    qputenv("QT_QPA_PLATFORM", "offscreen");
-    QApplication app(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

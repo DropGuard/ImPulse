@@ -432,9 +432,3 @@ TEST_F(TestOverlayKeys, loadFailureOfUnviewedFileStaysSilent) {
     EXPECT_EQ(overlayFake.messageCalls, before + 1);
     EXPECT_TRUE(overlayFake.lastMessage.contains(QStringLiteral("Load failed")));
 }
-int main(int argc, char **argv) {
-    qputenv("QT_QPA_PLATFORM", "offscreen");
-    QApplication app(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

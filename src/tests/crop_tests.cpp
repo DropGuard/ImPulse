@@ -468,10 +468,3 @@ TEST_F(TestCrop, gridKeysResolveThroughTheScopeTable) {
     EXPECT_EQ(mapActivated.count(), 1); // Enter claims both Returns
     actionManager->attachGridSurface(nullptr);
 }
-
-int main(int argc, char **argv) {
-    qputenv("QT_QPA_PLATFORM", "offscreen");
-    QApplication app(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

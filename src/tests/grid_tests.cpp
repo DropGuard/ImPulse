@@ -398,13 +398,6 @@ TEST_F(TestGrid, aSmoothScrollFrameRunsNoQueuedWorkInsideItself) {
     EXPECT_EQ(ranInsideAFrame, 0) << "queued work ran nested inside a scroll frame";
 }
 
-int main(int argc, char **argv) {
-    qputenv("QT_QPA_PLATFORM", "offscreen");
-    QApplication app(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}
-
 // The view is widget-virtualized: rows near the viewport carry widgets, the
 // rest are a count. These pins keep the materialized window bounded and the
 // index-based state (selection, focus geometry) working across it.

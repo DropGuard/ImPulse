@@ -424,10 +424,3 @@ TEST_F(TestPrint, showPrintCanSynchronouslyDestroyCoreAndRetirePixelRequest) {
     EXPECT_EQ(m_overlays.errorCalls, errorBaseline);
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
 }
-
-int main(int argc, char **argv) {
-    qputenv("QT_QPA_PLATFORM", "offscreen");
-    QApplication app(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

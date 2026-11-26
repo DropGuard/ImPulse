@@ -1413,10 +1413,3 @@ TEST_F(TestCoreNav, batchTrashAllSuccessStillReportsTheCount) {
                 !overlayFake.lastSuccess.contains(QStringLiteral("failed")))
         << qPrintable(QStringLiteral("all-success batch reported: \"") + overlayFake.lastSuccess + "\"");
 }
-
-int main(int argc, char **argv) {
-    qputenv("QT_QPA_PLATFORM", "offscreen");
-    QApplication app(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

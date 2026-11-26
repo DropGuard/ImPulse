@@ -807,10 +807,3 @@ TEST_F(TestGuiWidgets, aThumbnailStripShowRequestsItsVisibleThumbnailsWithoutRun
     QCoreApplication::processEvents();
     EXPECT_EQ(ran, 1) << "the probe's queued call never ran - this pin would pass vacuously";
 }
-
-int main(int argc, char **argv) {
-    qputenv("QT_QPA_PLATFORM", "offscreen");
-    QApplication app(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}
