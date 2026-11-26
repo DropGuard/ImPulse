@@ -134,6 +134,9 @@ fn dispatch(ev_tx: &Sender<WatchMessage>, out: Out, live_wd: Option<i32>, sessio
                 DropReason::NoName { kind } => {
                     crate::trace::line("drop", || format!("kind={kind:?} no name"))
                 }
+                DropReason::ReplacedByRename { name } => crate::trace::line("drop", || {
+                    format!("removal of {name} folded into the rename onto it")
+                }),
             }
             true
         }
