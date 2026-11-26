@@ -31,11 +31,18 @@
 # and, on the next line, "Skip regular expression found in output.". It was
 # reported as Unfinished, four false entries on every Windows run. It is
 # "Skipped" now, and still written: the file holds the skip's reason.
+#
+# A test that passes through PASS_REGULAR_EXPRESSION has the same shape with a
+# different reason: "Test Pass Reason:" then "Required regular expression
+# found. Regex=[...]", and no "Test Passed." line. It was reported as
+# Unfinished (SCHED_LOG_REACHES_OUTPUT, d175436e's Windows run, which in fact
+# passed). It is "Passed" now, so it is not written at all.
 import os, re, sys
 
 START = re.compile(rb'^\d+/\d+ Testing: (.+)$')
 STATUS = re.compile(rb'^Test (?!time\b)([A-Za-z][A-Za-z ]*)\.$')
 SKIP_REASON = re.compile(rb'^Skip (regular expression found in output|return code)')
+PASS_REASON = re.compile(rb'^Required regular expression found\.')
 
 
 def blocks(data):
@@ -61,6 +68,8 @@ def blocks(data):
             status = found.group(1).decode('ascii')
         elif status is None and SKIP_REASON.match(line):
             status = 'Skipped'
+        elif status is None and PASS_REASON.match(line):
+            status = 'Passed'
         if line.startswith(b'"' + name.encode('utf-8') + b'" time elapsed:'):
             yield name, status or 'Unfinished', lines
             name = None

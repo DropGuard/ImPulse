@@ -31,6 +31,11 @@ def block(n, name, status, body=b'[ RUN      ] x\n', closed=True):
         # "Test <status>." line, a reason line instead
         lines += [b'Test Pass Reason:',
                   b'Skip regular expression found in output. Regex=[\\[  SKIPPED \\]]']
+    elif status == 'pass-regex':
+        # ctest's wording for a PASS_REGULAR_EXPRESSION match: no
+        # "Test Passed." line either, only the reason
+        lines += [b'Test Pass Reason:',
+                  b'Required regular expression found. Regex=[qimgv\\.sched\\.nav: dwell scheduled]']
     elif status:
         lines.append(f'Test {status}.'.encode())
     if closed:
@@ -46,6 +51,7 @@ LOG = (b'Start testing: Nov 24 16:40 ' + ZONE + b'\r\n' + b'-' * 10 + b'\r\n'
        + block(3, 'Suite.fails', 'Failed')
        + block(4, 'Modes/Suite.param/name', 'Not Run')
        + block(6, 'Suite.skipped', 'skip-regex', b'[  SKIPPED ] Suite.skipped (1 ms)\n')
+       + block(7, 'SELF_CHECK_BY_REGEX', 'pass-regex', b'qimgv.sched.nav: dwell scheduled\n')
        + block(5, 'Suite.cutOff', None, closed=False))
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -56,7 +62,7 @@ with tempfile.TemporaryDirectory() as tmp:
     os.makedirs(out)
     seen, written = ctest_failures.split(LOG, out)
 
-    expect(seen == 6, f'blocks seen: got {seen}, want 6')
+    expect(seen == 7, f'blocks seen: got {seen}, want 7')
     got = {os.path.basename(p): s for s, p in written}
     want = {
         'Suite.fails.log': 'Failed',
@@ -68,6 +74,8 @@ with tempfile.TemporaryDirectory() as tmp:
     }
     expect(got == want, f'files written: got {got}, want {want}')
     expect(not os.path.exists(os.path.join(out, 'Suite.passes.log')), 'a passing test was written')
+    expect(not os.path.exists(os.path.join(out, 'SELF_CHECK_BY_REGEX.log')),
+           'a test that passed by its required regex was written as not passed')
 
     first = os.path.join(out, 'Suite.fails.log')
     if os.path.exists(first):
