@@ -16,8 +16,7 @@ header visible to `qimgv_engine_access` alone) and
 `src/tests/architecture_rules.py` (R2 FFI vocabulary whitelist, R4 settings deref, R5 ABI pin, R8 settings-table keys, R9
 single-Thumbnailer owner, R10 fd-shell purity (both shells: `fd.rs`,
 `fd_windows.rs`), R11 key-door whitelist, R11b
-ShortcutOverride-claim whitelist, R12 action-connect completeness (addAction ↔
-connectAction), R13 no-suite-
+ShortcutOverride-claim whitelist, R13 no-suite-
 spawns-itself — per-test process isolation is the test framework's job now,
 and the one thing that can re-enter a test is banned by name, R14 no QTest
 assertion macro in a gtest TU in ANY preprocessor branch — the compile-time
@@ -26,7 +25,8 @@ coordinator only through the seams it is handed, R20 no include goes around the
 include roots — no `../`, no absolute path, no macro include). The action
 table checks itself at compile time (`actions_table.h`: every default binding
 names a registered action; the global table shares no key with a scope table,
-because two live claims of one key fire nothing)
+because two live claims of one key fire nothing), and a Core-level test
+asserts every registered action is connected
 — **structural rules live in the
 test suites, not in prose**. Two ownership rules are absolute and are
 enforced by construction rather than by discipline: the QObject parent tree

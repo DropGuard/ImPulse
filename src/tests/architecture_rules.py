@@ -341,50 +341,13 @@ for path, rel in sources():
         failures.append(f"R11b unauthorized ShortcutOverride claim: {rel} (add to ALLOWED_OVERRIDE_DOORS "
                         "only after review)")
 
-# Rule 12: every registered action must be connected. invokeAction resolves
-# ACTION_NORMAL by triggering the registered QAction — a registration without
-# a connectAction is an action that shows in the keymap, is invokable, and
-# does absolutely nothing. Registration lives in actionmanager.cpp
-# (initActions/addAction), connection in core.cpp (connectAction); the two
-# files must agree in both directions. A connectAction naming an unknown
-# action is also caught at runtime by the qFatal in connectAction; this scan
-# reports it earlier and by name. runScript is a plain signal carrier for the
-# dynamic script actions (no QAction exists for "s:<name>"), connects by the
-# signal idiom instead of connectAction, and is expected here.
-am_text = text_of(os.path.join(SRC, 'model', 'components', 'actionmanager', 'actionmanager.cpp'))
-connected_actions = set(re.findall(r'connectAction\("([^"]+)"', text_of(os.path.join(SRC, 'app/core.cpp'))))
-
-# The action census lives in actions_table.h now (actions_table.h's own
-# census test proves it equal to the live registry at runtime). R12 reads
-# the TABLE, and — while the registry is still written out by hand — also
-# the old `addAction("...")` list, asserting the two agree. That two-source
-# window is deliberate: this rule once caught real drift, and a rule whose
-# input silently changes identity is indistinguishable from a passing one.
-# When the registry loop replaces the hand-written list, the old list parse
-# goes away WITH its assertion, and the floor below keeps the rule from
-# passing on an empty parse.
-actions_table_text = text_of(os.path.join(SRC, 'model/actions_table.h'))
-table_actions = set(re.findall(r'MAKE\("([^"]+)"', actions_table_text))
-registered_actions = table_actions
-R12_ACTION_FLOOR = 75  # 81 today; the floor is the "rule went blind" alarm
-if len(table_actions) < R12_ACTION_FLOOR:
-    failures.append(f"R12 cannot run: actions_table.h parsed to {len(table_actions)} actions "
-                    f"(floor {R12_ACTION_FLOOR}) — the row shape changed, fix this rule's parse "
-                    "before trusting the tree")
-# initActions and initDefaults used to be asserted, here, to be loops over the
-# table, by matching their bodies with a regex. That was the migration's guard.
-# The runtime census (shortcut_scope_tests,
-# theActionTableAgreesWithTheLiveRegistry) now proves the live registry and the
-# live default keymaps equal the table, so a second hand-written registry fails
-# there by name, whatever its spelling.
-for name in sorted(registered_actions - connected_actions):
-    failures.append(f"R12 registered action is never connected: {name} — add the connectAction "
-                    "in core.cpp or remove the registration")
-for name in sorted(connected_actions - registered_actions):
-    failures.append(f"R12 connectAction names an unregistered action: {name} — fix the name or "
-                    "register it in ActionManager::initActions")
-scanned['R12'] = scanned.get('R12', 0) + 1
-
+# R12 (every registered action is connected, and every connectAction names a
+# registered action) retired to the runtime. The first half is
+# core_nav_tests' everyRegisteredActionIsConnectedByCore: it builds a Core and
+# asks the registry which names connectAction wired, so it holds however the
+# calls are written (measured: dropping prevImage's connectAction failed it by
+# name). The second half is connectAction's own qFatal, which every windowed
+# suite's Core construction runs.
 # R12b (every default binding names a registered action) and R12c (the global
 # table shares no key with a scope table) retired to the compiler: both tables
 # in actions_table.h are constexpr, and static_asserts there walk them. Measured

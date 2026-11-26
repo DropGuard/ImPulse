@@ -222,7 +222,15 @@ class ActionManager : public QObject {
         QAction *a = action(name);
         if(!a)
             qFatal("connectAction: '%s' is not a registered action", qPrintable(name));
-        QObject::connect(a, &QAction::triggered, receiver, slot);
+        if(!QObject::connect(a, &QAction::triggered, receiver, slot))
+            qFatal("connectAction: '%s' could not be connected", qPrintable(name));
+        m_connected.insert(name);
+    }
+    // Whether connectAction has wired this action. The registry's census asks
+    // it of every row (core_nav_tests, everyRegisteredActionIsConnectedByCore):
+    // a registered action nobody connected is bindable and does nothing.
+    bool isConnected(const QString &name) const {
+        return m_connected.contains(name);
     }
     // ---- the keyboard projection ----------------------------------------
     //
@@ -292,10 +300,11 @@ class ActionManager : public QObject {
     QStringList scopesClaiming(const QString &token) const;
 
     // the registry's single registration point: one parented QAction per
-    // name. R12 reads this list against core.cpp's connectAction calls.
+    // name, every one of them a row of actions_table.h.
     QAction *addAction(const QString &name);
     void initActions();
     QMap<QString, QAction *> m_actions; // <name, trigger token>
+    QSet<QString> m_connected;          // the names connectAction has wired
 
     // the keyboard projection's state and its one apply-everything entry
     // point, called from every table mutation
