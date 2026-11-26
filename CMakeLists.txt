@@ -307,11 +307,29 @@ endif()
 # Runs in the default workspace target dir (gitignored) so it reuses the warm
 # cache an editor's `cargo test` already built — a private target dir would
 # force a cold rebuild on every ctest run.
-find_program(CARGO_EXECUTABLE cargo REQUIRED)
+#
+# Both Rust tests run on the toolchain Corrosion selected for the build, not on
+# whatever `rustc` the invoking PATH finds first: cargo resolves `rustc` from
+# PATH, and the Windows box's PATH leads with msys2 clang64's own rustc (1.100)
+# while the tree is configured on the pinned GNU 1.99.1. That ENGINE_RUST died
+# with E0514 on the shared target dir — crates built by one compiler read by
+# the other — and RUST_CLIPPY silently linted with the wrong clippy. Same policy
+# as TEST_ENV: a test runs against what the tree was configured with. RUSTC
+# pins cargo's compiler; the toolchain's bin dir leading PATH is what makes
+# clippy.sh's `cargo` and `rustc` (and cargo's own clippy lookup) that toolchain's.
+string(REPLACE ";" "\\;" _rust_configure_path "$ENV{PATH}")
+get_filename_component(_rust_toolchain_bin "${Rust_COMPILER_CACHED}" DIRECTORY)
+if(WIN32)
+    set(_rust_path_sep "\\;")
+else()
+    set(_rust_path_sep ":")
+endif()
+set(RUST_TEST_ENV
+    "RUSTC=${Rust_COMPILER_CACHED};PATH=${_rust_toolchain_bin}${_rust_path_sep}${_rust_configure_path}")
 add_test(NAME ENGINE_RUST
-         COMMAND ${CARGO_EXECUTABLE} test --workspace
+         COMMAND ${Rust_CARGO_CACHED} test --workspace
          WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(ENGINE_RUST PROPERTIES TIMEOUT 600)
+set_tests_properties(ENGINE_RUST PROPERTIES TIMEOUT 600 ENVIRONMENT "${RUST_TEST_ENV}")
 
 # clippy over the Rust tree, with warnings as errors. A ctest and not only a hook
 # stage, for the reason FORMAT_RULES is one: a hook that skips for a missing tool
@@ -326,6 +344,7 @@ if(SH_EXECUTABLE)
              COMMAND ${SH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/clippy.sh
              WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     set_tests_properties(RUST_CLIPPY PROPERTIES
+                         ENVIRONMENT "${RUST_TEST_ENV}"
                          TIMEOUT 600
                          SKIP_RETURN_CODE 77
                          RESOURCE_LOCK cargo_target_dir)

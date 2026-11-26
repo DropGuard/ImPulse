@@ -37,8 +37,9 @@ tree measures, where gcc's do not.
 
 If clang64 also puts a `gnullvm` Rust compiler on PATH, select the installed
 GNU toolchain explicitly with `-DRust_COMPILER=<toolchain>/bin/rustc.exe`,
-`-DRust_CARGO=<toolchain>/bin/cargo.exe` and
-`-DCARGO_EXECUTABLE=<toolchain>/bin/cargo.exe` (the test runner's cargo). Use the
+`-DRust_CARGO=<toolchain>/bin/cargo.exe`; `ENGINE_RUST` and `RUST_CLIPPY`
+run on that same toolchain (its `RUSTC`, its bin dir first on PATH), never on
+the clang64 rustc PATH would otherwise find first. Use the
 actual toolchain binaries, not rustup's proxies: Corrosion may discard a proxy
 and reuse its cached compiler. After moving or changing the toolchain,
 configure with `-U 'Rust_*'`
