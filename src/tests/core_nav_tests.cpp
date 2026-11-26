@@ -692,8 +692,23 @@ TEST_F(TestCoreNav, theFullResUpgradeWaitsForTheDwell) {
     // upgrades" half is NOT pinned here: its broken-code redness depends
     // on a microsecond pickup-vs-clearPool race (the worker's job-destruction
     // window), which would make this pin flaky in both directions.
-    QTest::qWait(2000); // let both deliveries land
-    EXPECT_TRUE(scaledAt >= 0 && fullAt >= 0) << "c's two tiers never both arrived";
+    // Wait for the full tier itself, not a fixed 2 s. The fixed sleep was the
+    // test's only wall-clock bound that load can break: twice in a full
+    // Windows check (3c6d64bc, 1752f706, both while ENGINE_RUST compiled
+    // beside -j4 suites) the full tier was simply not there yet at 2 s, and
+    // 25 stressed standalone runs could not say whether it was late or lost.
+    // A condition wait separates the two: late passes, lost still fails at the
+    // cap. The dwell bound below is a lower bound, which load can only widen.
+    (void)QTest::qWaitFor(
+        [&] {
+            return scaledAt >= 0 && fullAt >= 0;
+        },
+        10000);
+    // what a lost upgrade leaves behind, named at the moment of failure
+    EXPECT_TRUE(scaledAt >= 0 && fullAt >= 0)
+        << "c's two tiers never both arrived: scaledAt=" << scaledAt << " fullAt=" << fullAt
+        << " current=" << core.currentFilePath().toStdString() << " loaderBusy=" << core.directoryModel()->loaderBusy()
+        << " cLoaded=" << core.directoryModel()->isLoaded(files.at(2)) << " settled=" << core.isSettled();
     const qint64 dwellGap = fullAt - scaledAt;
     EXPECT_TRUE(dwellGap >= 300) << qPrintable(
         QStringLiteral("the full-res pass started before the dwell elapsed (gap %1ms)").arg(dwellGap));
