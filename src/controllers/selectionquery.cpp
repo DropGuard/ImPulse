@@ -15,7 +15,7 @@ QString SelectionQuery::selectedPath() const {
     if(!m_model)
         return "";
     else if(m_state.viewMode.value() == MODE_FOLDERVIEW)
-        return m_folderView.selectedPaths().constLast();
+        return m_folderView.currentPath();
     else
         return m_state.currentFilePath;
 }

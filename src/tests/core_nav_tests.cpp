@@ -919,6 +919,29 @@ TEST_F(TestCoreNav, gridActionsDriveTheGridThroughTheFullChain) {
     EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), QDir(dir).filePath("b.png"), 10000);
 }
 
+// Leaving the folder view with nothing on screen opens the row the keyboard is
+// on. It used to open the first selected row: the selection was an ordered
+// list read as "last is current" everywhere but here, which took value(0).
+TEST_F(TestCoreNav, leavingTheFolderViewOpensTheCurrentRowNotTheFirstSelected) {
+    const QString dir = uniqueDir("doccurrent");
+    writeImage(QDir(dir).filePath("a.png"));
+    writeImage(QDir(dir).filePath("b.png"));
+    writeImage(QDir(dir).filePath("c.png"));
+    Core core;
+    EXPECT_TRUE(core.loadPath(dir));
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    ASSERT_TRUE(core.currentFilePath().isEmpty()) << "precondition broken: opening a folder put a file on screen";
+    core.enableFolderView();
+    // a and c selected; select() makes its last row current, so c
+    core.mainWindow()->getFolderView()->select(QList<int>{0, 2});
+    ASSERT_TRY_TRUE_TIMEOUT(core.selection().currentSelection().count() == 2, 10000)
+        << "precondition broken: the folder view holds no two-file selection";
+    ASSERT_EQ(core.selection().selectedPath(), QDir(dir).filePath("c.png"));
+
+    EXPECT_TRUE(actionManager->invokeAction(QStringLiteral("documentView")));
+    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), QDir(dir).filePath("c.png"), 10000);
+}
+
 // #467's silent half: a batch reported only its successes. Qt's moveToTrash
 // refuses a name whose trash target (files/ prefix + name) exceeds
 // NAME_MAX, and that refusal used to vanish — "Moved to trash: 1 files"

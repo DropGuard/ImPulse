@@ -30,7 +30,7 @@ void ThumbnailStrip::readSettings() {
     setCropThumbnails(settings->squareThumbnails());
     // the delivered thumbnails were made for the old size and crop
     reloadThumbnails();
-    focusOn(lastSelected());
+    focusOn(currentRow());
 }
 
 QSize ThumbnailStrip::itemSize() {
@@ -54,14 +54,14 @@ void ThumbnailStrip::focusOn(int index) {
 }
 
 void ThumbnailStrip::focusOnSelection() {
-    const int current = lastSelected();
+    const int current = currentRow();
     if(current >= 0)
         focusOn(current);
 }
 
 // where the current row sits in the listing, marked on the scroll bar
 void ThumbnailStrip::updateScrollbarIndicator() {
-    const int current = lastSelected();
+    const int current = currentRow();
     if(!itemCount() || current == -1)
         return;
     const qreal center = (current + 0.5) / itemCount();

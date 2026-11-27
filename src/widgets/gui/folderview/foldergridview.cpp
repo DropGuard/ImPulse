@@ -121,7 +121,7 @@ void FolderGridView::focusOn(int index) {
 }
 
 void FolderGridView::focusOnSelection() {
-    const int current = lastSelected();
+    const int current = currentRow();
     if(current >= 0)
         focusOn(current);
 }

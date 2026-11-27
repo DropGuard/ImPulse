@@ -147,13 +147,6 @@ inline void pressGridKey(TestableFolderGridView &grid, const QString &keyName, Q
     grid.keyPressEvent(&press);
 }
 
-// selection() returns QList by value: a named local keeps clazy's
-// detaching-temporary quiet AND avoids a real detach per .last()
-inline int lastSelection(FolderGridView &grid) {
-    const QList<int> sel = grid.selection();
-    return sel.last();
-}
-
 // a 16x8 with two colored halves: a solid square could never show a rotation
 inline QString writeRectImage(const QString &path) {
     QImage img(16, 8, QImage::Format_RGB32);

@@ -30,6 +30,9 @@ class FolderView : public FloatingWidgetContainer, public IDirectoryView {
         return m_directoryPath;
     }
 
+    int currentRow() const override;
+    QList<int> selectedRows() const override;
+
   public slots:
     void show();
     void hide();
@@ -38,7 +41,6 @@ class FolderView : public FloatingWidgetContainer, public IDirectoryView {
     void setThumbnail(int pos, std::shared_ptr<Thumbnail> thumb) override;
     void select(QList<int>) override;
     void select(int) override;
-    QList<int> selection() override;
     void focusOn(int) override;
     void focusOnSelection() override;
     void setDirectoryPath(QString path) override;

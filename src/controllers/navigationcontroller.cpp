@@ -175,7 +175,7 @@ void NavigationController::enableDocumentView() {
         return;
     enterMode(MODE_DOCUMENT);
     if(m_model && m_model->listing().fileCount() && m_state->currentFilePath == "") {
-        const QString selected = m_folderViewPresenter.selectedPaths().value(0);
+        const QString selected = m_folderViewPresenter.currentPath();
         // if it is a directory - ignore and just open the first file
         if(m_model->listing().containsFile(selected))
             loadPath(selected);

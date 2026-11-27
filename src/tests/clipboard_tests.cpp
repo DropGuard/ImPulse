@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "gtest_qt.h"
 #include <utility>
 #include <QSignalSpy>
@@ -42,8 +43,13 @@ class ClipboardDirectoryView final : public QObject, public IDirectoryView {
     }
     void focusOnSelection() override {
     }
-    QList<int> selection() override {
-        return m_selection;
+    int currentRow() const override {
+        return m_selection.isEmpty() ? -1 : m_selection.constLast();
+    }
+    QList<int> selectedRows() const override {
+        QList<int> rows = m_selection;
+        std::sort(rows.begin(), rows.end());
+        return rows;
     }
     void setDirectoryPath(QString) override {
     }

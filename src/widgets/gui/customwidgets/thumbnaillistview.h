@@ -31,9 +31,8 @@ class ThumbnailListView : public QListView, public IDirectoryView {
     void setThumbnail(int pos, std::shared_ptr<Thumbnail> thumb) override;
     void select(QList<int> rows) override;
     void select(int row) override;
-    // the selected rows in listing order, the current row moved last when it
-    // is one of them
-    QList<int> selection() override;
+    int currentRow() const override;
+    QList<int> selectedRows() const override;
     void setDirectoryPath(QString path) override;
     void setDragHover(int row) override;
     // a scroll asked for ends any running wheel animation first
@@ -41,8 +40,6 @@ class ThumbnailListView : public QListView, public IDirectoryView {
 
     int itemCount() const;
     int thumbnailSize() const;
-    // the current row when it is selected, else the highest selected; -1 for none
-    int lastSelected();
 
   public slots:
     void loadVisibleThumbnails();

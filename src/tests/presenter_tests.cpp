@@ -256,17 +256,17 @@ TEST_F(TestPresenter, presenterRoutesThumbnailsAndDragHoverToTheView) {
     EXPECT_TRUE(presenter.showDirs()) << "precondition broken: the presenter is in files-only mode";
     EXPECT_TRUE(model->listing().dirCount() > 1) << qPrintable(
         QStringLiteral("precondition broken: only %1 directories listed").arg(model->listing().dirCount()));
-    EXPECT_TRUE(!view.selection().contains(1))
+    EXPECT_TRUE(!view.selectedRows().contains(1))
         << "precondition broken: index 1 is selected, onDraggedOver returns early";
 
     QMetaObject::invokeMethod(&view, "draggedOver", Q_ARG(int, 1));
-    EXPECT_TRUE(view.hoverCalls == 1) << qPrintable(QStringLiteral("setDragHover never reached the view (dirCount=%1, "
-                                                                   "showDirs=%2, selection=%3)")
-                                                        .arg(model->listing().dirCount())
-                                                        .arg(presenter.showDirs())
-                                                        .arg(view.selection().isEmpty()
-                                                                 ? QStringLiteral("empty")
-                                                                 : QStringLiteral("%1").arg(view.selection().at(0))));
+    EXPECT_TRUE(view.hoverCalls == 1) << qPrintable(
+        QStringLiteral("setDragHover never reached the view (dirCount=%1, "
+                       "showDirs=%2, selection=%3)")
+            .arg(model->listing().dirCount())
+            .arg(presenter.showDirs())
+            .arg(view.selectedRows().isEmpty() ? QStringLiteral("empty")
+                                               : QStringLiteral("%1").arg(view.selectedRows().at(0))));
 }
 
 TEST_F(TestPresenter, presenterForwardsDragFromTheView) {
@@ -338,7 +338,7 @@ TEST_F(TestPresenter, aSizeDrivenMoveKeepsSelectionAndActivationOnTheSameFile) {
 
     ASSERT_TRUE(resize(selected, 30));
     ASSERT_TRY_EQ_TIMEOUT(model->listing().indexOfFile(selected), 1, 10000);
-    EXPECT_EQ(view.selection(), QList<int>{2});
+    EXPECT_EQ(view.selectedRows(), QList<int>{2});
     EXPECT_EQ(presenter.selectedPaths(), QList<QString>{selected});
     emit view.itemActivated(2);
     ASSERT_EQ(activated.count(), 1);
@@ -397,4 +397,31 @@ TEST_F(TestPresenter, disconnectViewAfterTheViewDiedIsSafe) {
     EXPECT_TRUE(activated.isValid());
     QMetaObject::invokeMethod(&second, "itemActivated", Q_ARG(int, 0));
     EXPECT_EQ(activated.count(), 1);
+}
+
+// Where the keyboard is and what is selected are two answers. Deselecting
+// everything leaves the current row where it was, and a command reading "the
+// selected path" then gets none.
+TEST_F(TestPresenter, aCurrentRowThatIsNotSelectedNamesNoPath) {
+    WorkerPool pool(2);
+    auto model = std::make_shared<DirectoryModel>(pool, EngineBridge::instance());
+    const QDir dir(uniqueDir("currentpath"));
+    writeImage(dir.filePath("a.png"));
+    writeImage(dir.filePath("b.png"));
+    EXPECT_TRUE(model->setDirectory(dir.path()));
+    ASSERT_TRY_TRUE_TIMEOUT(model->listing().isSettled(), 10000);
+
+    ThumbnailStrip view;
+    Thumbnailer thumbnailer(pool);
+    DirectoryPresenter presenter(thumbnailer);
+    presenter.setView(&view);
+    presenter.setModel(model);
+    view.select(1);
+    EXPECT_EQ(presenter.currentPath(), dir.filePath("b.png"));
+
+    view.select(QList<int>{});
+    EXPECT_EQ(view.currentRow(), 1) << "deselecting moved the keyboard";
+    EXPECT_TRUE(view.selectedRows().isEmpty());
+    EXPECT_TRUE(presenter.currentPath().isEmpty()) << "a deselected current row still named a path";
+    EXPECT_TRUE(presenter.selectedPaths().isEmpty());
 }

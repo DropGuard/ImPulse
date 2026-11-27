@@ -1,7 +1,7 @@
 #pragma once
 
 // "The selection" as every command reads it: the folder view's selected paths
-// in view order, or the file on screen in document view. One read-only query,
+// in listing order, or the file on screen in document view. One read-only query,
 // shared by Core and its controllers. It used to be two private Core methods,
 // which made every command that needed the selection a Core method as well.
 
@@ -19,9 +19,10 @@ class SelectionQuery {
     SelectionQuery &operator=(const SelectionQuery &) = delete;
     // the listing materializes on first load; until then nothing is selected
     void attachModel(const DirectoryModel *model);
-    // the last selected path: the file on screen outside the folder view
+    // the folder view's current row while it is selected (empty when nothing
+    // is); the file on screen outside the folder view
     QString selectedPath() const;
-    // every selected path, in view order
+    // every selected path, in listing order
     QList<QString> currentSelection() const;
 
   private:

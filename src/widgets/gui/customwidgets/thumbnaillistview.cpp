@@ -199,17 +199,13 @@ QList<int> ThumbnailListView::selectedRowsSorted() const {
     return rows;
 }
 
-QList<int> ThumbnailListView::selection() {
-    QList<int> rows = selectedRowsSorted();
-    const int current = currentIndex().row();
-    if(rows.removeOne(current))
-        rows.append(current);
-    return rows;
+QList<int> ThumbnailListView::selectedRows() const {
+    return selectedRowsSorted();
 }
 
-int ThumbnailListView::lastSelected() {
-    const QList<int> rows = selection();
-    return rows.isEmpty() ? -1 : rows.constLast();
+int ThumbnailListView::currentRow() const {
+    const QModelIndex current = currentIndex();
+    return current.isValid() ? current.row() : -1;
 }
 
 void ThumbnailListView::select(QList<int> rows) {

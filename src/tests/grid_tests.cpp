@@ -58,16 +58,16 @@ TEST_F(TestGrid, navigationMovesByColumnsAndBack) {
     grid.select(0);
 
     grid.selectBelow();
-    const int rowJump = coretest::lastSelection(grid); // = the column count
+    const int rowJump = grid.currentRow(); // = the column count
     EXPECT_TRUE(rowJump >= 1) << "selectBelow must leave the first row";
     grid.selectBelow();
-    EXPECT_EQ(coretest::lastSelection(grid), rowJump * 2); // column-preserving on a regular row
+    EXPECT_EQ(grid.currentRow(), rowJump * 2); // column-preserving on a regular row
     grid.selectAbove();
-    EXPECT_EQ(coretest::lastSelection(grid), rowJump);
+    EXPECT_EQ(grid.currentRow(), rowJump);
     grid.selectAbove();
-    EXPECT_EQ(coretest::lastSelection(grid), 0);
+    EXPECT_EQ(grid.currentRow(), 0);
     grid.selectAbove(); // first row: already at the top, stays
-    EXPECT_EQ(coretest::lastSelection(grid), 0);
+    EXPECT_EQ(grid.currentRow(), 0);
 }
 
 TEST_F(TestGrid, navigationRefusesToLeaveTheGridEdges) {
@@ -78,20 +78,20 @@ TEST_F(TestGrid, navigationRefusesToLeaveTheGridEdges) {
     grid.select(0);
 
     grid.selectAbove(); // first row: already at the top
-    EXPECT_EQ(coretest::lastSelection(grid), 0);
+    EXPECT_EQ(grid.currentRow(), 0);
 
     grid.select(24);    // the last item
     grid.selectBelow(); // last row: stays
-    EXPECT_EQ(coretest::lastSelection(grid), 24);
+    EXPECT_EQ(grid.currentRow(), 24);
     grid.selectNext(); // past the end: stays
-    EXPECT_EQ(coretest::lastSelection(grid), 24);
+    EXPECT_EQ(grid.currentRow(), 24);
     grid.selectPrev();
-    EXPECT_EQ(coretest::lastSelection(grid), 23);
+    EXPECT_EQ(grid.currentRow(), 23);
     grid.selectPrev();
-    EXPECT_EQ(coretest::lastSelection(grid), 22);
+    EXPECT_EQ(grid.currentRow(), 22);
     grid.select(0);
     grid.selectPrev(); // before the start: stays
-    EXPECT_EQ(coretest::lastSelection(grid), 0);
+    EXPECT_EQ(grid.currentRow(), 0);
 }
 
 TEST_F(TestGrid, zoomClampsToTheDocumentedLimits) {
@@ -274,7 +274,7 @@ TEST_F(TestGrid, aListingDiffReRequestsOnlyChangedAndNewRows) {
 
     EXPECT_EQ(requestedRows(spy), (QSet<int>{0, 3}));
     EXPECT_TRUE(anyRequestForced(spy)) << "the content-changed row was asked for without force";
-    QList<int> selection = grid.selection();
+    QList<int> selection = grid.selectedRows();
     std::sort(selection.begin(), selection.end());
     EXPECT_EQ(selection, (QList<int>{0, 2})) << "the selection did not follow its rows";
 }
@@ -394,7 +394,7 @@ TEST_F(TestGrid, focusingAFarRowScrollsItIntoTheViewportAndKeepsItSelected) {
     EXPECT_NE(grid.verticalScrollBar()->value(), 0) << "focusOn a far row did not scroll";
     EXPECT_TRUE(grid.viewport()->rect().contains(grid.rowRect(farRow).center()))
         << "the focused row is not in the viewport";
-    EXPECT_EQ(grid.selection(), (QList<int>{farRow}));
+    EXPECT_EQ(grid.selectedRows(), (QList<int>{farRow}));
 }
 
 // A thumbnail delivered for a row far outside the viewport is kept: once the

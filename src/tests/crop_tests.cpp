@@ -399,27 +399,27 @@ TEST_F(TestCrop, gridKeysResolveThroughTheScopeTable) {
     EXPECT_TRUE(grid.hasFocus());
 
     ASSERT_TRUE(coretest::deliverWindowKey(&grid, Qt::Key_Right));
-    EXPECT_EQ(coretest::lastSelection(grid), 1);
+    EXPECT_EQ(grid.currentRow(), 1);
     ASSERT_TRUE(coretest::deliverWindowKey(&grid, Qt::Key_Left));
-    EXPECT_EQ(coretest::lastSelection(grid), 0);
+    EXPECT_EQ(grid.currentRow(), 0);
     ASSERT_TRUE(coretest::deliverWindowKey(&grid, Qt::Key_Left));
-    EXPECT_EQ(coretest::lastSelection(grid), 0); // past the start: stays
+    EXPECT_EQ(grid.currentRow(), 0); // past the start: stays
     ASSERT_TRUE(coretest::deliverWindowKey(&grid, Qt::Key_Down));
     ASSERT_TRUE(coretest::deliverWindowKey(&grid, Qt::Key_Up));
-    EXPECT_EQ(coretest::lastSelection(grid), 0);
+    EXPECT_EQ(grid.currentRow(), 0);
 
     ASSERT_TRUE(coretest::deliverWindowKey(&grid, Qt::Key_End));
-    EXPECT_EQ(coretest::lastSelection(grid), 24);
+    EXPECT_EQ(grid.currentRow(), 24);
     ASSERT_TRUE(coretest::deliverWindowKey(&grid, Qt::Key_Home));
-    EXPECT_EQ(coretest::lastSelection(grid), 0);
+    EXPECT_EQ(grid.currentRow(), 0);
     ASSERT_TRUE(coretest::deliverWindowKey(&grid, Qt::Key_PageDown));
-    const int paged = coretest::lastSelection(grid);
+    const int paged = grid.currentRow();
     EXPECT_TRUE(paged > 0) << "PgDown never left the first row";
     ASSERT_TRUE(coretest::deliverWindowKey(&grid, Qt::Key_PageUp));
-    EXPECT_EQ(coretest::lastSelection(grid), 0); // and back
+    EXPECT_EQ(grid.currentRow(), 0); // and back
 
     ASSERT_TRUE(coretest::deliverWindowKey(&grid, Qt::Key_A, Qt::ControlModifier));
-    EXPECT_EQ(grid.selection().count(), 25); // Ctrl+A: everything
+    EXPECT_EQ(grid.selectedRows().count(), 25); // Ctrl+A: everything
 
     QSignalSpy up(actionManager->action("goUp"), &QAction::triggered);
     ASSERT_TRUE(coretest::deliverWindowKey(&grid, Qt::Key_Backspace));
@@ -432,7 +432,7 @@ TEST_F(TestCrop, gridKeysResolveThroughTheScopeTable) {
 
     grid.select(5);
     ASSERT_TRUE(coretest::deliverWindowKey(&grid, Qt::Key_Escape));
-    EXPECT_EQ(coretest::lastSelection(grid), 5); // an unscoped key never moves the grid
+    EXPECT_EQ(grid.currentRow(), 5); // an unscoped key never moves the grid
 
     // activation on an empty selection is guarded, not emitted blind.
     // This grid is never attached or shown, so it has no QShortcut
@@ -460,10 +460,10 @@ TEST_F(TestCrop, gridKeysResolveThroughTheScopeTable) {
     EXPECT_TRUE(QApplication::focusWidget() != nullptr);
     QSignalSpy nextImageGlobal(actionManager->action("nextImage"), &QAction::triggered);
     QSignalSpy mapActivated(&grid, &FolderGridView::itemActivated);
-    const int before = coretest::lastSelection(grid);
+    const int before = grid.currentRow();
     ASSERT_TRUE(coretest::deliverWindowKey(&grid, Qt::Key_Right));
-    EXPECT_EQ(coretest::lastSelection(grid), before + 1); // via the grid's QShortcut
-    EXPECT_EQ(nextImageGlobal.count(), 0);                // the de-claimed global binding stood down
+    EXPECT_EQ(grid.currentRow(), before + 1); // via the grid's QShortcut
+    EXPECT_EQ(nextImageGlobal.count(), 0);    // the de-claimed global binding stood down
     ASSERT_TRUE(coretest::deliverWindowKey(&grid, Qt::Key_Return));
     EXPECT_EQ(mapActivated.count(), 1); // Enter claims both Returns
     actionManager->attachGridSurface(nullptr);

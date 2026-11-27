@@ -50,7 +50,12 @@ class DirectoryPresenter : public QObject {
     bool showDirs();
     void setShowDirs(bool mode);
 
+    // every selected path, in listing order
     QList<QString> selectedPaths() const;
+    // the current row's path while it is selected; empty when nothing is current,
+    // or the current row was deselected: the keyboard is there, but a command
+    // acts on what is selected
+    QString currentPath() const;
 
   signals:
     void dirActivated(const QString &dirPath);

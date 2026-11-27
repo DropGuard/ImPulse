@@ -284,8 +284,12 @@ void FolderView::select(int index) {
     m_ui->thumbnailGrid->select(index);
 }
 
-QList<int> FolderView::selection() {
-    return m_ui->thumbnailGrid->selection();
+int FolderView::currentRow() const {
+    return m_ui->thumbnailGrid->currentRow();
+}
+
+QList<int> FolderView::selectedRows() const {
+    return m_ui->thumbnailGrid->selectedRows();
 }
 
 void FolderView::focusOn(int index) {

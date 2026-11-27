@@ -107,7 +107,7 @@ QList<QString> DirectoryPresenter::selectedPaths() const {
     if(!m_view)
         return paths;
     // const local: iterating a by-value temporary directly would detach it
-    const QList<int> selection = m_view->selection();
+    const QList<int> selection = m_view->selectedRows();
     if(m_showDirs) {
         for(const int i : selection) {
             if(i < static_cast<int>(m_model->listing().dirCount()))
@@ -182,12 +182,24 @@ void DirectoryPresenter::onItemActivated(int absoluteIndex) {
         emit fileActivated(m_model->listing().filePathAt(absoluteIndex - m_model->listing().dirCount()));
 }
 
+QString DirectoryPresenter::currentPath() const {
+    if(!m_view || !m_model)
+        return {};
+    const int row = m_view->currentRow();
+    if(row < 0 || !m_view->selectedRows().contains(row))
+        return {};
+    const int dirs = static_cast<int>(m_model->listing().dirCount());
+    if(m_showDirs && row < dirs)
+        return m_model->listing().dirPathAt(row);
+    return m_model->listing().filePathAt(m_showDirs ? row - dirs : row);
+}
+
 void DirectoryPresenter::onDraggedOut() {
     emit draggedOut(selectedPaths());
 }
 
 void DirectoryPresenter::onDraggedOver(int index) {
-    if(!m_model || m_view->selection().contains(index))
+    if(!m_model || m_view->selectedRows().contains(index))
         return;
     if(showDirs() && index < static_cast<int>(m_model->listing().dirCount()))
         m_view->setDragHover(index);
@@ -198,7 +210,7 @@ void DirectoryPresenter::onDroppedInto(const QMimeData *data, QObject *source, i
         return;
 
     // ignore drops into selected / current folder when we are the source of dropEvent
-    if(source && (m_view->selection().contains(targetIndex) || targetIndex == -1))
+    if(source && (m_view->selectedRows().contains(targetIndex) || targetIndex == -1))
         return;
     // ignore drops into a file
     // todo: drop into a current dir when target is a file
