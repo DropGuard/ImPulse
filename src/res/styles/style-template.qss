@@ -485,7 +485,7 @@ PathSelectorMenuItem [accessibleName="MenuItemIcon"]:hover {
 /* Thumbnails views and scrollbars */
 /*----------------------------------------------------------------------------*/
 
-ThumbnailView {
+ThumbnailListView {
     border-style: none;
 }
 /*----------------------------------------------------------------------------*/

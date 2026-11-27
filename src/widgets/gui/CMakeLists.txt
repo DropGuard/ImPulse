@@ -24,9 +24,6 @@ target_sources(qimgv_widgets PRIVATE
     customwidgets/sidepanelwidget.cpp
     customwidgets/slidepanel.cpp
     customwidgets/spinboxinputfix.cpp
-    customwidgets/thumbnailview.cpp
-    customwidgets/thumbnailwidget.cpp
-    customwidgets/thumbnailwindow.cpp
     customwidgets/thumbnailmodel.cpp
     customwidgets/thumbnaildelegate.cpp
     customwidgets/thumbnaillistview.cpp

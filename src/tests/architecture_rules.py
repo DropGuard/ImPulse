@@ -262,7 +262,6 @@ else:
 ALLOWED_KEY_DOORS = {
     'widgets/gui/contextmenu.cpp',                   # popup: item navigation, no forwarding
     'widgets/gui/folderview/foldergridview.cpp',     # widget-standard grid navigation
-    'widgets/gui/customwidgets/thumbnailview.cpp',   # shift state for range selection
     'widgets/gui/folderview/treeviewcustom.cpp',     # widget-standard tree navigation
     'widgets/gui/folderview/fvoptionspopup.cpp',     # Esc-only popup
     'widgets/gui/crop/croppanel.cpp',    # modal editing surface: crop workflow keys
@@ -374,11 +373,9 @@ for path, rel in sources():
     scanned['R14'] = scanned.get('R14', 0) + 1
 
 # R15 (only thumbnailwindow.cpp may delete, addItem or removeItem a
-# ThumbnailWidget) retired with the refactor it guarded: ThumbnailWindow is the
-# widgets' owner type (adopt/destroy/destroyOutside/clear/rekey), and no other
-# file has a reason to touch their lifetime or scene membership. Measured
-# before retiring: thumbnailwindow.cpp holds the one delete, addItem and
-# removeItem in the tree.
+# ThumbnailWidget) is gone with what it guarded: the thumbnail views are
+# QListViews over a model now, and a row is data, not a scene item with a
+# lifetime of its own.
 
 # R17 controller boundary, the name half: the controllers Core composes, and
 # the selection query they share, name neither MW nor Core in code; they see
