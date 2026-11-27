@@ -31,7 +31,7 @@ class QImage;
 //
 // The codes stay unscoped and nested, so FileOpResult::SUCCESS, a switch, ==
 // and `result = FileOpResult::X` read as they did when this was an enum. A
-// value type with public fields, so no m_ prefix (AGENTS.md naming).
+// value type with public fields, so no m_ prefix (the naming rule in .clang-tidy).
 struct FileOpResult {
     enum Code {
         SUCCESS,
