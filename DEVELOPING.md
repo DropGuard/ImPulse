@@ -65,6 +65,10 @@ Tests redirect configuration and cache with `QIMGV_CONF_DIR` and
 order. The watcher sends the scan and every later observation on one ordered
 stream tagged with its subscription's session, so a retired subscription cannot
 edit a new listing. The engine loop is the only place that commits.
+Membership is the extension whitelist, plus the one file the user named on the
+open (`OpenDir.named`): that file passes the hidden rule, and passes the
+whitelist when its head is an image (`meta::sniff`). The scan and the watcher
+ask the same question, and the engine reads that head; the UI never does.
 
 **The mirror pulls snapshots; it does not replay changes.** A publication is
 `(session, revision, directory, applied_sort, rows)`. A notice only says "pull";
@@ -79,9 +83,14 @@ a new ID. A content revision advances separately when size or mtime changes.
 The views remap selection and focus by ID, and anything bound to a file (a
 draft, a request) names the row, not its index or path.
 
-**The UI thread never decodes.** Decoding, encoding, hashing and file I/O for
-images run on the shared `WorkerPool`; each consumer (Loader, Scaler,
-Thumbnailer, FullPixels, Editor, Saver) owns its own staleness policy.
+**The UI thread does not read the user's files.** It reads no file content and
+enumerates no directory in a user location: a network share, a cloud
+placeholder or a sleeping disk turns one such read into a frozen window.
+Image bytes (decoding, encoding, hashing) belong to the shared `WorkerPool`;
+each consumer (Loader, Scaler, Thumbnailer, FullPixels, Editor, Saver) owns its
+own staleness policy. Directories, membership and content checks belong to the
+engine. A single stat of a user path is tolerated, never in a loop; the app's
+own configuration and cache directories are exempt.
 `DirectoryModel::cachedImage()` only observes; `requestFullPixels()` is the
 asynchronous way to get pixels (clipboard, print).
 

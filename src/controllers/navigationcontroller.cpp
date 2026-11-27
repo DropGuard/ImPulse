@@ -335,15 +335,16 @@ bool NavigationController::loadPathInternal(const QString &path) {
         qDebug() << "Could not open target: " << target;
         return false;
     }
-    if(!setDirectory(dir))
+    if(!setDirectory(dir, fileInfo.isFile() ? fileInfo.absoluteFilePath() : QString()))
         return false;
 
     // load file / folderview
     if(fileInfo.isFile()) {
-        // membership is the listing's decision alone: a file the engine's
-        // filter does not admit is not openable, no mime-sniff rescue, no
-        // local insert (forceInsert retired 2026-11 — the mirror has no
-        // writers besides the apply target)
+        // membership is the listing's decision alone, and the named file is
+        // part of it: the engine lists it past the extension whitelist when
+        // its head is an image (scan.rs), and a file it does not admit is not
+        // openable. No local insert (forceInsert retired 2026-11 — the mirror
+        // has no writers besides the apply target), and no read on this thread
         enterMode(MODE_DOCUMENT);
         int index = m_model->listing().indexOfFile(fileInfo.absoluteFilePath());
         if(index != -1)
@@ -370,10 +371,15 @@ bool NavigationController::loadPathInternal(const QString &path) {
     }
 }
 
-bool NavigationController::setDirectory(const QString &path) {
-    if(m_model->listing().directoryPath() != path) {
+bool NavigationController::setDirectory(const QString &path, const QString &named) {
+    // The same folder is reopened too when the user names a file its listing
+    // does not hold: only an open carries `named` to the engine, and without
+    // one the armed open would wait for a landing that never comes (or
+    // misreport a renamed image as not in the listing).
+    const bool namedUnlisted = !named.isEmpty() && m_model->listing().indexOfFile(named) == -1;
+    if(m_model->listing().directoryPath() != path || namedUnlisted) {
         this->reset();
-        if(!m_model->setDirectory(path)) {
+        if(!m_model->setDirectory(path, named)) {
             m_overlays->showError(tr("Could not load folder: ") + path);
             return false;
         }

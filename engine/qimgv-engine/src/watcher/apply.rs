@@ -22,16 +22,37 @@ use crate::model::DirectoryState;
 #[derive(Debug, Default)]
 pub struct Prestat {
     entries: HashMap<PathBuf, std::io::Result<fs::Metadata>>,
+    /// The content answer (`meta::sniff`) for a subject the user named: the
+    /// one membership fact that is a read, not a stat, and so the one that
+    /// matters most to keep off the lock.
+    images: HashMap<PathBuf, bool>,
 }
 
 impl Prestat {
-    pub fn of_event(ev: &RawWatchEvent) -> Self {
+    /// `named` is the session's overrides: the subject's head is read only
+    /// when it is the file the user named, so an ordinary event costs the same
+    /// one stat it always did.
+    pub fn of_event(ev: &RawWatchEvent, named: &std::collections::HashSet<PathBuf>) -> Self {
         let mut entries = HashMap::new();
+        let mut images = HashMap::new();
         if let Some(name) = &ev.name {
             let p = PathBuf::from(subject_path(&ev.dir, name));
-            entries.insert(p.clone(), fs::metadata(&p));
+            if !ev.is_dir && named.contains(&p) {
+                images.insert(p.clone(), crate::meta::sniff(&p));
+            }
+            let meta = fs::metadata(&p);
+            entries.insert(p, meta);
         }
-        Prestat { entries }
+        Prestat { entries, images }
+    }
+
+    /// Is `path`'s content an image: the pre-taken answer when the plan
+    /// predicted it, a live read otherwise (same totality as `stat`).
+    pub fn is_image(&self, path: &Path) -> bool {
+        match self.images.get(path) {
+            Some(answer) => *answer,
+            None => crate::meta::sniff(path),
+        }
     }
 
     /// The stat for `path`: the pre-taken one when the plan predicted it, a
@@ -244,7 +265,7 @@ pub fn apply_event(
 ) -> WatchAction {
     // standalone callers (the suites) stat inline: same facts, taken at the
     // caller's own timing instead of the engine's pre-lock pass
-    let stats = Prestat::of_event(ev);
+    let stats = Prestat::of_event(ev, overrides);
     apply_event_with_stats(state, filter, overrides, show_hidden, ev, &stats)
 }
 
@@ -332,20 +353,15 @@ struct Ctx<'a> {
 /// consulting it, and the watcher used to run dir names through it too, so an
 /// external mkdir matched no image extension and the folder never appeared until
 /// a full rescan. `Some(reason)` is the name saying this is not a member.
-fn rejection(
-    is_dir: bool,
-    path: &Path,
-    name: &str,
-    filter: &NameFilter,
-    overrides: &std::collections::HashSet<PathBuf>,
-    show_hidden: bool,
-) -> Option<IgnoreReason> {
-    // the file the user named is a member past both rules (scan.rs is_hidden)
-    let named = overrides.contains(path);
-    if !show_hidden && !named && crate::scan::is_hidden(path, name) {
+fn rejection(is_dir: bool, path: &Path, name: &str, cx: &Ctx<'_>) -> Option<IgnoreReason> {
+    // the file the user named is a member past the hidden rule (scan.rs
+    // is_hidden), and past the whitelist when its content is an image — the
+    // scanner's question, asked of the same head (scan.rs `allowed`)
+    let named = cx.overrides.contains(path);
+    if !cx.show_hidden && !named && crate::scan::is_hidden(path, name) {
         return Some(IgnoreReason::Hidden);
     }
-    if !is_dir && !named && !filter.matches(name) {
+    if !is_dir && !cx.filter.matches(name) && !(named && cx.stats.is_image(path)) {
         return Some(IgnoreReason::ExtensionRejected);
     }
     None
@@ -378,7 +394,7 @@ fn admit(
 ) -> WatchAction {
     let path_str = subject_path(cx.dir, name);
     let path = Path::new(&path_str);
-    if let Some(reason) = rejection(is_dir, path, name, cx.filter, cx.overrides, cx.show_hidden) {
+    if let Some(reason) = rejection(is_dir, path, name, cx) {
         return WatchAction::Ignored(reason);
     }
     if state.contains_path(&path_str) {
@@ -534,17 +550,7 @@ fn rename(
         return WatchAction::Ignored(IgnoreReason::AlreadyListed);
     }
     let listed = state.contains_path(&from_path);
-    match (
-        listed,
-        rejection(
-            ev.is_dir,
-            to_path,
-            name,
-            cx.filter,
-            cx.overrides,
-            cx.show_hidden,
-        ),
-    ) {
+    match (listed, rejection(ev.is_dir, to_path, name, cx)) {
         // The row is here and the new name is a member: one entry, one path.
         (true, None) => {
             let meta = match cx.stats.stat(to_path) {

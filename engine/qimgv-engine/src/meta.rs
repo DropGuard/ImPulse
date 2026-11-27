@@ -108,6 +108,32 @@ pub fn probe(path: &Path) -> Result<MetaInfo, EngineError> {
     Ok(info)
 }
 
+/// How much of the head `sniff` reads: the longest signature `detect_format`
+/// compares (JXL's container box, WebP's and AVIF's ftyp) ends at byte 12.
+const SNIFF_LEN: usize = 16;
+
+/// Does the content say this is an image, whatever the name says? The listing
+/// asks it of the one file the user named (scan.rs, watcher/apply.rs), so a
+/// renamed JPEG opens and a `notes.txt` does not. It reads `SNIFF_LEN` bytes
+/// and nothing else: membership needs the answer, not the metadata `probe`
+/// parses. An unreadable file is not an image.
+pub fn sniff(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; SNIFF_LEN];
+    let mut filled = 0;
+    while filled < SNIFF_LEN {
+        match file.read(&mut head[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+    detect_format(&head[..filled]) != ImageFormat::Unknown
+}
+
 fn starts_with(head: &[u8], magic: &[u8]) -> bool {
     head.len() >= magic.len() && &head[..magic.len()] == magic
 }

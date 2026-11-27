@@ -569,6 +569,57 @@ TEST_F(TestCoreNav, openingAFileDecodesNothingOnTheUiThread) {
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), 0) << "the warm open decoded on the UI thread";
 }
 
+// The file the user names is listed by its content, not its name: the engine
+// reads its head past the extension whitelist (scan.rs, meta::sniff), so a
+// renamed image opens cold, and warm too — a folder already open is reopened
+// with the name, since only an open carries it to the engine.
+TEST_F(TestCoreNav, aNamedImageWithAnUnlistedExtensionOpensByItsContent) {
+    const QString dir = uniqueDir("namedsniff");
+    const QString a = QDir(dir).filePath("a.png");
+    writeImage(a);
+    const QString coldPng = QDir(dir).filePath("cold.png");
+    const QString warmPng = QDir(dir).filePath("warm.png");
+    writeImage(coldPng);
+    writeImage(warmPng);
+    const QString cold = QDir(dir).filePath("cold.dat");
+    const QString warm = QDir(dir).filePath("warm.dat");
+    ASSERT_TRUE(QFile::rename(coldPng, cold));
+    ASSERT_TRUE(QFile::rename(warmPng, warm));
+
+    coretest::FakeOverlayHost overlayFake;
+    Core::Deps deps;
+    deps.overlays = &overlayFake;
+    Core core(deps);
+    ASSERT_TRUE(core.loadPath(cold));
+    ASSERT_TRY_TRUE_TIMEOUT(core.directoryModel()->isLoaded(cold), 10000);
+    EXPECT_EQ(core.currentFilePath(), cold);
+
+    ASSERT_TRUE(core.loadPath(a));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && core.currentFilePath() == a, 10000);
+    ASSERT_TRUE(core.loadPath(warm));
+    ASSERT_TRY_TRUE_TIMEOUT(core.directoryModel()->isLoaded(warm), 10000);
+    EXPECT_EQ(core.currentFilePath(), warm);
+    EXPECT_EQ(overlayFake.errorCalls, 0) << qPrintable(overlayFake.lastError);
+}
+
+// ...and a file whose content is not an image is refused by the same decision,
+// whatever it is called: it never joins the listing, and the open says so.
+TEST_F(TestCoreNav, aNamedFileThatIsNotAnImageIsRefused) {
+    const QString dir = uniqueDir("namedtext");
+    writeImage(QDir(dir).filePath("a.png"));
+    const QString txt = makeTxt(dir, "notes.txt", "just some text");
+
+    coretest::FakeOverlayHost overlayFake;
+    Core::Deps deps;
+    deps.overlays = &overlayFake;
+    Core core(deps);
+    ASSERT_TRUE(core.loadPath(txt));
+    ASSERT_TRY_TRUE_TIMEOUT(overlayFake.errorCalls > 0, 10000);
+    EXPECT_TRUE(overlayFake.lastError.contains(txt)) << qPrintable(overlayFake.lastError);
+    EXPECT_EQ(core.directoryModel()->listing().indexOfFile(txt), -1);
+    EXPECT_NE(core.currentFilePath(), txt);
+}
+
 // Showing an image hands its EXIF to the info overlay, and the tags were read
 // lazily on that first ask: an Exiv2 open and parse of the file on the UI
 // thread for every image shown, decoded on the pool or not. The read belongs

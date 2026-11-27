@@ -63,7 +63,8 @@ class DirectoryModel : public QObject {
     void removeFile(const QString &filePath, bool trash, FileOpResult &result);
     void removeDir(const QString &dirPath, bool trash, bool recursive, FileOpResult &result);
 
-    bool setDirectory(const QString &);
+    // `named`: the file the user opened by path (DirectoryManager::setDirectory)
+    bool setDirectory(const QString &, const QString &named = QString());
 
     void unload(int index);
 

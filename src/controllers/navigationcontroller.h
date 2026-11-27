@@ -92,7 +92,9 @@ class NavigationController : public QObject {
 
   public slots:
     bool loadPath(const QString &path);
-    bool setDirectory(const QString &path);
+    // `named`: the file the user opened by path, carried to the engine's
+    // membership decision (DirectoryManager::setDirectory)
+    bool setDirectory(const QString &path, const QString &named = QString());
     void nextImage();
     void prevImage();
     void nextImageSlideshow();

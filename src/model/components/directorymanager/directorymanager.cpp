@@ -35,7 +35,7 @@ void DirectoryManager::readSettings() {
     m_showHiddenFiles = settings->showHiddenFiles();
 }
 
-bool DirectoryManager::setDirectory(const QString &dirPath) {
+bool DirectoryManager::setDirectory(const QString &dirPath, const QString &named) {
     if(dirPath.isEmpty()) {
         m_requestedSession = 0;
         m_snapshotDirty = false;
@@ -51,7 +51,7 @@ bool DirectoryManager::setDirectory(const QString &dirPath) {
     // vectors keep serving the previous directory until then. A *refused* request
     // is not asynchronous though: nothing will ever arrive, so it has to fail
     // here rather than leave the caller staring at a silently empty folder.
-    if(!m_bridge.openDir(dirPath, EngineBridge::sortCode(m_sortingMode), m_showHiddenFiles)) {
+    if(!m_bridge.openDir(dirPath, EngineBridge::sortCode(m_sortingMode), m_showHiddenFiles, named)) {
         qWarning() << "[DirectoryManager] engine refused" << dirPath << EngineBridge::lastError();
         return false;
     }

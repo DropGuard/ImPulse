@@ -81,13 +81,13 @@ void DirectoryModel::moveFileTo(const QString &srcFile, const QString &destDirPa
     FileOperations::moveFileTo(srcFile, destDirPath, force, result);
 }
 // -----------------------------------------------------------------------------
-bool DirectoryModel::setDirectory(const QString &path) {
+bool DirectoryModel::setDirectory(const QString &path, const QString &named) {
     ++m_directoryEpoch;
     m_loader.invalidate();
     m_reloads.clear();
     m_cache.clear();
     m_scaledCache.clear();
-    return m_dirManager.setDirectory(path);
+    return m_dirManager.setDirectory(path, named);
 }
 
 void DirectoryModel::unload(int index) {

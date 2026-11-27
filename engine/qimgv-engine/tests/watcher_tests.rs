@@ -929,7 +929,13 @@ fn the_named_file_is_listed_past_the_whitelist_and_the_hidden_rule_for_its_sessi
 
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.jpg"), b"x").unwrap();
-    std::fs::write(dir.path().join("photo.jpg_bak"), b"x").unwrap();
+    // named past the whitelist only on an image head (meta::sniff); .cover.jpg
+    // is on the whitelist, so its content is not asked
+    std::fs::write(
+        dir.path().join("photo.jpg_bak"),
+        b"\xff\xd8\xff\xe0\x00\x10JFIF\x00",
+    )
+    .unwrap();
     std::fs::write(dir.path().join(".cover.jpg"), b"x").unwrap();
     std::fs::write(dir.path().join(".other.jpg"), b"x").unwrap();
     let listed = |engine: &Engine| -> Vec<String> {
@@ -1579,5 +1585,47 @@ fn an_atomic_replace_of_a_listed_file_keeps_its_row() {
         seen.len(),
         1,
         "one answer, not a removal and an arrival: {seen:?}"
+    );
+}
+
+#[test]
+fn the_watcher_admits_the_named_file_on_the_scanners_content_rule() {
+    // Same question the scan asks (scan.rs `allowed`): named AND an image head.
+    // A rule that differed would make the file a member to one side and not
+    // the other, and the next rescan would undo the watcher's answer.
+    let (mut st, dir, _p) = state_with_file();
+    let filter = NameFilter::from_extensions(["jpg"]);
+    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+
+    let txt = dir.path().join("notes.txt");
+    let dat = dir.path().join("photo.dat");
+    overrides.insert(txt.clone());
+    std::fs::write(&txt, b"just some text").unwrap();
+    let ev = raw_event(dir.path(), Some("notes.txt"), false, RawWatchKind::Created);
+    assert_eq!(
+        apply_event(&mut st, &filter, &mut overrides, false, &ev),
+        WatchAction::Ignored(IgnoreReason::ExtensionRejected)
+    );
+
+    overrides.clear();
+    overrides.insert(dat.clone());
+    std::fs::write(&dat, b"\xff\xd8\xff\xe0\x00\x10JFIF\x00").unwrap();
+    let ev = raw_event(dir.path(), Some("photo.dat"), false, RawWatchKind::Created);
+    assert!(
+        matches!(
+            apply_event(&mut st, &filter, &mut overrides, false, &ev),
+            WatchAction::Changed { .. }
+        ),
+        "a named file with an image head is a member"
+    );
+    assert!(st.contains_path(&subject_path(dir.path(), "photo.dat")));
+
+    // an image head on a name nobody named is still the whitelist's call
+    let other = dir.path().join("other.dat");
+    std::fs::write(&other, b"\xff\xd8\xff\xe0\x00\x10JFIF\x00").unwrap();
+    let ev = raw_event(dir.path(), Some("other.dat"), false, RawWatchKind::Created);
+    assert_eq!(
+        apply_event(&mut st, &filter, &mut overrides, false, &ev),
+        WatchAction::Ignored(IgnoreReason::ExtensionRejected)
     );
 }

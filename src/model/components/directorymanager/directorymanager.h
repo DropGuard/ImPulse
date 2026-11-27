@@ -39,7 +39,10 @@ class DirectoryManager : public QObject {
     // session's listing answer is superseded, and armed whenListed actions for
     // OTHER directories are dropped. Actions armed for the directory being
     // reopened survive: the open IS the listing they are waiting for.
-    bool setDirectory(const QString &);
+    // `named` is the file the user asked for by path: the engine lists it past
+    // the extension whitelist when its content is an image (scan.rs), so the
+    // decision stays the engine's and no file is read on this thread.
+    bool setDirectory(const QString &, const QString &named = QString());
     // The folder a folder-boundary transition should enter: this folder's place in
     // its parent's order, resolved synchronously because a folder-boundary keypress
     // needs the answer right there. Empty result means there is nowhere to go and

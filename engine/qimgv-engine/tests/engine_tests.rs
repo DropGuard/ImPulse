@@ -378,3 +378,66 @@ fn mutated_event_carries_the_engine_position() {
     let st = engine.state.read().unwrap();
     assert_eq!(st.file_at(1).unwrap().name, "b.jpg");
 }
+
+/// Opens `dir` naming `named` and returns the listed file names once the
+/// listing has landed (a.jpg is the always-present landing marker).
+fn listed_with_named(engine: &Engine, dir: &std::path::Path, named: &str) -> Vec<String> {
+    let epoch = engine.next_epoch();
+    engine
+        .send(Command::OpenDir {
+            named: Some(dir.join(named)),
+            path: dir.to_owned(),
+            sort: None,
+            epoch,
+        })
+        .unwrap();
+    // this open's own listing: reopening the same folder leaves the previous
+    // session's rows (a.jpg included) in place until the new scan commits
+    wait_for(engine, |st| st.session() == epoch && st.dir() == Some(dir));
+    let st = engine.state.read().unwrap();
+    (0..st.file_count())
+        .map(|i| st.file_at(i).unwrap().name.clone())
+        .collect()
+}
+
+const JPEG_HEAD: &[u8] = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00";
+
+#[test]
+fn the_named_file_is_listed_past_the_whitelist_only_when_its_head_is_an_image() {
+    // The whitelist answers for every file; the file the user named gets a
+    // second question, asked of its content: a renamed JPEG opens, a text
+    // file does not, whatever either is called.
+    let engine = Engine::spawn(config(&["jpg"]), Arc::new(|| {}));
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.jpg"), b"x").unwrap();
+    std::fs::write(dir.path().join("photo.dat"), JPEG_HEAD).unwrap();
+    std::fs::write(dir.path().join("notes.txt"), b"just some text").unwrap();
+    std::fs::write(dir.path().join("empty.dat"), b"").unwrap();
+    std::fs::write(dir.path().join(".hidden.dat"), JPEG_HEAD).unwrap();
+
+    let names = listed_with_named(&engine, dir.path(), "photo.dat");
+    assert!(names.contains(&"photo.dat".to_owned()), "{names:?}");
+
+    let names = listed_with_named(&engine, dir.path(), "notes.txt");
+    assert!(!names.contains(&"notes.txt".to_owned()), "{names:?}");
+    // the previous open's named file is not carried over
+    assert!(!names.contains(&"photo.dat".to_owned()), "{names:?}");
+
+    let names = listed_with_named(&engine, dir.path(), "empty.dat");
+    assert!(!names.contains(&"empty.dat".to_owned()), "{names:?}");
+
+    // named past the hidden rule too, on the same content condition
+    let names = listed_with_named(&engine, dir.path(), ".hidden.dat");
+    assert!(names.contains(&".hidden.dat".to_owned()), "{names:?}");
+}
+
+#[test]
+fn a_named_file_on_the_whitelist_is_listed_without_a_content_check() {
+    // The whitelist still answers first: a named a.jpg holding no JPEG head is
+    // listed as it always was, and its decode reports the damage.
+    let engine = Engine::spawn(config(&["jpg"]), Arc::new(|| {}));
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.jpg"), b"not a jpeg").unwrap();
+    let names = listed_with_named(&engine, dir.path(), "a.jpg");
+    assert_eq!(names, vec!["a.jpg".to_owned()]);
+}

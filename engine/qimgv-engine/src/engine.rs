@@ -332,7 +332,10 @@ impl Engine {
                                 // lock: state locks never span waits (rule 5),
                                 // and a slow mount's fs::metadata would stall a
                                 // UI-side export for the length of the stat
-                                let stats = watcher::Prestat::of_event(&raw);
+                                // a copy of the named set (one path at most), so
+                                // the head read below holds no lock either
+                                let named = overrides.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                                let stats = watcher::Prestat::of_event(&raw, &named);
                                 let action = {
                                     let mut st = state_write(&state);
                                     if st.session() != session {

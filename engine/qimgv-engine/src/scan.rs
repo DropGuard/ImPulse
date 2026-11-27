@@ -130,7 +130,13 @@ pub fn scan_directory(path: &Path, opts: &ScanOptions) -> Result<ScanOutput, Eng
         // one wire form, shared with the watcher (see wire_path)
         let full_str = wire_path(&full_path);
 
-        let allowed = opts.filter.matches(&name) || named.contains(&full_path);
+        // The whitelist first: it costs no read. The file the user named is a
+        // member past it only when its content is an image (meta::sniff), so a
+        // renamed JPEG opens and notes.txt does not. Only that one path is ever
+        // read here, and only when its name misses. The watcher asks the same
+        // question (watcher/apply.rs rejection).
+        let allowed = opts.filter.matches(&name)
+            || (named.contains(&full_path) && crate::meta::sniff(&full_path));
 
         if file_type.is_dir() {
             out.dirs.push(EntryData {
