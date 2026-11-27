@@ -27,6 +27,9 @@ target_sources(qimgv_widgets PRIVATE
     customwidgets/thumbnailview.cpp
     customwidgets/thumbnailwidget.cpp
     customwidgets/thumbnailwindow.cpp
+    customwidgets/thumbnailmodel.cpp
+    customwidgets/thumbnaildelegate.cpp
+    customwidgets/thumbnaillistview.cpp
     customwidgets/videoslider.cpp
     customwidgets/pushbuttonfocusind.cpp
     customwidgets/styledcombobox.cpp

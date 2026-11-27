@@ -27,6 +27,9 @@
 #include <QTemporaryDir>
 #include <QTimeLine>
 #include <QScrollBar>
+#include <QSet>
+#include <QWheelEvent>
+#include <cmath>
 #include <QCursor>
 #include <functional>
 
@@ -777,7 +780,7 @@ TEST_F(TestGuiWidgets, aThumbnailStripShowRequestsItsVisibleThumbnailsWithoutRun
     const int rows = 200;
     strip->populate(rows);
     QCoreApplication::processEvents();
-    QSignalSpy requested(strip, &ThumbnailView::thumbnailsRequested);
+    QSignalSpy requested(strip, &ThumbnailStrip::thumbnailsRequested);
     ASSERT_TRUE(requested.isValid());
     ASSERT_EQ(requested.count(), 0) << "a hidden strip requested thumbnails";
 
@@ -799,4 +802,76 @@ TEST_F(TestGuiWidgets, aThumbnailStripShowRequestsItsVisibleThumbnailsWithoutRun
         EXPECT_TRUE(index >= 0 && index < rows) << index;
     QCoreApplication::processEvents();
     EXPECT_EQ(ran, 1) << "the probe's queued call never ran - this pin would pass vacuously";
+}
+
+namespace {
+std::shared_ptr<Thumbnail> stripThumbnail(const ThumbnailStrip &strip, const QString &name) {
+    const int size = static_cast<int>(std::floor(strip.thumbnailSize() * qApp->devicePixelRatio()));
+    return std::make_shared<Thumbnail>(name, QString(), size, std::make_shared<QImage>(16, 16, QImage::Format_RGB32));
+}
+
+QSet<int> stripRequestedRows(const QSignalSpy &spy) {
+    QSet<int> rows;
+    for(const QList<QVariant> &call : spy) {
+        const QList<int> batch = call.at(0).value<QList<int>>();
+        for(const int row : batch)
+            rows.insert(row);
+    }
+    return rows;
+}
+
+void sendWheel(QWidget *target, QPoint angle, QPoint pixel = {}, Qt::ScrollPhase phase = Qt::NoScrollPhase) {
+    const QPointF pos = target->rect().center();
+    QWheelEvent wheel(pos, target->mapToGlobal(pos), pixel, angle, Qt::NoButton, Qt::NoModifier, phase, false);
+    QApplication::sendEvent(target, &wheel);
+}
+} // namespace
+
+// The view keeps a thumbnail delivered for a row it is not showing: once the
+// row is scrolled to, it is drawn from the model and never asked for again.
+TEST_F(TestGuiWidgets, aStripKeepsAFarDeliveryAndDoesNotAskForItAgain) {
+    ThumbnailStrip strip;
+    strip.resize(800, 160);
+    strip.populate(2000);
+    strip.show();
+    const int farRow = 1900;
+    strip.setThumbnail(farRow, stripThumbnail(strip, QStringLiteral("far.png")));
+    QSignalSpy spy(&strip, &ThumbnailStrip::thumbnailsRequested);
+    ASSERT_TRUE(spy.isValid());
+    strip.focusOn(farRow);
+    QTest::qWait(250); // past the delayed load
+    const QSet<int> requested = stripRequestedRows(spy);
+    ASSERT_FALSE(requested.isEmpty()) << "nothing near the far row was asked for; the pin below would pass vacuously";
+    EXPECT_FALSE(requested.contains(farRow)) << "the delivered far row was asked for again";
+}
+
+// What a wheel event carries says what sent it: whole notches are a mouse
+// wheel and animate; a fraction of a notch, a pixel delta or a scroll phase is
+// a touchpad and moves at once, 1:1.
+TEST_F(TestGuiWidgets, aStripAnimatesWheelNotchesAndFollowsTouchpadDeltasAtOnce) {
+    settings->setTrackpadDetection(true);
+    settings->setEnableSmoothScroll(true);
+    settings->setMouseScrollingSpeed(1.0f);
+    ThumbnailStrip strip;
+    strip.resize(800, 160);
+    strip.populate(2000);
+    strip.show();
+    QScrollBar *bar = strip.horizontalScrollBar();
+    ASSERT_GT(bar->maximum(), 1000) << "the strip does not scroll far enough for this pin";
+    ASSERT_EQ(bar->value(), 0);
+
+    sendWheel(strip.viewport(), QPoint(0, -120));
+    EXPECT_EQ(bar->value(), 0) << "a wheel notch jumped instead of animating";
+    EXPECT_TRUE(QTest::qWaitFor(
+        [&] {
+            return bar->value() == 300; // 120 x the 2.5 wheel multiplier
+        },
+        2000))
+        << "the notch's animation did not land; value " << bar->value();
+
+    const int before = bar->value();
+    sendWheel(strip.viewport(), QPoint(0, -37));
+    EXPECT_EQ(bar->value(), before + 37) << "a fractional angle was not followed at once";
+    sendWheel(strip.viewport(), QPoint(0, -120), QPoint(0, -50), Qt::ScrollUpdate);
+    EXPECT_EQ(bar->value(), before + 37 + 120) << "a phased event was animated instead of followed";
 }
