@@ -181,12 +181,14 @@ void qimgv_engine_free(qimgv_engine *engine);
  * the engine's most recently requested sort. */
 /* epoch_out (nullable) receives the session id for this open; events with a
  * smaller epoch belong to older sessions and should be dropped. */
-int qimgv_engine_open_dir(qimgv_engine *engine, const char *path_utf8, int sort_mode, uint64_t *epoch_out);
+/* named_utf8 (nullable): the file the user named in this folder. It is listed
+ * for this session whatever its extension and even while hidden. */
+int qimgv_engine_open_dir(qimgv_engine *engine, const char *path_utf8, const char *named_utf8, int sort_mode,
+                          uint64_t *epoch_out);
 
 /* 1 when the engine watches directories itself (Linux and Windows) and DIR_MUTATED
  * events will fire; 0 means the caller keeps its platform watcher. */
 int qimgv_engine_supports_watching(void);
-int qimgv_engine_include_path(qimgv_engine *engine, const char *path_utf8);
 int qimgv_engine_stop_watch(qimgv_engine *engine);
 /* Re-sorts by QIMGV_SORT_*; bad mode = QIMGV_ERR_BAD_SORT. */
 int qimgv_engine_set_sort(qimgv_engine *engine, int mode);

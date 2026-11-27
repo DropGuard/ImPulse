@@ -12,8 +12,8 @@ use crate::model::EntryData;
 pub struct ScanOptions {
     pub show_hidden: Arc<AtomicBool>,
     pub filter: NameFilter,
-    /// Paths force-included by the app (mime fallback) — scanned even when
-    /// the extension filter doesn't match.
+    /// The file the user named on OpenDir: a member past the extension
+    /// whitelist and the hidden rule, for that session only.
     pub overrides: Arc<std::sync::Mutex<std::collections::HashSet<PathBuf>>>,
 }
 
@@ -33,9 +33,8 @@ pub struct ScanOutput {
 /// The listing's hidden rule, in one place. The scanner consulted it and the
 /// watcher did not, so a dot-named file or folder created while show_hidden was
 /// false became a row the next rescan would remove: one path was a member and a
-/// non-member depending on which code looked at it. Note the order — hidden is
-/// decided before the extension whitelist and before `overrides`, so a
-/// force-included path is still not admitted while it is hidden.
+/// non-member depending on which code looked at it. The file the user named
+/// (`overrides`) is the one exception: it is a member even while hidden.
 pub fn is_hidden(path: &Path, name: &str) -> bool {
     // The dotfile half is the fork's own semantic and holds on every platform
     // (the hidden rule is one rule: a dot-named entry is not a member while
@@ -80,6 +79,8 @@ pub fn wire_path(path: &Path) -> String {
 
 pub fn scan_directory(path: &Path, opts: &ScanOptions) -> Result<ScanOutput, EngineError> {
     let show_hidden = opts.show_hidden.load(AtomicOrdering::Relaxed);
+    let named: std::collections::HashSet<PathBuf> =
+        opts.overrides.lock().map(|o| o.clone()).unwrap_or_default();
     let mut out = ScanOutput::default();
 
     let rd = fs::read_dir(path).map_err(|source| EngineError::Io {
@@ -102,7 +103,7 @@ pub fn scan_directory(path: &Path, opts: &ScanOptions) -> Result<ScanOutput, Eng
                 continue;
             }
         };
-        if is_hidden(&entry.path(), &name) && !show_hidden {
+        if !show_hidden && is_hidden(&entry.path(), &name) && !named.contains(&entry.path()) {
             continue;
         }
 
@@ -129,12 +130,7 @@ pub fn scan_directory(path: &Path, opts: &ScanOptions) -> Result<ScanOutput, Eng
         // one wire form, shared with the watcher (see wire_path)
         let full_str = wire_path(&full_path);
 
-        let allowed = opts.filter.matches(&name)
-            || opts
-                .overrides
-                .lock()
-                .map(|o| o.contains(&full_path))
-                .unwrap_or(false);
+        let allowed = opts.filter.matches(&name) || named.contains(&full_path);
 
         if file_type.is_dir() {
             out.dirs.push(EntryData {

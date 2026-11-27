@@ -378,11 +378,17 @@ pub extern "C" fn qimgv_last_error() -> *const c_char {
 pub unsafe extern "C" fn qimgv_engine_open_dir(
     engine: *mut QimgvEngine,
     path: *const c_char,
+    named: *const c_char,
     sort_mode: c_int,
     epoch_out: *mut u64,
 ) -> c_int {
     let attempt = || -> Result<c_int, c_int> {
         let path = read_path(path)?;
+        let named = if named.is_null() {
+            None
+        } else {
+            Some(read_path(named)?)
+        };
         let sort = if sort_mode < 0 {
             None // keep the engine's current sort
         } else {
@@ -390,16 +396,21 @@ pub unsafe extern "C" fn qimgv_engine_open_dir(
         };
         with_engine(engine, |e| {
             let epoch = e.next_epoch();
-            e.send(Command::OpenDir { path, sort, epoch })
-                .map(|_| {
-                    if !epoch_out.is_null() {
-                        // SAFETY: non-null checked on the line above; the
-                        // caller guarantees a writable u64.
-                        unsafe { *epoch_out = epoch };
-                    }
-                    QIMGV_OK
-                })
-                .map_err(|er| map_engine_error(&er))
+            e.send(Command::OpenDir {
+                path,
+                sort,
+                epoch,
+                named,
+            })
+            .map(|_| {
+                if !epoch_out.is_null() {
+                    // SAFETY: non-null checked on the line above; the
+                    // caller guarantees a writable u64.
+                    unsafe { *epoch_out = epoch };
+                }
+                QIMGV_OK
+            })
+            .map_err(|er| map_engine_error(&er))
         })
     };
     match catch_unwind(AssertUnwindSafe(attempt)) {
@@ -742,35 +753,6 @@ pub unsafe extern "C" fn qimgv_engine_probe(
 }
 
 // --- watcher ----------------------------------------------------------------
-
-/// Force-includes a path in the current listing (app-side mime fallback);
-/// persists across rescans until the file disappears. Returns OK even if the
-/// file is gone — the state simply won't change.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn qimgv_engine_include_path(
-    engine: *mut QimgvEngine,
-    path: *const c_char,
-) -> c_int {
-    let attempt = || -> Result<c_int, c_int> {
-        let path = read_path(path)?;
-        with_engine(engine, |e| {
-            e.send(Command::IncludePath(path))
-                .map(|_| QIMGV_OK)
-                .map_err(|e| map_engine_error(&e))
-        })
-    };
-    match catch_unwind(AssertUnwindSafe(attempt)) {
-        Ok(Ok(code)) => code,
-        Ok(Err(code)) => {
-            set_last_error_by_code(code);
-            code
-        }
-        Err(_) => {
-            set_last_error("panic in qimgv_engine_include_path");
-            QIMGV_ERR_PANIC
-        }
-    }
-}
 
 /// Stops watching the current directory (after a listing reset).
 #[unsafe(no_mangle)]

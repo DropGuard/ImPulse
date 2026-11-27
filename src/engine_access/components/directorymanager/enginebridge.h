@@ -98,7 +98,9 @@ class EngineBridge : public QObject {
     // Accepted asynchronously (returns false only if the engine is dead);
     // results arrive later via dirListed()/openFailed(). sortMode uses the
     // engine sort codes; the caller maps qimgv's SortingMode through sortCode().
-    bool openDir(const QString &path, int sortMode, bool showHidden);
+    // named: the file the user asked for in this folder, listed whatever its
+    // extension and even while hidden, for this session only; empty for none
+    bool openDir(const QString &path, int sortMode, bool showHidden, const QString &named = QString());
     quint64 session() const {
         return m_sessionEpoch;
     }

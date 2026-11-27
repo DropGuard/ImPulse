@@ -752,6 +752,7 @@ fn an_engine_initiated_rescan_answers_the_session_it_belongs_to() {
     let opened = engine.next_epoch();
     engine
         .send(Command::OpenDir {
+            named: None,
             path: dir.path().to_owned(),
             sort: None,
             epoch: opened,
@@ -783,6 +784,7 @@ fn live_watch_applies_creates_and_deletes() {
     std::fs::write(dir.path().join("a.jpg"), b"x").unwrap();
     engine
         .send(Command::OpenDir {
+            named: None,
             path: dir.path().to_owned(),
             sort: None,
             epoch: engine.next_epoch(),
@@ -821,6 +823,7 @@ fn the_watcher_pairs_a_live_rename_into_one_event() {
     std::fs::write(dir.path().join("a.jpg"), b"x").unwrap();
     engine
         .send(Command::OpenDir {
+            named: None,
             path: dir.path().to_owned(),
             sort: None,
             epoch: engine.next_epoch(),
@@ -895,6 +898,7 @@ fn live_watch_burst_keeps_up() {
     let dir = tempfile::tempdir().unwrap();
     engine
         .send(Command::OpenDir {
+            named: None,
             path: dir.path().to_owned(),
             sort: None,
             epoch: engine.next_epoch(),
@@ -908,9 +912,13 @@ fn live_watch_burst_keeps_up() {
     wait_for(&engine, |st| st.file_count() == 2000, 60);
 }
 
+fn wire(path: &std::path::Path) -> String {
+    qimgv_engine::scan::wire_path(path)
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "drives the real fd machinery: no interpreter")]
-fn include_path_bypasses_filter_and_survives_rescan() {
+fn the_named_file_is_listed_past_the_whitelist_and_the_hidden_rule_for_its_session_only() {
     let (notify_tx, _notify_rx) = mpsc::channel::<()>();
     let engine = Engine::spawn(
         config(),
@@ -921,29 +929,72 @@ fn include_path_bypasses_filter_and_survives_rescan() {
 
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.jpg"), b"x").unwrap();
-    std::fs::write(dir.path().join("mime-ok.xyz"), b"x").unwrap();
+    std::fs::write(dir.path().join("photo.jpg_bak"), b"x").unwrap();
+    std::fs::write(dir.path().join(".cover.jpg"), b"x").unwrap();
+    std::fs::write(dir.path().join(".other.jpg"), b"x").unwrap();
+    let listed = |engine: &Engine| -> Vec<String> {
+        let st = engine.state.read().unwrap();
+        (0..st.file_count())
+            .map(|i| st.file_at(i).unwrap().name.clone())
+            .collect()
+    };
+
+    // an unlisted extension, named: listed from the first scan, kept by a resort
     engine
         .send(Command::OpenDir {
             path: dir.path().to_owned(),
             sort: None,
             epoch: engine.next_epoch(),
+            named: Some(dir.path().join("photo.jpg_bak")),
+        })
+        .unwrap();
+    wait_for(
+        &engine,
+        |st| st.dir() == Some(dir.path()) && st.file_count() == 2,
+        10,
+    );
+    engine.send(Command::SetSort(SortMode::NameDesc)).unwrap();
+    wait_for(&engine, |st| st.sort() == SortMode::NameDesc, 10);
+    assert_eq!(
+        listed(&engine),
+        vec!["photo.jpg_bak", "a.jpg"],
+        "the named file is not a member"
+    );
+
+    // a hidden file, named: listed, and the other hidden file still is not
+    engine
+        .send(Command::OpenDir {
+            path: dir.path().to_owned(),
+            sort: Some(SortMode::Name),
+            epoch: engine.next_epoch(),
+            named: Some(dir.path().join(".cover.jpg")),
+        })
+        .unwrap();
+    wait_for(
+        &engine,
+        |st| st.sort() == SortMode::Name && st.contains_path(&wire(&dir.path().join(".cover.jpg"))),
+        10,
+    );
+    assert_eq!(
+        listed(&engine),
+        vec![".cover.jpg", "a.jpg"],
+        "hidden rule: only the named file passes"
+    );
+
+    // the next open names nothing: neither earlier named file survives it
+    engine
+        .send(Command::OpenDir {
+            path: dir.path().to_owned(),
+            sort: None,
+            epoch: engine.next_epoch(),
+            named: None,
         })
         .unwrap();
     wait_for(&engine, |st| st.file_count() == 1, 10);
-
-    engine
-        .send(Command::IncludePath(dir.path().join("mime-ok.xyz")))
-        .unwrap();
-    wait_for(&engine, |st| st.file_count() == 2, 10);
-
-    // rescan must keep the override (filter still doesn't match)
-    engine.send(Command::SetSort(SortMode::NameDesc)).unwrap();
-    wait_for(&engine, |st| st.sort() == SortMode::NameDesc, 10);
-    std::thread::sleep(Duration::from_millis(200));
     assert_eq!(
-        engine.state.read().unwrap().file_count(),
-        2,
-        "override lost on resort"
+        listed(&engine),
+        vec!["a.jpg"],
+        "a named file outlived its session"
     );
 }
 
@@ -970,6 +1021,7 @@ fn operations_on_a_settled_folder_all_land_in_the_listing() {
     std::fs::create_dir(dir.path().join("subdir")).unwrap();
     engine
         .send(Command::OpenDir {
+            named: None,
             path: dir.path().to_owned(),
             sort: None,
             epoch: engine.next_epoch(),
@@ -1484,6 +1536,7 @@ fn an_atomic_replace_of_a_listed_file_keeps_its_row() {
     std::fs::write(&target, b"b").unwrap();
     engine
         .send(Command::OpenDir {
+            named: None,
             path: dir.path().to_owned(),
             sort: None,
             epoch: engine.next_epoch(),

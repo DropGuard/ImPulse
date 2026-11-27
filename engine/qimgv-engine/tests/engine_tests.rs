@@ -53,6 +53,7 @@ fn open_dir_lists_filtered_files() {
 
     engine
         .send(Command::OpenDir {
+            named: None,
             path: dir.path().to_owned(),
             sort: None,
             epoch: engine.next_epoch(),
@@ -83,6 +84,7 @@ fn empty_extension_list_accepts_everything() {
 
     engine
         .send(Command::OpenDir {
+            named: None,
             path: dir.path().to_owned(),
             sort: None,
             epoch: engine.next_epoch(),
@@ -105,6 +107,7 @@ fn open_failed_event_on_missing_dir() {
     let missing = std::env::temp_dir().join("qimgv-engine-test-does-not-exist-42");
     engine
         .send(Command::OpenDir {
+            named: None,
             path: missing.clone(),
             sort: None,
             epoch: engine.next_epoch(),
@@ -137,6 +140,7 @@ fn rapid_open_dir_keeps_only_latest() {
 
     engine
         .send(Command::OpenDir {
+            named: None,
             path: dir_a.path().to_owned(),
             sort: None,
             epoch: engine.next_epoch(),
@@ -144,6 +148,7 @@ fn rapid_open_dir_keeps_only_latest() {
         .unwrap();
     engine
         .send(Command::OpenDir {
+            named: None,
             path: dir_b.path().to_owned(),
             sort: None,
             epoch: engine.next_epoch(),
@@ -286,6 +291,7 @@ fn set_sort_reorders_and_notifies() {
     let dir = make_dir_with("jpg", 4);
     engine
         .send(Command::OpenDir {
+            named: None,
             path: dir.path().to_owned(),
             sort: None,
             epoch: engine.next_epoch(),
@@ -332,6 +338,7 @@ fn mutated_event_carries_the_engine_position() {
     std::fs::write(dir.path().join("a.jpg"), b"x").unwrap();
     engine
         .send(Command::OpenDir {
+            named: None,
             path: dir.path().to_owned(),
             sort: None,
             epoch: engine.next_epoch(),

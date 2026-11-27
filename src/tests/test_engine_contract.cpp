@@ -69,12 +69,12 @@ int main() {
     // error paths leave a readable diagnostic
     CHECK(qimgv_engine_set_sort(engine, 99) == QIMGV_ERR_BAD_SORT);
     CHECK(qimgv_last_error() != nullptr);
-    CHECK(qimgv_engine_open_dir(engine, nullptr, 0, nullptr) == QIMGV_ERR_INVALID);
+    CHECK(qimgv_engine_open_dir(engine, nullptr, nullptr, 0, nullptr) == QIMGV_ERR_INVALID);
 
     // async open on a real directory
     std::string fixture = makeFixture();
     uint64_t openEpoch = 0;
-    CHECK(qimgv_engine_open_dir(engine, fixture.c_str(), 0, &openEpoch) == QIMGV_OK);
+    CHECK(qimgv_engine_open_dir(engine, fixture.c_str(), nullptr, 0, &openEpoch) == QIMGV_OK);
     CHECK(openEpoch > 0);
 
     int got = 0;
@@ -110,7 +110,6 @@ int main() {
 
     CHECK(qimgv_engine_set_show_hidden(engine, 1) == QIMGV_OK);
     CHECK(qimgv_engine_set_show_hidden(engine, 0) == QIMGV_OK);
-    CHECK(qimgv_engine_include_path(engine, (fixture + "/subdir").c_str()) == QIMGV_OK);
 
     // --- rename: one mutation, two subjects ---------------------------------
     // The engine pairs the two inotify halves of a move by their shared cookie,

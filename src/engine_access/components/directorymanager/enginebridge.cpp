@@ -98,16 +98,18 @@ EngineHandle::operator bool() const {
     return m_d->engine != nullptr;
 }
 
-bool EngineBridge::openDir(const QString &path, int sortMode, bool showHidden) {
+bool EngineBridge::openDir(const QString &path, int sortMode, bool showHidden, const QString &named) {
     if(!m_engine)
         return false;
     setShowHidden(showHidden);
     // sort rides with OpenDir (atomic in the engine) — a separate setSort
     // would emit a stale resort event for the previous directory's state
     const QByteArray utf8 = path.toUtf8();
+    const QByteArray namedUtf8 = named.toUtf8();
     qDebug() << "[EngineBridge] openDir" << path;
     uint64_t epoch = 0;
-    const int rc = qimgv_engine_open_dir(m_engine.m_d->engine, utf8.constData(), sortMode, &epoch);
+    const int rc = qimgv_engine_open_dir(m_engine.m_d->engine, utf8.constData(),
+                                         named.isEmpty() ? nullptr : namedUtf8.constData(), sortMode, &epoch);
     if(rc == QIMGV_OK) {
         m_sessionEpoch = epoch;
         m_requestedDir = path;

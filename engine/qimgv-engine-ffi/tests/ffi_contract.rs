@@ -161,7 +161,13 @@ fn argument_validation_and_last_error() {
     assert!(!engine.is_null());
     unsafe {
         assert_eq!(
-            qimgv_engine_open_dir(engine, std::ptr::null(), 0, std::ptr::null_mut()),
+            qimgv_engine_open_dir(
+                engine,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut()
+            ),
             QIMGV_ERR_INVALID
         );
         assert_eq!(qimgv_engine_set_sort(engine, 99), QIMGV_ERR_BAD_SORT);
@@ -205,6 +211,7 @@ fn bad_utf8_path_rejected() {
             qimgv_engine_open_dir(
                 engine,
                 bad.as_ptr() as *const c_char,
+                std::ptr::null(),
                 0,
                 std::ptr::null_mut()
             ),
@@ -226,7 +233,15 @@ fn open_dir_event_queries_and_truncation() {
 
     let path_c = CString::new(dir.path().to_str().unwrap()).unwrap();
     assert_eq!(
-        unsafe { qimgv_engine_open_dir(engine, path_c.as_ptr(), 0, std::ptr::null_mut()) },
+        unsafe {
+            qimgv_engine_open_dir(
+                engine,
+                path_c.as_ptr(),
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+            )
+        },
         QIMGV_OK
     );
 
@@ -376,7 +391,15 @@ fn extension_filter_via_ffi() {
 
     let path_c = CString::new(dir.path().to_str().unwrap()).unwrap();
     assert_eq!(
-        unsafe { qimgv_engine_open_dir(engine, path_c.as_ptr(), 0, std::ptr::null_mut()) },
+        unsafe {
+            qimgv_engine_open_dir(
+                engine,
+                path_c.as_ptr(),
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+            )
+        },
         QIMGV_OK
     );
     take_event(engine, Duration::from_secs(5)).expect("no DirListed event");
@@ -405,7 +428,15 @@ fn null_extension_list_accepts_everything_via_ffi() {
     assert!(!engine.is_null());
     let path_c = CString::new(dir.path().to_str().unwrap()).unwrap();
     assert_eq!(
-        unsafe { qimgv_engine_open_dir(engine, path_c.as_ptr(), 0, std::ptr::null_mut()) },
+        unsafe {
+            qimgv_engine_open_dir(
+                engine,
+                path_c.as_ptr(),
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+            )
+        },
         QIMGV_OK
     );
     take_event(engine, Duration::from_secs(5)).expect("no DirListed event");
@@ -508,7 +539,15 @@ fn sort_codes_map_to_the_documented_orders() {
     assert!(!engine.is_null());
     let path_c = CString::new(dir.path().to_str().unwrap()).unwrap();
     assert_eq!(
-        unsafe { qimgv_engine_open_dir(engine, path_c.as_ptr(), 0, std::ptr::null_mut()) },
+        unsafe {
+            qimgv_engine_open_dir(
+                engine,
+                path_c.as_ptr(),
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+            )
+        },
         QIMGV_OK
     );
     take_event(engine, Duration::from_secs(5)).expect("no DirListed event");
@@ -563,7 +602,15 @@ fn free_waits_for_a_notify_callback_that_is_already_running() {
         unsafe { qimgv_engine_new(Some(slow_notify), std::ptr::null_mut(), c"jpg".as_ptr()) };
     assert!(!engine.is_null());
     assert_eq!(
-        unsafe { qimgv_engine_open_dir(engine, path_c.as_ptr(), 0, std::ptr::null_mut()) },
+        unsafe {
+            qimgv_engine_open_dir(
+                engine,
+                path_c.as_ptr(),
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+            )
+        },
         QIMGV_OK
     );
 
@@ -602,7 +649,13 @@ fn a_truncated_take_event_still_owes_the_same_event() {
     let path_c = CString::new(deep.to_str().unwrap()).unwrap();
     unsafe {
         assert_eq!(
-            qimgv_engine_open_dir(engine, path_c.as_ptr(), 0, std::ptr::null_mut()),
+            qimgv_engine_open_dir(
+                engine,
+                path_c.as_ptr(),
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut()
+            ),
             QIMGV_OK
         );
     }
@@ -742,7 +795,13 @@ fn export_listing_header_and_row_identity() {
     let mut open_epoch: u64 = 0;
     unsafe {
         assert_eq!(
-            qimgv_engine_open_dir(engine, path_c.as_ptr(), QIMGV_SORT_NAME, &mut open_epoch),
+            qimgv_engine_open_dir(
+                engine,
+                path_c.as_ptr(),
+                std::ptr::null(),
+                QIMGV_SORT_NAME,
+                &mut open_epoch
+            ),
             QIMGV_OK
         );
     }

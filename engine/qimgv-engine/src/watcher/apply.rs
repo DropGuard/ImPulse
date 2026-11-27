@@ -327,7 +327,7 @@ struct Ctx<'a> {
 }
 
 /// The scanner's membership rules, in the scanner's order: a hidden entry is not
-/// admitted whatever else would have allowed it, and directories bypass the
+/// admitted unless it is the file the user named, and directories bypass the
 /// extension whitelist — scan.rs puts every directory in the listing without
 /// consulting it, and the watcher used to run dir names through it too, so an
 /// external mkdir matched no image extension and the folder never appeared until
@@ -340,10 +340,12 @@ fn rejection(
     overrides: &std::collections::HashSet<PathBuf>,
     show_hidden: bool,
 ) -> Option<IgnoreReason> {
-    if crate::scan::is_hidden(path, name) && !show_hidden {
+    // the file the user named is a member past both rules (scan.rs is_hidden)
+    let named = overrides.contains(path);
+    if !show_hidden && !named && crate::scan::is_hidden(path, name) {
         return Some(IgnoreReason::Hidden);
     }
-    if !is_dir && !filter.matches(name) && !overrides.contains(path) {
+    if !is_dir && !named && !filter.matches(name) {
         return Some(IgnoreReason::ExtensionRejected);
     }
     None

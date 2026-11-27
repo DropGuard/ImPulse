@@ -32,11 +32,12 @@ pub enum Command {
         path: PathBuf,
         sort: Option<SortMode>,
         epoch: u64,
+        /// The file the user named when opening this folder. It is listed for
+        /// this session whatever its extension and even while hidden: the user
+        /// asked for it by name. The next OpenDir replaces it.
+        named: Option<PathBuf>,
     },
     SetSort(SortMode),
-    /// Adds a path to the listing bypassing the extension filter (app-side
-    /// mime fallback); persists across rescans until the file disappears.
-    IncludePath(PathBuf),
     /// Stops watching the current directory (listing reset on the C++ side).
     StopWatch,
     /// Re-read the folder of the current request. Raised by the engine itself when
@@ -213,7 +214,14 @@ impl Engine {
                         recv(cmd_rx) -> cmd => {
                             match cmd {
                                 Err(_) | Ok(Command::Shutdown) => break,
-                                Ok(Command::OpenDir { path, sort, epoch: e }) => {
+                                Ok(Command::OpenDir { path, sort, epoch: e, named }) => {
+                                    // set before the scan is dispatched: the scan
+                                    // that answers this open must already see it
+                                    {
+                                        let mut ov = overrides.lock().unwrap_or_else(|p| p.into_inner());
+                                        ov.clear();
+                                        ov.extend(named);
+                                    }
                                     requested_sort = sort.unwrap_or(requested_sort);
                                     let mut req = ListingRequest {
                                         dir: path.clone(),
@@ -264,31 +272,6 @@ impl Engine {
                                     };
                                     if let Some((dir, epoch, revision)) = applied {
                                         let _ = ev_tx.send(Event::SortChanged { dir, epoch, revision });
-                                        fire_notify(&notify);
-                                    }
-                                }
-                                Ok(Command::IncludePath(p)) => {
-                                    let applied = {
-                                        let meta = std::fs::metadata(&p);
-                                        let mut ov = overrides.lock().unwrap_or_else(|e| e.into_inner());
-                                        ov.insert(p.clone());
-                                        let mut st = state_write(&state);
-                                        let inserted = matches!(&listing, Some(req) if req.epoch == st.session())
-                                            && meta.ok().and_then(|m| st.insert_entry(crate::model::EntryData {
-                                                name: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                                                path: p.to_string_lossy().into_owned(),
-                                                is_dir: m.is_dir(),
-                                                size: if m.is_dir() { 0 } else { m.len() },
-                                                mtime: if m.is_dir() { std::time::UNIX_EPOCH } else { m.modified().unwrap_or(std::time::UNIX_EPOCH) },
-                                            })).is_some();
-                                        if inserted {
-                                            st.dir().map(|dir| (dir.to_owned(), st.session(), st.revision()))
-                                        } else {
-                                            None
-                                        }
-                                    };
-                                    if let Some((dir, epoch, revision)) = applied {
-                                        let _ = ev_tx.send(Event::DirListed { dir, epoch, revision });
                                         fire_notify(&notify);
                                     }
                                 }
@@ -392,9 +375,9 @@ impl Engine {
                                             watcher::Applied::Renamed { from } => {
                                                 // Everything the engine keys by path has to
                                                 // follow the entry, before the event goes out:
-                                                // an include-path override still naming the
-                                                // old path is a claim about a file that no
-                                                // longer exists.
+                                                // the named file still naming the old path
+                                                // is a claim about a file that no longer
+                                                // exists.
                                                 {
                                                     let mut ov = overrides.lock().unwrap_or_else(|e| e.into_inner());
                                                     if ov.remove(Path::new(&from)) {
