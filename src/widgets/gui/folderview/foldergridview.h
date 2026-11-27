@@ -1,27 +1,26 @@
 #pragma once
 
-#include <QGraphicsWidget>
+/* The folder view's thumbnail grid: rows wrap into columns and scroll
+ * vertically; a double click opens a file. Keyboard movement arrives through
+ * the grid scope's actions (actions_table.h) and is Qt's own cursor movement;
+ * Ctrl+wheel zooms.
+ */
 
-#include "gui/customwidgets/thumbnailview.h"
-#include "gui/customwidgets/thumbnailwidget.h"
-#include "utils/stuff.h"
-#include "components/actionmanager/actionmanager.h"
+#include "gui/customwidgets/thumbnaillistview.h"
 
-class FolderGridView : public ThumbnailView {
+class FolderGridView : public ThumbnailListView {
     Q_OBJECT
   public:
     explicit FolderGridView(QWidget *parent = nullptr);
-    ~FolderGridView() override;
 
     const int THUMBNAIL_SIZE_MIN = 80;  // px
     const int THUMBNAIL_SIZE_MAX = 400; // these should be divisible by ZOOM_STEP
     const int ZOOM_STEP = 20;
-    void selectAll();
 
   public slots:
     void show();
     void hide();
-
+    void selectAll() override;
     void selectFirst();
     void selectLast();
     void pageUp();
@@ -30,10 +29,8 @@ class FolderGridView : public ThumbnailView {
     void selectBelow();
     void selectNext();
     void selectPrev();
-    // the gridOpen action's landing: activates the current selection the way
-    // the Enter key always has
+    // the gridOpen action's landing: opens the current row when it is selected
     void activateCurrent();
-
     void zoomIn();
     void zoomOut();
     void setThumbnailSize(int newSize);
@@ -41,54 +38,29 @@ class FolderGridView : public ThumbnailView {
     void focusOn(int index) override;
     void focusOnSelection() override;
 
-  private:
-    int m_shiftedCol;
-    void scrollToCurrent();
-
-    // the arithmetic layout that replaced FlowLayout: uniform cells wrapped
-    // at perRow columns, centered per row — one prototype widget supplies
-    // the cell size, everything else is derived
-    mutable QSizeF m_cellSize;
-    void refreshCellSize() const;
-    qreal holderWidth() const;
-    int perRow() const;
-    int gridRows() const;
-
-  private slots:
-    void onitemSelected();
+  signals:
+    void thumbnailSizeChanged(int);
 
   protected:
-    void resizeEvent(QResizeEvent *event) override;
-    void updateScrollbarIndicator() override;
-    void syncThumbnailLayout() override;
-    void configureWidget(ThumbnailWidget *widget) const override;
-    void updateSceneExtent() override;
-
-    QRectF cellSceneRect(int index) const override;
-    int materializeFirst() const override;
-    int materializeLast() const override;
-    void placeWidget(ThumbnailWidget *widget, int index) override;
-
-    // the FlowLayout navigation helpers, as pure index arithmetic over perRow
-    int itemAbove(int index) const;
-    int itemBelow(int index) const;
-    int columnOf(int index) const;
-    bool sameRow(int one, int two) const;
-
+    // consumes every key that reaches it: the grid's bindings ride its
+    // QShortcuts, so what arrives here is unclaimed, and must neither move the
+    // view natively nor wander off into the widget chain
     void keyPressEvent(QKeyEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
-    void dropEvent(QDropEvent *event) override;
-    // the grid scope is armed exactly while the grid holds keyboard focus:
-    // focusIn/focusOut drive the projection's de-claim of the grid's keys
-    // from the global table
-    void focusInEvent(QFocusEvent *event) override;
-    void focusOutEvent(QFocusEvent *event) override;
-
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dragMoveEvent(QDragMoveEvent *event) override;
     void dragLeaveEvent(QDragLeaveEvent *event) override;
-    bool focusNextPrevChild(bool) override;
+    void dropEvent(QDropEvent *event) override;
+    // the grid scope is armed exactly while the grid holds keyboard focus
+    void focusInEvent(QFocusEvent *event) override;
+    void focusOutEvent(QFocusEvent *event) override;
+    // Tab is a shortcut here, not focus traversal
+    bool focusNextPrevChild(bool next) override;
 
-  signals:
-    void thumbnailSizeChanged(int);
+  private:
+    void moveTo(int row);
+    void moveCursorBy(QAbstractItemView::CursorAction action);
+    void applyCellConfig(int thumbnailSize);
+
+    bool m_showLabels;
 };

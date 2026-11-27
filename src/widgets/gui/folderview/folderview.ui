@@ -718,7 +718,7 @@
   </customwidget>
   <customwidget>
    <class>FolderGridView</class>
-   <extends>QGraphicsView</extends>
+   <extends>QListView</extends>
    <header>gui/folderview/foldergridview.h</header>
   </customwidget>
   <customwidget>

@@ -62,6 +62,12 @@ ThumbnailListView::ThumbnailListView(QWidget *parent)
         });
     }
     setScrollOrientation(Qt::Horizontal, false);
+
+    // `settings` outlives every view, so the connection dies with this one
+    connect(settings, &Settings::settingsChanged, this, [this] {
+        m_delegate->clearIconCache();
+        viewport()->update();
+    });
 }
 
 ThumbnailListView::~ThumbnailListView() {
@@ -297,6 +303,11 @@ void ThumbnailListView::loadVisibleThumbnailsDelayed() {
 }
 
 //------------------------------------------------------------------------------ scrolling
+
+void ThumbnailListView::scrollTo(const QModelIndex &index, ScrollHint hint) {
+    m_scrollAnimation->stop();
+    QListView::scrollTo(index, hint);
+}
 
 void ThumbnailListView::scrollRowIntoView(int row, int margin) {
     if(!checkRange(row))

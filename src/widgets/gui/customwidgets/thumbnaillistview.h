@@ -36,6 +36,8 @@ class ThumbnailListView : public QListView, public IDirectoryView {
     QList<int> selection() override;
     void setDirectoryPath(QString path) override;
     void setDragHover(int row) override;
+    // a scroll asked for ends any running wheel animation first
+    void scrollTo(const QModelIndex &index, ScrollHint hint = EnsureVisible) override;
 
     int itemCount() const;
     int thumbnailSize() const;

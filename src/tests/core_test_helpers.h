@@ -130,19 +130,12 @@ class TestableFolderGridView : public FolderGridView {
     using FolderGridView::dragMoveEvent;
     using FolderGridView::dropEvent;
     using FolderGridView::keyPressEvent;
-    using FolderGridView::scrollSmooth;
 
-    // Where a row is drawn, in viewport coordinates; empty when it is not.
-    // The one place the tests ask the view where a row is, so the tests above
-    // it read the same across view implementations: this body is what changes
-    // with one. It reads the materialized widget rather than cellSceneRect:
-    // the two disagree after the scrollbar appears, because updateSceneExtent
-    // recomputes perRow for the narrower holder without re-placing widgets.
+    // Where a row is drawn, in viewport coordinates. The one place the tests
+    // ask the view where a row is, so the tests above it read the same across
+    // view implementations: this body is what changes with one.
     QRect rowRect(int row) const {
-        const ThumbnailWidget *widget = m_visible.value(row);
-        if(!widget)
-            return {};
-        return mapFromScene(widget->mapToScene(widget->boundingRect())).boundingRect();
+        return visualRect(model()->index(row, 0));
     }
 };
 

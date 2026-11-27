@@ -1,11 +1,14 @@
 #include "gtest_qt.h"
 #include <algorithm>
+#include <functional>
 #include <cmath>
 #include <utility>
 #include <QSet>
 #include <QSignalSpy>
 #include <QApplication>
-#include <QTimeLine>
+#include <QPropertyAnimation>
+#include <QScrollBar>
+#include <QWheelEvent>
 
 #include "core_test_helpers.h"
 #include "testhelpers.h"
@@ -38,6 +41,14 @@ class TestGrid : public ::testing::Test {
         EXPECT_TRUE(QDir().mkpath(m_base));
     }
 };
+
+namespace {
+// a viewport point no cell covers: the bottom-right corner of a grid whose
+// rows end before it
+QPoint emptySpot(const FolderGridView &grid) {
+    return grid.viewport()->rect().bottomRight() - QPoint(2, 2);
+}
+} // namespace
 
 TEST_F(TestGrid, navigationMovesByColumnsAndBack) {
     FolderGridView grid;
@@ -81,47 +92,6 @@ TEST_F(TestGrid, navigationRefusesToLeaveTheGridEdges) {
     grid.select(0);
     grid.selectPrev(); // before the start: stays
     EXPECT_EQ(coretest::lastSelection(grid), 0);
-}
-
-TEST_F(TestGrid, navigationRestoresTheColumnOnIrregularRows) {
-    FolderGridView grid;
-    grid.resize(500, 600);
-    grid.populate(23); // 23 % cols != 0: the last row is short
-    grid.show();
-    grid.select(0);
-    grid.selectBelow();
-    const int cols = coretest::lastSelection(grid);
-    // ASSERT: `cols` is the divisor two lines below, and an EXPECT would let a
-    // zero column count through into a division by zero.
-    ASSERT_TRUE(cols >= 2) << "this calibration needs at least two columns";
-    // the last item of the second-to-last row: its column lies beyond the
-    // short last row, so selectBelow clamps and the shifted-column logic
-    // must remember the original column for selectAbove to restore it
-    const int rows = 23 / cols + 1;
-    const int orig = (rows - 2) * cols + (cols - 1);
-    grid.select(orig);
-
-    grid.selectBelow();
-    EXPECT_TRUE(coretest::lastSelection(grid) != orig);
-    grid.selectAbove();
-
-    EXPECT_EQ(coretest::lastSelection(grid), orig); // the shifted column was restored
-}
-
-TEST_F(TestGrid, pageJumpsMoveFourRows) {
-    FolderGridView grid;
-    grid.resize(500, 600);
-    grid.populate(25);
-    grid.show();
-    grid.select(0);
-    grid.selectBelow();
-    const int cols = coretest::lastSelection(grid);
-    grid.select(0); // pageDown jumps from lastSelected(): restart from the top
-
-    grid.pageDown();
-    EXPECT_EQ(coretest::lastSelection(grid), 4 * cols); // exactly four rows down
-    grid.pageUp();
-    EXPECT_EQ(coretest::lastSelection(grid), 0); // and exactly four rows back
 }
 
 TEST_F(TestGrid, zoomClampsToTheDocumentedLimits) {
@@ -183,7 +153,8 @@ TEST_F(TestGrid, dragMoveReportsTheHoveredThumbnailIndex) {
     grid.dragMoveEvent(&move1);
     EXPECT_EQ(spy.last().at(0).toInt(), 1);
 
-    auto moveEmpty = coretest::dragMoveEventAt(QPoint(1, 1), Qt::CopyAction, nullptr, Qt::LeftButton, Qt::NoModifier);
+    auto moveEmpty =
+        coretest::dragMoveEventAt(emptySpot(grid), Qt::CopyAction, nullptr, Qt::LeftButton, Qt::NoModifier);
     grid.dragMoveEvent(&moveEmpty);
     EXPECT_EQ(spy.last().at(0).toInt(), -1); // off-grid: the consumer learns "no target"
 }
@@ -221,7 +192,7 @@ TEST_F(TestGrid, dropOutsideAnyThumbnailReportsMinusOne) {
 
     auto mime = std::make_unique<QMimeData>();
     mime->setUrls({QUrl::fromLocalFile("/tmp/x.png")});
-    QDropEvent drop(QPointF(1, 1), Qt::CopyAction, mime.get(), Qt::LeftButton, Qt::NoModifier);
+    QDropEvent drop(QPointF(emptySpot(grid)), Qt::CopyAction, mime.get(), Qt::LeftButton, Qt::NoModifier);
     grid.dropEvent(&drop);
 
     EXPECT_EQ(spy.count(), 1);
@@ -308,57 +279,87 @@ TEST_F(TestGrid, aListingDiffReRequestsOnlyChangedAndNewRows) {
     EXPECT_EQ(selection, (QList<int>{0, 2})) << "the selection did not follow its rows";
 }
 
-// The smooth-scroll frame used to repaint by running the whole event loop
-// (qApp->processEvents()) from inside QTimeLine::frameChanged. Anything
-// queued then ran nested inside a half-finished frame: a wheel event that
-// replaces m_scrollTimeLine while the handler still has lines to run against
-// it, a presenter diff that rebuilds the window mid-frame. A frame paints and
-// returns; queued work runs after it, on the loop's own turn. The probe posts
-// one queued call from inside each frame (the scrollbar's valueChanged fires
-// inside centerOn) and records whether it ran before that frame's handler
-// returned.
+namespace {
+// Runs every timer event inside a bracket the test can see: `before` runs just
+// before the event is delivered, and `depth` is nonzero while it is. An
+// animation frame is a timer event, so work that runs while depth > 0 ran
+// nested inside one.
+class TimerBracket : public QObject {
+  public:
+    std::function<void()> before;
+    int depth = 0;
+
+  protected:
+    bool eventFilter(QObject *receiver, QEvent *event) override {
+        if(event->type() != QEvent::Timer || depth > 0)
+            return false;
+        ++depth;
+        if(before)
+            before();
+        receiver->event(event);
+        --depth;
+        return true;
+    }
+};
+} // namespace
+
+// A smooth-scroll frame moves the scroll bar and returns; queued work runs
+// after it, on the loop's own turn. The QTimeLine this replaced once ran the
+// whole event loop from inside each frame, so a wheel event or a listing diff
+// ran nested inside a half-finished frame.
+//
+// The probe posts one queued call just before each timer event (an animation
+// frame is one) and counts the calls that run before that event returns. A
+// call posted between frames would be delivered between frames however the
+// frame behaves, so the post has to land inside the frame's own bracket.
 TEST_F(TestGrid, aSmoothScrollFrameRunsNoQueuedWorkInsideItself) {
+    settings->setEnableSmoothScroll(true);
+    settings->setTrackpadDetection(true);
+    settings->setMouseScrollingSpeed(1.0f);
     coretest::TestableFolderGridView grid;
     grid.resize(500, 600);
     grid.populate(2000);
     grid.show();
 
-    QTimeLine *timeline = nullptr;
-    bool inFrame = false;
+    // ten whole notches in one event: a wheel, animated
+    const QPointF pos = grid.viewport()->rect().center();
+    QWheelEvent wheel(pos, grid.viewport()->mapToGlobal(pos), QPoint(), QPoint(0, -1200), Qt::NoButton, Qt::NoModifier,
+                      Qt::NoScrollPhase, false);
+    QApplication::sendEvent(grid.viewport(), &wheel);
+    QPropertyAnimation *animation = nullptr;
+    const QList<QPropertyAnimation *> animations = grid.findChildren<QPropertyAnimation *>();
+    for(QPropertyAnimation *candidate : animations)
+        if(candidate->state() == QAbstractAnimation::Running)
+            animation = candidate;
+    ASSERT_NE(animation, nullptr) << "the wheel notches started no animation";
+
+    TimerBracket bracket;
     int posted = 0, ran = 0, ranInsideAFrame = 0;
-    QObject::connect(grid.verticalScrollBar(), &QScrollBar::valueChanged, &grid, [&] {
-        if(!timeline)
+    const int start = grid.verticalScrollBar()->value();
+    bracket.before = [&] {
+        if(animation->state() != QAbstractAnimation::Running)
             return;
-        inFrame = true;
         ++posted;
         QMetaObject::invokeMethod(
             &grid,
             [&] {
                 ++ran;
-                if(inFrame)
+                if(bracket.depth > 0)
                     ++ranInsideAFrame;
             },
             Qt::QueuedConnection);
-    });
-
-    grid.scrollSmooth(-1500, 1.0, 1.0, false);
-    const QList<QTimeLine *> timelines = grid.findChildren<QTimeLine *>();
-    for(QTimeLine *candidate : timelines)
-        if(candidate->state() == QTimeLine::Running)
-            timeline = candidate;
-    ASSERT_NE(timeline, nullptr) << "scrollSmooth started no timeline";
-    // connected after the view's own handler, so this runs when that returns
-    QObject::connect(timeline, &QTimeLine::frameChanged, &grid, [&] {
-        inFrame = false;
-    });
-
-    ASSERT_TRUE(QTest::qWaitFor(
+    };
+    qApp->installEventFilter(&bracket);
+    const bool stopped = QTest::qWaitFor(
         [&] {
-            return timeline->state() == QTimeLine::NotRunning;
+            return animation->state() == QAbstractAnimation::Stopped;
         },
-        5000));
-    QCoreApplication::processEvents(); // drain the last frame's post
-    ASSERT_GT(posted, 0) << "no frame moved the scrollbar — this pin would pass vacuously";
+        5000);
+    qApp->removeEventFilter(&bracket);
+    QCoreApplication::processEvents(); // drain the last post
+    ASSERT_TRUE(stopped);
+    ASSERT_NE(grid.verticalScrollBar()->value(), start) << "the animation never moved the scroll bar";
+    ASSERT_GT(posted, 1) << "too few frames ran; this pin would pass vacuously";
     EXPECT_EQ(ran, posted);
     EXPECT_EQ(ranInsideAFrame, 0) << "queued work ran nested inside a scroll frame";
 }
@@ -396,11 +397,9 @@ TEST_F(TestGrid, focusingAFarRowScrollsItIntoTheViewportAndKeepsItSelected) {
     EXPECT_EQ(grid.selection(), (QList<int>{farRow}));
 }
 
-// A delivery to a row far outside the viewport lands safely, and the row has
-// its thumbnail asked for once it is scrolled to. Today the far delivery is
-// dropped and the scroll asks again (a cache hit). The Model/View migration
-// keeps the delivery, and this pin flips with it to "not asked for again".
-TEST_F(TestGrid, aFarRowIsAskedForOnceItIsScrolledTo) {
+// A thumbnail delivered for a row far outside the viewport is kept: once the
+// row is scrolled to, it is drawn from the model and not asked for again.
+TEST_F(TestGrid, aFarRowsDeliveryIsKeptAndNotAskedForAgain) {
     coretest::TestableFolderGridView grid;
     grid.resize(500, 600);
     grid.populate(15413);
@@ -410,10 +409,8 @@ TEST_F(TestGrid, aFarRowIsAskedForOnceItIsScrolledTo) {
     QSignalSpy spy(&grid, &FolderGridView::thumbnailsRequested);
     ASSERT_TRUE(spy.isValid());
     grid.focusOn(farRow);
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return requestedRows(spy).contains(farRow);
-        },
-        2000))
-        << "the scrolled-to row was never asked for";
+    QTest::qWait(250); // past the delayed load
+    const QSet<int> requested = requestedRows(spy);
+    ASSERT_FALSE(requested.isEmpty()) << "nothing near the far row was asked for; the pin below would pass vacuously";
+    EXPECT_FALSE(requested.contains(farRow)) << "the delivered far row was asked for again";
 }
