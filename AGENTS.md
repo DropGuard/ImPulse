@@ -68,57 +68,14 @@ history is how one signature sweep shipped six regressions unseen.
 Whatever a machine can absorb, a machine absorbed (hooks, rules, gates,
 baselines). What remains here needs judgment.
 
-1. **Start every bash command by cd-ing to the repo root via its absolute
-   path.** cwd persists across calls; one command left in `build/` breaks the
-   next. This failed a dozen times in one day.
-2. **A fix and the test pinning it ship in the same commit; refactors next to
-   behavior must prove their innocence.** A signature-only sweep claimed "no
-   behavior change" and shipped six regressions. Read the full `git show`
-   diff line by line; anything that could change behavior gets pinned.
-3. **No implicit context.** cwd dependencies, singleton ordering,
-   uninitialized members, protocols that only work in one call order: each
-   has already cost a fix.
-4. **Touch a platform only with evidence from that platform.** Linux and
-   Windows are the two the tree builds and tests on; every other target
-   compiles to `never()` and is not a fact you may assert. An agent once
-   "fixed" an unreachable `cfg(windows)` branch and called it done, and the
-   real Windows port then found five divergences the Linux suites could not
-   see. For the Rust half, `cargo check --target x86_64-pc-windows-gnu` runs
-   here; for C++, run `scripts/verify-windows.sh`. When a fixture leans on a
-   platform fact, state the fact in DEVELOPING.md and pin it on both sides.
-5. **State locks never span waits.** Guards live to block end, not to the
-   semicolon; sleeping under a read lock starves the engine writer (std
-   `RwLock` has no writer preference). Reference pattern: `wait_for` in
-   `engine/qimgv-engine/tests/watcher_tests.rs`.
-6. **Statistical measurement is a diagnostic bridge, never the deliverable.**
-   N-run batches answer "how often", not "why"; close them into a proptest
-   seed, an injected repro or a structural rule. A failure must leave a name:
-   an unattributed 1/200 is unmeasured.
-7. **A green suite is only evidence if the test you think ran actually ran.**
-   A filter typo runs nothing; an ownership probe once passed five suites
-   without ever executing. Run a new test by name and watch it pass. The
-   mirror holds too: restoring a file with `cp`/`mv` keeps its old mtime, ninja
-   rebuilds nothing, and the old behavior is measured again. `touch` it and
-   confirm the `Building CXX object …` line before believing any result.
-8. **One clean instrument run is a sample, not a property.** "Zero CHECKs" was
-   declared off one TSan run, and a fourth source surfaced on the next. When a
-   fix claims an invariant, re-run the instrument that would catch a
-   violation, several times if timing matters, or make the violation
-   structurally impossible.
-9. **Identifier searches are case-insensitive.** A case-sensitive sweep missed
-   a `.ui` reference (`SSidebar` vs `SSideBar`) and declared a live class dead.
-10. **A suspicious failure gets the determinism test first.** Known flake
-    families prime pattern-matching: a real hang was misread as a flake for
-    most of an hour. One standalone run with a timeout settles it in a minute.
-11. **When a check goes red, read the full failure output before any
-    filter.** A grep for `Failed|tests passed` once discarded the evidence the
-    harness had already written.
-12. **Edits to a constructor need a recon of every branch first.** An anchor
-    placed in Core's headless branch alone shipped a null seam to every
-    windowed suite. The constructor census now catches that one case.
-13. **A signal census that reads only `.cpp`/`.h` is not a census.** Designer
-    `<connections>` compile into `ui_*.h` under `*_autogen`: of six "orphan"
-    signals one sweep found, two were wired from a `.ui`, one of them driving
-    the settings page stack. Read `*.ui` too, resolve promoted classes, and
-    count string `SIGNAL()` uses and `invokeMethod`-by-name before calling
-    anything dead.
+- **State locks never span waits.** Guards live to block end, not to the
+  semicolon; sleeping under a read lock starves the engine writer (std
+  `RwLock` has no writer preference). Reference pattern: `wait_for` in
+  `engine/qimgv-engine/tests/watcher_tests.rs`.
+- **A break-probe's revert must reach the build.** ninja rebuilds an object
+  only when a source is newer than it. Putting a saved copy back with `mv` or
+  `cp -p` restores the old mtime, so ninja rebuilds nothing and the probed
+  binary is measured again; this once fooled a probe and then its own revert
+  in the same run. Revert with `git checkout -- <file>` or `git stash pop`
+  (both write the file anew), or `touch` it, and see the `Building CXX object`
+  line before believing the result.
