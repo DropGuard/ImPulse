@@ -62,8 +62,11 @@ class ThumbnailerRunnable : public QObject, public PoolJob {
     // Decodes at `box` (a square the result must fit inside, never upscaled
     // past the source) WITHOUT cropping: a cropped image is not shareable, so
     // the bucket store only ever holds aspect-preserved pictures.
-    static std::pair<std::unique_ptr<QImage>, QSize> createThumbnail(const QString &path, const char *format, int box,
-                                                                     const CancelToken *cancel);
+    // the decode leg reads no file: it receives the encoded bytes
+    static std::pair<std::unique_ptr<QImage>, QSize> createThumbnail(const QByteArray &bytes, const char *format,
+                                                                     int box);
+    static std::pair<std::unique_ptr<QImage>, QSize> readAndDecode(const QString &path, const char *format, int box,
+                                                                   const CancelToken *cancel);
     static std::pair<std::unique_ptr<QImage>, QSize> createVideoThumbnail(const QString &path, int box,
                                                                           const QString &tmpDir,
                                                                           const QString &mpvBinary,

@@ -140,7 +140,7 @@ std::shared_ptr<Thumbnail> ThumbnailerRunnable::generate(ThumbnailCache *cache, 
         if(type == VIDEO)
             pair = createVideoThumbnail(path, bucket, policy.tmpDir, policy.mpvBinary, cancel);
         else
-            pair = createThumbnail(fileInfo.absoluteFilePath(), format.toStdString().c_str(), bucket, cancel);
+            pair = readAndDecode(fileInfo.absoluteFilePath(), format.toStdString().c_str(), bucket, cancel);
         if(cancel && cancel->requested()) {
             // the contract the accounting pins: a canceled decode still
             // arrives as a well-formed, empty, error-labelled attempt
@@ -199,20 +199,27 @@ std::shared_ptr<Thumbnail> ThumbnailerRunnable::generate(ThumbnailCache *cache, 
 ThumbnailerRunnable::~ThumbnailerRunnable() {
 }
 
-std::pair<std::unique_ptr<QImage>, QSize> ThumbnailerRunnable::createThumbnail(const QString &path, const char *format,
-                                                                               int box, const CancelToken *cancel) {
-    // The decode itself is one call inside QImageReader, so the checkpoint can
-    // only sit in front of it. Empty means "no picture", not "no image": the
-    // caller writes info into it and builds the error thumbnail from it, and a
-    // null here would be dereferenced two statements later.
+// The read is the only place the source path is opened, and it closes before
+// the decoder sees a byte: the decoder takes bytes, not a path, so it has no
+// way to reopen the file (on Windows an open handle blocks a rename or delete).
+// Empty means "no picture", not "no image": the caller writes info into it and
+// builds the error thumbnail from it. The decode itself is one call inside
+// QImageReader, so the cancel checkpoint can only sit in front of the read.
+std::pair<std::unique_ptr<QImage>, QSize> ThumbnailerRunnable::readAndDecode(const QString &path, const char *format,
+                                                                             int box, const CancelToken *cancel) {
     if(cancel && cancel->requested())
         return std::make_pair(std::make_unique<QImage>(), QSize());
     FileOpResult readResult;
-    auto bytes = FileOperations::readShared(path, readResult);
+    const auto bytes = FileOperations::readShared(path, readResult);
     if(!bytes)
         return std::make_pair(std::make_unique<QImage>(), QSize());
-    // No source handle survives into the decoder, including its retry below.
-    QBuffer buffer(&*bytes);
+    return createThumbnail(*bytes, format, box);
+}
+
+std::pair<std::unique_ptr<QImage>, QSize> ThumbnailerRunnable::createThumbnail(const QByteArray &bytes,
+                                                                               const char *format, int box) {
+    QBuffer buffer;
+    buffer.setData(bytes);
     buffer.open(QIODevice::ReadOnly);
     auto reader = std::make_unique<QImageReader>(&buffer, format);
     std::unique_ptr<QImage> result;

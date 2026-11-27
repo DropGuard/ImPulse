@@ -203,9 +203,7 @@ reopen the path. EXIF is parsed on the decoding worker and its getters only
 observe cached tags. The static image retains no compressed input after decode;
 JPEG tier-1/full decoding, orientation and palette handling keep their existing
 semantics. ICO chooses the first frame with the greatest width, without QIcon
-or QPixmap. R18 guards these static-input files and EditJob against path decoders;
-EditJob's independent source-digest recheck is allowed only through the shared
-reader.
+or QPixmap.
 
 Video classification only captures a 16 KiB shared prefix (also with playback
 disabled), never the whole video; mpv still opens its own playback path. Qt's
@@ -234,9 +232,7 @@ untouched pixel encoding is the fallback. Encoding, writing, authorization or
 commit failure leaves an existing target intact. The existing `canCommit`
 source recheck runs after metadata preparation, immediately before commit;
 this does not turn the check and replacement into an atomic compare-and-swap
-against external writers. R18 guards the two save functions against path
-readers and recapture, with only a function-scoped shared-read exception for
-`ImageStatic::save`, never its decoder. Animated file copies and queued-save
+against external writers. Animated file copies and queued-save
 lineage, conflict, receipt and draft-consumption rules are unchanged.
 
 **Animation playback retains the captured input.** The factory passes its
@@ -245,8 +241,7 @@ first-frame getter reopens the source path. The movie owns a read-only
 `QBuffer` with its own byte-array value, so a view retaining the shared movie
 can still step and rewind after the image container or source file is gone.
 The first-frame getter uses a separate buffer and reader and leaves playback's
-cursor untouched. R18 guards this animation input boundary without permitting
-path readers in the static-input files. Existing cache mode, frame stepping,
+cursor untouched. Existing cache mode, frame stepping,
 looping and worker/UI delivery stay in place; this is not background frame
 decoding. Unlike static decode, the animation retains compressed input until
 the image and any separately retained movie are released. It adds no full
@@ -259,9 +254,7 @@ reopening the path. Existing header/classification probes and the cache lookup
 stay in place; this adds no full source read to cache hits. Scaled decoding,
 indexed-color conversion, orientation, aspect-preserved buckets and display-only
 cropping retain their existing behavior. Each active source decode temporarily
-holds its compressed bytes, released on return. R18 guards this source-decoder
-function, not the separate mpv temporary-frame reader; videos are not captured
-whole.
+holds its compressed bytes, released on return. Videos are not captured whole.
 
 **An edit is a draft against a row, never a mutation of a file.** `DirectoryModel`
 holds the edited pixels keyed by draft id, and the draft names the row it was
