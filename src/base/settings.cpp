@@ -22,6 +22,19 @@ QSettings *uiThreadOnly(QSettings *conf, const char *caller) {
         qFatal("Settings::%s: QSettings touched off the UI thread; carry the value in the request instead", caller);
     return conf;
 }
+
+// QSettings marks itself dirty on every setValue and then rewrites the whole
+// file on the UI thread, even when the value is the one the file already
+// holds. Startup used to do that three times (~8 ms each) by writing back
+// what it had just read. A value read back from the file comes as a string,
+// so it is compared after converting it to the new value's type; anything
+// that does not convert cleanly is written as before.
+void writeIfChanged(QSettings *conf, QAnyStringView key, const QVariant &value) {
+    QVariant stored = conf->value(key);
+    if(stored.isValid() && stored.convert(value.metaType()) && stored == value)
+        return;
+    conf->setValue(key, value);
+}
 } // namespace
 
 #include <QStandardPaths>
@@ -130,7 +143,7 @@ template <class T> T Settings::load(const SettingDesc &d) const {
 
 template <class T> void Settings::store(const SettingDesc &d, const T &v) {
     Q_ASSERT(d.kind == kindOf<T>());
-    uiThreadOnly(m_settingsConf, __func__)->setValue(d.key, v);
+    writeIfChanged(uiThreadOnly(m_settingsConf, __func__), d.key, v);
 }
 
 // The private thumbnail store this fork used before the XDG adoption is dead
@@ -268,6 +281,10 @@ void Settings::setupCache() {
     m_tmpDir = new QDir(resolveCacheDir());
 }
 //------------------------------------------------------------------------------
+QStringList Settings::configFilePaths() const {
+    return {m_settingsConf->fileName(), m_stateConf->fileName()};
+}
+
 void Settings::sync() {
     uiThreadOnly(m_settingsConf, __func__)->sync();
     uiThreadOnly(m_stateConf, __func__)->sync();
@@ -453,7 +470,7 @@ void Settings::setPlayVideoSounds(bool mode) {
 }
 //------------------------------------------------------------------------------
 void Settings::setVolume(int vol) {
-    uiThreadOnly(m_stateConf, __func__)->setValue("volume", vol);
+    writeIfChanged(uiThreadOnly(m_stateConf, __func__), "volume", vol);
 }
 
 int Settings::volume() {
@@ -510,7 +527,7 @@ bool Settings::maximizedWindow() {
 }
 
 void Settings::setMaximizedWindow(bool mode) {
-    uiThreadOnly(m_stateConf, __func__)->setValue("maximizedWindow", mode);
+    writeIfChanged(uiThreadOnly(m_stateConf, __func__), "maximizedWindow", mode);
 }
 //------------------------------------------------------------------------------
 bool Settings::panelEnabled() {
@@ -534,7 +551,7 @@ int Settings::lastDisplay() {
 }
 
 void Settings::setLastDisplay(int display) {
-    uiThreadOnly(m_stateConf, __func__)->setValue("lastDisplay", display);
+    writeIfChanged(uiThreadOnly(m_stateConf, __func__), "lastDisplay", display);
 }
 //------------------------------------------------------------------------------
 PanelPosition Settings::panelPosition() {
@@ -601,7 +618,7 @@ QRect Settings::windowGeometry() {
 }
 
 void Settings::setWindowGeometry(QRect geometry) {
-    uiThreadOnly(m_stateConf, __func__)->setValue("windowGeometry", geometry);
+    writeIfChanged(uiThreadOnly(m_stateConf, __func__), "windowGeometry", geometry);
 }
 //------------------------------------------------------------------------------
 bool Settings::loopSlideshow() {
@@ -673,7 +690,7 @@ void Settings::saveShortcutsWithTombstones(const QMap<QString, QString> &shortcu
         marked.insert(it.value());
         out << QLatin1String("-") + it.value();
     }
-    uiThreadOnly(m_settingsConf, __func__)->setValue(key, out);
+    writeIfChanged(uiThreadOnly(m_settingsConf, __func__), key, out);
     uiThreadOnly(m_settingsConf, __func__)->endGroup();
 }
 
@@ -688,7 +705,7 @@ void Settings::saveShortcuts(const QMap<QString, QString> &shortcuts, const QStr
         else
             out << i.value() + "=" + i.key();
     }
-    uiThreadOnly(m_settingsConf, __func__)->setValue(key, out);
+    writeIfChanged(uiThreadOnly(m_settingsConf, __func__), key, out);
     uiThreadOnly(m_settingsConf, __func__)->endGroup();
 }
 //------------------------------------------------------------------------------
@@ -791,7 +808,7 @@ QStringList Settings::savedPaths() {
 }
 
 void Settings::setSavedPaths(const QStringList &paths) {
-    uiThreadOnly(m_stateConf, __func__)->setValue("savedPaths", paths);
+    writeIfChanged(uiThreadOnly(m_stateConf, __func__), "savedPaths", paths);
 }
 //------------------------------------------------------------------------------
 bool Settings::placesPanel() {
@@ -799,7 +816,7 @@ bool Settings::placesPanel() {
 }
 
 void Settings::setPlacesPanel(bool mode) {
-    uiThreadOnly(m_stateConf, __func__)->setValue("placesPanel", mode);
+    writeIfChanged(uiThreadOnly(m_stateConf, __func__), "placesPanel", mode);
 }
 //------------------------------------------------------------------------------
 //------------------------------------------------------------------------------
@@ -808,7 +825,7 @@ bool Settings::placesPanelTreeExpanded() {
 }
 
 void Settings::setPlacesPanelTreeExpanded(bool mode) {
-    uiThreadOnly(m_stateConf, __func__)->setValue("placesPanelTreeExpanded", mode);
+    writeIfChanged(uiThreadOnly(m_stateConf, __func__), "placesPanelTreeExpanded", mode);
 }
 //------------------------------------------------------------------------------
 int Settings::placesPanelWidth() {
@@ -816,7 +833,7 @@ int Settings::placesPanelWidth() {
 }
 
 void Settings::setPlacesPanelWidth(int width) {
-    uiThreadOnly(m_stateConf, __func__)->setValue("placesPanelWidth", width);
+    writeIfChanged(uiThreadOnly(m_stateConf, __func__), "placesPanelWidth", width);
 }
 //------------------------------------------------------------------------------
 void Settings::setSlideshowInterval(int ms) {
@@ -884,7 +901,7 @@ ScalingFilter Settings::scalingFilter() {
 }
 
 void Settings::setScalingFilter(ScalingFilter mode) {
-    uiThreadOnly(m_settingsConf, __func__)->setValue("scalingFilter", mode);
+    writeIfChanged(uiThreadOnly(m_settingsConf, __func__), "scalingFilter", mode);
 }
 //------------------------------------------------------------------------------
 bool Settings::smoothAnimatedImages() {
@@ -1031,7 +1048,7 @@ bool Settings::printLandscape() {
 }
 
 void Settings::setPrintLandscape(bool mode) {
-    uiThreadOnly(m_stateConf, __func__)->setValue("printLandscape", mode);
+    writeIfChanged(uiThreadOnly(m_stateConf, __func__), "printLandscape", mode);
 }
 //------------------------------------------------------------------------------
 bool Settings::printPdfDefault() {
@@ -1039,7 +1056,7 @@ bool Settings::printPdfDefault() {
 }
 
 void Settings::setPrintPdfDefault(bool mode) {
-    uiThreadOnly(m_stateConf, __func__)->setValue("printPdfDefault", mode);
+    writeIfChanged(uiThreadOnly(m_stateConf, __func__), "printPdfDefault", mode);
 }
 //------------------------------------------------------------------------------
 bool Settings::printColor() {
@@ -1047,7 +1064,7 @@ bool Settings::printColor() {
 }
 
 void Settings::setPrintColor(bool mode) {
-    uiThreadOnly(m_stateConf, __func__)->setValue("printColor", mode);
+    writeIfChanged(uiThreadOnly(m_stateConf, __func__), "printColor", mode);
 }
 //------------------------------------------------------------------------------
 bool Settings::printFitToPage() {
@@ -1055,7 +1072,7 @@ bool Settings::printFitToPage() {
 }
 
 void Settings::setPrintFitToPage(bool mode) {
-    uiThreadOnly(m_stateConf, __func__)->setValue("printFitToPage", mode);
+    writeIfChanged(uiThreadOnly(m_stateConf, __func__), "printFitToPage", mode);
 }
 //------------------------------------------------------------------------------
 QString Settings::lastPrinter() {
@@ -1063,7 +1080,7 @@ QString Settings::lastPrinter() {
 }
 
 void Settings::setLastPrinter(const QString &name) {
-    uiThreadOnly(m_stateConf, __func__)->setValue("lastPrinter", name);
+    writeIfChanged(uiThreadOnly(m_stateConf, __func__), "lastPrinter", name);
 }
 //------------------------------------------------------------------------------
 bool Settings::jxlAnimation() {
@@ -1130,7 +1147,7 @@ QString Settings::zoomLevels() {
 }
 
 void Settings::setZoomLevels(const QString &levels) {
-    uiThreadOnly(m_settingsConf, __func__)->setValue("fixedZoomLevels", levels);
+    writeIfChanged(uiThreadOnly(m_settingsConf, __func__), "fixedZoomLevels", levels);
 }
 //------------------------------------------------------------------------------
 bool Settings::unlockMinZoom() {

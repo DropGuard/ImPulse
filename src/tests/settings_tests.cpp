@@ -1,6 +1,7 @@
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
 
+#include <QFile>
 #include <QTemporaryFile>
 
 #include <functional>
@@ -292,6 +293,38 @@ TEST_F(TestSettingsTable, tmpDirRecreatesADirectoryRemovedUnderIt) {
 
 // the state-side list: saved paths round-trip through the state config
 // (IsolatedHome keeps this off the developer's real state)
+// Writing back the value a setting already holds leaves both files alone:
+// QSettings would otherwise rewrite the whole file on the UI thread. The
+// probe deletes the file after a sync; an unchanged write must not bring it
+// back, and a changed one must.
+TEST_F(TestSettingsTable, writingTheValueASettingAlreadyHoldsRewritesNoFile) {
+    FreshSettings fresh;
+    const QStringList files = settings->configFilePaths();
+    ASSERT_EQ(files.size(), 2);
+    const auto present = [&] {
+        int n = 0;
+        for(const QString &file : files)
+            n += QFile::exists(file) ? 1 : 0;
+        return n;
+    };
+    settings->setFolderViewIconSize(140);
+    settings->setMaximizedWindow(true);
+    settings->sync();
+    ASSERT_EQ(present(), 2) << "the first write did not create both files: " << files.join(", ").toStdString();
+    for(const QString &file : files)
+        ASSERT_TRUE(QFile::remove(file));
+
+    settings->setFolderViewIconSize(140);
+    settings->setMaximizedWindow(true);
+    settings->sync();
+    EXPECT_EQ(present(), 0) << "an unchanged value rewrote a config file";
+
+    settings->setFolderViewIconSize(160);
+    settings->setMaximizedWindow(false);
+    settings->sync();
+    EXPECT_EQ(present(), 2) << "a changed value was not written";
+}
+
 TEST_F(TestSettingsTable, savedPathsRoundTrips) {
     FreshSettings fresh;
     settings->setSavedPaths({"/home/user/pictures"});

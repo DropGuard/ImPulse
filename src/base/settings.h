@@ -212,6 +212,8 @@ class Settings : public QObject {
     void setFirstRun(bool mode);
 
     void sync();
+    // the settings file and the saved-state file, wherever this platform keeps them
+    QStringList configFilePaths() const;
     bool cursorAutohide();
     void setCursorAutohide(bool mode);
 
