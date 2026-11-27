@@ -29,6 +29,8 @@
 #include <QScrollBar>
 #include <QSet>
 #include <QWheelEvent>
+#include <QFileSystemModel>
+#include <QTreeView>
 #include <cmath>
 #include <QCursor>
 #include <functional>
@@ -166,6 +168,24 @@ TEST_F(TestGuiWidgets, connectsToTheAppLifetimeSenderDieWithTheWidget) {
     emit settings->settingsChanged();
 
     EXPECT_EQ(survivor.count(), 1);
+}
+
+// A start in the document view never shows the folder view, so its
+// directory tree must not read the disk until the view is first shown. The
+// path set before that is applied once the tree is attached.
+TEST_F(TestGuiWidgets, theFolderViewTreeReadsNothingUntilTheViewIsShown) {
+    FolderView folderView;
+    auto *tree = folderView.findChild<QTreeView *>(QStringLiteral("dirTreeView"));
+    ASSERT_NE(tree, nullptr) << "the tree widget is no longer named dirTreeView";
+    const QString home = QDir::homePath();
+    folderView.setDirectoryPath(home);
+    EXPECT_EQ(tree->model(), nullptr) << "the tree has a model before the folder view was shown";
+
+    folderView.show();
+    auto *model = qobject_cast<QFileSystemModel *>(tree->model());
+    ASSERT_NE(model, nullptr) << "showing the folder view attached no tree model";
+    EXPECT_EQ(QDir(model->filePath(tree->currentIndex())), QDir(home))
+        << "the path set before the first show was not applied to the tree";
 }
 
 TEST_F(TestGuiWidgets, contextMenuKeyboardNavigationMovesAndWraps) {

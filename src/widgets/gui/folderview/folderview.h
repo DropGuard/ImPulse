@@ -65,6 +65,7 @@ class FolderView : public FloatingWidgetContainer, public IDirectoryView {
     void focusInEvent(QFocusEvent *event) override;
     void paintEvent(QPaintEvent *) override;
     void resizeEvent(QResizeEvent *event) override;
+    void showEvent(QShowEvent *event) override;
 
   protected slots:
     void onThumbnailSizeChanged(int newSize);
@@ -103,8 +104,12 @@ class FolderView : public FloatingWidgetContainer, public IDirectoryView {
     void onTreeViewTabOut();
 
   private:
+    void attachDirectoryTree();
+    void syncTree(const QString &path);
+
     Ui::FolderView *m_ui;
     FileSystemModelCustom *m_dirModel;
+    bool m_treeAttached = false;
     FVOptionsPopup *m_optionsPopup;
     QElapsedTimer m_popupTimerClutch;
     QString m_directoryPath;

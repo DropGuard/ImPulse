@@ -1,6 +1,7 @@
 #include "folderview.h"
 
 #include <utility>
+#include <QShowEvent>
 #include "ui_folderview.h"
 
 FolderView::FolderView(QWidget *parent) : FloatingWidgetContainer(parent), m_ui(new Ui::FolderView) {
@@ -17,22 +18,11 @@ FolderView::FolderView(QWidget *parent) : FloatingWidgetContainer(parent), m_ui(
     m_optionsPopup = new FVOptionsPopup(this);
     m_popupTimerClutch.start();
 
+    // the tree's model is built here but reads nothing until the view is
+    // first shown (attachDirectoryTree): a start in the document view never
+    // pays for walking the home directory
     m_dirModel = new FileSystemModelCustom(this);
     m_dirModel->setFilter(QDir::NoDotAndDotDot | QDir::AllDirs);
-    m_ui->dirTreeView->setModel(m_dirModel);
-
-    QHeaderView *header = m_ui->dirTreeView->header();
-    header->hideSection(1); // size
-    header->hideSection(2); // type
-    header->hideSection(3); // mod date
-
-#ifdef _WIN32
-    m_dirModel->setRootPath("");
-#else
-    m_dirModel->setRootPath(QDir::homePath());
-    QModelIndex idx = m_dirModel->index(m_dirModel->rootPath());
-    m_ui->dirTreeView->setRootIndex(idx);
-#endif
     // -------------------------------
     m_ui->upButton->setAction("goUp");
     m_ui->upButton->setIconPath(":res/icons/common/buttons/panel/up16.png");
@@ -310,6 +300,39 @@ void FolderView::onRootBtn() {
 
 void FolderView::setDirectoryPath(QString path) {
     m_directoryPath = path;
+    m_ui->pathLabel->setText(path);
+    if(m_treeAttached)
+        syncTree(path);
+}
+
+void FolderView::showEvent(QShowEvent *event) {
+    attachDirectoryTree();
+    FloatingWidgetContainer::showEvent(event);
+}
+
+// QFileSystemModel starts reading the moment it has a root path, on its own
+// thread, and hands the results to the UI thread in batches. Nothing needs
+// that before the folder view is on screen.
+void FolderView::attachDirectoryTree() {
+    if(m_treeAttached)
+        return;
+    m_treeAttached = true;
+    m_ui->dirTreeView->setModel(m_dirModel);
+    QHeaderView *header = m_ui->dirTreeView->header();
+    header->hideSection(1); // size
+    header->hideSection(2); // type
+    header->hideSection(3); // mod date
+#ifdef _WIN32
+    m_dirModel->setRootPath("");
+#else
+    m_dirModel->setRootPath(QDir::homePath());
+    m_ui->dirTreeView->setRootIndex(m_dirModel->index(m_dirModel->rootPath()));
+#endif
+    if(!m_directoryPath.isEmpty())
+        syncTree(m_directoryPath);
+}
+
+void FolderView::syncTree(const QString &path) {
 #ifdef __linux
     if(path.startsWith(QDir::homePath())) {
         if(m_dirModel->rootPath() != QDir::homePath()) {
@@ -323,8 +346,6 @@ void FolderView::setDirectoryPath(QString path) {
         m_ui->dirTreeView->setRootIndex(idx);
     }
 #endif
-    m_ui->pathLabel->setText(path);
-
     if(m_ui->dirTreeView->currentIndex().data() == path)
         return;
 
