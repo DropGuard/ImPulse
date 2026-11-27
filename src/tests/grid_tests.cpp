@@ -1,5 +1,8 @@
 #include "gtest_qt.h"
+#include <algorithm>
+#include <cmath>
 #include <utility>
+#include <QSet>
 #include <QSignalSpy>
 #include <QApplication>
 #include <QTimeLine>
@@ -248,99 +251,61 @@ TEST_F(TestGrid, dropReportsMimeSourceAndLandingIndex) {
     EXPECT_EQ(spy.at(0).at(0).value<const QMimeData *>()->urls(), urls);
 }
 
-TEST_F(TestGrid, snapshotMovesReuseWidgetsAndOnlyInvalidateChangedContent) {
+namespace {
+// a thumbnail the view accepts: setThumbnail drops any whose size is not the
+// view's current request size
+std::shared_ptr<Thumbnail> thumbnailFor(FolderGridView &grid, const QString &name) {
+    const int size = static_cast<int>(std::floor(grid.thumbnailSize() * qApp->devicePixelRatio()));
+    return std::make_shared<Thumbnail>(name, QString(), size, std::make_shared<QImage>(16, 16, QImage::Format_RGB32));
+}
+
+// every row named by any thumbnailsRequested the spy saw
+QSet<int> requestedRows(const QSignalSpy &spy) {
+    QSet<int> rows;
+    for(const QList<QVariant> &call : spy) {
+        const QList<int> batch = call.at(0).value<QList<int>>();
+        for(const int row : batch)
+            rows.insert(row);
+    }
+    return rows;
+}
+
+bool anyRequestForced(const QSignalSpy &spy) {
+    for(const QList<QVariant> &call : spy)
+        if(call.at(3).toBool())
+            return true;
+    return false;
+}
+} // namespace
+
+// A listing diff moves rows, renames one and changes another's content. What
+// the view asks for afterwards is the observable: a row that carried its
+// thumbnail along is not asked for again, a row whose content changed is (and
+// with force, or the cache would hand back the old pixels), a row new to the
+// listing is, and the selection follows its rows.
+TEST_F(TestGrid, aListingDiffReRequestsOnlyChangedAndNewRows) {
     FolderGridView grid;
     grid.resize(500, 600);
     grid.populate(4);
     grid.show();
-    const auto before = coretest::orderedThumbnails(grid);
-    ASSERT_EQ(before.size(), 4);
+    for(int row = 0; row < 4; ++row)
+        grid.setThumbnail(row, thumbnailFor(grid, QStringLiteral("file%1.png").arg(row)));
     grid.select(QList<int>{1, 2});
-    QPointer<ThumbnailWidget> removed = before[0];
-    for(int row : {1, 2}) {
-        before[row]->setThumbnail(std::make_shared<Thumbnail>(QStringLiteral("file.png"), QString(), 120,
-                                                              std::make_shared<QImage>(16, 16, QImage::Format_RGB32)));
-    }
+    QSignalSpy spy(&grid, &FolderGridView::thumbnailsRequested);
+    ASSERT_TRUE(spy.isValid());
+    grid.loadVisibleThumbnails();
+    ASSERT_EQ(spy.count(), 0) << "a fully delivered listing still asked for thumbnails; the pin below would not "
+                                 "tell a reused row from a re-requested one";
 
+    // new 0 = old 2 (content changed), new 1 = old 3, new 2 = old 1 renamed, new 3 = new
     grid.applyRows({{2, {}, true}, {3}, {1, QStringLiteral("renamed.png")}, {-1}});
+    grid.loadVisibleThumbnails();
 
-    const auto after = coretest::orderedThumbnails(grid);
-    ASSERT_EQ(after.size(), 4);
-    EXPECT_TRUE(removed.isNull());
-    EXPECT_EQ(after[0], before[2]);
-    EXPECT_FALSE(after[0]->isLoaded);
-    EXPECT_EQ(after[1], before[3]);
-    EXPECT_EQ(after[2], before[1]);
-    EXPECT_TRUE(after[2]->isLoaded);
-    EXPECT_EQ(grid.selection(), (QList<int>{2, 0}));
-}
-
-namespace {
-int thumbnailWidgetsIn(const QGraphicsScene &scene) {
-    int count = 0;
-    const QList<QGraphicsItem *> sceneItems = scene.items(); // named: no detach
-    for(QGraphicsItem *item : sceneItems)
-        if(dynamic_cast<ThumbnailWidget *>(item))
-            ++count;
-    return count;
-}
-
-QList<QPointer<ThumbnailWidget>> trackedThumbnails(const QGraphicsScene &scene) {
-    QList<QPointer<ThumbnailWidget>> tracked;
-    const QList<QGraphicsItem *> sceneItems = scene.items();
-    for(QGraphicsItem *item : sceneItems)
-        if(auto *widget = dynamic_cast<ThumbnailWidget *>(item))
-            tracked << widget;
-    return tracked;
-}
-
-int stillAlive(const QList<QPointer<ThumbnailWidget>> &tracked) {
-    int alive = 0;
-    for(const auto &widget : tracked)
-        if(widget)
-            ++alive;
-    return alive;
-}
-} // namespace
-
-// The materialized window has one owner, ThumbnailWindow: a widget leaving it
-// is out of the scene and dead, and nothing in the scene is a widget the
-// window does not hold. The three ways a whole window goes away — the
-// listing emptying, the strip's settings rebuild, the view's own death — used
-// to be three hand-written delete loops in three files; this pins what each
-// must leave behind, whichever code does it.
-TEST_F(TestGrid, everyWidgetLeavingTheWindowIsDestroyedAndNoneOutlivesItInTheScene) {
-    auto *grid = new coretest::TestableFolderGridView();
-    grid->resize(500, 600);
-    grid->populate(200);
-    grid->show();
-    QList<QPointer<ThumbnailWidget>> first = trackedThumbnails(*grid->scene());
-    ASSERT_FALSE(first.isEmpty()) << "nothing materialized — this pin would pass vacuously";
-
-    // the listing empties: every widget is gone, and the scene holds none
-    grid->populate(0);
-    EXPECT_EQ(stillAlive(first), 0) << "a widget outlived its row leaving the listing";
-    EXPECT_EQ(thumbnailWidgetsIn(*grid->scene()), 0) << "an orphan widget stayed in the scene";
-
-    // and the view's death takes the re-materialized window with it
-    grid->populate(200);
-    QList<QPointer<ThumbnailWidget>> second = trackedThumbnails(*grid->scene());
-    ASSERT_FALSE(second.isEmpty());
-    delete grid;
-    EXPECT_EQ(stillAlive(second), 0) << "a widget outlived its view";
-
-    // the strip's settings rebuild replaces the window wholesale: the old
-    // widgets are dead and the scene holds exactly the new window
-    ThumbnailStrip strip;
-    strip.resize(800, 140);
-    strip.populate(100);
-    strip.show();
-    QList<QPointer<ThumbnailWidget>> before = trackedThumbnails(*strip.scene());
-    ASSERT_FALSE(before.isEmpty()) << "the strip materialized nothing";
-    strip.readSettings();
-    EXPECT_EQ(stillAlive(before), 0) << "the rebuild kept a widget of the old window";
-    EXPECT_GT(thumbnailWidgetsIn(*strip.scene()), 0) << "the rebuild did not re-materialize";
-    EXPECT_EQ(trackedThumbnails(*strip.scene()).size(), thumbnailWidgetsIn(*strip.scene()));
+    EXPECT_EQ(requestedRows(spy), (QSet<int>{0, 3}));
+    EXPECT_TRUE(anyRequestForced(spy)) << "the content-changed row was asked for without force";
+    QList<int> selection = grid.selection();
+    std::sort(selection.begin(), selection.end());
+    EXPECT_EQ(selection, (QList<int>{0, 2})) << "the selection did not follow its rows";
 }
 
 // The smooth-scroll frame used to repaint by running the whole event loop
@@ -398,63 +363,57 @@ TEST_F(TestGrid, aSmoothScrollFrameRunsNoQueuedWorkInsideItself) {
     EXPECT_EQ(ranInsideAFrame, 0) << "queued work ran nested inside a scroll frame";
 }
 
-// The view is widget-virtualized: rows near the viewport carry widgets, the
-// rest are a count. These pins keep the materialized window bounded and the
-// index-based state (selection, focus geometry) working across it.
-TEST_F(TestGrid, coldPopulateMaterializesOnlyTheViewportWindow) {
+// Big listings: what the view asks for, and what it shows, near a row far
+// from the start. Pinned through the view's requests and geometry, not its
+// internals, so they hold across view implementations.
+TEST_F(TestGrid, aColdPopulateRequestsOnlyTheRowsNearTheViewport) {
     coretest::TestableFolderGridView grid;
     grid.resize(500, 600);
     const int big = 15413;
+    QSignalSpy spy(&grid, &FolderGridView::thumbnailsRequested);
+    ASSERT_TRUE(spy.isValid());
     grid.populate(big);
     grid.show();
-    // the viewport (~4 rows x 3 cols) plus the 2300px preload band, twice for
-    // band symmetry — anything at or beyond the full listing is a regression
-    // to eager materialization
-    const int materialized = grid.scene()->items().count();
-    EXPECT_LT(materialized, 500) << "materialized widgets for the whole listing";
-    EXPECT_EQ(grid.itemCount(), big) << "the row count is the model, not the widget count";
+    const QSet<int> requested = requestedRows(spy);
+    ASSERT_TRUE(requested.contains(0)) << "the first row was never asked for; nothing near the viewport loaded";
+    // the viewport (~4 rows x 3 cols) plus the preload band on both sides
+    EXPECT_LT(requested.size(), 500) << "asked for thumbnails across the whole listing";
+    EXPECT_EQ(grid.itemCount(), big);
 }
 
-TEST_F(TestGrid, selectingAndFocusingAnOffWindowRowSurvivesVirtualization) {
+TEST_F(TestGrid, focusingAFarRowScrollsItIntoTheViewportAndKeepsItSelected) {
     coretest::TestableFolderGridView grid;
     grid.resize(500, 600);
     grid.populate(15413);
     grid.show();
-    // far beyond any materialized window (named farRow: windef.h defines `far` as an empty macro)
+    // named farRow: windef.h defines `far` as an empty macro
     const int farRow = 15000;
     grid.select(farRow);
-    EXPECT_EQ(grid.selection(), (QList<int>{farRow}));
-    // the arithmetic geometry scrolls to a row that has no widget
     grid.focusOn(farRow);
-    EXPECT_FALSE(grid.verticalScrollBar()->value() == 0) << "focusOn an off-window row did not scroll";
-    // after the scroll, the row's widget is materialized and carries the
-    // highlight the selection promised
-    QTest::qWait(50);
-    bool found = false;
-    const QList<ThumbnailWidget *> highlighted = coretest::orderedThumbnails(grid);
-    for(auto *widget : highlighted)
-        if(widget->rowIndex() == farRow && widget->isHighlighted())
-            found = true;
-    EXPECT_TRUE(found) << "the selected off-window row did not surface highlighted";
+    EXPECT_NE(grid.verticalScrollBar()->value(), 0) << "focusOn a far row did not scroll";
+    EXPECT_TRUE(grid.viewport()->rect().contains(grid.rowRect(farRow).center()))
+        << "the focused row is not in the viewport";
+    EXPECT_EQ(grid.selection(), (QList<int>{farRow}));
 }
 
-TEST_F(TestGrid, thumbnailDeliveryToAnOffWindowRowIsDroppedAndReRequestedOnScroll) {
+// A delivery to a row far outside the viewport lands safely, and the row has
+// its thumbnail asked for once it is scrolled to. Today the far delivery is
+// dropped and the scroll asks again (a cache hit). The Model/View migration
+// keeps the delivery, and this pin flips with it to "not asked for again".
+TEST_F(TestGrid, aFarRowIsAskedForOnceItIsScrolledTo) {
     coretest::TestableFolderGridView grid;
     grid.resize(500, 600);
     grid.populate(15413);
     grid.show();
     const int farRow = 15000;
-    auto thumb = std::make_shared<Thumbnail>(QStringLiteral("far.png"), QString(), 120,
-                                             std::make_shared<QImage>(16, 16, QImage::Format_RGB32));
-    // no widget at that index: the delivery is dropped, not crashed into
-    grid.setThumbnail(farRow, thumb);
-    // scrolling there materializes the row and re-requests its thumbnail
+    grid.setThumbnail(farRow, thumbnailFor(grid, QStringLiteral("far.png")));
+    QSignalSpy spy(&grid, &FolderGridView::thumbnailsRequested);
+    ASSERT_TRUE(spy.isValid());
     grid.focusOn(farRow);
-    QTest::qWait(50);
-    bool found = false;
-    const QList<ThumbnailWidget *> materialized = coretest::orderedThumbnails(grid);
-    for(auto *widget : materialized)
-        if(widget->rowIndex() == farRow)
-            found = true;
-    EXPECT_TRUE(found) << "the scrolled-to row did not materialize";
+    EXPECT_TRUE(QTest::qWaitFor(
+        [&] {
+            return requestedRows(spy).contains(farRow);
+        },
+        2000))
+        << "the scrolled-to row was never asked for";
 }

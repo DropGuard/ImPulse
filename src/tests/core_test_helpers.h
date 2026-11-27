@@ -131,6 +131,19 @@ class TestableFolderGridView : public FolderGridView {
     using FolderGridView::dropEvent;
     using FolderGridView::keyPressEvent;
     using FolderGridView::scrollSmooth;
+
+    // Where a row is drawn, in viewport coordinates; empty when it is not.
+    // The one place the tests ask the view where a row is, so the tests above
+    // it read the same across view implementations: this body is what changes
+    // with one. It reads the materialized widget rather than cellSceneRect:
+    // the two disagree after the scrollbar appears, because updateSceneExtent
+    // recomputes perRow for the narrower holder without re-placing widgets.
+    QRect rowRect(int row) const {
+        const ThumbnailWidget *widget = m_visible.value(row);
+        if(!widget)
+            return {};
+        return mapFromScene(widget->mapToScene(widget->boundingRect())).boundingRect();
+    }
 };
 
 // a grid-targeted key press over keyPressFor: the crop and grid suites drive
@@ -178,28 +191,9 @@ class CountingStripProxy : public ThumbnailStrip {
     int lastThumbnailPos = -1;
 };
 
-// the thumbnail widgets in layout order — the drop helper needs positions
-inline QList<ThumbnailWidget *> orderedThumbnails(FolderGridView &grid) {
-    QList<ThumbnailWidget *> widgets;
-    const QList<QGraphicsItem *> sceneItems = grid.items(); // named: no detach
-    for(QGraphicsItem *item : sceneItems)
-        if(auto *tw = dynamic_cast<ThumbnailWidget *>(item))
-            widgets << tw;
-    std::sort(widgets.begin(), widgets.end(), [](const ThumbnailWidget *a, const ThumbnailWidget *b) {
-        const QPointF pa = a->scenePos(), pb = b->scenePos();
-        return pa.y() != pb.y() ? pa.y() < pb.y() : pa.x() < pb.x();
-    });
-    return widgets;
-}
-
-// the viewport position over a given thumbnail index, for synthesized drops
-inline QPoint dropPosOverThumbnail(FolderGridView &grid, int index) {
-    const QList<ThumbnailWidget *> widgets = orderedThumbnails(grid);
-    if(widgets.count() <= index) {
-        qFatal("no thumbnail at index %d", index);
-    }
-    const QPointF center = widgets.at(index)->mapToScene(widgets.at(index)->boundingRect().center());
-    return grid.mapFromScene(center);
+// the viewport position over a given row, for synthesized drags and drops
+inline QPoint dropPosOverThumbnail(const TestableFolderGridView &grid, int row) {
+    return grid.rowRect(row).center();
 }
 
 // The synthesized drag events for drop tests. QDragMoveEvent/QDragEnterEvent

@@ -111,31 +111,6 @@ class TestableContextMenu : public ContextMenu {
 // forwards, so the real strip path runs underneath.
 ;
 
-// The widgets in the grid's own visual order, which is the order an
-// IDirectoryView index means. Shared by the drop probe below and by the
-// row-identity check in renameMovesTheRowAndCarriesItsWidget.
-QList<ThumbnailWidget *> orderedThumbnails(FolderGridView &grid) {
-    QList<ThumbnailWidget *> widgets;
-    const QList<QGraphicsItem *> sceneItems = grid.items(); // named: no detach
-    for(QGraphicsItem *item : sceneItems)
-        if(auto *tw = dynamic_cast<ThumbnailWidget *>(item))
-            widgets << tw;
-    std::sort(widgets.begin(), widgets.end(), [](const ThumbnailWidget *a, const ThumbnailWidget *b) {
-        const QPointF pa = a->scenePos(), pb = b->scenePos();
-        return pa.y() != pb.y() ? pa.y() < pb.y() : pa.x() < pb.x();
-    });
-    return widgets;
-}
-
-QPoint dropPosOverThumbnail(FolderGridView &grid, int index) {
-    const QList<ThumbnailWidget *> widgets = orderedThumbnails(grid);
-    if(widgets.count() <= index) {
-        qFatal("no thumbnail at index %d", index);
-    }
-    const QPointF center = widgets.at(index)->mapToScene(widgets.at(index)->boundingRect().center());
-    return grid.mapFromScene(center);
-}
-
 // The overlay-proxy lifetime helper. A file-scope template rather than a class
 // member: moc refuses a template inside a slots section ("Template function as
 // signal or slot"), and this is a mechanism, not a test case.
