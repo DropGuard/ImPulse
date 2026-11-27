@@ -1,4 +1,5 @@
 #include "imageviewerv2.h"
+#include "gui/customwidgets/wheelsource.h"
 
 ImageViewerV2::ImageViewerV2(QWidget *parent)
     : QGraphicsView(parent), m_pixmap(nullptr), m_pixmapScaled(nullptr), m_movie(nullptr), m_transparencyGrid(false),
@@ -13,9 +14,6 @@ ImageViewerV2::ImageViewerV2(QWidget *parent)
     setFocusPolicy(Qt::NoFocus);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     setAcceptDrops(false);
-
-    if(qApp->platformName() == "wayland")
-        m_wayland = true;
 
     m_dpr = this->devicePixelRatioF();
     m_hs = horizontalScrollBar();
@@ -38,8 +36,6 @@ ImageViewerV2::ImageViewerV2(QWidget *parent)
     m_scaleTimer = new QTimer(this);
     m_scaleTimer->setSingleShot(true);
     m_scaleTimer->setInterval(80);
-
-    m_lastTouchpadScroll.start();
 
     m_zoomThreshold = static_cast<int>(m_dpr * 4.);
 
@@ -590,48 +586,9 @@ void ImageViewerV2::wheelEvent(QWheelEvent *event) {
     } else if(event->modifiers() == Qt::NoModifier) {
         QPoint pixelDelta = event->pixelDelta();
         QPoint angleDelta = event->angleDelta();
-        /* for reference
-         * linux
-         *   trackpad/xorg:
-         *     pixelDelta = (x,y) OR (0,0)
-         *     angleDelta = (x*scale,y*scale) OR (x,y)
-         *   trackpad/wayland:
-         *     pixelDelta = (x,y)
-         *     angleDelta = (x*scale,y*scale)
-         *   wheel:
-         *     pixelDelta = (0,0)     - libinput <= 1.18
-         *     pixelDelta = (0,120*m) - libinput 1.19
-         *     angleDelta = (0,120*m)
-         * -----------------------------------------
-         * macOS
-         *   trackpad:
-         *     pixelDelta = (x,y)
-         *     angleDelta = (x*scale,y*scale)
-         *   wheel:
-         *     pixelDelta = (0,y*scrollAccel)
-         *     angleDelta = (0,120*m)
-         * -----------------------------------------
-         * windows
-         *   trackpad:
-         *     pixelDelta = (0,0)
-         *     angleDelta = (x,y)
-         *   wheel:
-         *     pixelDelta = (0,0)
-         *     AngleDelta = (0,120*m)
-         */
-
-        bool isWheel = true;
-        if(m_trackpadDetection) {
-            if(m_wayland) // we should have scroll phase support
-                isWheel = (event->phase() == Qt::NoScrollPhase);
-            else // fallback to guesswork
-                isWheel = angleDelta.y() && (abs(angleDelta.y()) >= 120 && !(angleDelta.y() % 60)) &&
-                          m_lastTouchpadScroll.elapsed() > 250;
-        }
-        //qDebug() << "isWheel:" << isWheel << " angle / pixel delta:" << angleDelta << pixelDelta << lastTouchpadScroll.elapsed() << event->phase();
+        const bool isWheel = !(m_trackpadDetection && isTouchpadScroll(*event));
 
         if(!isWheel) {
-            m_lastTouchpadScroll.restart();
             event->accept();
             if(settings->imageScrolling() != ImageScrolling::SCROLL_NONE) {
                 // scroll (high precision)

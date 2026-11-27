@@ -157,7 +157,6 @@ class ImageViewerV2 : public QGraphicsView {
     int m_dragThreshold = 10;
 
     bool m_dragsEnabled = true;
-    bool m_wayland = false;
 
     float m_zoomStep = 0.1, m_dpr;
     float m_minScale, m_maxScale, m_fitWindowScale, m_expandLimit, m_lockedScale;
@@ -165,8 +164,6 @@ class ImageViewerV2 : public QGraphicsView {
     ViewLockMode m_viewLock;
 
     QPair<QPointF, QPoint> m_zoomAnchor; // [pixmap coords, viewport coords]
-
-    QElapsedTimer m_lastTouchpadScroll;
 
     // QProperty: the fit mode has more than one consumer (applyFitMode
     // internally, the keymap's inspect scope, tests) — the property notifies

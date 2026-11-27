@@ -875,3 +875,61 @@ TEST_F(TestGuiWidgets, aStripAnimatesWheelNotchesAndFollowsTouchpadDeltasAtOnce)
     sendWheel(strip.viewport(), QPoint(0, -120), QPoint(0, -50), Qt::ScrollUpdate);
     EXPECT_EQ(bar->value(), before + 37 + 120) << "a phased event was animated instead of followed";
 }
+
+// A mouse wheel under libinput >= 1.19 carries a pixel delta beside its whole
+// notch. Without a scroll phase that is still a wheel, and it animates.
+TEST_F(TestGuiWidgets, aWholeNotchWithAPixelDeltaAndNoPhaseIsAWheel) {
+    settings->setTrackpadDetection(true);
+    settings->setEnableSmoothScroll(true);
+    settings->setMouseScrollingSpeed(1.0f);
+    ThumbnailStrip strip;
+    strip.resize(800, 160);
+    strip.populate(2000);
+    strip.show();
+    QScrollBar *bar = strip.horizontalScrollBar();
+    ASSERT_GT(bar->maximum(), 1000) << "the strip does not scroll far enough for this pin";
+
+    sendWheel(strip.viewport(), QPoint(0, -120), QPoint(0, -120));
+    EXPECT_EQ(bar->value(), 0) << "a wheel notch with a pixel delta was followed as a touchpad";
+    EXPECT_TRUE(QTest::qWaitFor(
+        [&] {
+            return bar->value() == 300;
+        },
+        2000))
+        << "the notch's animation did not land; value " << bar->value();
+}
+
+// The image viewer reads the same classifier: a touchpad delta pans at once,
+// and a wheel notch right after it is still a wheel and animates. The viewer
+// used to guess on X11 that any notch within 250 ms of a touchpad event was
+// the touchpad too, and pan it.
+TEST_F(TestGuiWidgets, theViewerPansATouchpadDeltaAndAnimatesTheNotchAfterIt) {
+    settings->setTrackpadDetection(true);
+    settings->setImageScrolling(ImageScrolling::SCROLL_BY_TRACKPAD_AND_WHEEL);
+    QWidget host;
+    host.resize(400, 300);
+    auto *viewer = new ImageViewerV2(&host);
+    viewer->readSettings();
+    viewer->resize(400, 300);
+    host.show();
+    viewer->show();
+    auto pixmap = std::make_unique<QPixmap>(3000, 3000);
+    pixmap->fill(Qt::darkGray);
+    viewer->showImage(std::move(pixmap));
+    viewer->setFitOriginal();
+    QCoreApplication::processEvents();
+    QScrollBar *bar = viewer->verticalScrollBar();
+    const int before = bar->value();
+    ASSERT_LT(before + 100, bar->maximum()) << "the viewer cannot scroll down; the pin would pass vacuously";
+
+    sendWheel(viewer->viewport(), QPoint(0, -100));
+    ASSERT_EQ(bar->value(), before + 70) << "a fractional angle was not panned at once (0.7 x 100)";
+    sendWheel(viewer->viewport(), QPoint(0, -120));
+    EXPECT_EQ(bar->value(), before + 70) << "a notch right after a touchpad delta was panned as the touchpad";
+    EXPECT_TRUE(QTest::qWaitFor(
+        [&] {
+            return bar->value() > before + 70;
+        },
+        2000))
+        << "the notch's animation never moved the viewer";
+}

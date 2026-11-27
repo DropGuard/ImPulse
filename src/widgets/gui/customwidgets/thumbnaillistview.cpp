@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "settings.h"
+#include "wheelsource.h"
 
 namespace {
 constexpr int ScrollDuration = 120;       // ms per wheel notch
@@ -321,18 +322,13 @@ void ThumbnailListView::scrollRowIntoView(int row, int margin) {
         bar->setValue(bar->value() + end + margin - extent);
 }
 
-// What the event carries says what sent it, the same way on every platform: a
-// scroll phase (Wayland, macOS), a pixel delta, or an angle that is not whole
-// wheel notches (precision touchpads on Windows, smooth scrolling on X11) is a
-// touchpad, followed 1:1. Whole notches are a wheel, animated.
+// A touchpad (wheelsource.h) is followed 1:1; a mouse wheel is animated.
 void ThumbnailListView::wheelEvent(QWheelEvent *event) {
     event->accept();
     const int angle = event->angleDelta().y() ? event->angleDelta().y() : event->angleDelta().x();
     const int pixel = event->pixelDelta().y() ? event->pixelDelta().y() : event->pixelDelta().x();
     QScrollBar *bar = scrollBar();
-    const bool touchpad =
-        settings->trackpadDetection() && (event->phase() != Qt::NoScrollPhase || pixel != 0 || angle % 120 != 0);
-    if(touchpad) {
+    if(settings->trackpadDetection() && isTouchpadScroll(*event)) {
         m_scrollAnimation->stop();
         bar->setValue(bar->value() - (std::abs(angle) > std::abs(pixel) ? angle : pixel));
         return;
