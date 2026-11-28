@@ -86,14 +86,25 @@ a new ID. A content revision advances separately when size or mtime changes.
 The views remap selection and focus by ID, and anything bound to a file (a
 draft, a request) names the row, not its index or path.
 
-**The UI thread does not read the user's files.** It reads no file content and
-enumerates no directory in a user location: a network share, a cloud
-placeholder or a sleeping disk turns one such read into a frozen window.
-Image bytes (decoding, encoding, hashing) belong to the shared `WorkerPool`;
-each consumer (Loader, Scaler, Thumbnailer, FullPixels, Editor, Saver) owns its
-own staleness policy. Directories, membership and content checks belong to the
-engine. A single stat of a user path is tolerated, never in a loop; the app's
-own configuration and cache directories are exempt.
+**Only the owners touch the file system.** Each kind of access has one owner,
+and no other code opens, reads, writes, stats or enumerates a path:
+
+* **The engine**: directories, membership, metadata and content checks
+  (`meta::sniff`).
+* **`WorkerPool` jobs**: file contents and file operations (decoding, encoding,
+  hashing, saving, copying, moving, renaming, deleting). Each consumer (Loader,
+  Scaler, Thumbnailer, FullPixels, Editor, Saver) owns its own staleness
+  policy.
+* **The app's own directories, one owner each**: `Settings` (configuration),
+  `ThumbnailCache` and `EditDraftStore` (cache), `SessionLog` (logs), and the
+  video plugin lookup (install directory).
+
+Two reasons, and either is enough. A user's file can sit on a network share, a
+cloud placeholder or a sleeping disk, where one stat freezes the thread that
+asked. And a layer that reaches past the one below it to the disk is a layer
+the architecture no longer describes. Path arithmetic (joining, splitting,
+comparing strings) is not access; Qt components that do their own I/O (file
+dialogs, `QFileSystemModel`) are Qt's.
 `DirectoryModel::cachedImage()` only observes; `requestFullPixels()` is the
 asynchronous way to get pixels (clipboard, print).
 
