@@ -22,20 +22,60 @@ use crate::watcher::{self, WatchMessage};
 /// panic — it is caught and ignored.
 pub type Notify = Arc<dyn Fn() + Send + Sync>;
 
+/// What `Command::Open`'s target turned out to be, decided by one stat on
+/// the engine's own thread — never the caller's (see DEVELOPING.md: only the
+/// owners touch the file system). A directory opens as itself; a file opens
+/// its parent, named, so the listing admits it past the whitelist and the
+/// hidden rule even though its own extension or dot-name would otherwise
+/// exclude it. Anything else — a missing path, a dangling link, a device or
+/// a socket — is not open-able.
+enum Target {
+    Dir(PathBuf),
+    File { dir: PathBuf, file: PathBuf },
+}
+
+/// The one stat `Command::Open` costs. Symlinks are followed (`fs::metadata`),
+/// so a link to a directory opens as that directory and a link to a file
+/// opens that file's real parent.
+fn resolve(target: &Path) -> Result<Target, EngineError> {
+    let meta = std::fs::metadata(target).map_err(|source| EngineError::Io {
+        path: target.to_path_buf(),
+        source,
+    })?;
+    if meta.is_dir() {
+        Ok(Target::Dir(target.to_path_buf()))
+    } else if meta.is_file() {
+        let dir = target
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| target.to_path_buf());
+        Ok(Target::File {
+            dir,
+            file: target.to_path_buf(),
+        })
+    } else {
+        Err(EngineError::Io {
+            path: target.to_path_buf(),
+            source: std::io::Error::other("neither a file nor a directory"),
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Command {
-    /// Opens a directory. `sort` is applied atomically with the scan (one
-    /// DirListed event) — passing it separately would emit a stale resort
-    /// event for the *previous* directory's state. `epoch` identifies the
-    /// request (allocated by the caller via `next_epoch`).
-    OpenDir {
-        path: PathBuf,
+    /// Opens what `target` names. The engine resolves it on its own thread
+    /// (`resolve`): a directory opens as itself; a file opens its parent with
+    /// itself named; anything else answers `OpenFailed` with the reason. No
+    /// snapshot is published for a failed open — the mirror keeps the
+    /// previous directory's listing, exactly as "didn't open, didn't move"
+    /// promises. `sort` is applied atomically with the scan (one DirListed
+    /// event) — passing it separately would emit a stale resort event for
+    /// the *previous* directory's state. `epoch` identifies the request
+    /// (allocated by the caller via `next_epoch`).
+    Open {
+        target: PathBuf,
         sort: Option<SortMode>,
         epoch: u64,
-        /// The file the user named when opening this folder. It is listed for
-        /// this session whatever its extension and even while hidden: the user
-        /// asked for it by name. The next OpenDir replaces it.
-        named: Option<PathBuf>,
     },
     SetSort(SortMode),
     /// Stops watching the current directory (listing reset on the C++ side).
@@ -120,6 +160,10 @@ struct ListingRequest {
     dir: PathBuf,
     epoch: u64,
     dispatch: u64,
+    /// The file the open named, wire form (see scan::wire_path) — carried
+    /// through to DirectoryState::install so a rescan of this same request
+    /// still reports the name the session opened with.
+    named: Option<String>,
 }
 
 impl ListingRequest {
@@ -221,7 +265,28 @@ impl Engine {
                         recv(cmd_rx) -> cmd => {
                             match cmd {
                                 Err(_) | Ok(Command::Shutdown) => break,
-                                Ok(Command::OpenDir { path, sort, epoch: e, named }) => {
+                                Ok(Command::Open { target, sort, epoch: e }) => {
+                                    // The one stat this request costs, on this
+                                    // thread — never the caller's (DEVELOPING.md:
+                                    // only the owners touch the file system).
+                                    let (dir, named) = match resolve(&target) {
+                                        Ok(Target::Dir(dir)) => (dir, None),
+                                        Ok(Target::File { dir, file }) => {
+                                            (dir, Some(file))
+                                        }
+                                        Err(err) => {
+                                            let _ = ev_tx.send(Event::OpenFailed {
+                                                dir: target,
+                                                error: Arc::new(err),
+                                                epoch: e,
+                                            });
+                                            fire_notify(&notify);
+                                            continue;
+                                        }
+                                    };
+                                    // wire form carried to DirectoryState::install below;
+                                    // cloned before `named` is consumed into overrides
+                                    let named_wire = named.as_deref().map(crate::scan::wire_path);
                                     // set before the scan is dispatched: the scan
                                     // that answers this open must already see it
                                     {
@@ -231,9 +296,10 @@ impl Engine {
                                     }
                                     requested_sort = sort.unwrap_or(requested_sort);
                                     let mut req = ListingRequest {
-                                        dir: path.clone(),
+                                        dir: dir.clone(),
                                         epoch: e,
                                         dispatch: 0,
+                                        named: named_wire,
                                     };
                                     let job = req.rescan(&mut next_dispatch);
                                     listing = Some(req);
@@ -303,9 +369,13 @@ impl Engine {
                                         let dir = done.path.clone();
                                         let entry_count = out.files.len();
                                         let apply_start = Instant::now();
+                                        // `current` above pinned this scan to the request
+                                        // still held in `listing`, so its `named` is the one
+                                        // this install must report
+                                        let named = listing.as_ref().and_then(|r| r.named.clone());
                                         let applied_revision = {
                                             let mut st = state_write(&state);
-                                            st.install(done.epoch, dir.clone(), requested_sort, out.files, out.dirs);
+                                            st.install(done.epoch, dir.clone(), requested_sort, named, out.files, out.dirs);
                                             st.revision()
                                         };
                                         eprintln!(

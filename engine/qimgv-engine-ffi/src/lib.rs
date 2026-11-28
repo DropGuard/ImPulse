@@ -42,6 +42,8 @@ pub const QIMGV_EVENT_OPEN_FAILED: c_int = 2;
 pub const QIMGV_EVENT_DIR_MUTATED: c_int = 3;
 pub const QIMGV_EVENT_SORT_CHANGED: c_int = 4;
 pub const QIMGV_EVENT_SIBLINGS_LISTED: c_int = 5;
+pub const QIMGV_OPENED_DIR: c_int = qimgv_engine::model::OPENED_DIR as c_int;
+pub const QIMGV_OPENED_FILE: c_int = qimgv_engine::model::OPENED_FILE as c_int;
 
 // --- sort modes (the sort_mode arguments) -----------------------------------
 // The two this library orders names by. The size and time modes need entry
@@ -103,7 +105,7 @@ pub struct QimgvEntryMeta {
 pub struct QimgvEvent {
     pub kind: c_int,
     pub code: c_int,
-    /// Session the event belongs to; open_dir hands out the session id and
+    /// Session the event belongs to; open hands out the session id and
     /// consumers drop events from older sessions.
     pub epoch: u64,
     /// For DIR_MUTATED: the engine's own ordinal of this mutation, assigned
@@ -371,25 +373,21 @@ pub extern "C" fn qimgv_last_error() -> *const c_char {
 
 // --- commands ---------------------------------------------------------------
 
-/// Scans `path` and makes it the current directory. `sort_mode`: QIMGV_SORT_*
-/// /// applied atomically with the scan, or -1 to keep the current sort.
-/// /// `epoch_out` (nullable) receives the session epoch — events with a smaller
-/// /// epoch belong to older sessions and must be dropped.
+/// Opens what `target` names, asynchronously: a folder, or a file's folder with
+/// the file named (the export's opened_as). The engine decides which, on its
+/// own thread; a target that is neither answers QIMGV_EVENT_OPEN_FAILED.
+/// `sort_mode`: QIMGV_SORT_* applied atomically with the scan, or -1 to keep
+/// the current sort. `epoch_out` (nullable) receives the session epoch: events
+/// with a smaller epoch belong to older sessions and must be dropped.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn qimgv_engine_open_dir(
+pub unsafe extern "C" fn qimgv_engine_open(
     engine: *mut QimgvEngine,
-    path: *const c_char,
-    named: *const c_char,
+    target: *const c_char,
     sort_mode: c_int,
     epoch_out: *mut u64,
 ) -> c_int {
     let attempt = || -> Result<c_int, c_int> {
-        let path = read_path(path)?;
-        let named = if named.is_null() {
-            None
-        } else {
-            Some(read_path(named)?)
-        };
+        let target = read_path(target)?;
         let sort = if sort_mode < 0 {
             None // keep the engine's current sort
         } else {
@@ -397,11 +395,10 @@ pub unsafe extern "C" fn qimgv_engine_open_dir(
         };
         with_engine(engine, |e| {
             let epoch = e.next_epoch();
-            e.send(Command::OpenDir {
-                path,
+            e.send(Command::Open {
+                target,
                 sort,
                 epoch,
-                named,
             })
             .map(|_| {
                 if !epoch_out.is_null() {
@@ -421,7 +418,7 @@ pub unsafe extern "C" fn qimgv_engine_open_dir(
             code
         }
         Err(_) => {
-            set_last_error("panic in qimgv_engine_open_dir");
+            set_last_error("panic in qimgv_engine_open");
             QIMGV_ERR_PANIC
         }
     }

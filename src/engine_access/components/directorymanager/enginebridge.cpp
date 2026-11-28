@@ -102,14 +102,18 @@ bool EngineBridge::openDir(const QString &path, int sortMode, bool showHidden, c
     if(!m_engine)
         return false;
     setShowHidden(showHidden);
-    // sort rides with OpenDir (atomic in the engine) — a separate setSort
-    // would emit a stale resort event for the previous directory's state
-    const QByteArray utf8 = path.toUtf8();
-    const QByteArray namedUtf8 = named.toUtf8();
+    // sort rides with the open (atomic in the engine) — a separate setSort
+    // would emit a stale resort event for the previous directory's state.
+    // The engine now takes one target and resolves it itself (engine.rs
+    // resolve()): a file opens its parent with itself named, which is
+    // exactly `path`/`named` collapsed into one — `named`, when present, is
+    // always a member of `path` here, so the resolved directory is `path`
+    // either way.
+    const QString target = named.isEmpty() ? path : named;
+    const QByteArray utf8 = target.toUtf8();
     qDebug() << "[EngineBridge] openDir" << path;
     uint64_t epoch = 0;
-    const int rc = qimgv_engine_open_dir(m_engine.m_d->engine, utf8.constData(),
-                                         named.isEmpty() ? nullptr : namedUtf8.constData(), sortMode, &epoch);
+    const int rc = qimgv_engine_open(m_engine.m_d->engine, utf8.constData(), sortMode, &epoch);
     if(rc == QIMGV_OK) {
         m_sessionEpoch = epoch;
         m_requestedDir = path;
@@ -248,6 +252,16 @@ bool EngineBridge::parseListing(const QByteArray &arena, Snapshot &out) {
         return false;
     snapshot.sort = int(sort);
     snapshot.directory = readString(dirLength);
+    if(end - cursor < 8)
+        return false;
+    // what the open named (model.rs write_listing): u32 opened_as
+    // (QIMGV_OPENED_DIR/FILE), u32 named_len, named bytes — empty for a
+    // folder open
+    const quint32 openedAs = read32();
+    const quint32 namedLength = read32();
+    if(openedAs > QIMGV_OPENED_FILE || namedLength > quint64(end - cursor))
+        return false;
+    snapshot.named = readString(namedLength);
     if(end - cursor < 12)
         return false;
     const quint32 siblingsKnown = read32();

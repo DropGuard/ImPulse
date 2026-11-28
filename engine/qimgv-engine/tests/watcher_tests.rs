@@ -751,9 +751,8 @@ fn an_engine_initiated_rescan_answers_the_session_it_belongs_to() {
     std::fs::write(dir.path().join("a.jpg"), b"x").unwrap();
     let opened = engine.next_epoch();
     engine
-        .send(Command::OpenDir {
-            named: None,
-            path: dir.path().to_owned(),
+        .send(Command::Open {
+            target: dir.path().to_owned(),
             sort: None,
             epoch: opened,
         })
@@ -783,9 +782,8 @@ fn live_watch_applies_creates_and_deletes() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.jpg"), b"x").unwrap();
     engine
-        .send(Command::OpenDir {
-            named: None,
-            path: dir.path().to_owned(),
+        .send(Command::Open {
+            target: dir.path().to_owned(),
             sort: None,
             epoch: engine.next_epoch(),
         })
@@ -822,9 +820,8 @@ fn the_watcher_pairs_a_live_rename_into_one_event() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.jpg"), b"x").unwrap();
     engine
-        .send(Command::OpenDir {
-            named: None,
-            path: dir.path().to_owned(),
+        .send(Command::Open {
+            target: dir.path().to_owned(),
             sort: None,
             epoch: engine.next_epoch(),
         })
@@ -897,9 +894,8 @@ fn live_watch_burst_keeps_up() {
 
     let dir = tempfile::tempdir().unwrap();
     engine
-        .send(Command::OpenDir {
-            named: None,
-            path: dir.path().to_owned(),
+        .send(Command::Open {
+            target: dir.path().to_owned(),
             sort: None,
             epoch: engine.next_epoch(),
         })
@@ -947,11 +943,10 @@ fn the_named_file_is_listed_past_the_whitelist_and_the_hidden_rule_for_its_sessi
 
     // an unlisted extension, named: listed from the first scan, kept by a resort
     engine
-        .send(Command::OpenDir {
-            path: dir.path().to_owned(),
+        .send(Command::Open {
+            target: dir.path().join("photo.jpg_bak"),
             sort: None,
             epoch: engine.next_epoch(),
-            named: Some(dir.path().join("photo.jpg_bak")),
         })
         .unwrap();
     wait_for(
@@ -969,11 +964,10 @@ fn the_named_file_is_listed_past_the_whitelist_and_the_hidden_rule_for_its_sessi
 
     // a hidden file, named: listed, and the other hidden file still is not
     engine
-        .send(Command::OpenDir {
-            path: dir.path().to_owned(),
+        .send(Command::Open {
+            target: dir.path().join(".cover.jpg"),
             sort: Some(SortMode::Name),
             epoch: engine.next_epoch(),
-            named: Some(dir.path().join(".cover.jpg")),
         })
         .unwrap();
     wait_for(
@@ -989,11 +983,10 @@ fn the_named_file_is_listed_past_the_whitelist_and_the_hidden_rule_for_its_sessi
 
     // the next open names nothing: neither earlier named file survives it
     engine
-        .send(Command::OpenDir {
-            path: dir.path().to_owned(),
+        .send(Command::Open {
+            target: dir.path().to_owned(),
             sort: None,
             epoch: engine.next_epoch(),
-            named: None,
         })
         .unwrap();
     wait_for(&engine, |st| st.file_count() == 1, 10);
@@ -1026,9 +1019,8 @@ fn operations_on_a_settled_folder_all_land_in_the_listing() {
     }
     std::fs::create_dir(dir.path().join("subdir")).unwrap();
     engine
-        .send(Command::OpenDir {
-            named: None,
-            path: dir.path().to_owned(),
+        .send(Command::Open {
+            target: dir.path().to_owned(),
             sort: None,
             epoch: engine.next_epoch(),
         })
@@ -1541,9 +1533,8 @@ fn an_atomic_replace_of_a_listed_file_keeps_its_row() {
     let target = dir.path().join("b.jpg");
     std::fs::write(&target, b"b").unwrap();
     engine
-        .send(Command::OpenDir {
-            named: None,
-            path: dir.path().to_owned(),
+        .send(Command::Open {
+            target: dir.path().to_owned(),
             sort: None,
             epoch: engine.next_epoch(),
         })

@@ -49,6 +49,10 @@ typedef struct qimgv_engine qimgv_engine;
  * fields changed. */
 #define QIMGV_EVENT_SIBLINGS_LISTED 5
 
+/* export_listing's opened_as: what the open named */
+#define QIMGV_OPENED_DIR 0
+#define QIMGV_OPENED_FILE 1
+
 /* mutation kinds (qimgv_mutation.kind) */
 #define QIMGV_MUT_ADDED 1
 #define QIMGV_MUT_MODIFIED 2
@@ -184,10 +188,12 @@ void qimgv_engine_free(qimgv_engine *engine);
  * the engine's most recently requested sort. */
 /* epoch_out (nullable) receives the session id for this open; events with a
  * smaller epoch belong to older sessions and should be dropped. */
-/* named_utf8 (nullable): the file the user named in this folder. It is listed
- * for this session whatever its extension and even while hidden. */
-int qimgv_engine_open_dir(qimgv_engine *engine, const char *path_utf8, const char *named_utf8, int sort_mode,
-                          uint64_t *epoch_out);
+/* target_utf8: a folder, or a file whose folder is opened with the file named
+ * (export: opened_as QIMGV_OPENED_FILE). The engine decides which; a target
+ * that is neither answers QIMGV_EVENT_OPEN_FAILED. The named file is listed
+ * when its extension is on the whitelist or its head is an image, even while
+ * hidden. */
+int qimgv_engine_open(qimgv_engine *engine, const char *target_utf8, int sort_mode, uint64_t *epoch_out);
 
 /* 1 when the engine watches directories itself (Linux and Windows) and DIR_MUTATED
  * events will fire; 0 means the caller keeps its platform watcher. */
@@ -229,7 +235,8 @@ int qimgv_engine_take_event(qimgv_engine *engine, qimgv_event *out, char *subjec
 
 /* Snapshot export, little-endian. The header is u32 file_count, u32 dir_count,
  * u64 session, u64 revision, i32 applied_sort and u32 directory_len, followed
- * by directory bytes, then u32 siblings_known (0/1), u32 prev_len, u32 next_len,
+ * by directory bytes, then u32 opened_as (QIMGV_OPENED_*), u32 named_len and the
+ * named bytes (none for a folder), then u32 siblings_known (0/1), u32 prev_len, u32 next_len,
  * prev bytes and next bytes: the folders before and after this one in its
  * parent, empty when there is none or while siblings_known is 0. Each file
  * then directory has u64 id, u64 content_revision,

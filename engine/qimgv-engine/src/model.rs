@@ -74,6 +74,10 @@ impl Deref for Row {
     }
 }
 
+/// `write_listing`'s opened_as: the open named a folder, or a file in it.
+pub const OPENED_DIR: u32 = 0;
+pub const OPENED_FILE: u32 = 1;
+
 /// The published directory, sort, and rows always describe the same commit.
 #[derive(Debug)]
 pub struct DirectoryState {
@@ -90,6 +94,9 @@ pub struct DirectoryState {
     // starts without them until its own arrive.
     siblings: Vec<Row>,
     siblings_known: bool,
+    // the file the open named, wire form: Some when the request opened a
+    // file's folder (OPENED_FILE), None when it opened a folder
+    opened_named: Option<String>,
 }
 
 impl DirectoryState {
@@ -104,6 +111,7 @@ impl DirectoryState {
             next_id: 1,
             siblings: Vec::new(),
             siblings_known: false,
+            opened_named: None,
         }
     }
 
@@ -130,7 +138,8 @@ impl DirectoryState {
     }
 
     pub fn replace_all(&mut self, dir: PathBuf, files: Vec<EntryData>, dirs: Vec<EntryData>) {
-        self.install(self.session, dir, self.sort, files, dirs);
+        let named = self.opened_named.clone();
+        self.install(self.session, dir, self.sort, named, files, dirs);
     }
 
     pub(crate) fn install(
@@ -138,6 +147,7 @@ impl DirectoryState {
         session: u64,
         dir: PathBuf,
         sort: SortMode,
+        named: Option<String>,
         files: Vec<EntryData>,
         dirs: Vec<EntryData>,
     ) {
@@ -176,6 +186,7 @@ impl DirectoryState {
         self.dir = Some(dir);
         self.file_order = files;
         self.dir_order = dirs;
+        self.opened_named = named;
         self.sort = sort;
         self.reorder();
         self.commit();
@@ -219,6 +230,11 @@ impl DirectoryState {
         self.siblings_known = true;
         self.commit();
         true
+    }
+
+    /// The file the open named, in the rows' wire form; None for a folder open.
+    pub fn opened_named(&self) -> Option<&str> {
+        self.opened_named.as_deref()
     }
 
     pub fn siblings_known(&self) -> bool {
@@ -408,6 +424,8 @@ impl DirectoryState {
     ///
     ///   u32 file_count, u32 dir_count, u64 session, u64 revision, i32 sort,
     ///   u32 directory_len, directory bytes (UTF-8, no NUL)
+    ///   u32 opened_as (OPENED_DIR / OPENED_FILE), u32 named_len, named bytes:
+    ///   what the open named (no bytes for a folder)
     ///   u32 siblings_known (0/1), u32 prev_len, u32 next_len, prev bytes,
     ///   next bytes: the folders before and after this one in its parent
     ///   (empty when there is none, and while siblings_known is 0)
@@ -423,7 +441,8 @@ impl DirectoryState {
         let dir = self.dir().map(Path::to_string_lossy).unwrap_or_default();
         let prev = self.adjacent_dir(false).unwrap_or_default();
         let next = self.adjacent_dir(true).unwrap_or_default();
-        let mut needed = 32 + dir.len() + 12 + prev.len() + next.len();
+        let named = self.opened_named.as_deref().unwrap_or_default();
+        let mut needed = 32 + dir.len() + 8 + named.len() + 12 + prev.len() + next.len();
         for e in self.file_order.iter().chain(&self.dir_order) {
             needed += 40 + e.name.len() + e.path.len();
         }
@@ -445,6 +464,14 @@ impl DirectoryState {
         put(&(self.sort as i32).to_le_bytes());
         put(&(dir.len() as u32).to_le_bytes());
         put(dir.as_bytes());
+        let opened_as = if self.opened_named.is_some() {
+            OPENED_FILE
+        } else {
+            OPENED_DIR
+        };
+        put(&opened_as.to_le_bytes());
+        put(&(named.len() as u32).to_le_bytes());
+        put(named.as_bytes());
         put(&u32::from(self.siblings_known).to_le_bytes());
         put(&(prev.len() as u32).to_le_bytes());
         put(&(next.len() as u32).to_le_bytes());

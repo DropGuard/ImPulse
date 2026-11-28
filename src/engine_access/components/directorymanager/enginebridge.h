@@ -81,6 +81,9 @@ class EngineBridge : public QObject {
         quint64 session = 0;
         quint64 revision = 0;
         int sort = 0;
+        // what the open named (model.rs write_listing): empty for a folder
+        // open, the named file's wire path for a file open
+        QString named;
         // the folders before and after this one in its parent; empty while
         // siblingsKnown is false (model.rs write_listing)
         bool siblingsKnown = false;

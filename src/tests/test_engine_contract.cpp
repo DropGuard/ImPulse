@@ -69,12 +69,12 @@ int main() {
     // error paths leave a readable diagnostic
     CHECK(qimgv_engine_set_sort(engine, 99) == QIMGV_ERR_BAD_SORT);
     CHECK(qimgv_last_error() != nullptr);
-    CHECK(qimgv_engine_open_dir(engine, nullptr, nullptr, 0, nullptr) == QIMGV_ERR_INVALID);
+    CHECK(qimgv_engine_open(engine, nullptr, 0, nullptr) == QIMGV_ERR_INVALID);
 
     // async open on a real directory
     std::string fixture = makeFixture();
     uint64_t openEpoch = 0;
-    CHECK(qimgv_engine_open_dir(engine, fixture.c_str(), nullptr, 0, &openEpoch) == QIMGV_OK);
+    CHECK(qimgv_engine_open(engine, fixture.c_str(), 0, &openEpoch) == QIMGV_OK);
     CHECK(openEpoch > 0);
 
     int got = 0;
@@ -226,9 +226,15 @@ int main() {
     const uint32_t dirLen = rd32(28);
     std::string arenaDir(reinterpret_cast<const char *>(arena.data()) + 32, dirLen);
     CHECK(arenaDir == fixture);
+    // then the opened section: u32 opened_as (QIMGV_OPENED_DIR/FILE), u32
+    // named_len, named bytes — this fixture opened a folder, so no name
+    const size_t opened = 32 + size_t(dirLen);
+    CHECK(rd32(opened) == QIMGV_OPENED_DIR);
+    const uint32_t namedLen = rd32(opened + 4);
+    CHECK(namedLen == 0);
     // then the sibling section: a 0/1 flag and the two neighbour lengths, then
     // their bytes. The export may land before or after the neighbours do
-    const size_t siblings = 32 + size_t(dirLen);
+    const size_t siblings = opened + 8 + size_t(namedLen);
     CHECK(rd32(siblings) <= 1);
     // the rows start after it; the first record is a file, and its
     // id/content_revision are what the mirror keys and diffs on — an id of 0
