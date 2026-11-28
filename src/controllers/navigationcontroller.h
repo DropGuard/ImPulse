@@ -125,6 +125,7 @@ class NavigationController : public QObject {
     void onModelItemUpdated(const QString &filePath);
     void onModelSortingChanged(SortingMode mode);
     void onLoadFailed(const QString &path);
+    void onLoadingFailed(const QString &path);
     void onDivergenceDetected(const QString &filePath);
 
   private slots:

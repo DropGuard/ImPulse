@@ -62,6 +62,7 @@ void NavigationController::attachModel(DirectoryModel *m) {
     // this attachment the controller is fully live — no coordinator-side
     // wiring is needed for anything navigation reacts to
     connect(&m_model->listing(), &DirectoryManager::loaded, this, &NavigationController::onModelLoaded);
+    connect(&m_model->listing(), &DirectoryManager::loadingFailed, this, &NavigationController::onLoadingFailed);
     connect(m_model, &DirectoryModel::imageReady, this, &NavigationController::onModelItemReady);
     connect(m_model, &DirectoryModel::imageUpdated, this, &NavigationController::onModelItemUpdated);
     connect(m_model, &DirectoryModel::sortingChanged, this, &NavigationController::onModelSortingChanged);
@@ -361,8 +362,15 @@ bool NavigationController::loadPathInternal(const QString &path) {
             int idx = m_model->listing().indexOfFile(filePath);
             if(idx != -1)
                 loadFileIndex(idx, false, settings->usePreloader());
-            else
-                m_overlays->showError(tr("Not in this folder's listing: ") + filePath);
+            else {
+                const QFileInfo info(filePath);
+                if(info.isDir())
+                    m_overlays->showError(tr("This is now a folder: ") + filePath);
+                else if(!info.exists())
+                    m_overlays->showError(tr("No longer exists: ") + filePath);
+                else
+                    m_overlays->showError(tr("Not in this folder's listing: ") + filePath);
+            }
         });
         return true;
     } else {
@@ -618,6 +626,10 @@ void NavigationController::jumpToLast() {
         return;
     stopSlideshow();
     loadFileIndex(m_model->listing().fileCount() - 1, true, settings->usePreloader());
+}
+
+void NavigationController::onLoadingFailed(const QString &path) {
+    m_overlays->showError(tr("Could not load folder: ") + path);
 }
 
 void NavigationController::onLoadFailed(const QString &path) {
