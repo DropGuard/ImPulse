@@ -7,6 +7,7 @@
 
 #include <QObject>
 #include <QTimer>
+#include <functional>
 #include <memory>
 
 #include "settings.h" // ViewMode, SortingMode
@@ -135,6 +136,8 @@ class NavigationController : public QObject {
 
   private:
     void onFilesReconciled(const ListingFileChanges &changes);
+    // true when the folder key has to wait for the neighbours; `retry` runs it again
+    bool awaitSiblings(std::function<void()> retry);
 
     // the navigation slice of State this controller writes: currentFilePath,
     // directoryPath, viewMode, slideshow, shuffle, pendingListedToken,

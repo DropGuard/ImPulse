@@ -52,7 +52,7 @@ use crossbeam_channel::{Receiver, Sender};
 
 // the shared glue lives with the contract it serves: the command vocabulary,
 // the stream dispatch, the baseline enumeration (see the watcher module doc)
-use super::{WatchCmd, dispatch, enumerate_and_report};
+use super::{WatchCmd, dispatch, enumerate_and_report, siblings_and_report};
 
 // --- the Win32 surface this file is allowed to touch (bounded: no -sys crate
 // --- — the whole kernel32 contract is the list below, reviewable at once) ---
@@ -682,6 +682,9 @@ fn watcher_loop(
             // commands: reset the wake, then drain the channel
             // SAFETY: `wake` is the live command event this thread was given.
             unsafe { ResetEvent(wake) };
+            // the last open drained here gets its neighbours read, once the
+            // queue is empty (watcher.rs siblings_and_report)
+            let mut siblings_for: Option<(PathBuf, u64)> = None;
             while let Ok(cmd) = cmd_rx.try_recv() {
                 match cmd {
                     WatchCmd::Stop => {
@@ -741,12 +744,19 @@ fn watcher_loop(
                         // the snapshot or it arrives on the notification
                         // queue afterwards.
                         enumerate_and_report(&path, epoch, dispatch, ev_tx, options);
+                        if install {
+                            siblings_for = Some((path.clone(), epoch));
+                        }
                     }
                     WatchCmd::Unwatch => {
                         retire_watch(watch.take(), &mut overlapped, armed);
                         armed = false;
+                        siblings_for = None;
                     }
                 }
+            }
+            if let Some((path, epoch)) = siblings_for.take() {
+                siblings_and_report(&path, epoch, ev_tx, options);
             }
         }
     }

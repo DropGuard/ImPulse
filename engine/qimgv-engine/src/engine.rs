@@ -77,6 +77,13 @@ pub enum Event {
         epoch: u64,
         revision: u64,
     },
+    /// The installed folder's neighbours were read and published: only the
+    /// export's sibling fields changed.
+    SiblingsListed {
+        dir: PathBuf,
+        epoch: u64,
+        revision: u64,
+    },
     OpenFailed {
         dir: PathBuf,
         error: Arc<EngineError>,
@@ -322,6 +329,19 @@ impl Engine {
                                         });
                                         fire_notify(&notify);
                                     }
+                                }
+                            }
+                            Ok(WatchMessage::Siblings { epoch, dir, entries }) => {
+                                if !matches!(&listing, Some(req) if req.epoch == epoch && req.dir == dir) {
+                                    continue;
+                                }
+                                let published = {
+                                    let mut st = state_write(&state);
+                                    st.set_siblings(epoch, &dir, entries).then(|| st.revision())
+                                };
+                                if let Some(revision) = published {
+                                    let _ = ev_tx.send(Event::SiblingsListed { dir, epoch, revision });
+                                    fire_notify(&notify);
                                 }
                             }
                             Ok(WatchMessage::Change { session, raw }) => {

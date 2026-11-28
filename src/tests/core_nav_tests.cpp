@@ -885,6 +885,31 @@ TEST_F(TestCoreNav, adjacentDirectoryNavigationMovesBetweenSiblingFolders) {
     EXPECT_EQ(core.currentFilePath(), dirA + QStringLiteral("/one.png"));
 }
 
+// The neighbours arrive after the listing, so a folder key pressed the moment a
+// folder opens (an empty folder sits at its boundary from the start) waits for
+// them: it neither reports a boundary that is not there nor jumps on the
+// previous folder's answer.
+TEST_F(TestCoreNav, aFolderKeyPressedBeforeTheNeighboursArriveWaitsForThem) {
+    const QString parent = uniqueDir("adjearly");
+    const QString dirA = parent + QStringLiteral("/aaa");
+    const QString dirB = parent + QStringLiteral("/bbb");
+    const QString dirC = parent + QStringLiteral("/ccc");
+    for(const QString &dir : {dirA, dirB, dirC})
+        QDir().mkpath(dir);
+    writeImage(dirA + QStringLiteral("/one.png"));
+    writeImage(dirB + QStringLiteral("/two.png"));
+    writeImage(dirC + QStringLiteral("/three.png"));
+
+    Core core;
+    EXPECT_TRUE(core.loadPath(dirA + QStringLiteral("/one.png")));
+    core.nextDirectory(); // no snapshot yet: nothing about aaa's neighbours is known
+    EXPECT_FALSE(core.isSettled());
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled() && core.currentFilePath() == dirB + QStringLiteral("/two.png"), 10000);
+    // and again at once: bbb's own neighbours, never aaa's
+    core.nextDirectory();
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled() && core.currentFilePath() == dirC + QStringLiteral("/three.png"), 10000);
+}
+
 TEST_F(TestCoreNav, destroyingTheCoreFreesTheWholeWindowTree) {
     const QMap<QString, int> before = coretest::widgetClasses();
     const int beforeTotal = QApplication::allWidgets().size();

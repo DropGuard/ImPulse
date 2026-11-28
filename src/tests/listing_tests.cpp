@@ -155,7 +155,7 @@ TEST_F(TestListing, siblingNavigationUsesTheEnginesNameOrder) {
     QString cur = dm.dirPathAt(0);
     while(!cur.isEmpty() && walked.size() <= rows.size()) {
         walked << QFileInfo(cur).fileName();
-        cur = dm.adjacentDirectory(cur, true, SORT_NAME);
+        cur = siblingOf(dm, cur, true);
     }
     EXPECT_EQ(walked, rows) << "the sibling walk and the rows disagreed";
     EXPECT_TRUE(rows.contains(QStringLiteral("CaseDir")));

@@ -76,7 +76,17 @@ pub(crate) enum WatchCmd {
 
 pub(crate) enum WatchMessage {
     Scan(crate::engine::ScanDone),
-    Change { session: u64, raw: RawWatchEvent },
+    /// The current folder's neighbours, read after its baseline
+    /// (`siblings_and_report`). Empty when the parent has none or cannot be read.
+    Siblings {
+        epoch: u64,
+        dir: PathBuf,
+        entries: Vec<crate::model::EntryData>,
+    },
+    Change {
+        session: u64,
+        raw: RawWatchEvent,
+    },
 }
 
 /// Sends one raw event. False means the consumer is gone and the watcher
@@ -169,4 +179,40 @@ fn enumerate_and_report(
         result,
         scan_ms: start.elapsed().as_millis(),
     }));
+}
+
+/// Read the opened folder's parent for its neighbours. The shells call it once
+/// per open, after the command queue is empty: the listing has been reported,
+/// and an open already queued behind this one skips a read nobody will use.
+/// A parent that cannot be read, or none (a root), is an answer — no
+/// neighbours — and still sent, because a folder-boundary key waits for it.
+/// The parent is not watched: a folder created beside this one later is seen
+/// at the next open.
+fn siblings_and_report(
+    dir: &Path,
+    epoch: u64,
+    ev_tx: &Sender<WatchMessage>,
+    options: &crate::scan::ScanOptions,
+) {
+    let entries = match dir.parent() {
+        Some(parent) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::scan::list_subdirs(parent, options, dir)
+        }))
+        .unwrap_or_else(|_| {
+            Err(crate::error::EngineError::Io {
+                path: parent.to_path_buf(),
+                source: std::io::Error::other("sibling read panicked"),
+            })
+        })
+        .unwrap_or_else(|e| {
+            log::warn!("siblings: {e}");
+            Vec::new()
+        }),
+        None => Vec::new(),
+    };
+    let _ = ev_tx.send(WatchMessage::Siblings {
+        epoch,
+        dir: dir.to_path_buf(),
+        entries,
+    });
 }

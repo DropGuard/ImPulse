@@ -294,7 +294,16 @@ fn open_dir_event_queries_and_truncation() {
             QIMGV_ERR_TRUNCATED
         );
 
-        // the single DirListed event was already drained
+        // an open answers with two events: the listing, then the folder's
+        // neighbours, read after it (SIBLINGS_LISTED); after those, nothing
+        let (kind, code, sib_dir) =
+            take_event(engine, Duration::from_secs(5)).expect("no SiblingsListed event");
+        assert_eq!(kind, QIMGV_EVENT_SIBLINGS_LISTED);
+        assert_eq!(code, QIMGV_OK);
+        assert_eq!(
+            sib_dir, ev_dir,
+            "the neighbours belong to the folder listed"
+        );
         let mut ev = QimgvEvent {
             kind: QIMGV_EVENT_NONE,
             code: QIMGV_OK,
@@ -864,8 +873,12 @@ fn export_listing_header_and_row_identity() {
             dir.path().to_str().unwrap().as_bytes(),
             "the header carries the directory the rows belong to"
         );
-        // walk the rows: distinct non-zero ids, and the arena consumed exactly
+        // the sibling section: a 0/1 flag and two lengths, then the bytes. The
+        // export may come before or after the neighbours arrive; both are whole
         let mut off = 32 + dir_len;
+        assert!(rd32(&arena, off) <= 1, "siblings_known is a flag");
+        off += 12 + rd32(&arena, off + 4) as usize + rd32(&arena, off + 8) as usize;
+        // walk the rows: distinct non-zero ids, and the arena consumed exactly
         let mut ids = Vec::new();
         for _ in 0..(fc + dc) {
             let id = rd64(&arena, off);

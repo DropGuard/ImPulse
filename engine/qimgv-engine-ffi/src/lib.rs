@@ -41,6 +41,7 @@ pub const QIMGV_EVENT_DIR_LISTED: c_int = 1;
 pub const QIMGV_EVENT_OPEN_FAILED: c_int = 2;
 pub const QIMGV_EVENT_DIR_MUTATED: c_int = 3;
 pub const QIMGV_EVENT_SORT_CHANGED: c_int = 4;
+pub const QIMGV_EVENT_SIBLINGS_LISTED: c_int = 5;
 
 // --- sort modes (the sort_mode arguments) -----------------------------------
 // The two this library orders names by. The size and time modes need entry
@@ -854,6 +855,26 @@ pub unsafe extern "C" fn qimgv_engine_take_event(
                         unsafe {
                             *out = QimgvEvent {
                                 kind: QIMGV_EVENT_SORT_CHANGED,
+                                code: QIMGV_OK,
+                                epoch: *epoch,
+                                seq: 0,
+                                revision: *revision,
+                            };
+                        }
+                        Ok(1)
+                    }
+                    Event::SiblingsListed {
+                        dir,
+                        epoch,
+                        revision,
+                    } => {
+                        if !notice_only {
+                            write_str(subject_buf, subject_cap, &dir.to_string_lossy())?;
+                        }
+                        // SAFETY: same `out` contract as the DIR_LISTED arm.
+                        unsafe {
+                            *out = QimgvEvent {
+                                kind: QIMGV_EVENT_SIBLINGS_LISTED,
                                 code: QIMGV_OK,
                                 epoch: *epoch,
                                 seq: 0,

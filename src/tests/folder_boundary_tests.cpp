@@ -87,9 +87,8 @@ TEST_F(TestFolderBoundary, adjacentActionStepsOutOfTheFolderAtEitherEdge) {
 TEST_F(TestFolderBoundary, adjacentActionEntersTheNextFolderInParentOrder) {
     DirectoryManager dm{EngineBridge::instance()};
     // The promise the setting makes: at the last image of alpha you go to beta.
-    // adjacentDirectory() is what Core calls, so this covers the resolution
-    // itself — routed through the async listing it returns empty here and the
-    // feature is dead again.
+    // adjacentDirectory() is what Core reads, so this covers the resolution
+    // itself: the neighbours the engine publishes for each folder.
     resetFixture();
     EXPECT_TRUE(QDir(m_fixtureDir).mkdir("alpha"));
     EXPECT_TRUE(QDir(m_fixtureDir).mkdir("beta"));
@@ -104,15 +103,17 @@ TEST_F(TestFolderBoundary, adjacentActionEntersTheNextFolderInParentOrder) {
     // natural name order: alpha, beta, subdir, zeta
     // the dot dir sorts before alpha and is filtered by the flag: forward
     // from alpha reaches beta, backward from alpha finds nothing
-    EXPECT_EQ(dm.adjacentDirectory(alpha, true, SORT_NAME), beta);
-    EXPECT_EQ(dm.adjacentDirectory(alpha, false, SORT_NAME), QString());
-    EXPECT_EQ(dm.adjacentDirectory(beta, true, SORT_NAME), sub);
-    EXPECT_EQ(dm.adjacentDirectory(sub, true, SORT_NAME), zeta);
-    EXPECT_EQ(dm.adjacentDirectory(zeta, false, SORT_NAME), sub);
-    EXPECT_EQ(dm.adjacentDirectory(alpha, false, SORT_NAME), QString());
+    EXPECT_EQ(siblingOf(dm, alpha, true), beta);
+    EXPECT_EQ(siblingOf(dm, alpha, false), QString());
+    EXPECT_EQ(siblingOf(dm, beta, true), sub);
+    EXPECT_EQ(siblingOf(dm, sub, true), zeta);
+    EXPECT_EQ(siblingOf(dm, zeta, false), sub);
     // the last folder has nowhere to go — that is what makes Core show its
     // end-of-folder message instead of jumping
-    EXPECT_EQ(dm.adjacentDirectory(zeta, true, SORT_NAME), QString());
+    EXPECT_EQ(siblingOf(dm, zeta, true), QString());
+    // the folder a listing is about is in its parent's order even while
+    // hidden, or it would have no neighbours; the other hidden ones are not
+    EXPECT_EQ(siblingOf(dm, m_fixtureDir + "/.hidden", true), alpha);
 }
 
 TEST_F(TestFolderBoundary, folderBoundaryLookupKeepsWatchingTheCurrentFolder) {
@@ -127,9 +128,10 @@ TEST_F(TestFolderBoundary, folderBoundaryLookupKeepsWatchingTheCurrentFolder) {
 
     auto decision = FolderEnd::decide(FOLDER_END_GOTO_ADJACENT, static_cast<int>(dm.fileCount()), dm.fileCount());
     EXPECT_TRUE(decision.outcome == FolderEnd::Outcome::EnterAdjacentFolder);
-    // the transition this keypress would take: nowhere — subdir is the only and
-    // therefore the last folder here
-    EXPECT_TRUE(dm.adjacentDirectory(m_fixtureDir + "/subdir", true, SORT_NAME).isEmpty());
+    // the transition this keypress would take is read from the neighbours the
+    // open already published: the lookup sends the engine nothing, so the
+    // folder stays watched by construction, and the live update below proves it
+    ASSERT_TRY_TRUE_TIMEOUT(dm.siblingsKnown(), 10000);
 
     makeFile("after-boundary.jpg");
     ASSERT_TRY_TRUE_TIMEOUT(dm.containsFile(m_fixtureDir + "/after-boundary.jpg"), 10000);
@@ -174,7 +176,7 @@ TEST_P(TestFolderBoundarySorting, folderNavigationWalksSiblingsInTheOrderTheView
     QString cur = dm.dirPathAt(0);
     while(!cur.isEmpty() && walked.size() <= names.size()) {
         walked << cur;
-        cur = dm.adjacentDirectory(cur, true, mode);
+        cur = siblingOf(dm, cur, true);
     }
 
     const QStringList &want = (mode == SORT_NAME_DESC) ? reversed : names;
@@ -220,7 +222,7 @@ TEST_F(TestFolderBoundary, newlyCreatedFoldersKeepTheirPlaceInNameOrder) {
                               QStringLiteral("zulu")};
     EXPECT_EQ(rows, want);
     // navigation walks the same order
-    EXPECT_EQ(dm.adjacentDirectory(m_fixtureDir + "/mike", true, SORT_TIME), m_fixtureDir + "/subdir");
+    EXPECT_EQ(siblingOf(dm, m_fixtureDir + "/mike", true), m_fixtureDir + "/subdir");
 }
 
 TEST_F(TestFolderBoundary, settlePredicateTracksTheReplyInsteadOfTheRequest) {

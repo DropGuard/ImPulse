@@ -440,14 +440,34 @@ void NavigationController::loadParentDir() {
     m_folderViewPresenter.selectAndFocus(currentDir.absoluteFilePath());
 }
 
+// The neighbours are read after the listing (watcher.rs siblings_and_report):
+// a folder key that arrives first waits for them instead of reporting a
+// boundary that is not there. The wait holds the token a deferred folder load
+// holds, so an explicit choice of file, or another open, cancels it.
+bool NavigationController::awaitSiblings(std::function<void()> retry) {
+    auto &listing = m_model->listing();
+    if(listing.siblingsKnown())
+        return false;
+    if(m_state->pendingListedToken)
+        listing.cancelListed(m_state->pendingListedToken);
+    m_state->pendingListedToken = listing.whenSiblingsKnown([this, retry = std::move(retry)] {
+        m_state->pendingListedToken = 0;
+        retry();
+    });
+    return true;
+}
+
 void NavigationController::nextDirectory() {
     if(navigationDenied())
         return;
     if(m_model->listing().directoryPath().isEmpty() || m_state->viewMode.value() != MODE_DOCUMENT)
         return;
     stopSlideshow();
-    QString next = m_model->listing().adjacentDirectory(m_model->listing().directoryPath(), true,
-                                                        m_model->listing().sortingMode());
+    if(awaitSiblings([this] {
+           nextDirectory();
+       }))
+        return;
+    QString next = m_model->listing().adjacentDirectory(true);
     if(next.isEmpty()) {
         return;
     }
@@ -467,8 +487,11 @@ void NavigationController::prevDirectory(bool selectLast) {
         return;
     if(m_model->listing().directoryPath().isEmpty() || m_state->viewMode.value() != MODE_DOCUMENT)
         return;
-    QString prev = m_model->listing().adjacentDirectory(m_model->listing().directoryPath(), false,
-                                                        m_model->listing().sortingMode());
+    if(awaitSiblings([this, selectLast] {
+           prevDirectory(selectLast);
+       }))
+        return;
+    QString prev = m_model->listing().adjacentDirectory(false);
     if(prev.isEmpty()) {
         return;
     }

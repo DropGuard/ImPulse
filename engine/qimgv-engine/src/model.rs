@@ -84,6 +84,12 @@ pub struct DirectoryState {
     session: u64,
     revision: u64,
     next_id: u64,
+    // The current folder's neighbours: its parent's subdirectories, read once
+    // per open after the listing and ordered by the rows' comparator. They
+    // belong to the request, like the rows: a rescan keeps them, an open
+    // starts without them until its own arrive.
+    siblings: Vec<Row>,
+    siblings_known: bool,
 }
 
 impl DirectoryState {
@@ -96,10 +102,13 @@ impl DirectoryState {
             session: 0,
             revision: 0,
             next_id: 1,
+            siblings: Vec::new(),
+            siblings_known: false,
         }
     }
 
-    /// The listing's version. Every mutation bumps it; nothing else does.
+    /// The publication's version: every change to what `write_listing` exports
+    /// (rows, order, the sibling answer) bumps it; nothing else does.
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -133,7 +142,12 @@ impl DirectoryState {
         dirs: Vec<EntryData>,
     ) {
         let mut prior = HashMap::new();
-        if self.session == session && self.dir.as_ref() == Some(&dir) {
+        let same_request = self.session == session && self.dir.as_ref() == Some(&dir);
+        if !same_request {
+            self.siblings.clear();
+            self.siblings_known = false;
+        }
+        if same_request {
             for row in self.file_order.drain(..).chain(self.dir_order.drain(..)) {
                 prior.insert(
                     row.entry.path,
@@ -188,6 +202,43 @@ impl DirectoryState {
         self.file_order
             .sort_unstable_by(|a, b| cmp_rows(mode, a, b));
         self.dir_order.sort_unstable_by(|a, b| cmp_rows(mode, a, b));
+        self.siblings.sort_unstable_by(|a, b| cmp_rows(mode, a, b));
+    }
+
+    /// Installs the current folder's neighbours (watcher.rs
+    /// `siblings_and_report`). They are ordered by the rows' own comparator, so
+    /// the folder after this one is the row after it in the parent's view, in
+    /// every mode. False when the answer is for another request.
+    pub fn set_siblings(&mut self, session: u64, dir: &Path, entries: Vec<EntryData>) -> bool {
+        if self.session != session || self.dir.as_deref() != Some(dir) {
+            return false;
+        }
+        let mode = self.sort;
+        self.siblings = entries.into_iter().map(|e| Row::build(e, 0, 0)).collect();
+        self.siblings.sort_unstable_by(|a, b| cmp_rows(mode, a, b));
+        self.siblings_known = true;
+        self.commit();
+        true
+    }
+
+    pub fn siblings_known(&self) -> bool {
+        self.siblings_known
+    }
+
+    /// The folder before or after this one in its parent; None when there is
+    /// none, or while the neighbours have not been read.
+    pub fn adjacent_dir(&self, forward: bool) -> Option<&str> {
+        let dir = self.dir.as_deref()?;
+        let at = self
+            .siblings
+            .iter()
+            .position(|row| Path::new(&row.path) == dir)?;
+        let next = if forward {
+            at.checked_add(1)?
+        } else {
+            at.checked_sub(1)?
+        };
+        self.siblings.get(next).map(|row| row.path.as_str())
     }
 
     pub fn file_count(&self) -> usize {
@@ -357,6 +408,9 @@ impl DirectoryState {
     ///
     ///   u32 file_count, u32 dir_count, u64 session, u64 revision, i32 sort,
     ///   u32 directory_len, directory bytes (UTF-8, no NUL)
+    ///   u32 siblings_known (0/1), u32 prev_len, u32 next_len, prev bytes,
+    ///   next bytes: the folders before and after this one in its parent
+    ///   (empty when there is none, and while siblings_known is 0)
     ///   then file_count + dir_count records (files first):
     ///     u64 id, u64 content_revision, u64 size, i64 mtime_ms,
     ///     u32 name_len, u32 path_len
@@ -367,7 +421,9 @@ impl DirectoryState {
     /// allocate.
     pub fn write_listing(&self, buf: &mut [u8]) -> (usize, usize, usize) {
         let dir = self.dir().map(Path::to_string_lossy).unwrap_or_default();
-        let mut needed = 32 + dir.len();
+        let prev = self.adjacent_dir(false).unwrap_or_default();
+        let next = self.adjacent_dir(true).unwrap_or_default();
+        let mut needed = 32 + dir.len() + 12 + prev.len() + next.len();
         for e in self.file_order.iter().chain(&self.dir_order) {
             needed += 40 + e.name.len() + e.path.len();
         }
@@ -389,6 +445,11 @@ impl DirectoryState {
         put(&(self.sort as i32).to_le_bytes());
         put(&(dir.len() as u32).to_le_bytes());
         put(dir.as_bytes());
+        put(&u32::from(self.siblings_known).to_le_bytes());
+        put(&(prev.len() as u32).to_le_bytes());
+        put(&(next.len() as u32).to_le_bytes());
+        put(prev.as_bytes());
+        put(next.as_bytes());
         for e in self.file_order.iter().chain(&self.dir_order) {
             put(&e.id.to_le_bytes());
             put(&e.content_revision.to_le_bytes());

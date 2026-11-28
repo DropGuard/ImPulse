@@ -226,10 +226,14 @@ int main() {
     const uint32_t dirLen = rd32(28);
     std::string arenaDir(reinterpret_cast<const char *>(arena.data()) + 32, dirLen);
     CHECK(arenaDir == fixture);
-    // the rows start after the directory; the first record is a file, and its
+    // then the sibling section: a 0/1 flag and the two neighbour lengths, then
+    // their bytes. The export may land before or after the neighbours do
+    const size_t siblings = 32 + size_t(dirLen);
+    CHECK(rd32(siblings) <= 1);
+    // the rows start after it; the first record is a file, and its
     // id/content_revision are what the mirror keys and diffs on — an id of 0
     // would make every row look like a fresh arrival
-    const size_t row0 = 32 + size_t(dirLen);
+    const size_t row0 = siblings + 12 + size_t(rd32(siblings + 4)) + size_t(rd32(siblings + 8));
     CHECK(rd64(row0) != 0);      // id
     CHECK(rd64(row0 + 8) != 0);  // content_revision
     CHECK(rd64(row0 + 16) == 1); // size ("x")

@@ -71,7 +71,10 @@ whitelist when its head is an image (`meta::sniff`). The scan and the watcher
 ask the same question, and the engine reads that head; the UI never does.
 
 **The mirror pulls snapshots; it does not replay changes.** A publication is
-`(session, revision, directory, applied_sort, rows)`. A notice only says "pull";
+`(session, revision, directory, applied_sort, neighbours, rows)`. The
+neighbours are the folders before and after this one in its parent, read once
+per open after the rows and ordered like them; the parent is not watched, so a
+folder created beside this one is seen at the next open. A notice only says "pull";
 the C++ mirror installs a snapshot only if it is newer and belongs to its
 current request (`DirectoryManager::applySnapshot`). A late or coalesced notice
 is therefore harmless. `Core::isSettled()` describes the requested open and

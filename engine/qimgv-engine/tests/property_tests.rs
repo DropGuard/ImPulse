@@ -166,7 +166,7 @@ proptest! {
         let dirs: Vec<EntryData> = ds.iter().map(|s| s.entry(true)).collect();
         st.replace_all(PathBuf::from("/root"), files.clone(), dirs.clone());
 
-        let needed = 32 + "/root".len() + files.iter().chain(&dirs)
+        let needed = 32 + "/root".len() + 12 + files.iter().chain(&dirs)
             .map(|e| 40 + e.name.len() + e.path.len()).sum::<usize>();
         let mut buf = vec![0u8; needed + slack];
         let (n, fc, dc) = st.write_listing(&mut buf);
@@ -257,6 +257,8 @@ fn read_arena(buf: &[u8]) -> (Vec<Rec>, Vec<Rec>) {
 
     let (fc, dc) = (u32le(buf, 0) as usize, u32le(buf, 4) as usize);
     let mut off = 32 + u32le(buf, 28) as usize;
+    // the sibling section: u32 known, u32 prev_len, u32 next_len, then the bytes
+    off += 12 + u32le(buf, off + 4) as usize + u32le(buf, off + 8) as usize;
     let mut files = Vec::new();
     let mut dirs = Vec::new();
     for (count, is_dir) in [(fc, false), (dc, true)] {

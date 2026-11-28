@@ -45,6 +45,9 @@ typedef struct qimgv_engine qimgv_engine;
 #define QIMGV_EVENT_DIR_MUTATED 3
 /* The rows are the same, their order is not: permute, do not rebuild. */
 #define QIMGV_EVENT_SORT_CHANGED 4
+/* The folders before and after this one were read: only the export's sibling
+ * fields changed. */
+#define QIMGV_EVENT_SIBLINGS_LISTED 5
 
 /* mutation kinds (qimgv_mutation.kind) */
 #define QIMGV_MUT_ADDED 1
@@ -217,7 +220,7 @@ int qimgv_engine_dir_entry_at(qimgv_engine *engine, int index, qimgv_entry_meta 
  * qimgv_engine_export_listing and is not reconstructed from queued notices.
  *
  * Diagnostic callers can request the payload: subject_buf receives the
- * directory for DIR_LISTED, SORT_CHANGED or OPEN_FAILED, the full changed
+ * directory for DIR_LISTED, SORT_CHANGED, SIBLINGS_LISTED or OPEN_FAILED, the full changed
  * path for DIR_MUTATED. For a rename, old_buf receives the previous path.
  * Truncation or an omitted old_buf for a rename leaves the event queued.
  * mutation->index is the position at emission, not a stable row ID. */
@@ -226,7 +229,10 @@ int qimgv_engine_take_event(qimgv_engine *engine, qimgv_event *out, char *subjec
 
 /* Snapshot export, little-endian. The header is u32 file_count, u32 dir_count,
  * u64 session, u64 revision, i32 applied_sort and u32 directory_len, followed
- * by directory bytes. Each file then directory has u64 id, u64 content_revision,
+ * by directory bytes, then u32 siblings_known (0/1), u32 prev_len, u32 next_len,
+ * prev bytes and next bytes: the folders before and after this one in its
+ * parent, empty when there is none or while siblings_known is 0. Each file
+ * then directory has u64 id, u64 content_revision,
  * u64 size, i64 mtime_ms, u32 name_len, u32 path_len, name bytes, path bytes.
  * Strings are UTF-8 without a NUL. Header and rows are read under one lock.
  * Call with cap=0 to query needed_out (QIMGV_ERR_TRUNCATED). */

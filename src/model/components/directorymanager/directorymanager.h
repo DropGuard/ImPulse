@@ -43,14 +43,14 @@ class DirectoryManager : public QObject {
     // the extension whitelist when its content is an image (scan.rs), so the
     // decision stays the engine's and no file is read on this thread.
     bool setDirectory(const QString &, const QString &named = QString());
-    // The folder a folder-boundary transition should enter: this folder's place in
-    // its parent's order, resolved synchronously because a folder-boundary keypress
-    // needs the answer right there. Empty result means there is nowhere to go and
-    // the caller shows its boundary message. Never touches the shared engine.
-    // mode is the caller listing's own sort mode: the answer has to follow the
-    // order the user is looking at, not the persisted setting (a manager can be
-    // resorted at runtime without the setting moving)
-    QString adjacentDirectory(const QString &dirPath, bool forward, SortingMode mode);
+    // The folders before and after this one in its parent, as the engine
+    // published them: read once per open, after the listing (watcher.rs
+    // siblings_and_report), and ordered like the parent's own rows in the
+    // current sort. Empty means there is nowhere to go. Valid only while
+    // siblingsKnown(): a folder key that comes earlier waits with
+    // whenSiblingsKnown.
+    bool siblingsKnown() const;
+    QString adjacentDirectory(bool forward) const;
     // Arms `action` to run once the listing for dirPath lands (mirror
     // rebuilt, counts fresh). One engine session only: a newer openDir
     // supersedes the queue, an open failure drops its own entry, and
@@ -58,6 +58,9 @@ class DirectoryManager : public QObject {
     // exists (Core's folder-boundary load). Returns the cancel token.
     qint64 whenListed(const QString &dirPath, std::function<void()> action);
     bool cancelListed(qint64 token);
+    // Arms `action` to run once the current folder's neighbours have arrived.
+    // Dropped by an open of another folder; cancelListed revokes it.
+    qint64 whenSiblingsKnown(std::function<void()> action);
     const QString &directoryPath() const;
     int indexOfFile(const QString &filePath) const;
     int indexOfDir(const QString &dirPath) const;
@@ -117,11 +120,14 @@ class DirectoryManager : public QObject {
     QTimer m_snapshotRetry;
     bool m_snapshotDirty = false;
     bool m_publishing = false;
+    bool m_siblingsKnown = false;
+    QString m_prevDir, m_nextDir;
 
     struct PendingListed {
         qint64 token = 0;
         QString dir;
         std::function<void()> action;
+        bool siblings = false; // due when the neighbours arrive, not the listing
     };
     qint64 m_nextWhenListedToken = 1;
     QVector<PendingListed> m_pendingOnListed;

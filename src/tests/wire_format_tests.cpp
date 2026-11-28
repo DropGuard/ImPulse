@@ -146,9 +146,25 @@ TEST_F(TestWireFormat, headerCountsDisagreeingWithTheArenaAreRejected) {
     EXPECT_TRUE(!EngineBridge::parseListing(arena.left(7), snapshot));
 
     // header with zero counts IS a complete empty listing
-    const QByteArray empty(32, '\0');
+    // (the 32-byte header, an empty directory and the 12-byte sibling section)
+    const QByteArray empty(44, '\0');
     EXPECT_TRUE(EngineBridge::parseListing(empty, snapshot));
     EXPECT_TRUE(snapshot.files.empty());
+}
+
+TEST_F(TestWireFormat, aSiblingSectionTheArenaDoesNotHoldIsRejected) {
+    // the sibling section follows the directory: u32 known, u32 prev_len,
+    // u32 next_len. A length past the bytes, or a flag that is neither 0 nor 1,
+    // is a drifted producer, not an empty answer
+    EngineBridge::Snapshot snapshot;
+    QByteArray arena(44, '\0');
+    arena[36] = char(0x10); // prev_len = 16, no bytes behind it
+    EXPECT_TRUE(!EngineBridge::parseListing(arena, snapshot));
+    arena[36] = 0;
+    arena[32] = 2; // siblings_known = 2
+    EXPECT_TRUE(!EngineBridge::parseListing(arena, snapshot));
+    // the header alone, without the section, is not a listing
+    EXPECT_TRUE(!EngineBridge::parseListing(arena.left(32), snapshot));
 }
 
 // settings.h orders the modes name, name-desc, size, size-desc, time,

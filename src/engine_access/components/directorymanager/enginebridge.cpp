@@ -145,15 +145,6 @@ int EngineBridge::dirCount() const {
     return n < 0 ? 0 : n;
 }
 
-int EngineBridge::compareNames(const QString &a, const QString &b, SortingMode mode) {
-    const QByteArray ua = a.toUtf8();
-    const QByteArray ub = b.toUtf8();
-    // only the two codes this answers for; the engine treats anything else as
-    // ascending name order, which is the same fallback the caller applies
-    const int code = (mode == SortingMode::SORT_NAME_DESC) ? QIMGV_SORT_NAME_DESC : QIMGV_SORT_NAME;
-    return qimgv_engine_compare_names(ua.constData(), ub.constData(), code);
-}
-
 bool EngineBridge::traceEnabled() {
     // Read once: the value is a debugging switch, and a getenv per event would
     // make the trace change the timing of the thing it is tracing.
@@ -257,6 +248,16 @@ bool EngineBridge::parseListing(const QByteArray &arena, Snapshot &out) {
         return false;
     snapshot.sort = int(sort);
     snapshot.directory = readString(dirLength);
+    if(end - cursor < 12)
+        return false;
+    const quint32 siblingsKnown = read32();
+    const quint32 prevLength = read32();
+    const quint32 nextLength = read32();
+    if(siblingsKnown > 1 || quint64(prevLength) + nextLength > quint64(end - cursor))
+        return false;
+    snapshot.siblingsKnown = siblingsKnown == 1;
+    snapshot.prevDir = readString(prevLength);
+    snapshot.nextDir = readString(nextLength);
     if(quint64(files) + dirs > quint64(end - cursor) / 40)
         return false;
 

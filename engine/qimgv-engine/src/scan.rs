@@ -165,3 +165,46 @@ pub fn scan_directory(path: &Path, opts: &ScanOptions) -> Result<ScanOutput, Eng
     }
     Ok(out)
 }
+
+/// The subdirectories of `path`, under the listing's own rules: the hidden rule
+/// (`is_hidden`, Windows attribute included) and symlinks followed, as
+/// `scan_directory` decides a directory row. `keep` is listed whatever the
+/// hidden rule says: the folder a listing is about is a member of its parent's
+/// order even while hidden, or it would have no neighbours.
+pub fn list_subdirs(
+    path: &Path,
+    opts: &ScanOptions,
+    keep: &Path,
+) -> Result<Vec<EntryData>, EngineError> {
+    let show_hidden = opts.show_hidden.load(AtomicOrdering::Relaxed);
+    let rd = fs::read_dir(path).map_err(|source| EngineError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    let mut out = Vec::new();
+    for entry in rd {
+        let Ok(entry) = entry else { continue };
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let full_path = entry.path();
+        if !show_hidden && full_path != keep && is_hidden(&full_path, &name) {
+            continue;
+        }
+        let is_dir = match entry.file_type() {
+            Ok(ft) if ft.is_symlink() => fs::metadata(&full_path).is_ok_and(|m| m.is_dir()),
+            Ok(ft) => ft.is_dir(),
+            Err(_) => false,
+        };
+        if is_dir {
+            out.push(EntryData {
+                name,
+                path: wire_path(&full_path),
+                is_dir: true,
+                size: 0,
+                mtime: UNIX_EPOCH,
+            });
+        }
+    }
+    Ok(out)
+}

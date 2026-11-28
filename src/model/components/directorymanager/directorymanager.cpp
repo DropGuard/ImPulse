@@ -12,8 +12,6 @@
 #include <algorithm>
 #include <utility>
 
-namespace fs = std::filesystem;
-
 DirectoryManager::DirectoryManager(EngineBridge &bridge) : m_bridge(bridge), m_sortingMode(SORT_NAME) {
     m_regex.setPatternOptions(QRegularExpression::CaseInsensitiveOption);
     readSettings();
@@ -71,59 +69,16 @@ bool DirectoryManager::setDirectory(const QString &dirPath, const QString &named
     return true;
 }
 
-// A folder's sibling order is a scan, not an object with state: this used to
-// construct a throwaway DirectoryManager wired to the live bridge per
-// folder-boundary keypress. The scan stays on the UI thread (walking the
-// 100k-entry bench fixture costs 35 ms, regex-matching and collator-sorting
-// every file in it costs 956 ms — measured) and the engine is never touched.
-QString DirectoryManager::adjacentDirectory(const QString &dirPath, bool forward, SortingMode mode) {
-    if(dirPath.isEmpty())
-        return QString();
-    const QString parent = QFileInfo(dirPath).absolutePath();
-    if(!directoryUsable(parent))
-        return QString();
+bool DirectoryManager::siblingsKnown() const {
+    // the mirror's answer describes the folder it mirrors: until this
+    // request's snapshot is installed it belongs to the previous folder
+    return m_siblingsKnown && m_requestedSession != 0 && m_appliedSession == m_requestedSession;
+}
 
-    QStringList paths;
-    for(const auto &entry : fs::directory_iterator(toStdString(parent))) {
-        // Follows a symlink to a directory, like scan.rs does (it re-stats a
-        // symlink and keeps it when the target is a directory); a broken link
-        // answers is_directory()==false on both sides and is skipped.
-        if(!entry.is_directory())
-            continue;
-        QString name = QString::fromStdString(entry.path().filename().generic_string());
-        // The dotfile half of the engine's hidden rule. NOT the whole rule:
-        // scan.rs also drops a Windows file-system-hidden attribute when
-        // showHidden is false, and this scan does not — a hidden-attribute,
-        // non-dot directory would then sit in the sibling order but not in the
-        // listing. Unix has no such attribute (scan.rs's half is a no-op there),
-        // so the two agree everywhere but that Windows corner; folding it in
-        // needs the engine's own membership decision, which this synchronous
-        // on-the-UI-thread scan exists to avoid.
-        if(!m_showHiddenFiles && name.startsWith(QLatin1Char('.')))
-            continue;
-        paths.append(QString::fromStdString(entry.path().generic_string()));
-    }
-
-    // Dirs order by name in every mode: scan.rs gives every directory the same
-    // size/mtime defaults, so the engine's comparator lands on its name
-    // tiebreak, and only NAME_DESC reverses.
-    //
-    // The order is asked of the engine rather than re-derived with a collator.
-    // QCollator is an approximation and the two disagree on names that differ
-    // only in case: measured on {IMG2.jpg, img2.jpg}, QCollator puts the
-    // lowercase first and the engine's comparator the uppercase — so sibling
-    // navigation could land on a different folder than the one next to the
-    // current row on screen.
-    std::sort(paths.begin(), paths.end(), [&mode](const QString &a, const QString &b) {
-        return EngineBridge::compareNames(a, b, mode) < 0;
-    });
-
-    const int index = paths.indexOf(dirPath);
-    if(index < 0)
+QString DirectoryManager::adjacentDirectory(bool forward) const {
+    if(!siblingsKnown())
         return QString();
-    if(forward)
-        return index + 1 < paths.size() ? paths.at(index + 1) : QString();
-    return index > 0 ? paths.at(index - 1) : QString();
+    return forward ? m_nextDir : m_prevDir;
 }
 
 bool DirectoryManager::directoryUsable(const QString &dirPath) {
@@ -302,7 +257,12 @@ SortingMode DirectoryManager::sortingMode() const {
 }
 
 bool DirectoryManager::isSettled() const {
-    return !m_snapshotDirty &&
+    // a folder key waiting for the neighbours is a reply the engine still owes
+    const bool awaitingSiblings =
+        std::any_of(m_pendingOnListed.cbegin(), m_pendingOnListed.cend(), [](const PendingListed &p) {
+            return p.siblings;
+        });
+    return !awaitingSiblings && !m_snapshotDirty &&
            (m_requestedSession == 0 || (m_requestedSession == m_appliedSession && m_appliedSort == m_sortingMode));
 }
 
@@ -347,6 +307,12 @@ void DirectoryManager::pullSnapshot() {
 qint64 DirectoryManager::whenListed(const QString &dirPath, std::function<void()> action) {
     const qint64 token = m_nextWhenListedToken++;
     m_pendingOnListed.append({token, dirPath, std::move(action)});
+    return token;
+}
+
+qint64 DirectoryManager::whenSiblingsKnown(std::function<void()> action) {
+    const qint64 token = m_nextWhenListedToken++;
+    m_pendingOnListed.append({token, m_directoryPath, std::move(action), true});
     return token;
 }
 
@@ -397,6 +363,9 @@ void DirectoryManager::applySnapshot(EngineBridge::Snapshot snapshot) {
     m_appliedSession = snapshot.session;
     m_appliedRevision = snapshot.revision;
     m_appliedSort = sort;
+    m_siblingsKnown = snapshot.siblingsKnown;
+    m_prevDir = std::move(snapshot.prevDir);
+    m_nextDir = std::move(snapshot.nextDir);
 
     ListingFileChanges changes;
     if(!opened) {
@@ -437,13 +406,31 @@ void DirectoryManager::applySnapshot(EngineBridge::Snapshot snapshot) {
         emit filesChanged(changes);
     if(resorted)
         emit sortingChanged();
-    if(!opened || snapshot.session != m_requestedSession)
+    if(snapshot.session != m_requestedSession)
         return;
-    const auto pendings = std::exchange(m_pendingOnListed, {});
-    for(const auto &pending : pendings) {
+    // What this snapshot makes due: listing actions on an open, neighbour
+    // actions once the neighbours are in. A listing action armed for another
+    // folder dies on the open, as before; everything else stays armed.
+    QVector<PendingListed> due;
+    for(auto it = m_pendingOnListed.begin(); it != m_pendingOnListed.end();) {
+        const bool here = it->dir == m_directoryPath;
+        const bool ready = here && (it->siblings ? m_siblingsKnown : opened);
+        const bool dropped = !it->siblings && opened && !here;
+        if(ready)
+            due.append(std::move(*it));
+        if(ready || dropped)
+            it = m_pendingOnListed.erase(it);
+        else
+            ++it;
+    }
+    // one snapshot can carry both: the listing's actions run first
+    std::stable_partition(due.begin(), due.end(), [](const PendingListed &p) {
+        return !p.siblings;
+    });
+    for(const auto &pending : due) {
+        // an action may open another folder, and what is left belongs to this one
         if(snapshot.session != m_requestedSession)
             break;
-        if(pending.dir == m_directoryPath)
-            pending.action();
+        pending.action();
     }
 }

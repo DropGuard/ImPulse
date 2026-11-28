@@ -166,6 +166,21 @@ class EngineStackFixture {
             qFatal("openListed: listed %s, wanted %s", qPrintable(bridge.listedDirectory()), qPrintable(dir));
     }
 
+    // The folder before/after `dir` in its parent, as the engine publishes it:
+    // opens `dir` on `dm` and waits for the neighbours, which are read after
+    // the listing. A marker string instead of a path says which wait failed.
+    static QString siblingOf(DirectoryManager &dm, const QString &dir, bool forward) {
+        if(!dm.setDirectory(dir))
+            return QStringLiteral("<open refused>");
+        if(!QTest::qWaitFor(
+               [&dm] {
+                   return dm.siblingsKnown();
+               },
+               10000))
+            return QStringLiteral("<neighbours never arrived>");
+        return dm.adjacentDirectory(forward);
+    }
+
     // "and nothing else arrives" needs a bound, not a sleep: the loader keeps a
     // path in its task table until the reply has been delivered on this thread,
     // so an idle loader means no queued loadFinished is still on its way. The

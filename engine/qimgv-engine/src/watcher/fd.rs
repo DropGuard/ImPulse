@@ -16,7 +16,7 @@ use inotify::{Inotify, WatchMask};
 
 // the shared glue lives with the contract it serves: the command vocabulary,
 // the stream dispatch, the baseline enumeration (see the watcher module doc)
-use super::{WatchCmd, dispatch, enumerate_and_report};
+use super::{WatchCmd, dispatch, enumerate_and_report, siblings_and_report};
 
 /// A handle to the watcher thread: sends commands, wakes the poll, joins on
 /// shutdown. (Events are tagged with the generation they belong to, so
@@ -223,6 +223,9 @@ fn watcher_loop(
             unsafe {
                 while libc::read(wake.as_raw_fd(), buf.as_mut_ptr().cast(), 8) as isize == 8 {}
             }
+            // the last open drained here gets its neighbours read, once the
+            // queue is empty (watcher.rs siblings_and_report)
+            let mut siblings_for: Option<(PathBuf, u64)> = None;
             while let Ok(cmd) = cmd_rx.try_recv() {
                 match cmd {
                     WatchCmd::Stop => return,
@@ -266,14 +269,21 @@ fn watcher_loop(
                         // in a gap between the two acts: it is either in the snapshot
                         // or it arrives on the event queue afterwards.
                         enumerate_and_report(&path, epoch, dispatch, ev_tx, options);
+                        if install {
+                            siblings_for = Some((path.clone(), epoch));
+                        }
                     }
                     WatchCmd::Unwatch => {
                         if let Some(w) = watch.take() {
                             let _ = inotify.watches().remove(w);
                         }
                         watch_dir = PathBuf::new();
+                        siblings_for = None;
                     }
                 }
+            }
+            if let Some((path, epoch)) = siblings_for.take() {
+                siblings_and_report(&path, epoch, ev_tx, options);
             }
         }
     }

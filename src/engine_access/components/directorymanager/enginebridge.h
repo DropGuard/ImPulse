@@ -81,6 +81,10 @@ class EngineBridge : public QObject {
         quint64 session = 0;
         quint64 revision = 0;
         int sort = 0;
+        // the folders before and after this one in its parent; empty while
+        // siblingsKnown is false (model.rs write_listing)
+        bool siblingsKnown = false;
+        QString prevDir, nextDir;
         std::vector<EngineEntry> files, dirs;
     };
 
@@ -139,13 +143,6 @@ class EngineBridge : public QObject {
     // list once meant "accept nothing" against the documented NULL contract.
     // An empty result means "accept everything" (the FFI constructor's NULL).
     static QByteArray extensionListFor(const QList<QByteArray> &formats);
-
-    // The engine's own name order, so a caller that sorts outside the mirror
-    // agrees with one that reads the mirror's rows. A collator is an
-    // approximation: QCollator and the engine's comparator disagree on names
-    // that differ only in case, which made sibling navigation land on a
-    // different folder than the one next to it on screen.
-    static int compareNames(const QString &a, const QString &b, SortingMode mode);
 
     // The one place qimgv's SortingMode becomes the engine's sort code (what
     // openDir and setSort take). Public so a test can pin it against the C
