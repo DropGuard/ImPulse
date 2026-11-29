@@ -521,16 +521,18 @@ void DirectoryModel::startFullPixels(quint64 ticket, const OperationContext &con
     it->phase = DocumentInput::ExecutionPhase::Running;
     it->input = it->source.version(draftAt(it->path));
     const auto &draft = it->input.draft;
+    // The draft is the model's own answer for this row — its pixels do not
+    // depend on what the disk holds now, and the delivery's freshness checks
+    // (binding state, mirror row, the disk stamp the request captured) still
+    // apply. A receipt-bound request's read is for the no-draft case below.
     if(!draft.id.isNull()) {
         result.type = draft.image ? draft.image->type() : DocumentType::NONE;
         result.edited = true;
         result.pixels = draft.pixels;
         result.state =
             result.pixels && !result.pixels->isNull() ? FullPixelsJob::State::Ready : FullPixelsJob::State::Failed;
-        if(result.state != FullPixelsJob::State::Ready || !it->source.receipt()) {
-            queueFullPixelsResult(ticket, std::move(result));
-            return;
-        }
+        queueFullPixelsResult(ticket, std::move(result));
+        return;
     }
 
     const auto &stamp = it->input.stamp;
@@ -547,20 +549,24 @@ void DirectoryModel::startFullPixels(quint64 ticket, const OperationContext &con
                     queueFullPixelsResult(ticket, std::move(result));
                     return;
                 }
+                submitFullPixels(ticket);
+                return;
             }
         }
     }
 
-    submitFullPixels(ticket, std::move(result));
+    submitFullPixels(ticket);
 }
 
-void DirectoryModel::submitFullPixels(quint64 ticket, PixelResult held) {
+void DirectoryModel::submitFullPixels(quint64 ticket) {
     const auto it = m_fullPixelsFlights.constFind(ticket);
     if(it == m_fullPixelsFlights.cend())
         return;
     const auto input = it->source.version(it->input.draft);
-    const QByteArray digest = it->source.receipt() ? it->source.receipt()->digest : QByteArray{};
-    auto job = std::make_unique<FullPixelsJob>(ticket, input.path, LoadPolicy::fromSettings(), digest, std::move(held));
+    // The receipt-bound request decodes what the disk holds: the binding's
+    // stamp-and-row guards accepted the save's observation on the UI thread,
+    // and the read itself is the same one any load takes.
+    auto job = std::make_unique<FullPixelsJob>(ticket, input.path, LoadPolicy::fromSettings());
     connect(
         job.get(), &FullPixelsJob::finished, this,
         [this](quint64 completedTicket, PixelResult completed) {

@@ -12,6 +12,10 @@
 // One full-resolution request, run on the pool with values captured by the UI.
 // Image objects stay on the worker; only immutable pixels cross the signal.
 // Every run() reports once, including failure and cancellation.
+//
+// The job reads the disk like any other read: a receipt-bound request reaches
+// it only after the binding's stamp-and-row guards accepted the save's
+// observation, and what the file holds at read time is what is delivered.
 class FullPixelsJob : public QObject, public PoolJob {
     Q_OBJECT
   public:
@@ -30,10 +34,7 @@ class FullPixelsJob : public QObject, public PoolJob {
         bool edited = false;
     };
 
-    // A save continuation may reuse held pixels only after checking the encoded
-    // input against that save's receipt. The read and hash stay on the worker.
     FullPixelsJob(quint64 ticket, QString path, LoadPolicy policy);
-    FullPixelsJob(quint64 ticket, QString path, LoadPolicy policy, QByteArray expectedDigest, Result held);
     void run() override;
 
   signals:
@@ -43,8 +44,6 @@ class FullPixelsJob : public QObject, public PoolJob {
     const quint64 m_ticket;
     const QString m_path;
     const LoadPolicy m_policy;
-    const QByteArray m_expectedDigest;
-    Result m_held;
 };
 
 Q_DECLARE_METATYPE(FullPixelsJob::Result)

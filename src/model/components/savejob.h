@@ -24,13 +24,12 @@ class SaveJob : public QObject, public PoolJob {
     };
     Q_ENUM(Result)
 
-    // An observed post-save input, after metadata writes. Not an atomic
-    // filesystem identity: a consumer must verify the bytes on its worker.
+    // An observed post-save stamp. Not an atomic filesystem identity: a
+    // consumer reads the disk like any other read, and stamps and rows decide.
     struct Receipt {
         QString path;
         QDateTime modified;
         qint64 size = -1;
-        QByteArray digest;
     };
 
     struct Request {

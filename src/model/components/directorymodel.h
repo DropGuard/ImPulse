@@ -193,7 +193,7 @@ class DirectoryModel : public QObject {
     DocumentInput::MirrorSnapshot mirrorAt(const QString &path) const;
     DocumentInput::DraftSnapshot draftAt(const QString &path) const;
     void startFullPixels(quint64 ticket, const OperationContext &context);
-    void submitFullPixels(quint64 ticket, PixelResult held);
+    void submitFullPixels(quint64 ticket);
     void queueFullPixelsResult(quint64 ticket, PixelResult result);
     void finishFullPixels(quint64 ticket, PixelResult result);
     bool fullPixelsStillCurrent(const FullPixelsFlight &flight) const;

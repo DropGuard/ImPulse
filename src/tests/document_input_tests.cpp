@@ -24,7 +24,7 @@ SaveOutput saved(EntryRef entry, const QString &path, const DiskStamp &disk) {
     output.destination = path;
     output.result = SaveJob::Result::Saved;
     output.replacingSource = true;
-    output.receipt = {path, disk.modified, disk.size, QByteArray(32, 's')};
+    output.receipt = {path, disk.modified, disk.size};
     return output;
 }
 } // namespace
@@ -85,7 +85,7 @@ TEST(TestDocumentInput, saveAsFailureConflictAndAnotherSourceCannotAuthorizeARep
     invalid[3].input.entry = {7, 99};
     invalid[4].input.entry = {8, 10};
     invalid[5].input.path = QStringLiteral("/images/other.png");
-    invalid[6].receipt.digest.clear();
+    invalid[6].receipt.size = -1;
     invalid[7].receipt.modified = {};
     for(size_t index = 0; index < invalid.size(); ++index) {
         SCOPED_TRACE(index);

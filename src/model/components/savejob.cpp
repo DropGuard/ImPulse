@@ -17,22 +17,14 @@ void SaveJob::run() {
     const auto report = [&](Result result) {
         Receipt receipt;
         if(result == Result::Saved && m_request.replacingSource) {
-            // Capture after the complete output commit, with no live source
-            // handle travelling to the UI. A failed capture cannot authorize a
-            // row handoff, but does not turn an already committed save red.
-            const QFileInfo before(m_request.destination);
-            const bool wasFile = before.isFile();
-            const auto modified = before.lastModified();
-            const auto size = before.size();
-            FileOpResult readResult;
-            const auto bytes = FileOperations::readShared(m_request.destination, readResult);
+            // An observed post-save stamp: the only fact the saver adds is
+            // that its own output was on disk at this stat. A consumer trusts
+            // it like every other read — stamps and rows decide, not bytes.
             const QFileInfo after(m_request.destination);
-            if(bytes && wasFile && after.isFile() && size == bytes->size() && size == after.size() &&
-               modified.isValid() && modified == after.lastModified()) {
+            if(after.isFile()) {
                 receipt.path = m_request.destination;
                 receipt.modified = after.lastModified();
                 receipt.size = after.size();
-                receipt.digest = QCryptographicHash::hash(*bytes, QCryptographicHash::Sha256);
             }
         }
         emit finished(m_ticket, result, std::move(receipt));

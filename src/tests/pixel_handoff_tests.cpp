@@ -414,7 +414,8 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
 
                          // Redisplay is inside finishSaveRefresh, before
                          // completeSave can submit the queued FullPixelsJob.
-                         // Holding here also covers a cache-backed digest job.
+                         // Holding here also covers the redisplayed cache
+                         // entry a request would otherwise be served from.
                          pixelsHold.emplace(pool);
                          if(publishAfterStart)
                              return;
@@ -458,7 +459,7 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
     ASSERT_TRUE(pixelsHold.has_value());
     if(publication == OwnSavePublication::NewRowWithSavedStamp) {
         // Refused from the mirror alone, on the UI thread, before any worker
-        // reads or hashes: a different row is never this save's output.
+        // reads: a different row is never this save's output.
         EXPECT_FALSE(pool.hasQueuedOrRunning<FullPixelsJob>(PoolOwner::FullPixels, [](const FullPixelsJob &) {
             return true;
         })) << "a new row must not reach a worker on the save's receipt";
@@ -476,7 +477,7 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
     ASSERT_FALSE(pixels.has_value());
     EXPECT_TRUE(pool.hasQueuedOrRunning<FullPixelsJob>(PoolOwner::FullPixels, [](const FullPixelsJob &) {
         return true;
-    })) << "the receipt must be checked by a worker, including for cached redisplay pixels";
+    })) << "the request is answered by a worker's read, including for cached redisplay pixels";
     const quint64 firstPublishedId = model.listing().fileEntryAt(index).id;
     if(publication == OwnSavePublication::NewRowWithSavedStamp)
         EXPECT_NE(firstPublishedId, originalId);
@@ -503,14 +504,21 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
         EXPECT_EQ(model.listing().fileEntryAt(index).id, firstPublishedId);
         EXPECT_GT(model.listing().fileEntryAt(index).contentRevision, handoffRevision);
     } else if(publication == OwnSavePublication::DifferentBytes) {
-        // The saved redisplay pixels are still available, but matching stat
-        // values alone do not authorize handing those pixels to this ticket.
-        QByteArray differentBytes = savedBytes;
-        ASSERT_FALSE(differentBytes.isEmpty());
-        const auto last = differentBytes.size() - 1;
-        differentBytes[last] = static_cast<char>(differentBytes.at(last) ^ 1);
-        ASSERT_TRUE(writeStampedFile(path, differentBytes, savedModified));
-        // the same row, the saved stamp: only the worker's hash can tell
+        // The same row, the receipt's own stamp — different bytes. A receipt
+        // is a stamp observation and the catch-up's read is an ordinary read,
+        // so the request delivers what the disk holds now. The replacement is
+        // a valid green image padded after IEND to exactly the saved size, so
+        // every stamp still agrees and only the pixels differ.
+        QImage greenImage(16, 12, QImage::Format_RGB32);
+        greenImage.fill(Qt::green);
+        const QString swapped = m_fixtureDir + "/swapped-green.png";
+        ASSERT_TRUE(greenImage.save(swapped, "png"));
+        QByteArray replacement = readTestFile(swapped);
+        ASSERT_FALSE(replacement.isEmpty());
+        ASSERT_LE(replacement.size(), static_cast<qsizetype>(savedSize)) << "the padding needs room";
+        replacement += QByteArray(static_cast<qsizetype>(savedSize) - replacement.size(), '\0');
+        ASSERT_TRUE(writeStampedFile(path, replacement, savedModified));
+        // the same row, the saved stamp: identity is the stamps, not the bytes
         ASSERT_TRUE(advanceFileSnapshot(snapshot, path, savedMs, savedSize));
         DirectoryManagerTestPeer::publish(model.listing(), snapshot);
         EXPECT_EQ(model.listing().fileEntryAt(index).id, originalId);
@@ -532,8 +540,14 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
         EXPECT_EQ(model.listing().fileEntryAt(index).id, originalId);
     }
     ASSERT_TRY_TRUE_TIMEOUT(pixels.has_value(), 10000);
-    if(publication == OwnSavePublication::BeforeSaveCompletion ||
-       publication == OwnSavePublication::BeforePixelsDelivery) {
+    if(publication == OwnSavePublication::DifferentBytes) {
+        // the ordinary-read contract: what the disk holds is what is delivered
+        EXPECT_EQ(pixels->state, FullPixelsJob::State::Ready);
+        ASSERT_NE(pixels->pixels, nullptr);
+        EXPECT_EQ(pixels->pixels->size(), QSize(16, 12));
+        EXPECT_EQ(pixels->pixels->pixelColor(0, 0), QColor(Qt::green));
+    } else if(publication == OwnSavePublication::BeforeSaveCompletion ||
+              publication == OwnSavePublication::BeforePixelsDelivery) {
         EXPECT_EQ(pixels->state, FullPixelsJob::State::Ready);
         EXPECT_EQ(pixels->type, DocumentType::STATIC);
         EXPECT_FALSE(pixels->edited);
@@ -541,6 +555,9 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
         EXPECT_EQ(pixels->pixels->size(), QSize(16, 12));
         EXPECT_EQ(pixels->pixels->pixelColor(0, 0), QColor(Qt::blue));
     } else {
+        // the receipt closes where it always did: a new row, a later content
+        // revision, or the original row's own exact-stamp catch-up consuming
+        // it — none of them re-authorizes the request
         EXPECT_EQ(pixels->state, FullPixelsJob::State::Cancelled);
         EXPECT_FALSE(pixels->pixels);
     }
@@ -569,7 +586,7 @@ TEST_F(TestPixelHandoff, ownSaveReceiptClosesWhenTheOriginalRowPublishesTheSaved
     checkOwnSaveFullPixels(OwnSavePublication::OriginalRowCatchup);
 }
 
-TEST_F(TestPixelHandoff, ownSaveReceiptRejectsDifferentBytesWithTheSavedStamp) {
+TEST_F(TestPixelHandoff, aSameStampRewriteDuringTheCatchupIsAnOrdinaryReread) {
     checkOwnSaveFullPixels(OwnSavePublication::DifferentBytes);
 }
 

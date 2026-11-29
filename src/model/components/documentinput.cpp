@@ -9,8 +9,7 @@ bool isSourceSave(const SaveOutput &output, ExecutionPhase phase, EntryRef entry
     const auto &receipt = output.receipt;
     return phase == ExecutionPhase::Queued && entry.entryId != 0 && output.input.entry == entry &&
            output.input.path == path && output.result == SaveJob::Result::Saved && output.replacingSource &&
-           receipt.path == output.destination && receipt.modified.isValid() && receipt.size >= 0 &&
-           !receipt.digest.isEmpty();
+           receipt.path == output.destination && receipt.modified.isValid() && receipt.size >= 0;
 }
 } // namespace
 
