@@ -15,6 +15,12 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
+#include <QImageReader>
+#include <QPainter>
+
+#ifdef USE_EXIV2
+#include <exiv2/exiv2.hpp>
+#endif
 
 #include <atomic>
 #include <utility>
@@ -890,6 +896,78 @@ TEST_F(TestMachinery, documentInfoReadsExifOrientationAndTags) {
     EXPECT_EQ(tags.value(QStringLiteral("Date/Time")), QStringLiteral("2024:01:02 03:04:05"));
     EXPECT_EQ(doc.getExifTags(), tags);
     EXPECT_EQ(DocumentInfo::guiThreadExifReads(), readsAfterConstruction);
+}
+
+// EXIF orientation reaches the thumbnail in Qt's transformation vocabulary,
+// not as the raw tag. The engine probe reports EXIF 1..=8; feeding code 1
+// (normal) to a flag-indexed switch selects case 1, which mirrors — every
+// plain JPEG thumbnail came out flipped. The four quadrants distinguish every
+// transform, and 6 (rotate 90 CW) is where a mirror folded into the rotation
+// in the wrong order also flips the corners.
+TEST_F(TestMachinery, thumbnailsApplyQtTransformationNotRawExifCodes) {
+    resetFixture();
+#ifndef USE_EXIV2
+    GTEST_SKIP() << "built without Exiv2: the orientation fixture cannot be authored";
+#else
+    const QSize sourceSize(160, 80); // quadrants 80x40; decodes into the 128 bucket at 128x64
+    const auto author = [&](const QString &name, bool withOrientation) {
+        QImage src(sourceSize, QImage::Format_RGB32);
+        QPainter p(&src);
+        p.fillRect(QRect(0, 0, 80, 40), Qt::red);     // top-left
+        p.fillRect(QRect(80, 0, 80, 40), Qt::blue);   // top-right
+        p.fillRect(QRect(0, 40, 80, 40), Qt::black);  // bottom-left
+        p.fillRect(QRect(80, 40, 80, 40), Qt::white); // bottom-right
+        p.end();
+        const QString path = m_fixtureDir + "/" + name;
+        EXPECT_TRUE(src.save(path, "JPEG", 95));
+        if(withOrientation) {
+            // fixture authoring only: the orientation tag is what the probe
+            // reports and the reader must map; no production path writes here
+            auto image = Exiv2::ImageFactory::open(path.toStdString());
+            image->readMetadata();
+            Exiv2::ExifData exif = image->exifData();
+            exif["Exif.Image.Orientation"] = uint16_t(6); // rotate 90 CW
+            image->setExifData(exif);
+            image->writeMetadata();
+        }
+        return path;
+    };
+    const auto approximately = [](const QImage &img, int x, int y, QColor want) {
+        const QColor got = img.pixelColor(x, y);
+        return std::abs(got.red() - want.red()) <= 24 && std::abs(got.green() - want.green()) <= 24 &&
+               std::abs(got.blue() - want.blue()) <= 24;
+    };
+
+    // Qt is the authority the full-size path obeys: 6 maps to Rotate90.
+    const QString oriented = author("oriented.jpg", true);
+    {
+        QImageReader check(oriented);
+        EXPECT_EQ(int(check.transformation()), int(QImageIOHandler::TransformationRotate90));
+    }
+    auto thumb = ThumbnailerRunnable::generate(nullptr, oriented, 128, false, false, loadPolicy());
+    ASSERT_TRUE(thumb);
+    ASSERT_TRUE(thumb->image() && !thumb->image()->isNull());
+    const QImage &rotated = *thumb->image();
+    EXPECT_EQ(rotated.size(), QSize(64, 128)) << "orientation 6 was not a quarter turn";
+    // rotate 90 CW: source top-left red lands top-right, bottom-left black
+    // top-left; the mirrored-and-rotated misread puts red top-left instead.
+    EXPECT_TRUE(approximately(rotated, 16, 16, Qt::black)) << "top-left: red means the mirror preceded the turn";
+    EXPECT_TRUE(approximately(rotated, 48, 16, Qt::red));
+    EXPECT_TRUE(approximately(rotated, 16, 112, Qt::white));
+    EXPECT_TRUE(approximately(rotated, 48, 112, Qt::blue));
+
+    // No EXIF: raw code 1 must be "no transformation", not a horizontal flip.
+    const QString plain = author("plain.jpg", false);
+    auto plainThumb = ThumbnailerRunnable::generate(nullptr, plain, 128, false, false, loadPolicy());
+    ASSERT_TRUE(plainThumb);
+    ASSERT_TRUE(plainThumb->image() && !plainThumb->image()->isNull());
+    const QImage &upright = *plainThumb->image();
+    EXPECT_EQ(upright.size(), sourceSize.scaled(128, 128, Qt::KeepAspectRatio));
+    EXPECT_TRUE(approximately(upright, 32, 16, Qt::red)) << "a JPEG without EXIF came out mirrored";
+    EXPECT_TRUE(approximately(upright, 96, 16, Qt::blue));
+    EXPECT_TRUE(approximately(upright, 32, 48, Qt::black));
+    EXPECT_TRUE(approximately(upright, 96, 48, Qt::white));
+#endif
 }
 
 // The scale pipeline is: worker thread computes the image, its finished signal

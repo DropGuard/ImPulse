@@ -84,18 +84,18 @@ std::shared_ptr<Thumbnail> ThumbnailerRunnable::generate(ThumbnailCache *cache, 
     std::unique_ptr<DocumentInfo> imgInfo;
     DocumentType type;
     QString format;
-    int orientation = 1;
     QSize probeSize;
     if(const auto pr = EngineBridge::probe(fileInfo.absoluteFilePath())) {
         format = pr->format;
         type = pr->animated ? DocumentType::ANIMATED : DocumentType::STATIC;
-        orientation = pr->orientation;
         probeSize = pr->size;
+        // pr->orientation is deliberately NOT taken here: the probe reports
+        // raw EXIF 1..=8, while ImageLib::exifRotated takes Qt's transformation
+        // flags (0..7). The transformation comes from the decoding reader.
     } else {
         imgInfo = std::make_unique<DocumentInfo>(path, policy);
         type = imgInfo->type();
         format = imgInfo->format();
-        orientation = imgInfo->exifOrientation();
     }
 
     // Identity is the spec's: the bucket is chosen from the request, and the
@@ -136,19 +136,19 @@ std::shared_ptr<Thumbnail> ThumbnailerRunnable::generate(ThumbnailCache *cache, 
         }
         // Decode straight into the bucket box, aspect preserved. Sizes are the
         // spec's maxima, so an image already inside the box is not enlarged.
-        std::pair<std::unique_ptr<QImage>, QSize> pair;
+        DecodedThumbnail decoded;
         if(type == VIDEO)
-            pair = createVideoThumbnail(path, bucket, policy.tmpDir, policy.mpvBinary, cancel);
+            decoded = createVideoThumbnail(path, bucket, policy.tmpDir, policy.mpvBinary, cancel);
         else
-            pair = readAndDecode(fileInfo.absoluteFilePath(), format.toStdString().c_str(), bucket, cancel);
+            decoded = readAndDecode(fileInfo.absoluteFilePath(), format.toStdString().c_str(), bucket, cancel);
         if(cancel && cancel->requested()) {
             // the contract the accounting pins: a canceled decode still
             // arrives as a well-formed, empty, error-labelled attempt
             auto empty = std::make_shared<Thumbnail>(fileInfo.fileName(), "error", size, nullptr);
             return empty;
         }
-        originalSize = pair.second;
-        const std::unique_ptr<QImage> rotated = ImageLib::exifRotated(std::move(pair.first), orientation);
+        originalSize = decoded.originalSize;
+        const std::unique_ptr<QImage> rotated = ImageLib::exifRotated(std::move(decoded.image), decoded.transformation);
         if(!rotated || rotated->isNull())
             return std::make_shared<Thumbnail>(fileInfo.fileName(), "error", size, nullptr);
         stored = *rotated;
@@ -205,23 +205,28 @@ ThumbnailerRunnable::~ThumbnailerRunnable() {
 // Empty means "no picture", not "no image": the caller writes info into it and
 // builds the error thumbnail from it. The decode itself is one call inside
 // QImageReader, so the cancel checkpoint can only sit in front of the read.
-std::pair<std::unique_ptr<QImage>, QSize> ThumbnailerRunnable::readAndDecode(const QString &path, const char *format,
-                                                                             int box, const CancelToken *cancel) {
+ThumbnailerRunnable::DecodedThumbnail ThumbnailerRunnable::readAndDecode(const QString &path, const char *format,
+                                                                         int box, const CancelToken *cancel) {
     if(cancel && cancel->requested())
-        return std::make_pair(std::make_unique<QImage>(), QSize());
+        return {};
     FileOpResult readResult;
     const auto bytes = FileOperations::readShared(path, readResult);
     if(!bytes)
-        return std::make_pair(std::make_unique<QImage>(), QSize());
+        return {};
     return createThumbnail(*bytes, format, box);
 }
 
-std::pair<std::unique_ptr<QImage>, QSize> ThumbnailerRunnable::createThumbnail(const QByteArray &bytes,
-                                                                               const char *format, int box) {
+ThumbnailerRunnable::DecodedThumbnail ThumbnailerRunnable::createThumbnail(const QByteArray &bytes, const char *format,
+                                                                           int box) {
     QBuffer buffer;
     buffer.setData(bytes);
     buffer.open(QIODevice::ReadOnly);
     auto reader = std::make_unique<QImageReader>(&buffer, format);
+    // The reader owns the EXIF→transformation mapping — the same one the
+    // full-size path gets from DocumentInfo — so ask it while the buffer is
+    // still untouched at position 0. The reset below rebuilds the reader from
+    // the same bytes, so the code cannot change; it is captured once here.
+    const int transformation = int(reader->transformation());
     std::unique_ptr<QImage> result;
     QSize originalSize;
     bool indexed = (reader->imageFormat() == QImage::Format_Indexed8);
@@ -257,7 +262,7 @@ std::pair<std::unique_ptr<QImage>, QSize> ThumbnailerRunnable::createThumbnail(c
         result = std::make_unique<QImage>(
             fullSize->scaled(boundedBox(fullSize->size(), box), Qt::KeepAspectRatio, Qt::SmoothTransformation));
     }
-    return std::make_pair(std::move(result), originalSize);
+    return DecodedThumbnail{std::move(result), originalSize, transformation};
 }
 
 void ThumbnailerRunnable::waitForProcess(QProcess &process, const CancelToken *cancel, int timeoutMs) {
@@ -285,10 +290,10 @@ void ThumbnailerRunnable::waitForProcess(QProcess &process, const CancelToken *c
     }
 }
 
-std::pair<std::unique_ptr<QImage>, QSize> ThumbnailerRunnable::createVideoThumbnail(const QString &path, int box,
-                                                                                    const QString &tmpDir,
-                                                                                    const QString &mpvBinary,
-                                                                                    const CancelToken *cancel) {
+ThumbnailerRunnable::DecodedThumbnail ThumbnailerRunnable::createVideoThumbnail(const QString &path, int box,
+                                                                                const QString &tmpDir,
+                                                                                const QString &mpvBinary,
+                                                                                const CancelToken *cancel) {
     QImageReader reader;
     const QString tmpFilePath = videoFrameTempPath(tmpDir, path, box, false);
     QString tmpFilePathEsc = tmpFilePath;
@@ -324,5 +329,6 @@ std::pair<std::unique_ptr<QImage>, QSize> ThumbnailerRunnable::createVideoThumbn
     QFile tmpFile(tmpFilePath);
     tmpFile.remove();
 
-    return std::make_pair(std::move(result), originalSize);
+    // the extractor wrote the frame upright: no EXIF transformation to apply
+    return DecodedThumbnail{std::move(result), originalSize};
 }
