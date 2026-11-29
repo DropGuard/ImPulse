@@ -188,7 +188,7 @@ endforeach()
 
 set(CPP_TEST_TARGETS
     engine_contract_tests engine_stack_tests
-    core_nav_tests core_fileops_tests core_delivery_tests gui_widget_tests
+    core_nav_tests core_fileops_tests core_delivery_tests cold_open_tests gui_widget_tests
     crop_tests grid_tests shortcut_resolver_tests shortcut_delivery_tests overlay_keys_tests
     presenter_tests edit_save_tests slideshow_tests clipboard_tests print_tests
     shortcut_persistence_tests shortcut_registry_tests shortcut_dialog_tests
@@ -246,6 +246,14 @@ add_executable(core_delivery_tests core_delivery_tests.cpp core_test_helpers.h)
 target_link_libraries(core_delivery_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
 target_include_directories(core_delivery_tests PRIVATE ${CMAKE_SOURCE_DIR}/engine/qimgv-engine-ffi/include)
 qimgv_gtest_discover(core_delivery_tests)
+
+# The cold open and the named open's lifecycle: the provisional frame, the
+# landing that adopts or refuses it, and the reveal. The same object libraries
+# as CORE_NAV and a fixture domain of its own - the cluster reads straight-line
+# after the open, where what already happened is provable without waiting.
+add_executable(cold_open_tests cold_open_tests.cpp core_test_helpers.h)
+target_link_libraries(cold_open_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
+qimgv_gtest_discover(cold_open_tests)
 
 # The widget surfaces: overlays, panels, the grid's keyboard and drag, the
 # settings dialog. Same object libraries, but nothing here builds a Core — this

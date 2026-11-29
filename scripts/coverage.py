@@ -30,13 +30,13 @@ def main():
                f'-DCMAKE_EXE_LINKER_FLAGS=--coverage')
         if r.returncode:
             sys.exit(r.stderr[-2000:])
-    r = sh(f'cmake --build {BUILD} --target engine_stack_tests core_nav_tests '
+    r = sh(f'cmake --build {BUILD} --target engine_stack_tests core_nav_tests cold_open_tests '
            f'-j{os.cpu_count()}')
     if r.returncode:
         sys.exit(r.stdout[-2000:] + r.stderr[-2000:])
 
     env = dict(os.environ, QT_QPA_PLATFORM='offscreen')
-    for rel in ('src/tests/engine_stack_tests', 'src/tests/core_nav_tests'):
+    for rel in ('src/tests/engine_stack_tests', 'src/tests/core_nav_tests', 'src/tests/cold_open_tests'):
         subprocess.run([os.path.join(BUILD, rel)], cwd=BUILD, env=env,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
