@@ -244,207 +244,189 @@ QString FileOperations::describe(FileOpResult::Code code) {
     return {};
 }
 
-void FileOperations::copyFileTo(const QString &srcFilePath, const QString &destDirPath, bool force,
-                                FileOpResult &result) {
-    QFileInfo srcFile(srcFilePath);
-    QString tmpPath;
-    bool exists = false;
-    // error checks
+// ---- the copy-shaped front refusals, spelled once --------------------------
+// copyFileTo and moveFileTo answer the same refusals in the same order; each
+// helper returns true when it has set result. They are split source-side from
+// destination-side so moveFileTo can slot its Win32 source-writability probe
+// between them, exactly where it has always sat.
+
+static bool refusedSourceSide(const QFileInfo &srcFile, const QString &destDirPath, FileOpResult &result) {
     if(destDirPath == srcFile.absolutePath()) {
         result = FileOpResult::NOTHING_TO_DO;
-        return;
+        return true;
     }
     if(!srcFile.exists()) {
         result = FileOpResult::SOURCE_DOES_NOT_EXIST;
-        return;
+        return true;
     }
-    QFileInfo destDir(destDirPath);
+    return false;
+}
+
+static bool refusedDestinationSide(const QFileInfo &destDir, FileOpResult &result) {
     if(!destDir.exists()) {
         result = FileOpResult::DESTINATION_DOES_NOT_EXIST;
-        return;
+        return true;
     }
     if(!destDir.isWritable()) {
         result = FileOpResult::DESTINATION_NOT_WRITABLE;
-        return;
+        return true;
     }
-    QFileInfo destFile(destDirPath + "/" + srcFile.fileName());
-    if(destFile.exists()) {
+    return false;
+}
+
+// The destination collision: Win32's writability probe, the directory
+// refusal, the force gate and — with force — the displacement of the old
+// file under a sibling temp name. A backup is claimed only after the
+// displacement succeeded: it exists only while the temp does.
+static bool refusedCollisionOrDisplaced(const QFileInfo &destFile, bool force, QString &tmpPath, bool &backedUp,
+                                        FileOpResult &result) {
+    if(!destFile.exists())
+        return false;
 #ifdef Q_OS_WIN32
-        if(!destFile.isWritable()) {
-            result = FileOpResult::DESTINATION_NOT_WRITABLE;
-            return;
-        }
-#endif
-        if(destFile.isDir()) {
-            result = FileOpResult::DESTINATION_DIR_EXISTS;
-            return;
-        }
-        if(!force) {
-            result = FileOpResult::DESTINATION_FILE_EXISTS;
-            return;
-        }
-        tmpPath = siblingTempPath(destFile.absoluteFilePath());
-        // move backup — and only claim a backup exists if the move happened
-        QFile displaced(destFile.absoluteFilePath());
-        if(!displaced.rename(tmpPath)) {
-            result = FileOpResult::fromQt(displaced);
-            return;
-        }
-        exists = true;
+    if(!destFile.isWritable()) {
+        result = FileOpResult::DESTINATION_NOT_WRITABLE;
+        return true;
     }
-    // copy
-    auto srcModTime = srcFile.lastModified();
-    auto srcReadTime = srcFile.lastRead();
-    // the instance, not the static: its errorString is what a failure reports.
-    // Scoped, so no handle of it outlives the copy into a move's source removal.
+#endif
+    if(destFile.isDir()) {
+        result = FileOpResult::DESTINATION_DIR_EXISTS;
+        return true;
+    }
+    if(!force) {
+        result = FileOpResult::DESTINATION_FILE_EXISTS;
+        return true;
+    }
+    tmpPath = siblingTempPath(destFile.absoluteFilePath());
+    QFile displaced(destFile.absoluteFilePath());
+    if(!displaced.rename(tmpPath)) {
+        result = FileOpResult::fromQt(displaced);
+        return true;
+    }
+    backedUp = true;
+    return false;
+}
+
+// The copy both shapes share. The stamps ride out because a move restores
+// them only after its source removal has succeeded — by then the source is
+// gone, so reading it there would answer nothing. Scoped QFile: the
+// instance's errorString is what a failure reports, and no handle of it
+// outlives the copy into a move's source removal.
+static FileOpResult copyOnto(const QFileInfo &srcFile, const QFileInfo &destFile, QDateTime &srcModTime,
+                             QDateTime &srcReadTime) {
+    srcModTime = srcFile.lastModified();
+    srcReadTime = srcFile.lastRead();
     FileOpResult copied;
     {
         QFile source(srcFile.absoluteFilePath());
         copied = source.copy(destFile.absoluteFilePath()) ? FileOpResult(FileOpResult::SUCCESS)
                                                           : FileOpResult::fromQt(source);
     }
-    if(copied == FileOpResult::SUCCESS) {
-        result = FileOpResult::SUCCESS;
-        // restore timestamps (best effort: the copy itself already succeeded)
-        QFile dstF(destFile.absoluteFilePath());
-        if(dstF.open(QIODevice::ReadWrite)) {
-            dstF.setFileTime(srcModTime, QFileDevice::FileModificationTime);
-            dstF.setFileTime(srcReadTime, QFileDevice::FileAccessTime);
-            dstF.close();
-        } else {
-            qWarning() << "[FileOperations] timestamp restore failed:" << dstF.errorString();
-        }
-        // ok; remove the backup
-        if(exists)
-            QFile::remove(tmpPath);
+    return copied;
+}
+
+// the timestamp restore, on each shape's own success terms (best effort: the
+// copy itself already succeeded)
+static void restoreTimestamps(const QFileInfo &destFile, const QDateTime &srcModTime, const QDateTime &srcReadTime) {
+    QFile dstF(destFile.absoluteFilePath());
+    if(dstF.open(QIODevice::ReadWrite)) {
+        dstF.setFileTime(srcModTime, QFileDevice::FileModificationTime);
+        dstF.setFileTime(srcReadTime, QFileDevice::FileAccessTime);
+        dstF.close();
     } else {
-        result = copied;
-        // fail; revert — a revert that itself fails means the previous file only
-        // exists as the backup, so say where it is instead of losing the trail
-        QFile backup(tmpPath);
-        if(exists && !backup.rename(destFile.absoluteFilePath())) {
-            // the user's file is still reachable, but only at the backup path:
-            // that fact rides with the copy's error, not in a log alone
-            result.detail += QStringLiteral("; the overwritten file is still at ") + tmpPath + QStringLiteral(" (") +
-                             backup.errorString() + QLatin1Char(')');
-            qCritical() << "[FileOperations] copy failed and the backup could not be"
-                        << "restored to" << destFile.absoluteFilePath() << "— it is still in" << tmpPath;
-        }
+        qWarning() << "[FileOperations] timestamp restore failed:" << dstF.errorString();
     }
-    return;
+}
+
+// the failed copy's tail: the destination never changed, so the backup goes
+// back. A revert that itself fails means the previous file only exists as
+// the backup — that fact rides with the copy's error, not in a log alone.
+static void restoreDisplacedOrReport(const QString &tmpPath, const QFileInfo &destFile, bool backedUp,
+                                     FileOpResult &result) {
+    QFile backup(tmpPath);
+    if(backedUp && !backup.rename(destFile.absoluteFilePath())) {
+        result.detail += QStringLiteral("; the overwritten file is still at ") + tmpPath + QStringLiteral(" (") +
+                         backup.errorString() + QLatin1Char(')');
+        qCritical() << "[FileOperations] copy failed and the backup could not be"
+                    << "restored to" << destFile.absoluteFilePath() << "— it is still in" << tmpPath;
+    }
+}
+
+void FileOperations::copyFileTo(const QString &srcFilePath, const QString &destDirPath, bool force,
+                                FileOpResult &result) {
+    QFileInfo srcFile(srcFilePath);
+    QString tmpPath;
+    bool backedUp = false;
+    if(refusedSourceSide(srcFile, destDirPath, result))
+        return;
+    QFileInfo destDir(destDirPath);
+    if(refusedDestinationSide(destDir, result))
+        return;
+    QFileInfo destFile(destDirPath + "/" + srcFile.fileName());
+    if(refusedCollisionOrDisplaced(destFile, force, tmpPath, backedUp, result))
+        return;
+    QDateTime srcModTime, srcReadTime;
+    const FileOpResult copied = copyOnto(srcFile, destFile, srcModTime, srcReadTime);
+    if(copied != FileOpResult::SUCCESS) {
+        result = copied;
+        restoreDisplacedOrReport(tmpPath, destFile, backedUp, result);
+        return;
+    }
+    result = FileOpResult::SUCCESS;
+    restoreTimestamps(destFile, srcModTime, srcReadTime);
+    if(backedUp)
+        QFile::remove(tmpPath);
 }
 
 void FileOperations::moveFileTo(const QString &srcFilePath, const QString &destDirPath, bool force,
                                 FileOpResult &result) {
     QFileInfo srcFile(srcFilePath);
     QString tmpPath;
-    bool exists = false;
-    // error checks
-    if(destDirPath == srcFile.absolutePath()) {
-        result = FileOpResult::NOTHING_TO_DO;
+    bool backedUp = false;
+    if(refusedSourceSide(srcFile, destDirPath, result))
         return;
-    }
-    if(!srcFile.exists()) {
-        result = FileOpResult::SOURCE_DOES_NOT_EXIST;
-        return;
-    }
 #ifdef Q_OS_WIN32
+    // a read-only source cannot be deleted once the copy has landed, so the
+    // refusal comes before any byte moves
     if(!srcFile.isWritable()) {
         result = FileOpResult::SOURCE_NOT_WRITABLE;
         return;
     }
 #endif
     QFileInfo destDir(destDirPath);
-    if(!destDir.exists()) {
-        result = FileOpResult::DESTINATION_DOES_NOT_EXIST;
+    if(refusedDestinationSide(destDir, result))
         return;
-    }
-    if(!destDir.isWritable()) {
-        result = FileOpResult::DESTINATION_NOT_WRITABLE;
-        return;
-    }
     QFileInfo destFile(destDirPath + "/" + srcFile.fileName());
-    if(destFile.exists()) {
-#ifdef Q_OS_WIN32
-        if(!destFile.isWritable()) {
-            result = FileOpResult::DESTINATION_NOT_WRITABLE;
-            return;
-        }
-#endif
-        if(destFile.isDir()) {
-            result = FileOpResult::DESTINATION_DIR_EXISTS;
-            return;
-        }
-        if(!force) {
-            result = FileOpResult::DESTINATION_FILE_EXISTS;
-            return;
-        }
-        tmpPath = siblingTempPath(destFile.absoluteFilePath());
-        // move backup
-        QFile displaced(destFile.absoluteFilePath());
-        if(!displaced.rename(tmpPath)) {
-            result = FileOpResult::fromQt(displaced);
-            return;
-        }
-        exists = true;
+    if(refusedCollisionOrDisplaced(destFile, force, tmpPath, backedUp, result))
+        return;
+    QDateTime srcModTime, srcReadTime;
+    const FileOpResult copied = copyOnto(srcFile, destFile, srcModTime, srcReadTime);
+    if(copied != FileOpResult::SUCCESS) {
+        result = copied;
+        restoreDisplacedOrReport(tmpPath, destFile, backedUp, result);
+        return;
     }
-    // move
-    auto srcModTime = srcFile.lastModified();
-    auto srcReadTime = srcFile.lastRead();
-    // the instance, not the static: its errorString is what a failure reports.
-    // Scoped, so no handle of it outlives the copy into a move's source removal.
-    FileOpResult copied;
-    {
-        QFile source(srcFile.absoluteFilePath());
-        copied = source.copy(destFile.absoluteFilePath()) ? FileOpResult(FileOpResult::SUCCESS)
-                                                          : FileOpResult::fromQt(source);
-    }
-    if(copied == FileOpResult::SUCCESS) {
-        // The destination now holds the file. Whether the SOURCE can be removed
-        // is a separate fact, and it is reported as one: the move is done at
-        // the destination either way, and the old contract — undo the copy,
-        // put the old destination back — threw away work the user can see
-        // succeeded and answered with a generic error. A user told "moved to
-        // X, but the original could not be deleted" knows exactly what is left
-        // to do; a user told "Other error" after the file visibly appeared at
-        // the destination knows nothing.
-        //
-        // The backup is only restored when the COPY failed, which is the case
-        // where the destination never changed.
-        FileOpResult removeResult;
-        removeFile(srcFile.absoluteFilePath(), removeResult);
-        if(removeResult == FileOpResult::SUCCESS) {
-            result = FileOpResult::SUCCESS;
-            // restore timestamps
-            QFile dstF(destFile.absoluteFilePath());
-            if(dstF.open(QIODevice::ReadWrite)) {
-                dstF.setFileTime(srcModTime, QFileDevice::FileModificationTime);
-                dstF.setFileTime(srcReadTime, QFileDevice::FileAccessTime);
-                dstF.close();
-            } else {
-                qWarning() << "[FileOperations] timestamp restore failed:" << dstF.errorString();
-            }
-            // remove backup
-            if(exists)
-                QFile::remove(tmpPath);
-            return;
-        }
-        // the copy stands; only the source removal failed, and its words ride
-        result = removeResult;
-        result.code = FileOpResult::SOURCE_NOT_REMOVED;
-        if(exists)
+    // The destination now holds the file. Whether the SOURCE can be removed
+    // is a separate fact, and it is reported as one: the move is done at
+    // the destination either way, and the old contract — undo the copy,
+    // put the old destination back — threw away work the user can see
+    // succeeded and answered with a generic error. A user told "moved to
+    // X, but the original could not be deleted" knows exactly what is left
+    // to do; a user told "Other error" after the file visibly appeared at
+    // the destination knows nothing.
+    FileOpResult removeResult;
+    removeFile(srcFile.absoluteFilePath(), removeResult);
+    if(removeResult == FileOpResult::SUCCESS) {
+        result = FileOpResult::SUCCESS;
+        restoreTimestamps(destFile, srcModTime, srcReadTime);
+        if(backedUp)
             QFile::remove(tmpPath);
         return;
     }
-    // could not COPY: the destination is untouched, so the backup goes back
-    result = copied;
-    QFile backup(tmpPath);
-    if(exists && !backup.rename(destFile.absoluteFilePath())) {
-        result.detail += QStringLiteral("; the overwritten file is still at ") + tmpPath + QStringLiteral(" (") +
-                         backup.errorString() + QLatin1Char(')');
-        qCritical() << "[FileOperations] copy failed and the backup could not be"
-                    << "restored to" << destFile.absoluteFilePath() << "— it is still in" << tmpPath;
-    }
+    // the copy stands; only the source removal failed, and its words ride
+    result = removeResult;
+    result.code = FileOpResult::SOURCE_NOT_REMOVED;
+    if(backedUp)
+        QFile::remove(tmpPath);
 }
 
 void FileOperations::rename(const QString &srcFilePath, const QString &newName, bool force, FileOpResult &result) {
@@ -467,10 +449,9 @@ void FileOperations::rename(const QString &srcFilePath, const QString &newName, 
     QString newFilePath = srcFile.absolutePath() + "/" + newName;
     QFileInfo destFile(newFilePath);
     if(destFile.exists()) {
-#ifdef Q_OS_WIN32
-        if(!destFile.isWritable())
-            result = FileOpResult::DESTINATION_NOT_WRITABLE;
-#endif
+        // no writability probe here, unlike the copy shape: the displacement
+        // the copy performs needs the destination writable up front, while
+        // the atomic replace reports the real error when the write is refused
         if(destFile.isDir()) {
             result = FileOpResult::DESTINATION_DIR_EXISTS;
             return;
