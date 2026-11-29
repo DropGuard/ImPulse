@@ -261,71 +261,74 @@ void CropOverlay::resizeSelection(QPoint delta) {
 }
 
 //------------------------------------------------------------------------------
-// TODO: split this up
+// Which edge is dragged decides the room the size may take (maxSz), which
+// dimension the delta drives, its sign, and which corner stays put; the
+// ratio-apply, the scale and the size write are the same five moves for every
+// case and live in applyArSize below. (The +1s are the QRect bottom()/
+// right() historical quirk noted above.)
 void CropOverlay::resizeSelectionAR(QPoint delta) {
-    QSizeF newSz(m_selectionRect.size());
     QSizeF maxSz;
-    /* ~JustQtThings~
-     * int QRect::bottom() const
-     *   Note that for historical reasons this function returns top() + height() - 1;
-     *   use y() + height() to retrieve the true y-coordinate.
-     * same for QRect::right()
-     */
+    qreal sign = 0;
+    bool drivesHeight = false;
+    ArAnchor anchor = ArAnchor::None;
     switch(m_cursorAction) {
     case DRAG_TOPLEFT:
-        // get max selection size
-        maxSz.setWidth(m_selectionRect.right() + 1);
-        maxSz.setHeight(m_selectionRect.bottom() + 1);
-        // apply ar to current size
-        newSz.setHeight(newSz.width() / m_ar.x() * m_ar.y());
-        // scale to fit
-        newSz.scale(qMin(newSz.width() - delta.x(), maxSz.width()), maxSz.height(), Qt::KeepAspectRatio);
-        // apply
-        m_selectionRect.setSize(newSz.toSize());
-        // move the corner so it stays in original place
-        m_selectionRect.moveBottomRight(m_resizeAnchor);
+        maxSz = {qreal(m_selectionRect.right() + 1), qreal(m_selectionRect.bottom() + 1)};
+        sign = -1;
+        anchor = ArAnchor::BottomRight;
         break;
     case DRAG_TOPRIGHT:
-        maxSz.setWidth(imageRectLive().width() - m_selectionRect.left());
-        maxSz.setHeight(m_selectionRect.bottom() + 1);
-        newSz.setHeight(newSz.width() / m_ar.x() * m_ar.y());
-        newSz.scale(qMin(newSz.width() + delta.x(), maxSz.width()), maxSz.height(), Qt::KeepAspectRatio);
-        m_selectionRect.setSize(newSz.toSize());
-        m_selectionRect.moveBottomLeft(m_resizeAnchor);
+        maxSz = {qreal(imageRectLive().width() - m_selectionRect.left()), qreal(m_selectionRect.bottom() + 1)};
+        sign = 1;
+        anchor = ArAnchor::BottomLeft;
         break;
     case DRAG_LEFT:
     case DRAG_BOTTOMLEFT:
-        maxSz.setWidth(m_selectionRect.right() + 1);
-        maxSz.setHeight(imageRectLive().height() - m_selectionRect.top());
-        newSz.setHeight(newSz.width() / m_ar.x() * m_ar.y());
-        newSz.scale(qMin(newSz.width() - delta.x(), maxSz.width()), maxSz.height(), Qt::KeepAspectRatio);
-        m_selectionRect.setSize(newSz.toSize());
-        m_selectionRect.moveTopRight(m_resizeAnchor);
+        maxSz = {qreal(m_selectionRect.right() + 1), qreal(imageRectLive().height() - m_selectionRect.top())};
+        sign = -1;
+        anchor = ArAnchor::TopRight;
         break;
     case DRAG_TOP:
-        maxSz.setWidth(imageRectLive().width() - m_selectionRect.left());
-        maxSz.setHeight(m_selectionRect.bottom() + 1);
-        newSz.setHeight(newSz.width() / m_ar.x() * m_ar.y());
-        newSz.scale(maxSz.width(), qMin(newSz.height() - delta.y(), maxSz.height()), Qt::KeepAspectRatio);
-        m_selectionRect.setSize(newSz.toSize());
-        m_selectionRect.moveBottomLeft(m_resizeAnchor);
+        maxSz = {qreal(imageRectLive().width() - m_selectionRect.left()), qreal(m_selectionRect.bottom() + 1)};
+        drivesHeight = true;
+        sign = -1;
+        anchor = ArAnchor::BottomLeft;
         break;
     case DRAG_BOTTOM:
-        maxSz.setWidth(imageRectLive().width() - m_selectionRect.left());
-        maxSz.setHeight(imageRectLive().height() - m_selectionRect.top());
-        newSz.setHeight(newSz.width() / m_ar.x() * m_ar.y());
-        newSz.scale(maxSz.width(), qMin(newSz.height() + delta.y(), maxSz.height()), Qt::KeepAspectRatio);
-        m_selectionRect.setSize(newSz.toSize());
+        maxSz = {qreal(imageRectLive().width() - m_selectionRect.left()),
+                 qreal(imageRectLive().height() - m_selectionRect.top())};
+        drivesHeight = true;
+        sign = 1;
         break;
     case DRAG_RIGHT:
     case DRAG_BOTTOMRIGHT:
     default:
-        maxSz.setWidth(imageRectLive().width() - m_selectionRect.left());
-        maxSz.setHeight(imageRectLive().height() - m_selectionRect.top());
-        newSz.setHeight(newSz.width() / m_ar.x() * m_ar.y());
-        newSz.scale(qMin(newSz.width() + delta.x(), maxSz.width()), maxSz.height(), Qt::KeepAspectRatio);
-        m_selectionRect.setSize(newSz.toSize());
+        maxSz = {qreal(imageRectLive().width() - m_selectionRect.left()),
+                 qreal(imageRectLive().height() - m_selectionRect.top())};
+        sign = 1;
         break;
+    }
+    applyArSize(maxSz, delta, drivesHeight, sign, anchor);
+}
+
+void CropOverlay::applyArSize(QSizeF maxSz, const QPoint &delta, bool drivesHeight, qreal sign, ArAnchor anchor) {
+    QSizeF newSz(m_selectionRect.size());
+    // apply ar to current size
+    newSz.setHeight(newSz.width() / m_ar.x() * m_ar.y());
+    // scale to fit: the dragged dimension carries the delta and is clamped
+    // to the room it has; the other dimension rides the ratio into its own cap
+    if(drivesHeight)
+        newSz.scale(maxSz.width(), qMin(newSz.height() + sign * delta.y(), maxSz.height()), Qt::KeepAspectRatio);
+    else
+        newSz.scale(qMin(newSz.width() + sign * delta.x(), maxSz.width()), maxSz.height(), Qt::KeepAspectRatio);
+    // apply
+    m_selectionRect.setSize(newSz.toSize());
+    // move the corner so it stays in original place
+    switch(anchor) {
+    case ArAnchor::BottomRight: m_selectionRect.moveBottomRight(m_resizeAnchor); break;
+    case ArAnchor::BottomLeft: m_selectionRect.moveBottomLeft(m_resizeAnchor); break;
+    case ArAnchor::TopRight: m_selectionRect.moveTopRight(m_resizeAnchor); break;
+    case ArAnchor::None: break;
     }
 }
 
