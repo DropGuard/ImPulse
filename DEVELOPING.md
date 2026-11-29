@@ -55,6 +55,13 @@ Windows file-system facts the code is written against, each pinned by a test:
   unchanged.
 * **A delete-pending directory can hold the notify IRP past the cancel**, so
   the watcher drains it with a bound, never a plain wait.
+* **A delete-pending file fails its stat.** `fs::metadata` on a name whose
+  deletion is pending behind a handle answers `NotFound` — the handle must
+  have been opened with `FILE_SHARE_DELETE`, which only full-sharing readers
+  create; without it the delete is refused outright and no pending state
+  exists. The watcher's removal path therefore removes the row rather than
+  reading the deletion as an overwrite (`watcher_tests::
+  a_delete_pending_file_fails_its_stat_so_the_removal_removes`).
 
 Tests redirect configuration and cache with `QIMGV_CONF_DIR` and
 `QIMGV_CACHE_DIR`; the hand-edit `cacheDir` key outranks the redirect.
