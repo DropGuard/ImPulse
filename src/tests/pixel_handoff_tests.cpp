@@ -360,6 +360,41 @@ TEST_F(TestPixelHandoff, aRetiredPixelInputDoesNotHideALaterSaveSourceConflict) 
 
 void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
     resetFixture();
+    // The verdict table: one row per publication, stating what the request
+    // must answer and the rule it enforces. Two scenarios deliver — the save's
+    // own blue while the receipt stands, or the disk's current bytes when a
+    // rewrite kept every stamp — and three refuse, each for its own reason.
+    // Every assertion below reads its expectation here, so a failure names the
+    // broken contract rather than a branch index.
+    struct Verdict {
+        OwnSavePublication publication;
+        bool delivered;
+        QColor pixel; // the expected first pixel when delivered
+        const char *why;
+    };
+    static const Verdict verdicts[] = {
+        {OwnSavePublication::BeforeSaveCompletion, true, Qt::blue,
+         "the receipt stands while the save is still landing: the read answers"},
+        {OwnSavePublication::BeforePixelsDelivery, true, Qt::blue,
+         "a stale mirror between worker and delivery still answers: freshness is re-checked at the delivery"},
+        {OwnSavePublication::NewRowWithSavedStamp, false, QColor(), "a different row is never this save's output"},
+        {OwnSavePublication::LaterContentRevision, false, QColor(),
+         "a content revision after the handoff is terminal, stamps restored or not"},
+        {OwnSavePublication::OriginalRowCatchup, false, QColor(),
+         "the receipt closes once, consumed by the original row's exact-stamp catch-up; a later new row cannot reuse it"},
+        {OwnSavePublication::DifferentBytes, true, Qt::green,
+         "identity is stamps and rows, not bytes: an ordinary read delivers what the disk holds now"},
+    };
+    const auto verdictOf = [publication]() -> const Verdict & {
+        for(const auto &v : verdicts)
+            if(v.publication == publication)
+                return v;
+        qFatal("no verdict for the publication");
+    };
+    const Verdict &verdict = verdictOf();
+    // The two delivered scenarios stage their world-change after the request
+    // has started (the worker has read, or is between read and delivery); the
+    // rest replay the mirror inside the save's redisplay.
     const bool publishAfterStart =
         publication == OwnSavePublication::BeforePixelsDelivery || publication == OwnSavePublication::DifferentBytes;
     const QString path = m_fixtureDir + "/own-save-handoff.png";
@@ -459,15 +494,16 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
     ASSERT_TRUE(pixelsHold.has_value());
     if(publication == OwnSavePublication::NewRowWithSavedStamp) {
         // Refused from the mirror alone, on the UI thread, before any worker
-        // reads: a different row is never this save's output.
+        // reads: the table's refusal rule, applied before the flight reaches
+        // the pool at all.
         EXPECT_FALSE(pool.hasQueuedOrRunning<FullPixelsJob>(PoolOwner::FullPixels, [](const FullPixelsJob &) {
             return true;
-        })) << "a new row must not reach a worker on the save's receipt";
+        })) << verdict.why;
         ASSERT_TRY_TRUE_TIMEOUT(pixelsHold->started(), 5000);
         pixelsHold->release();
         ASSERT_TRY_TRUE_TIMEOUT(pixels.has_value(), 10000);
-        EXPECT_EQ(pixels->state, FullPixelsJob::State::Cancelled);
-        EXPECT_FALSE(pixels->pixels);
+        EXPECT_EQ(pixels->state, FullPixelsJob::State::Cancelled) << verdict.why;
+        EXPECT_FALSE(pixels->pixels) << verdict.why;
         EXPECT_EQ(pixels->path, path);
         EXPECT_FALSE(model.pixelsBusy());
         EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
@@ -484,13 +520,18 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
     else
         EXPECT_EQ(firstPublishedId, originalId);
 
-    if(publication == OwnSavePublication::OriginalRowCatchup) {
+    // The scenario: what the world does between the save landing and the
+    // request being answered. Each case stages one incident-shaped fact; the
+    // verdict table above owns what the request must then answer.
+    switch(publication) {
+    case OwnSavePublication::OriginalRowCatchup:
         // The row's exact-stamp catch-up seals the receipt. It is not a
         // permanent path exemption: a later new row with that stamp is not it.
         ASSERT_TRUE(replaceFileSnapshot(snapshot, path, savedMs, savedSize));
         DirectoryManagerTestPeer::publish(model.listing(), snapshot);
         EXPECT_NE(model.listing().fileEntryAt(index).id, firstPublishedId);
-    } else if(publication == OwnSavePublication::LaterContentRevision) {
+        break;
+    case OwnSavePublication::LaterContentRevision: {
         const quint64 handoffRevision = model.listing().fileEntryAt(index).contentRevision;
         ASSERT_TRUE(writeStampedFile(path, QByteArrayLiteral("later external bytes"), savedModified.addSecs(30)));
         const QFileInfo changed(path);
@@ -503,7 +544,9 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
         DirectoryManagerTestPeer::publish(model.listing(), snapshot);
         EXPECT_EQ(model.listing().fileEntryAt(index).id, firstPublishedId);
         EXPECT_GT(model.listing().fileEntryAt(index).contentRevision, handoffRevision);
-    } else if(publication == OwnSavePublication::DifferentBytes) {
+        break;
+    }
+    case OwnSavePublication::DifferentBytes: {
         // The same row, the receipt's own stamp — different bytes. A receipt
         // is a stamp observation and the catch-up's read is an ordinary read,
         // so the request delivers what the disk holds now. The replacement is
@@ -522,6 +565,9 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
         ASSERT_TRUE(advanceFileSnapshot(snapshot, path, savedMs, savedSize));
         DirectoryManagerTestPeer::publish(model.listing(), snapshot);
         EXPECT_EQ(model.listing().fileEntryAt(index).id, originalId);
+        break;
+    }
+    default: break;
     }
     EXPECT_EQ(QFileInfo(path).lastModified().toMSecsSinceEpoch(), savedMs);
     EXPECT_EQ(static_cast<quint64>(QFileInfo(path).size()), savedSize);
@@ -540,26 +586,16 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
         EXPECT_EQ(model.listing().fileEntryAt(index).id, originalId);
     }
     ASSERT_TRY_TRUE_TIMEOUT(pixels.has_value(), 10000);
-    if(publication == OwnSavePublication::DifferentBytes) {
-        // the ordinary-read contract: what the disk holds is what is delivered
-        EXPECT_EQ(pixels->state, FullPixelsJob::State::Ready);
-        ASSERT_NE(pixels->pixels, nullptr);
-        EXPECT_EQ(pixels->pixels->size(), QSize(16, 12));
-        EXPECT_EQ(pixels->pixels->pixelColor(0, 0), QColor(Qt::green));
-    } else if(publication == OwnSavePublication::BeforeSaveCompletion ||
-              publication == OwnSavePublication::BeforePixelsDelivery) {
-        EXPECT_EQ(pixels->state, FullPixelsJob::State::Ready);
-        EXPECT_EQ(pixels->type, DocumentType::STATIC);
-        EXPECT_FALSE(pixels->edited);
-        ASSERT_NE(pixels->pixels, nullptr);
-        EXPECT_EQ(pixels->pixels->size(), QSize(16, 12));
-        EXPECT_EQ(pixels->pixels->pixelColor(0, 0), QColor(Qt::blue));
+    if(verdict.delivered) {
+        EXPECT_EQ(pixels->state, FullPixelsJob::State::Ready) << verdict.why;
+        EXPECT_EQ(pixels->type, DocumentType::STATIC) << verdict.why;
+        EXPECT_FALSE(pixels->edited) << verdict.why;
+        ASSERT_NE(pixels->pixels, nullptr) << verdict.why;
+        EXPECT_EQ(pixels->pixels->size(), QSize(16, 12)) << verdict.why;
+        EXPECT_EQ(pixels->pixels->pixelColor(0, 0), verdict.pixel) << verdict.why;
     } else {
-        // the receipt closes where it always did: a new row, a later content
-        // revision, or the original row's own exact-stamp catch-up consuming
-        // it — none of them re-authorizes the request
-        EXPECT_EQ(pixels->state, FullPixelsJob::State::Cancelled);
-        EXPECT_FALSE(pixels->pixels);
+        EXPECT_EQ(pixels->state, FullPixelsJob::State::Cancelled) << verdict.why;
+        EXPECT_FALSE(pixels->pixels) << verdict.why;
     }
     EXPECT_EQ(pixels->path, path);
     EXPECT_FALSE(model.pixelsBusy());
