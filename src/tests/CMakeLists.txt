@@ -132,6 +132,7 @@ add_executable(engine_stack_tests
     settings_tests.cpp
     filelog_tests.cpp
     machinery_tests.cpp
+    components_tests.cpp
     thumbnail_store_tests.cpp
     thumbnailer_tests.cpp
     workerpool_tests.cpp
