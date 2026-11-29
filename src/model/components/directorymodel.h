@@ -266,6 +266,15 @@ class DirectoryModel : public QObject {
     void enqueueEditStep(const QString &path, EditStep step);
     void dispatchEditSteps(const QString &path);
     void retireEditPipeline(const QString &path, const std::shared_ptr<EditPipeline> &pipeline);
+    // The binding preamble and the flight input startSave and startEdit spell
+    // identically: observe the listing's mirror unless the source arrived
+    // uncaptured, refuse when the row the request names has moved on, and
+    // build the InputVersion from the mirror at hand — never from
+    // SourceBinding::version(), which an uncaptured or retired source would
+    // answer with a stamp and revision that are not the listing's now. The
+    // caller keeps its own refusal action; nullopt means refuse.
+    std::optional<DocumentInput::InputVersion> boundInput(const QString &path, OperationContext &context,
+                                                          EntryRef requested) const;
     bool startEdit(const QString &path, EditTransform transform, OperationContext &context, EntryRef requested);
     void startSave(const QString &path, const QString &destination, SaveCompletion completion,
                    OperationContext &context, EntryRef requested);

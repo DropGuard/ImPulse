@@ -157,12 +157,20 @@ void DirectoryModel::saveFile(const QString &filePath, const QString &destPath, 
     enqueueEditStep(filePath, {entryRefAt(filePath), SaveStep{destPath, std::move(completion)}});
 }
 
-void DirectoryModel::startSave(const QString &path, const QString &destination, SaveCompletion completion,
-                               OperationContext &context, EntryRef requested) {
+std::optional<DocumentInput::InputVersion> DirectoryModel::boundInput(const QString &path, OperationContext &context,
+                                                                      EntryRef requested) const {
     const auto mirror = mirrorAt(path);
     if(context.source.state() != DocumentInput::BindingState::Uncaptured)
         context.source.observe(mirror, stampFor(path));
-    if(!context.source.recognizes(requested) || context.source.entry() != mirror.entry) {
+    if(!context.source.recognizes(requested) || context.source.entry() != mirror.entry)
+        return std::nullopt;
+    return DocumentInput::InputVersion{mirror.entry, path, mirror.contentRevision, stampFor(path), draftAt(path)};
+}
+
+void DirectoryModel::startSave(const QString &path, const QString &destination, SaveCompletion completion,
+                               OperationContext &context, EntryRef requested) {
+    const auto input = boundInput(path, context, requested);
+    if(!input) {
         if(completion)
             completion(SaveResult::Failed);
         return;
@@ -193,7 +201,7 @@ void DirectoryModel::startSave(const QString &path, const QString &destination, 
     EditFlight flight;
     flight.ticket = {++m_nextEditTicket};
     flight.saving = true;
-    flight.input = {mirror.entry, path, mirror.contentRevision, stampFor(path), draftAt(path)};
+    flight.input = std::move(*input);
     flight.replacingSource = request.replacingSource;
     flight.draftId = id;
     flight.destination = destination;
@@ -762,10 +770,8 @@ void DirectoryModel::retireEditPipeline(const QString &path, const std::shared_p
 // nothing - and the job decodes the original itself, off this thread.
 bool DirectoryModel::startEdit(const QString &path, EditTransform transform, OperationContext &context,
                                EntryRef requested) {
-    const auto mirror = mirrorAt(path);
-    if(context.source.state() != DocumentInput::BindingState::Uncaptured)
-        context.source.observe(mirror, stampFor(path));
-    if(!context.source.recognizes(requested) || mirror.entry != context.source.entry())
+    const auto input = boundInput(path, context, requested);
+    if(!input)
         return false;
     std::shared_ptr<ImageStatic> source = editedImageAt(path);
     const bool firstEdit = !source;
@@ -780,7 +786,7 @@ bool DirectoryModel::startEdit(const QString &path, EditTransform transform, Ope
     EditFlight flight;
     flight.ticket = {++m_nextEditTicket};
     flight.firstEdit = firstEdit;
-    flight.input = {mirror.entry, path, mirror.contentRevision, stampFor(path), draftAt(path)};
+    flight.input = std::move(*input);
     auto job = std::make_unique<EditJob>(flight.ticket.value, path, firstEdit, std::move(source), sourceStamp,
                                          LoadPolicy::fromSettings(), std::move(transform));
     connect(job.get(), &EditJob::finished, this, &DirectoryModel::onEditFinished);
