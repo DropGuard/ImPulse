@@ -432,3 +432,79 @@ TEST_F(TestOverlayKeys, loadFailureOfUnviewedFileStaysSilent) {
     EXPECT_EQ(overlayFake.messageCalls, before + 1);
     EXPECT_TRUE(overlayFake.lastMessage.contains(QStringLiteral("Load failed")));
 }
+
+// The engine-side open failure (its own stat hit a since-vanished path, a
+// permission change, a dangling link) arrives asynchronously, long after the
+// caller's synchronous checks passed. loadingFailed shipped with zero
+// production connects; this pins the connection that now carries it to the
+// error surface, with the same text the synchronous refusal uses.
+TEST_F(TestOverlayKeys, anEngineReportedLoadFailureReachesTheErrorSurface) {
+    coretest::FakeOverlayHost overlayFake;
+    Core::Deps deps;
+    deps.overlays = &overlayFake;
+    Core core(deps);
+    const int before = overlayFake.errorCalls;
+
+    const QString dir = uniqueDir("enginefail");
+    emit core.directoryModel()->listing().loadingFailed(dir);
+    EXPECT_EQ(overlayFake.errorCalls, before + 1);
+    EXPECT_EQ(overlayFake.lastError, QStringLiteral("Could not load folder: ") + dir);
+}
+
+// A cold open of a file the listing does not hold arms whenListed and reports
+// the miss when the listing lands. The fallback names the reason the path is
+// gone. The landing is UI-thread work queued behind this test body, so the
+// mutation between the open and the spin decides what the fallback sees — no
+// sleep, no race.
+//
+// The third branch, "No longer exists", is NOT staged here: deleting the
+// target before the landing lets the engine's own open stat see it missing
+// first, and the engine then fails the whole open — surfacing as the
+// loadingFailed path above, not as a cold-open miss. The branch needs the
+// file removed after the engine admitted it and before the mirror installs
+// the listing; nothing in the harness can hold that interleaving, and a
+// sleep-based attempt would be a flake by construction.
+TEST_F(TestOverlayKeys, coldOpenMissesReportTheReasonThePathIsGone) {
+    coretest::FakeOverlayHost overlayFake;
+    Core::Deps deps;
+    deps.overlays = &overlayFake;
+    Core core(deps);
+
+    // a text file is a file at the synchronous check but never joins the
+    // listing (the whitelist and the image sniff refuse it), so every case
+    // provably takes the cold-open fallback
+    const auto openUnlistedTextFile = [&](const QString &tag) {
+        const QString dir = uniqueDir(tag);
+        writeImage(QDir(dir).filePath("a.png"));
+        // a .txt name: the extension whitelist does not admit it, and the head
+        // is not an image, so the engine keeps it out of the listing even when
+        // the open names it (a text file named .png WOULD be listed — the
+        // whitelist reads the name)
+        const QString path = QDir(dir).filePath("gone.txt");
+        QFile text(path);
+        EXPECT_TRUE(text.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        EXPECT_GT(text.write("not an image"), 0);
+        text.close();
+        const int before = overlayFake.errorCalls;
+        EXPECT_TRUE(core.loadPath(path));
+        EXPECT_EQ(overlayFake.errorCalls, before);
+        return path;
+    };
+
+    {
+        // became a directory between the open and the landing
+        const QString path = openUnlistedTextFile("missfolder");
+        const int before = overlayFake.errorCalls;
+        ASSERT_TRUE(QFile::remove(path));
+        ASSERT_TRUE(QDir().mkpath(path));
+        ASSERT_TRY_TRUE_TIMEOUT(overlayFake.errorCalls == before + 1, 10000);
+        EXPECT_EQ(overlayFake.lastError, QStringLiteral("This is now a folder: ") + path);
+    }
+    {
+        // still there, still not in the listing
+        const QString path = openUnlistedTextFile("missunlisted");
+        const int before = overlayFake.errorCalls;
+        ASSERT_TRY_TRUE_TIMEOUT(overlayFake.errorCalls == before + 1, 10000);
+        EXPECT_EQ(overlayFake.lastError, QStringLiteral("Not in this folder's listing: ") + path);
+    }
+}
