@@ -6,7 +6,6 @@
 // the display sink or the info projection.
 
 #include <QObject>
-#include <QTimer>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -57,8 +56,10 @@ class NavigationController : public QObject {
     bool slideshowLoops() const {
         return m_loopSlideshow;
     }
-    const QTimer &slideshowClock() const {
-        return m_slideshowTimer;
+    // whether a slideshow tick is armed — the handle's own active(): "armed"
+    // is the state the slideshow's contract speaks in
+    bool slideshowTickArmed() const {
+        return m_slideshowCall.active();
     }
     void reset();
 
@@ -133,6 +134,10 @@ class NavigationController : public QObject {
     void enterMode(ViewMode mode);
     bool loadFileIndex(int index, bool async, bool preload);
     void startSlideshowTimer();
+    // arms the tick, replacing any pending one: startSlideshowTimer can run
+    // again before the previous tick fires (its own tail re-arms; a named-open
+    // landing re-arms), and two pending ticks would advance the show twice
+    void armSlideshowTick();
     bool navigationDenied();
     bool loadPathInternal(const QString &path);
 
@@ -166,7 +171,11 @@ class NavigationController : public QObject {
     Scheduler &m_scheduler;
 
     // private state
-    QTimer m_slideshowTimer;
+    // the armed tick, if any; a stop cancels it, a re-arm replaces it
+    ScheduledCall m_slideshowCall;
+    // the interval applySlideshowSettings last set — it reaches the next arm,
+    // not a tick already flying
+    int m_slideshowIntervalMs = 0;
     // the tick's file was still decoding when the clock asked its type: the
     // arm waits for that file's imageReady (or loadFailed) instead of guessing
     bool m_armClockOnReady = false;

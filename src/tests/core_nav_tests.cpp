@@ -1407,9 +1407,9 @@ TEST_F(TestCoreNav, navigationControllerConstructsAndWalksStandalone) {
     ASSERT_TRY_TRUE_TIMEOUT(!nav.framePending() && !model.loaderBusy(), 10000);
 
     nav.startSlideshow();
-    EXPECT_TRUE(nav.slideshowClock().isActive());
+    EXPECT_TRUE(nav.slideshowTickArmed());
     nav.stopSlideshow();
-    EXPECT_TRUE(!nav.slideshowClock().isActive());
+    EXPECT_TRUE(!nav.slideshowTickArmed());
 
     // and a slideshow started while the frame is still decoding arms its clock
     // when the frame lands: the type is unknown until then, and guessing
@@ -1418,6 +1418,6 @@ TEST_F(TestCoreNav, navigationControllerConstructsAndWalksStandalone) {
     nav.jumpToFirst();
     ASSERT_EQ(state.currentFilePath.value(), a);
     nav.startSlideshow();
-    ASSERT_TRY_TRUE_TIMEOUT(nav.slideshowClock().isActive(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(nav.slideshowTickArmed(), 10000);
     nav.stopSlideshow();
 }

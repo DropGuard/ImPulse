@@ -6,10 +6,13 @@
 // pinned as a sequence of facts instead of a wall-clock gap.
 //
 // Firing keeps Qt's context rule: a task whose context object is gone is
-// dropped, exactly as QTimer::singleShot drops it.
+// dropped, exactly as QTimer::singleShot drops it. A handle's cancel() takes
+// its one recorded call back out; handles are test-local, like the scheduler
+// they point into.
 
 #include <QObject>
 #include <QPointer>
+#include <algorithm>
 #include <functional>
 #include <vector>
 
@@ -21,10 +24,19 @@ class ManualScheduler final : public Scheduler {
         int ms = 0;
         QPointer<QObject> context;
         std::function<void()> task;
+        quint64 id = 0;
     };
 
-    void after(int ms, QObject *context, std::function<void()> task) override {
-        m_pending.push_back(Pending{ms, context, std::move(task)});
+    ScheduledCall after(int ms, QObject *context, std::function<void()> task) override {
+        const quint64 id = ++m_nextId;
+        m_pending.push_back(Pending{ms, context, std::move(task), id});
+        return ScheduledCall::from(
+            [this, id] {
+                cancelId(id);
+            },
+            [this, id] {
+                return holdsId(id);
+            });
     }
 
     const std::vector<Pending> &pending() const {
@@ -53,5 +65,19 @@ class ManualScheduler final : public Scheduler {
     }
 
   private:
+    void cancelId(quint64 id) {
+        m_pending.erase(std::remove_if(m_pending.begin(), m_pending.end(),
+                                       [id](const Pending &p) {
+                                           return p.id == id;
+                                       }),
+                        m_pending.end());
+    }
+    bool holdsId(quint64 id) const {
+        return std::any_of(m_pending.cbegin(), m_pending.cend(), [id](const Pending &p) {
+            return p.id == id;
+        });
+    }
+
     std::vector<Pending> m_pending;
+    quint64 m_nextId = 0;
 };

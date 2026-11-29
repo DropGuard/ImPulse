@@ -189,11 +189,11 @@ class Core : public QObject, public INavigationHost {
         return m_folderViewPresenter;
     }
 
-    // The slideshow's clock. Tests assert on isActive because "the timer is
+    // Whether a slideshow tick is armed. Tests assert on it because "a tick is
     // armed" is the observable half of "a slideshow is running"; stopping it is
     // the behavior under test, not something a caller may do directly.
-    const QTimer &slideshowClock() const {
-        return m_nav->slideshowClock();
+    bool slideshowTickArmed() const {
+        return m_nav->slideshowTickArmed();
     }
 
   public slots:

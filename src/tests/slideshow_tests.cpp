@@ -121,11 +121,11 @@ TEST_F(TestSlideshow, slideshowAdvanceIsSequentialAndArmsTheTimer) {
     // startSlideshow arms the timer itself, through startSlideshowTimer,
     // for a static image — measured, this assertion's first draft claimed
     // the opposite and failed
-    EXPECT_TRUE(core().slideshowClock().isActive());
+    EXPECT_TRUE(core().slideshowTickArmed());
 
     core().nextImageSlideshow();
     EXPECT_EQ(core().currentFilePath(), files.at(1));
-    EXPECT_TRUE(core().slideshowClock().isActive()) << "a static image under slideshow must keep the timer armed";
+    EXPECT_TRUE(core().slideshowTickArmed()) << "a static image under slideshow must keep the timer armed";
 
     core().nextImageSlideshow();
     EXPECT_EQ(core().currentFilePath(), files.at(2));
@@ -155,7 +155,7 @@ TEST_F(TestSlideshow, nonLoopingSlideshowStopsAtTheEndOfTheListing) {
     EXPECT_EQ(core().currentFilePath(), atEnd);
     EXPECT_TRUE(!core().viewState().slideshow)
         << "a non-looping slideshow must stop itself at the end of the directory";
-    EXPECT_TRUE(!core().slideshowClock().isActive());
+    EXPECT_TRUE(!core().slideshowTickArmed());
 }
 
 TEST_F(TestSlideshow, shuffleKeepsTheSlideshowCyclingPastTheEnd) {
@@ -187,11 +187,11 @@ TEST_F(TestSlideshow, toggleSlideshowStartsThenStops) {
 
     core().toggleSlideshow();
     EXPECT_TRUE(core().viewState().slideshow);
-    EXPECT_TRUE(core().slideshowClock().isActive());
+    EXPECT_TRUE(core().slideshowTickArmed());
 
     core().toggleSlideshow();
     EXPECT_TRUE(!core().viewState().slideshow) << "the second toggle did not stop the slideshow";
-    EXPECT_TRUE(!core().slideshowClock().isActive());
+    EXPECT_TRUE(!core().slideshowTickArmed());
 }
 
 // The slideshow and editing are mutually exclusive states. startSlideshow
@@ -255,14 +255,14 @@ TEST_F(TestSlideshow, anUndecodableFileDoesNotStopTheSlideshow) {
     EXPECT_TRUE(core().loadPath(files.at(0)));
     EXPECT_TRUE(waitSettled(core()));
     core().startSlideshow();
-    ASSERT_TRUE(core().slideshowClock().isActive());
+    ASSERT_TRUE(core().slideshowTickArmed());
 
     const int decodesBefore = UiDecodePermit::unpermittedDecodes();
     core().nextImageSlideshow();
     EXPECT_EQ(core().currentFilePath(), files.at(1));
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), decodesBefore) << "arming the clock decoded the broken file again";
     EXPECT_TRUE(core().viewState().slideshow);
-    EXPECT_TRUE(core().slideshowClock().isActive()) << "the broken file stopped the clock";
+    EXPECT_TRUE(core().slideshowTickArmed()) << "the broken file stopped the clock";
 
     core().nextImageSlideshow();
     EXPECT_EQ(core().currentFilePath(), files.at(2)) << "the show did not move past the broken file";

@@ -41,10 +41,6 @@ NavigationController::NavigationController(State *stateArg, INavigationHost *hos
     : QObject(parent), m_state(stateArg), m_host(hostArg), m_view(viewArg), m_overlays(overlaysArg),
       m_thumbPanelPresenter(thumbPresenterArg), m_folderViewPresenter(folderPresenterArg), m_scheduler(schedulerArg),
       m_folderEndAction(FOLDER_END_NO_ACTION), m_loopSlideshow(false) {
-    m_slideshowTimer.setSingleShot(true);
-    // the clock's tick is this controller's own pulse — wired here, where
-    // the timer lives, not in the coordinator
-    connect(&m_slideshowTimer, &QTimer::timeout, this, &NavigationController::nextImageSlideshow);
     // the presenter reactions, likewise owned here: the presenters arrive as
     // constructor collaborators, so their connects live with the controller —
     // a standalone construction is fully live without coordinator-side wiring
@@ -78,7 +74,7 @@ void NavigationController::setFolderEndAction(FolderEndAction action) {
 }
 
 void NavigationController::applySlideshowSettings(int intervalMs, bool loop) {
-    m_slideshowTimer.setInterval(intervalMs);
+    m_slideshowIntervalMs = intervalMs;
     m_loopSlideshow = loop;
 }
 
@@ -119,7 +115,7 @@ void NavigationController::stopSlideshow() {
     if(m_state->slideshow) {
         m_state->slideshow = false;
         m_armClockOnReady = false;
-        m_slideshowTimer.stop();
+        m_slideshowCall.cancel();
         m_host->updateInfoString();
     }
 }
@@ -733,6 +729,16 @@ void NavigationController::nextImageSlideshow() {
     startSlideshowTimer();
 }
 
+// arms the tick, replacing any pending one: startSlideshowTimer can run again
+// before the previous tick fires (its own tail re-arms; a named-open landing
+// re-arms), and two pending ticks would advance the show twice
+void NavigationController::armSlideshowTick() {
+    m_slideshowCall.cancel();
+    m_slideshowCall = m_scheduler.after(m_slideshowIntervalMs, this, [this] {
+        nextImageSlideshow();
+    });
+}
+
 void NavigationController::startSlideshowTimer() {
     // start timer only for static images or single frame gifs
     // for proper gifs and video we get a playbackFinished() signal.
@@ -749,11 +755,11 @@ void NavigationController::startSlideshowTimer() {
     }
     m_armClockOnReady = false;
     if(!img || img->type() == STATIC) {
-        m_slideshowTimer.start();
+        armSlideshowTick();
     } else if(img->type() == ANIMATED) {
         auto anim = dynamic_cast<ImageAnimated *>(img.get());
         if(anim && anim->frameCount() <= 1)
-            m_slideshowTimer.start();
+            armSlideshowTick();
     }
 }
 
