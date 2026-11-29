@@ -49,6 +49,32 @@ void DirectoryPresenter::disconnectView() {
 
 //------------------------------------------------------------------------------
 
+bool DirectoryPresenter::isDirRow(int row) const {
+    return m_showDirs && m_model && row >= 0 && row < static_cast<int>(m_model->listing().dirCount());
+}
+
+int DirectoryPresenter::rowToFileIndex(int row) const {
+    return row - (m_showDirs ? static_cast<int>(m_model->listing().dirCount()) : 0);
+}
+
+int DirectoryPresenter::fileRow(int fileIndex) const {
+    return m_showDirs ? static_cast<int>(m_model->listing().dirCount()) + fileIndex : fileIndex;
+}
+
+QString DirectoryPresenter::pathAtRow(int row) const {
+    return isDirRow(row) ? m_model->listing().dirPathAt(row) : m_model->listing().filePathAt(rowToFileIndex(row));
+}
+
+int DirectoryPresenter::rowOfPath(const QString &path) const {
+    if(!m_model)
+        return -1;
+    if(m_showDirs && m_model->listing().containsDir(path))
+        return m_model->listing().indexOfDir(path);
+    if(m_model->listing().containsFile(path))
+        return fileRow(m_model->listing().indexOfFile(path));
+    return -1;
+}
+
 void DirectoryPresenter::syncRows() {
     if(!m_model || !m_viewSender)
         return;
@@ -69,7 +95,7 @@ void DirectoryPresenter::syncRows() {
     next.reserve(count);
     plan.reserve(count);
     for(int index = 0; index < count; ++index) {
-        const auto &entry = index < dirs ? listing.dirEntryAt(index) : listing.fileEntryAt(index - dirs);
+        const auto &entry = isDirRow(index) ? listing.dirEntryAt(index) : listing.fileEntryAt(rowToFileIndex(index));
         const int oldIndex = previous.value(entry.id, -1);
         DirectoryViewRow row;
         row.previousIndex = oldIndex;
@@ -108,18 +134,8 @@ QList<QString> DirectoryPresenter::selectedPaths() const {
         return paths;
     // const local: iterating a by-value temporary directly would detach it
     const QList<int> selection = m_view->selectedRows();
-    if(m_showDirs) {
-        for(const int i : selection) {
-            if(i < static_cast<int>(m_model->listing().dirCount()))
-                paths << m_model->listing().dirPathAt(i);
-            else
-                paths << m_model->listing().filePathAt(i - m_model->listing().dirCount());
-        }
-    } else {
-        for(const int i : selection) {
-            paths << m_model->listing().filePathAt(i);
-        }
-    }
+    for(const int i : selection)
+        paths << pathAtRow(i);
     return paths;
 }
 
@@ -133,7 +149,7 @@ void DirectoryPresenter::generateThumbnails(const QList<int> &indexes, int size,
         return;
     }
     for(int i : indexes) {
-        if(i < static_cast<int>(m_model->listing().dirCount())) {
+        if(isDirRow(i)) {
             // tmp ------------------------------------------------------------
             // gen thumb for a directory
             // TODO: optimize & move dir icon loading to shared res; then overlay
@@ -154,8 +170,7 @@ void DirectoryPresenter::generateThumbnails(const QList<int> &indexes, int size,
             // ^----------------------------------------------------------------
             m_view->setThumbnail(i, thumb);
         } else {
-            QString path = m_model->listing().filePathAt(i - m_model->listing().dirCount());
-            m_thumbnailer.getThumbnailAsync(path, size, crop, force);
+            m_thumbnailer.getThumbnailAsync(m_model->listing().filePathAt(rowToFileIndex(i)), size, crop, force);
         }
     }
 }
@@ -166,20 +181,16 @@ void DirectoryPresenter::onThumbnailReady(std::shared_ptr<Thumbnail> thumb, cons
     int index = m_model->listing().indexOfFile(filePath);
     if(index == -1)
         return;
-    m_view->setThumbnail(m_showDirs ? m_model->listing().dirCount() + index : index, thumb);
+    m_view->setThumbnail(fileRow(index), thumb);
 }
 
 void DirectoryPresenter::onItemActivated(int absoluteIndex) {
     if(!m_model)
         return;
-    if(!m_showDirs) {
-        emit fileActivated(m_model->listing().filePathAt(absoluteIndex));
-        return;
-    }
-    if(absoluteIndex < static_cast<int>(m_model->listing().dirCount()))
+    if(isDirRow(absoluteIndex))
         emit dirActivated(m_model->listing().dirPathAt(absoluteIndex));
     else
-        emit fileActivated(m_model->listing().filePathAt(absoluteIndex - m_model->listing().dirCount()));
+        emit fileActivated(m_model->listing().filePathAt(rowToFileIndex(absoluteIndex)));
 }
 
 QString DirectoryPresenter::currentPath() const {
@@ -188,10 +199,7 @@ QString DirectoryPresenter::currentPath() const {
     const int row = m_view->currentRow();
     if(row < 0 || !m_view->selectedRows().contains(row))
         return {};
-    const int dirs = static_cast<int>(m_model->listing().dirCount());
-    if(m_showDirs && row < dirs)
-        return m_model->listing().dirPathAt(row);
-    return m_model->listing().filePathAt(m_showDirs ? row - dirs : row);
+    return pathAtRow(row);
 }
 
 void DirectoryPresenter::onDraggedOut() {
@@ -201,7 +209,7 @@ void DirectoryPresenter::onDraggedOut() {
 void DirectoryPresenter::onDraggedOver(int index) {
     if(!m_model || m_view->selectedRows().contains(index))
         return;
-    if(showDirs() && index < static_cast<int>(m_model->listing().dirCount()))
+    if(isDirRow(index))
         m_view->setDragHover(index);
 }
 
@@ -214,7 +222,7 @@ void DirectoryPresenter::onDroppedInto(const QMimeData *data, QObject *source, i
         return;
     // ignore drops into a file
     // todo: drop into a current dir when target is a file
-    if(showDirs() && targetIndex >= static_cast<int>(m_model->listing().dirCount()))
+    if(m_showDirs && !isDirRow(targetIndex))
         return;
 
     // convert urls to qstrings
@@ -225,7 +233,7 @@ void DirectoryPresenter::onDroppedInto(const QMimeData *data, QObject *source, i
 
     // get target dir path
     QString destDir;
-    if(showDirs() && targetIndex < static_cast<int>(m_model->listing().dirCount()))
+    if(isDirRow(targetIndex))
         destDir = m_model->listing().dirPathAt(targetIndex);
     if(destDir.isEmpty()) // fallback to the current dir
         destDir = m_model->listing().directoryPath();
@@ -238,15 +246,10 @@ void DirectoryPresenter::onDroppedInto(const QMimeData *data, QObject *source, i
 void DirectoryPresenter::selectAndFocus(const QString &path) {
     if(!m_model || !m_view || path.isEmpty())
         return;
-    if(m_model->listing().containsDir(path) && showDirs()) {
-        int dirIndex = m_model->listing().indexOfDir(path);
-        m_view->select(dirIndex);
-        m_view->focusOn(dirIndex);
-    } else if(m_model->listing().containsFile(path)) {
-        int fileIndex = showDirs() ? m_model->listing().indexOfFile(path) + m_model->listing().dirCount()
-                                   : m_model->listing().indexOfFile(path);
-        m_view->select(fileIndex);
-        m_view->focusOn(fileIndex);
+    const int row = rowOfPath(path);
+    if(row != -1) {
+        m_view->select(row);
+        m_view->focusOn(row);
     }
 }
 

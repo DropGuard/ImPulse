@@ -78,6 +78,20 @@ class DirectoryPresenter : public QObject {
     void onDroppedInto(const QMimeData *data, QObject *source, int targetIndex);
 
   private:
+    // "directories occupy the front rows when showDirs is on", spelled once:
+    // what a view row is, what it names, and where a listing entry sits. A
+    // wrong offset is silent - the grid still splices, just one row away from
+    // the entry the event named - which is why the arithmetic lives here and
+    // nowhere else.
+    bool isDirRow(int row) const;
+    // the listing's file index a view row stands for (defined for file rows)
+    int rowToFileIndex(int row) const;
+    // the inverse, for a thumbnail coming back by its file path
+    int fileRow(int fileIndex) const;
+    // the dir's or the file's path, whatever the row is
+    QString pathAtRow(int row) const;
+    // the view row a listing path sits at, -1 when the listing lacks it
+    int rowOfPath(const QString &path) const;
     // observes; the Qt parent tree owns the view widget
     IDirectoryView *m_view = nullptr;
     // the same widget, seen as the QObject it also is: the disconnect needs to
