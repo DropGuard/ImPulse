@@ -248,14 +248,14 @@ TEST_F(TestCoreDelivery, renamingTheCurrentFileConvergesTheListingAndLandsOnTheN
     EXPECT_TRUE(!core().directoryModel()->isLoaded(from)); // and the old name is gone from memory
 }
 
-// The other half of 跟手: a rename this process never issued, done by another
-// program while the view sits on the file. No call site knows the
-// destination, so only the event can carry the view across — which is what
-// Core::onFileRenamed is for, and the reason the old pendingRenameTarget
-// arm in onFileAdded is gone: an arm that had to be armed by the code
-// performing the rename could never fire for a rename it did not perform.
-// The name change also crosses a sort boundary (aardvark -> zebra under name
-// sort), so the row moves and the view still has to land on it.
+// The other half of the view following its file: a rename this process never
+// issued, done by another program while the view sits on the file. No call
+// site knows the destination, so only the event can carry the view across —
+// which is what Core::onFileRenamed is for, and the reason the old
+// pendingRenameTarget arm in onFileAdded is gone: an arm that had to be armed
+// by the code performing the rename could never fire for a rename it did not
+// perform. The name change also crosses a sort boundary (aardvark -> zebra
+// under name sort), so the row moves and the view still has to land on it.
 TEST_F(TestCoreDelivery, externallyRenamingTheCurrentFileKeepsItTheCurrentFile) {
     const QString dir = uniqueDir("extrenamelanding");
     const QString from = QDir(dir).filePath("aardvark.png");
