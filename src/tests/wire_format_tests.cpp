@@ -168,6 +168,34 @@ TEST_F(TestWireFormat, aSiblingSectionTheArenaDoesNotHoldIsRejected) {
     EXPECT_TRUE(!EngineBridge::parseListing(arena.left(32), snapshot));
 }
 
+TEST_F(TestWireFormat, openedSectionVariantsAreClosed) {
+    // 52 zero bytes: a complete empty listing opened as a folder (header 32,
+    // no directory bytes, opened_as DIR + named_len 0, the 12-byte sibling
+    // section). The two variants are closed — a file open names its file, a
+    // folder open names nothing — and either pairing broken is drifted
+    // framing, not a listing with an odd extra field.
+    EngineBridge::Snapshot snapshot;
+    EXPECT_TRUE(EngineBridge::parseListing(QByteArray(52, '\0'), snapshot));
+
+    QByteArray fileWithoutName(52, '\0');
+    fileWithoutName[32] = char(QIMGV_OPENED_FILE);
+    EXPECT_TRUE(!EngineBridge::parseListing(fileWithoutName, snapshot));
+
+    // folder open carrying a name: one named byte, sibling section at 41..52
+    QByteArray folderWithName(53, '\0');
+    folderWithName[36] = 1; // named_len
+    folderWithName[40] = 'x';
+    EXPECT_TRUE(!EngineBridge::parseListing(folderWithName, snapshot));
+
+    // the legitimate pairing decodes and keeps the name
+    QByteArray fileWithName(53, '\0');
+    fileWithName[32] = char(QIMGV_OPENED_FILE);
+    fileWithName[36] = 1;
+    fileWithName[40] = 'x';
+    EXPECT_TRUE(EngineBridge::parseListing(fileWithName, snapshot));
+    EXPECT_EQ(snapshot.named, QStringLiteral("x"));
+}
+
 // settings.h orders the modes name, name-desc, size, size-desc, time,
 // time-desc; the wire codes swap the size and time pairs. Mapping them
 // positionally sorts by the wrong column, which never crashes and always

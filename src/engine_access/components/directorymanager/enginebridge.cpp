@@ -261,6 +261,14 @@ bool EngineBridge::parseListing(const QByteArray &arena, Snapshot &out) {
     const quint32 namedLength = read32();
     if(openedAs > QIMGV_OPENED_FILE || namedLength > quint64(end - cursor))
         return false;
+    // The two variants are closed (model.rs write_listing): a file open names
+    // its file, a folder open names nothing. Either pairing broken is drifted
+    // framing, not a listing with an odd extra field — accepting it would hand
+    // the mirror a name it can neither attach nor ignore.
+    if(openedAs == QIMGV_OPENED_FILE && namedLength == 0)
+        return false;
+    if(openedAs == QIMGV_OPENED_DIR && namedLength != 0)
+        return false;
     snapshot.named = readString(namedLength);
     if(end - cursor < 12)
         return false;
