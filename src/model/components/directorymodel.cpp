@@ -23,7 +23,7 @@ DirectoryModel::DirectoryModel(WorkerPool &pool, EngineBridge &bridge, QObject *
     connect(&m_draftStore, &EditDraftStore::writeFailed, this, &DirectoryModel::editDraftWriteFailed);
     connect(&m_loader, &Loader::loadFinished, this, &DirectoryModel::onImageReady);
     connect(&m_loader, &Loader::loadFailed, this, [this](const QString &path) {
-        if(!saveRefreshPending(path) && !m_reloads.contains(path))
+        if(!redisplayHeld(path))
             emit loadFailed(path);
     });
 }
@@ -114,7 +114,7 @@ bool DirectoryModel::loaderBusy() const {
 }
 
 void DirectoryModel::onImageReady(std::shared_ptr<Image> img, const QString &path, bool scaled) {
-    if(saveRefreshPending(path) || m_reloads.contains(path)) {
+    if(redisplayHeld(path)) {
         qCDebug(lcSchedModel) << "frame withheld: a save or reload owns" << path;
         return;
     }
@@ -250,6 +250,12 @@ bool DirectoryModel::saveRefreshPending(const QString &path) const {
     return std::any_of(m_editFlights.cbegin(), m_editFlights.cend(), [&path](const EditFlight &flight) {
         return flight.refreshingPaths.contains(path);
     });
+}
+
+// "a save or a reload owns this path's redisplay" — the judgment the frame
+// path describes in prose, now spelled once instead of six ways.
+bool DirectoryModel::redisplayHeld(const QString &path) const {
+    return saveRefreshPending(path) || m_reloads.contains(path);
 }
 
 void DirectoryModel::reloadSaveImage(quint64 ticket, const QString &path, const QString &changed) {
@@ -896,7 +902,7 @@ void DirectoryModel::load(const QString &filePath, bool asyncHint) {
         emit imageReady(edited, filePath, false);
         return;
     }
-    if(!m_dirManager.containsFile(filePath) || m_reloads.contains(filePath) || saveRefreshPending(filePath))
+    if(!m_dirManager.containsFile(filePath) || redisplayHeld(filePath))
         return;
     if(!m_cache.contains(filePath)) {
         if(!asyncHint)
@@ -928,7 +934,7 @@ void DirectoryModel::reload(const QString &filePath) {
 }
 
 void DirectoryModel::startReload(const QString &path) {
-    if(m_reloads.contains(path) || saveRefreshPending(path))
+    if(redisplayHeld(path))
         return;
     const quint64 entryId = m_dirManager.fileEntryAt(m_dirManager.indexOfFile(path)).id;
     if(entryId == 0)
@@ -985,8 +991,7 @@ void DirectoryModel::loadPathImpl(const QString &filePath, bool forward, bool wi
         emit imageReady(edited, filePath, false);
         return;
     }
-    if((!allowUnlisted && !m_dirManager.containsFile(filePath)) || m_reloads.contains(filePath) ||
-       saveRefreshPending(filePath))
+    if((!allowUnlisted && !m_dirManager.containsFile(filePath)) || redisplayHeld(filePath))
         return;
     QSet<QString> window;
     window.insert(filePath);
@@ -1019,8 +1024,7 @@ void DirectoryModel::loadPathImpl(const QString &filePath, bool forward, bool wi
 }
 
 void DirectoryModel::preload(const QString &filePath) {
-    if(m_dirManager.containsFile(filePath) && !m_cache.contains(filePath) && !m_reloads.contains(filePath) &&
-       !saveRefreshPending(filePath))
+    if(m_dirManager.containsFile(filePath) && !m_cache.contains(filePath) && !redisplayHeld(filePath))
         m_loader.loadAsync(filePath, LoadPolicy::fromSettings()); // tier-1 scaled
 }
 

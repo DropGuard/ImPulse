@@ -272,6 +272,11 @@ class DirectoryModel : public QObject {
     void onSaveFinished(quint64 ticket, const QString &path, SaveResult result, SaveJob::Receipt receipt);
     void reloadSaveImage(quint64 ticket, const QString &path, const QString &changed);
     bool saveRefreshPending(const QString &path) const;
+    // One judgment, one spelling: the path's redisplay is spoken for — a save
+    // flight still owes the file its refresh, or a reload is in flight. Every
+    // frame delivery and every new decode request asks this first; a delivery
+    // that skips it lands a stale frame over the save's own redisplay.
+    bool redisplayHeld(const QString &path) const;
     bool publishImage(const std::shared_ptr<Image> &img, const QString &path, bool scaled);
     // The load body the public entries share; `allowUnlisted` is the named
     // open's single exception to membership (loadNamed).
