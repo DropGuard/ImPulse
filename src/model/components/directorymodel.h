@@ -12,7 +12,7 @@
 #include "directorymanager/directorymanager.h"
 #include "documentinput.h"
 #include "editdraftstore.h"
-#include "fullpixelsjob.h"
+#include "fullpixelscoordinator.h"
 #include "savejob.h"
 #include "scaler/scaler.h"
 #include "loader/loader.h"
@@ -94,8 +94,8 @@ class DirectoryModel : public QObject {
     // whose honest answer for an undecodable file is "nothing is held".
     std::shared_ptr<Image> cachedImage(const QString &filePath) const;
 
-    using PixelResult = FullPixelsJob::Result;
-    using PixelCompletion = std::function<void(PixelResult)>;
+    using PixelResult = FullPixelsCoordinator::PixelResult;
+    using PixelCompletion = FullPixelsCoordinator::PixelCompletion;
     // Captures this path's row and directory epoch. Completion is always queued
     // to this object's thread and guarded by receiver's lifetime.
     void requestFullPixels(const QString &path, QObject *receiver, PixelCompletion completion);
@@ -160,16 +160,6 @@ class DirectoryModel : public QObject {
     using EntryRef = DocumentInput::EntryRef;
     using DiskStamp = DocumentInput::DiskStamp;
     using OperationContext = DocumentInput::OperationContext;
-    struct FullPixelsFlight {
-        TaskTicket ticket;
-        EntryRef requested;
-        QString path;
-        QPointer<QObject> receiver;
-        PixelCompletion completion;
-        DocumentInput::ExecutionPhase phase = DocumentInput::ExecutionPhase::Queued;
-        DocumentInput::SourceBinding source;
-        DocumentInput::InputVersion input;
-    };
 
     WorkerPool &m_pool;
     DirectoryManager m_dirManager;
@@ -183,22 +173,10 @@ class DirectoryModel : public QObject {
     // Retained through UI delivery, not just while the worker is busy.
     QHash<QString, ReloadFlight> m_reloads;
     quint64 m_nextReloadTicket = 0;
-    QHash<quint64, FullPixelsFlight> m_fullPixelsFlights;
-    quint64 m_nextFullPixelsTicket = 0;
-    QHash<QString, quint64> m_draftRevisions;
-    quint64 m_nextDraftRevision = 0;
     quint64 m_directoryEpoch = 0;
-    static DiskStamp stampFor(const QString &path);
     EntryRef entryRefAt(const QString &path) const;
     DocumentInput::MirrorSnapshot mirrorAt(const QString &path) const;
     DocumentInput::DraftSnapshot draftAt(const QString &path) const;
-    void startFullPixels(quint64 ticket, const OperationContext &context);
-    void submitFullPixels(quint64 ticket);
-    void queueFullPixelsResult(quint64 ticket, PixelResult result);
-    void finishFullPixels(quint64 ticket, PixelResult result);
-    bool fullPixelsStillCurrent(const FullPixelsFlight &flight) const;
-    void bumpDraftRevision(const QString &path);
-    void retireFullPixels(quint64 ticket);
     void startReload(const QString &path);
     void reloadImage(quint64 ticket, const QString &path);
     struct EditDraft {
@@ -263,6 +241,9 @@ class DirectoryModel : public QObject {
     };
     QHash<QString, EditFlight> m_editFlights;
     quint64 m_nextEditTicket = 0;
+    // the full-pixels flights, as their own owner; declared last so its pool
+    // drain (its destructor) runs first when this object dies
+    FullPixelsCoordinator m_fullPixels;
     void enqueueEditStep(const QString &path, EditStep step);
     void dispatchEditSteps(const QString &path);
     void retireEditPipeline(const QString &path, const std::shared_ptr<EditPipeline> &pipeline);

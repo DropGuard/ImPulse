@@ -1,5 +1,6 @@
 #include "documentinput.h"
 
+#include <QFileInfo>
 #include <utility>
 
 namespace DocumentInput {
@@ -12,6 +13,12 @@ bool isSourceSave(const SaveOutput &output, ExecutionPhase phase, EntryRef entry
            receipt.path == output.destination && receipt.modified.isValid() && receipt.size >= 0;
 }
 } // namespace
+
+DiskStamp diskStampFor(const QString &path) {
+    QFileInfo info(path);
+    info.refresh();
+    return {info.isFile(), info.lastModified(), info.isFile() ? info.size() : -1};
+}
 
 bool mirrorMatchesStamp(const MirrorSnapshot &mirror, const DiskStamp &stamp) {
     return mirror.entry.entryId != 0 && stamp.isFile && stamp.modified.isValid() && stamp.size >= 0 &&

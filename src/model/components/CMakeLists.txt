@@ -5,6 +5,7 @@ target_sources(qimgv_model PRIVATE
     directorypresenter.cpp
     editdraftstore.cpp
     editjob.cpp
+    fullpixelscoordinator.cpp
     savejob.cpp
 
     scriptmanager/scriptmanager.cpp

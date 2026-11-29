@@ -97,6 +97,9 @@ enum class BindingState {
 };
 
 bool mirrorMatchesStamp(const MirrorSnapshot &mirror, const DiskStamp &stamp);
+// one stat of the disk as it stands now: the stamp a binding captures, and
+// the one a delivery's freshness check re-takes
+DiskStamp diskStampFor(const QString &path);
 
 class SourceBinding {
   public:
