@@ -620,6 +620,134 @@ TEST_F(TestCoreNav, aNamedFileThatIsNotAnImageIsRefused) {
     EXPECT_NE(core.currentFilePath(), txt);
 }
 
+// The first frame of a named open no longer waits for enumeration: the decode
+// is submitted while the engine is still scanning, and the landing adopts the
+// row afterwards. Straight-line after the open, no event has been processed, so
+// the landing provably has not happened and the decode provably has.
+TEST_F(TestCoreNav, aColdOpenSubmitsTheFirstFrameBeforeTheListingLands) {
+    const QString dir = uniqueDir("firstframe");
+    const QString file = QDir(dir).filePath("first.png");
+    writeImage(file);
+
+    Core core;
+    ASSERT_TRUE(core.loadPath(file));
+    EXPECT_EQ(core.currentFilePath(), file);
+    EXPECT_FALSE(core.directoryModel()->listing().containsFile(file));
+    EXPECT_FALSE(core.directoryModel()->listing().isSettled());
+    EXPECT_TRUE(core.directoryModel()->loaderBusy()) << "the cold open waited for its listing";
+    EXPECT_TRUE(core.firstFramePending());
+
+    // the landing adopts: the row exists, the open completes, the frame stays
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_TRUE(core.directoryModel()->listing().containsFile(file));
+    EXPECT_EQ(core.currentFilePath(), file);
+    EXPECT_TRUE(core.directoryModel()->isLoaded(file));
+}
+
+// A refused name is retired, not merely hidden: the provisional path stops
+// being current, nothing stays cached under it, and no load is left in flight.
+TEST_F(TestCoreNav, aRefusedNamedOpenRetiresItsProvisionalFrame) {
+    const QString dir = uniqueDir("refusednamed");
+    writeImage(QDir(dir).filePath("a.png"));
+    const QString txt = makeTxt(dir, "notes.txt", "just some text");
+
+    coretest::FakeOverlayHost overlayFake;
+    Core::Deps deps;
+    deps.overlays = &overlayFake;
+    Core core(deps);
+    ASSERT_TRUE(core.loadPath(txt));
+    EXPECT_EQ(core.currentFilePath(), txt); // provisional, from the open
+
+    ASSERT_TRY_TRUE_TIMEOUT(overlayFake.errorCalls > 0, 10000);
+    EXPECT_TRUE(overlayFake.lastError.contains(txt));
+    EXPECT_TRUE(core.currentFilePath().isEmpty()) << "the refused path stayed current";
+    EXPECT_FALSE(core.directoryModel()->cachedImage(txt)) << "the refused frame stayed cached";
+    EXPECT_EQ(core.directoryModel()->listing().indexOfFile(txt), -1);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_FALSE(core.directoryModel()->loaderBusy()) << "a decode outlived the refusal";
+}
+
+// Opening the same file twice while its listing is in flight arms the same
+// landing twice. The second arm must not mistake the first adoption's frame for
+// an obsolete open and retire it.
+TEST_F(TestCoreNav, aDuplicateColdOpenAdoptsTheSameFrameTwice) {
+    const QString dir = uniqueDir("doubleopen");
+    const QString file = QDir(dir).filePath("twice.png");
+    writeImage(file);
+
+    Core core;
+    ASSERT_TRUE(core.loadPath(file));
+    ASSERT_TRUE(core.loadPath(file));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(core.currentFilePath(), file);
+    EXPECT_TRUE(core.directoryModel()->listing().containsFile(file));
+    EXPECT_TRUE(core.directoryModel()->isLoaded(file));
+}
+
+// The engine accepted the open and then failed its own scan: no landing will
+// ever adopt the name, so the provisional frame is retired when the failure
+// arrives. (The arrival itself is the engine's timing; the test drives the
+// production signal, as the overlay tests drive loadFailed.)
+TEST_F(TestCoreNav, anEngineOpenFailureRetiresTheProvisionalFrame) {
+    const QString dir = uniqueDir("openfail");
+    const QString file = QDir(dir).filePath("victim.png");
+    writeImage(file);
+
+    coretest::FakeOverlayHost overlayFake;
+    Core::Deps deps;
+    deps.overlays = &overlayFake;
+    Core core(deps);
+    ASSERT_TRUE(core.loadPath(file));
+    EXPECT_EQ(core.currentFilePath(), file); // provisional
+
+    emit core.directoryModel()->listing().loadingFailed(dir);
+    EXPECT_TRUE(core.currentFilePath().isEmpty());
+    EXPECT_FALSE(core.directoryModel()->isLoaded(file));
+    EXPECT_TRUE(overlayFake.lastError.contains(dir)) << qPrintable(overlayFake.lastError);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+}
+
+// A row step issued while the named open's row is still landing is queued, not
+// run against the previous listing and not dropped. Straight-line after the
+// open, the landing provably has not happened, so this is the window itself.
+TEST_F(TestCoreNav, aRowStepIssuedDuringTheColdOpenRunsAtTheLanding) {
+    const QString dir = uniqueDir("coldstep");
+    const QString a = QDir(dir).filePath("a.png");
+    const QString b = QDir(dir).filePath("b.png");
+    writeImage(a);
+    writeImage(b);
+
+    Core core;
+    ASSERT_TRUE(core.loadPath(a));
+    ASSERT_EQ(core.currentFilePath(), a);
+    ASSERT_FALSE(core.directoryModel()->listing().containsFile(a));
+    actionManager->action("nextImage")->trigger();
+    EXPECT_EQ(core.currentFilePath(), a) << "the step ran before its row existed";
+
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(core.currentFilePath(), b);
+    EXPECT_TRUE(core.directoryModel()->isLoaded(b));
+}
+
+// A queued step is retired with the name it waited on: a refusal has no rows
+// to step to.
+TEST_F(TestCoreNav, aRowStepWaitingOnARefusedNameIsRetired) {
+    const QString dir = uniqueDir("coldretire");
+    writeImage(QDir(dir).filePath("a.png"));
+    const QString txt = makeTxt(dir, "notes.txt", "just some text");
+
+    coretest::FakeOverlayHost overlayFake;
+    Core::Deps deps;
+    deps.overlays = &overlayFake;
+    Core core(deps);
+    ASSERT_TRUE(core.loadPath(txt));
+    actionManager->action("nextImage")->trigger();
+
+    ASSERT_TRY_TRUE_TIMEOUT(overlayFake.errorCalls > 0, 10000);
+    EXPECT_TRUE(core.currentFilePath().isEmpty()) << "the retired step landed on a row anyway";
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+}
+
 // Showing an image hands its EXIF to the info overlay, and the tags were read
 // lazily on that first ask: an Exiv2 open and parse of the file on the UI
 // thread for every image shown, decoded on the pool or not. The read belongs

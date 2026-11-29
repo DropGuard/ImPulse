@@ -468,6 +468,11 @@ DocumentInput::DraftSnapshot DirectoryModel::draftAt(const QString &path) const 
 }
 
 void DirectoryModel::requestFullPixels(const QString &path, QObject *receiver, PixelCompletion completion) {
+    // Row-bound like editImage and saveFile: while the named open's row has
+    // not landed there is no identity to name, and the FIFO would carry id 0
+    // through guards that only ever see two equal bogus references.
+    if(entryRefAt(path).entryId == 0)
+        return;
     FullPixelsFlight flight;
     flight.ticket = {++m_nextFullPixelsTicket};
     flight.requested = entryRefAt(path);
@@ -958,11 +963,28 @@ void DirectoryModel::reloadImage(quint64 ticket, const QString &path) {
 }
 
 void DirectoryModel::loadFocused(const QString &filePath, bool forward, bool withPreload) {
+    loadPathImpl(filePath, forward, withPreload, false);
+}
+
+void DirectoryModel::loadNamed(const QString &filePath) {
+    // no direction and no neighbour to preload: the listing that would name
+    // them is exactly what this load does not wait for
+    loadPathImpl(filePath, true, false, true);
+}
+
+void DirectoryModel::discardNamed(const QString &filePath) {
+    m_loader.invalidate(filePath);
+    unload(filePath);
+    m_scaledCache.remove(filePath);
+}
+
+void DirectoryModel::loadPathImpl(const QString &filePath, bool forward, bool withPreload, bool allowUnlisted) {
     if(auto edited = editedImageAt(filePath)) {
         emit imageReady(edited, filePath, false);
         return;
     }
-    if(!m_dirManager.containsFile(filePath) || m_reloads.contains(filePath) || saveRefreshPending(filePath))
+    if((!allowUnlisted && !m_dirManager.containsFile(filePath)) || m_reloads.contains(filePath) ||
+       saveRefreshPending(filePath))
         return;
     QSet<QString> window;
     window.insert(filePath);
@@ -988,6 +1010,10 @@ void DirectoryModel::preload(const QString &filePath) {
     if(m_dirManager.containsFile(filePath) && !m_cache.contains(filePath) && !m_reloads.contains(filePath) &&
        !saveRefreshPending(filePath))
         m_loader.loadAsync(filePath, LoadPolicy::fromSettings()); // tier-1 scaled
+}
+
+bool DirectoryModel::scaledCacheHolds(const QString &filePath) const {
+    return m_scaledCache.contains(filePath);
 }
 
 // tier-2: full-res re-decode of a tier-1 cached image

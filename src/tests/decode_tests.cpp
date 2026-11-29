@@ -318,6 +318,30 @@ TEST_F(TestDecode, aFrameOlderThanTheDiskIsNeverPublished) {
     EXPECT_EQ(model.cachedImage(path)->size(), QSize(20, 10)) << "the cache settled on the stale frame";
 }
 
+// A named open's first frame does not wait for membership: the explicit name
+// is the authority to decode, and the landing confirms (or retires) the row
+// afterwards. Nothing here has opened the file's directory.
+TEST_F(TestDecode, aNamedLoadPublishesWithoutWaitingForTheListing) {
+    resetFixture();
+    const QString path = m_fixtureDir + "/named-only.png";
+    ASSERT_TRUE(writeBigImage(path, "png", QSize(16, 8)));
+
+    WorkerPool pool(2);
+    DirectoryModel model(pool, EngineBridge::instance());
+    QSignalSpy ready(&model, &DirectoryModel::imageReady);
+    EXPECT_TRUE(model.listing().directoryPath().isEmpty());
+
+    model.loadNamed(path);
+    EXPECT_TRUE(model.loaderBusy());
+    ASSERT_TRY_TRUE_TIMEOUT(ready.count() == 1, 10000);
+    EXPECT_EQ(ready.at(0).at(1).toString(), path);
+    EXPECT_TRUE(!model.listing().containsFile(path)) << "the listing named the file";
+    ASSERT_TRUE(model.isLoaded(path));
+
+    model.discardNamed(path);
+    EXPECT_FALSE(model.isLoaded(path)) << "the retired frame stayed cached";
+}
+
 TEST_F(TestDecode, fullQualityLoadRunsOnThePoolAndSettlesAfterDelivery) {
     resetFixture();
     const QSize orig = offscreenScreenPixels() * 2;

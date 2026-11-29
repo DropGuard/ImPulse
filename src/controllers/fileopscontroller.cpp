@@ -249,14 +249,18 @@ void FileOpsController::showInDirectory() {
 // keypress copies the current file into the configured folder — no dialog,
 // no clobbering. Unconfigured, it says so instead of guessing.
 void FileOpsController::quickCopyToFixedDirectory() {
-    if(!m_model || m_model->listing().isEmpty() || m_selection.selectedPath().isEmpty())
+    // The copy names a path, not a row: it must work for the file the user just
+    // opened while that open's listing is still landing. An empty selection is
+    // the only "nothing to copy".
+    const QString source = m_selection.selectedPath();
+    if(source.isEmpty())
         return;
     QString destDir = settings->quickCopyDirectory();
     if(destDir.isEmpty()) {
         m_overlays->showMessage(tr("Set the quick copy folder in settings first"));
         return;
     }
-    QFileInfo srcFi(m_selection.selectedPath());
+    QFileInfo srcFi(source);
     if(!srcFi.isFile()) {
         m_overlays->showMessage(tr("Quick copy: not a regular file"));
         return;
@@ -267,7 +271,7 @@ void FileOpsController::quickCopyToFixedDirectory() {
         return;
     }
     FileOpResult result;
-    FileOperations::copyFileTo(m_selection.selectedPath(), destDir, false, result);
+    FileOperations::copyFileTo(source, destDir, false, result);
     if(result == FileOpResult::SUCCESS)
         m_overlays->showMessage(tr("Copied to ") + destDir);
     else
@@ -533,15 +537,19 @@ void FileOpsController::moveCurrentFile(const QString &destDirectory) {
 }
 
 void FileOpsController::copyCurrentFile(const QString &destDirectory) {
-    if(m_model->listing().isEmpty())
+    // Path-bound, like the quick copy: the file on screen can be copied before
+    // its listing lands. The listing is not the authority here; an empty
+    // selection ("nothing on screen") is.
+    const QString source = m_selection.selectedPath();
+    if(source.isEmpty())
         return;
     FileOpResult result;
-    m_model->copyFileTo(m_selection.selectedPath(), destDirectory, false, result);
+    m_model->copyFileTo(source, destDirectory, false, result);
     if(result == FileOpResult::SUCCESS) {
         m_overlays->showMessageSuccess(tr("File copied."));
     } else if(result == FileOpResult::DESTINATION_FILE_EXISTS) {
         if(m_ui->showConfirmation(tr("File exists"), tr("Destination file exists. Overwrite?")))
-            m_model->copyFileTo(m_selection.selectedPath(), destDirectory, true, result);
+            m_model->copyFileTo(source, destDirectory, true, result);
     }
     if(result != FileOpResult::SUCCESS && result != FileOpResult::DESTINATION_FILE_EXISTS)
         outputError(result);

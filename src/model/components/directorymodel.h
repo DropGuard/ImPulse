@@ -54,8 +54,25 @@ class DirectoryModel : public QObject {
     // nothing decoded) — and the display follows load()'s rules: a cache hit
     // shows instantly, a queued or running decode delivers when it lands.
     void loadFocused(const QString &filePath, bool forward, bool withPreload);
+    // The first frame of the file the user named on this open, started while
+    // the engine is still enumerating the directory — the load no longer waits
+    // for the listing to land. Only the explicitly named path may take this
+    // route: everything else is loaded because the listing named it, and
+    // membership stays the listing's decision (the engine applies it). The
+    // frame can therefore be shown for a file the landing then refuses; the
+    // open's landing adopts or discards it, and discardNamed retires whatever
+    // this started (frame delivery, cache) so nothing outlives the verdict.
+    void loadNamed(const QString &filePath);
+    // The listing refused the named file, or the open was superseded. The
+    // generation bump drops a delivery still queued in front of the loader's
+    // check; a decode already inside run() cannot be stopped individually (the
+    // pool cancels per owner), so it finishes unobserved.
+    void discardNamed(const QString &filePath);
     void preload(const QString &filePath);
     void upgradeToFull(const QString &filePath);
+    // whether what is cached for the path is the tier-1 (scaled) form — the
+    // upgrade decision, without decoding
+    bool scaledCacheHolds(const QString &filePath) const;
 
     void copyFileTo(const QString &srcFile, const QString &destDirPath, bool force, FileOpResult &result);
     void moveFileTo(const QString &srcFile, const QString &destDirPath, bool force, FileOpResult &result);
@@ -255,6 +272,9 @@ class DirectoryModel : public QObject {
     void reloadSaveImage(quint64 ticket, const QString &path, const QString &changed);
     bool saveRefreshPending(const QString &path) const;
     bool publishImage(const std::shared_ptr<Image> &img, const QString &path, bool scaled);
+    // The load body the public entries share; `allowUnlisted` is the named
+    // open's single exception to membership (loadNamed).
+    void loadPathImpl(const QString &filePath, bool forward, bool withPreload, bool allowUnlisted);
     void finishSaveRefresh(quint64 ticket, const QString &path, const QString &changed);
     void completeSave(quint64 ticket, const QString &path);
     bool landEdit(const EditFlight &flight, const QString &path, const std::shared_ptr<ImageStatic> &base,

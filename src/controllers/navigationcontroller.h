@@ -9,6 +9,7 @@
 #include <QTimer>
 #include <functional>
 #include <memory>
+#include <vector>
 
 #include "settings.h" // ViewMode, SortingMode
 #include "utils/folderend.h"
@@ -139,6 +140,11 @@ class NavigationController : public QObject {
     void onFilesReconciled(const ListingFileChanges &changes);
     // true when the folder key has to wait for the neighbours; `retry` runs it again
     bool awaitSiblings(std::function<void()> retry);
+    // A command that steps by listing row, issued while the named open's row is
+    // still landing: queued, not guessed. The queue drains in order at adoption;
+    // a refusal retires it (and reset, and a superseding open).
+    void deferRowCommand(std::function<void()> command);
+    void runDeferredRowCommands();
 
     // the navigation slice of State this controller writes: currentFilePath,
     // directoryPath, viewMode, slideshow, shuffle, pendingListedToken,
@@ -161,6 +167,17 @@ class NavigationController : public QObject {
     // arm waits for that file's imageReady (or loadFailed) instead of guessing
     bool m_armClockOnReady = false;
     bool m_framePending = false;
+    // The cold open whose first frame runs before its listing lands. Set at
+    // the open, cleared when the landing adopts or refuses the name; while it
+    // is non-empty the path has no row, so commands that name a row refuse
+    // (DirectoryModel) and a decode failure is not announced until the
+    // landing's verdict decides what there is to say.
+    QString m_namedOpenFile;
+    bool m_namedFrameShown = false;
+    bool m_namedLoadFailed = false;
+    // Row-stepping commands that arrived before the named open's row landed.
+    // They run at adoption, in arrival order; a refusal clears them unrun.
+    std::vector<std::function<void()>> m_deferredRowCommands;
     Randomizer m_randomizer;
     FolderEndAction m_folderEndAction;
     bool m_loopSlideshow;
