@@ -53,7 +53,6 @@ target_sources(qimgv_widgets PRIVATE
     overlays/fullscreeninfooverlayproxy.cpp
     overlays/imageinfooverlay.cpp
     overlays/imageinfooverlayproxy.cpp
-    overlays/mapoverlay.cpp
     overlays/renameoverlay.cpp
     overlays/saveconfirmoverlay.cpp
     overlays/videocontrols.cpp
