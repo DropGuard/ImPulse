@@ -47,12 +47,13 @@ class DirectoryModel : public QObject {
     }
 
     void load(const QString &filePath, bool asyncHint);
-    void load(const QString &filePath, bool asyncHint, bool scaled);
     // The flip: one drain pass maintains the flight window — the target
     // promotes to priority 2, the direction neighbor survives at 0, everything
     // else queued dies (queued jobs have not started, so dropping them costs
     // nothing decoded) — and the display follows load()'s rules: a cache hit
-    // shows instantly, a queued or running decode delivers when it lands.
+    // shows instantly, a queued or running decode delivers when it lands. The
+    // upgrade of a tier-1 cached image belongs to the dwell the delivered
+    // frame schedules in the view, never to a submit on the load path itself.
     void loadFocused(const QString &filePath, bool forward, bool withPreload);
     // The first frame of the file the user named on this open, started while
     // the engine is still enumerating the directory — the load no longer waits

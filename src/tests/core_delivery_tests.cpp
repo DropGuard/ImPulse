@@ -31,6 +31,7 @@
 #include "components/directorymanager/enginebridge.h"
 #include "core.h"
 #include "core_test_helpers.h"
+#include "manual_scheduler.h"
 #include "pool_hold.h"
 #include "settings.h"
 #include "engine_stack_fixture.h"
@@ -370,7 +371,7 @@ TEST_F(TestCoreDelivery, f5ReloadIsAsyncDeduplicatedAndSettlesAfterUiDelivery) {
     auto model = core.directoryModel();
     ASSERT_TRUE(model->setDirectory(dir));
     ASSERT_TRY_TRUE_TIMEOUT(model->listing().containsFile(file) && model->listing().isSettled(), 10000);
-    model->load(file, false, false); // prewarm one full-quality cache entry
+    model->load(file, false); // prewarm one full-quality cache entry
     ASSERT_TRY_TRUE_TIMEOUT(model->cachedImage(file) && !model->loaderBusy(), 10000);
     ASSERT_TRUE(core.loadPath(file));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
@@ -451,8 +452,8 @@ TEST_F(TestCoreDelivery, aReloadForACompletingOrFailingAfterSwitchToBDoesNotTouc
     ASSERT_TRUE(model->setDirectory(dir));
     ASSERT_TRY_TRUE_TIMEOUT(
         model->listing().containsFile(a) && model->listing().containsFile(b) && model->listing().isSettled(), 10000);
-    model->load(a, false, false);
-    model->load(b, false, false);
+    model->load(a, false);
+    model->load(b, false);
     ASSERT_TRY_TRUE_TIMEOUT(model->cachedImage(a) && model->cachedImage(b) && !model->loaderBusy(), 10000);
     ASSERT_TRUE(core.loadPath(a));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
@@ -520,20 +521,23 @@ TEST_F(TestCoreDelivery, aReloadForACompletingOrFailingAfterSwitchToBDoesNotTouc
 TEST_F(TestCoreDelivery, anOrdinaryLoadHoldsSettledThroughItsQueuedDelivery) {
     WorkerPool pool(1);
     PixelRecordingView view;
+    ManualScheduler scheduler;
     Core::Deps deps = headlessDeps();
     deps.pool = &pool;
     deps.view = &view;
+    deps.scheduler = &scheduler;
     Core core(deps);
 
     const QString dir = uniqueDir("upgradehold");
     // big enough for the screen: the first pass decodes tier-1, so the cache
-    // holds the scaled form and the revisit submits the full-quality upgrade
+    // holds the scaled form, and the revisit's cached frame schedules the
+    // dwell whose firing submits the full-quality upgrade
     const QString a = QDir(dir).filePath("a.jpg");
     ASSERT_TRUE(writeBigImage(a, "jpg", offscreenScreenPixels() * 2));
     auto model = core.directoryModel();
     ASSERT_TRUE(model->setDirectory(dir));
     ASSERT_TRY_TRUE_TIMEOUT(model->listing().isSettled(), 10000);
-    model->load(a, true, true);
+    model->load(a, true);
     ASSERT_TRY_TRUE_TIMEOUT(model->cachedImage(a) && !model->loaderBusy(), 10000);
 
     {
@@ -543,6 +547,10 @@ TEST_F(TestCoreDelivery, anOrdinaryLoadHoldsSettledThroughItsQueuedDelivery) {
         ASSERT_EQ(core.currentFilePath(), a);
         const int framesOnCache = view.displayedColors.size();
         ASSERT_GE(framesOnCache, 1) << "the cached frame was not shown at once";
+        ASSERT_EQ(scheduler.pending().size(), 1u) << "the revisit scheduled no dwell";
+        // the upgrade starts when the dwell fires, not before: the same gate a
+        // mid-flight file answers to
+        scheduler.fireAll();
         hold.release();
         pool.waitForOwner(PoolOwner::Loader);
         EXPECT_FALSE(core.isSettled()) << "worker idle is not UI completion";
@@ -570,7 +578,7 @@ TEST_F(TestCoreDelivery, reloadAndSaveRedisplayPreserveAnInFlightDraftAndFrame) 
     auto model = core.directoryModel();
     ASSERT_TRUE(model->setDirectory(dir));
     ASSERT_TRY_TRUE_TIMEOUT(model->listing().containsFile(file) && model->listing().isSettled(), 10000);
-    model->load(file, false, false); // a full original gives the edit its cached source
+    model->load(file, false); // a full original gives the edit its cached source
     ASSERT_TRY_TRUE_TIMEOUT(model->cachedImage(file) && !model->loaderBusy(), 10000);
     ASSERT_TRUE(core.loadPath(file));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);

@@ -85,7 +85,7 @@ class TestPrint : public ::testing::Test {
             return false;
         // asyncHint=false is the explicit full-quality async reload, not a
         // synchronous Loader entry. The cache must land before navigation.
-        model->load(path, false, false);
+        model->load(path, false);
         return QTest::qWaitFor(
                    [&] {
                        return model->cachedImage(path) && !model->loaderBusy();

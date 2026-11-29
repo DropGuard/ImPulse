@@ -886,10 +886,6 @@ bool DirectoryModel::exportRecoveredEdit(const QUuid &id, const QString &destPat
 }
 
 void DirectoryModel::load(const QString &filePath, bool asyncHint) {
-    load(filePath, asyncHint, true); // tier-1 by default
-}
-
-void DirectoryModel::load(const QString &filePath, bool asyncHint, bool scaled) {
     if(auto edited = editedImageAt(filePath)) {
         emit imageReady(edited, filePath, false);
         return;
@@ -902,11 +898,11 @@ void DirectoryModel::load(const QString &filePath, bool asyncHint, bool scaled) 
         else if(!m_loader.isLoading(filePath))
             m_loader.loadAsyncPriority(filePath, LoadPolicy::fromSettings());
     } else {
-        bool cachedScaled = m_scaledCache.contains(filePath);
-        // instant display from cache; a tier-1 cached image upgrades to full
-        if(cachedScaled && scaled)
-            m_loader.loadAsyncFull(filePath, LoadPolicy::fromSettings());
-        emit imageReady(m_cache.get(filePath), filePath, cachedScaled);
+        // instant display from cache. The upgrade of a tier-1 cached image is
+        // NOT submitted here: the delivery below carries the scaled flag, and
+        // the dwell that reply schedules in the view is the one gate every
+        // upgrade passes — upgradeToFull remains its executor.
+        emit imageReady(m_cache.get(filePath), filePath, m_scaledCache.contains(filePath));
     }
 }
 
@@ -1003,10 +999,16 @@ void DirectoryModel::loadPathImpl(const QString &filePath, bool forward, bool wi
     if(!neighbor.isEmpty())
         preload(neighbor);
     if(m_cache.contains(filePath)) {
-        bool cachedScaled = m_scaledCache.contains(filePath);
-        if(cachedScaled)
-            m_loader.loadAsyncFull(filePath, LoadPolicy::fromSettings());
-        emit imageReady(m_cache.get(filePath), filePath, cachedScaled);
+        // instant display from cache. The upgrade of a tier-1 cached image is
+        // NOT submitted here: the delivery below carries the scaled flag, and
+        // the dwell that reply schedules in the view is the one gate every
+        // upgrade passes — submitting the full decode here made a flip onto a
+        // preloaded neighbour upgrade immediately, so whether a file passed
+        // mid-flight got a full decode depended on whether its preload
+        // happened to land before the flip (measured red on Windows, where it
+        // did, against green on Linux, where it did not).
+        // upgradeToFull remains the dwell's executor.
+        emit imageReady(m_cache.get(filePath), filePath, m_scaledCache.contains(filePath));
     }
 }
 
