@@ -41,6 +41,29 @@ class TestPresenter : public ::testing::Test {
     }
 };
 
+namespace coretest {
+
+// a strip that counts the two calls the presenter tests assert on, instead of
+// inspecting thumbnails
+class CountingStripProxy : public ThumbnailStrip {
+  public:
+    using ThumbnailStrip::ThumbnailStrip;
+    void setThumbnail(int pos, std::shared_ptr<Thumbnail> thumb) override {
+        ++thumbnailCalls;
+        lastThumbnailPos = pos;
+        ThumbnailStrip::setThumbnail(pos, thumb);
+    }
+    void setDragHover(int index) override {
+        ++hoverCalls;
+        ThumbnailStrip::setDragHover(index);
+    }
+    int thumbnailCalls = 0;
+    int hoverCalls = 0;
+    int lastThumbnailPos = -1;
+};
+
+} // namespace coretest
+
 TEST_F(TestPresenter, presenterPopulatesTheViewWhenModelArrives) {
     WorkerPool pool(2);
     auto model = std::make_shared<DirectoryModel>(pool, EngineBridge::instance());

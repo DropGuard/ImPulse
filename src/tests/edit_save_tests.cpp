@@ -83,6 +83,29 @@ class TestEditSave : public ::testing::Test {
 // cannot show a transform's result, so writing behind an invisible
 // confirmation was a silent rewrite. Ctrl+S is the only path to the disk,
 // and this pin is the memory half — the pixels change, the disk does not.
+namespace coretest {
+
+// A scripted crop surface: the ICropSurface implementation without the
+// widget tree. The intent legs are real signals.
+class FakeCropSurface : public QObject, public ICropSurface {
+    Q_OBJECT
+  public:
+    int toggleCalls = 0;
+    bool active = false;
+    void toggle() override {
+        ++toggleCalls;
+        active = !active;
+    }
+    bool isActive() const override {
+        return active;
+    }
+  signals:
+    void cropRequested(QRect rect) override;
+    void cropAndSaveRequested(QRect rect) override;
+};
+
+} // namespace coretest
+
 TEST_F(TestEditSave, flipsEditInMemoryOnly) {
     const QString dir = uniqueDir("flips");
     const QString img = dir + QStringLiteral("/half.png");
@@ -1134,3 +1157,5 @@ TEST_F(TestEditSave, aSaveReloadSurvivesLoaderWindowPruning) {
     hold.release();
     ASSERT_TRY_TRUE_TIMEOUT(delivered && !loader.isBusy(), 10000);
 }
+
+#include "edit_save_tests.moc"

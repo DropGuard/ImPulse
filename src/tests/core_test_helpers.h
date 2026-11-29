@@ -94,13 +94,6 @@ inline quint32 scanCodeFor(const QString &keyName) {
     return 0;
 }
 
-// A KeyPress the way ShortcutBuilder will see it: with a real native scan code,
-// because a synthesized event's default 0 yields an empty shortcut name and
-// would silently resolve to nothing.
-inline QKeyEvent keyPressFor(Qt::Key key, const QString &keyName, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
-    return QKeyEvent(QEvent::KeyPress, key, modifiers, scanCodeFor(keyName), 0u, 0u, QString(), false, 0);
-}
-
 // Window-path delivery: the only route that traverses QShortcutMap. The
 // widget-level sendEvent/notify routes bypass shortcut dispatch entirely
 // (dispatch_probe_tests pins which is which), so any leg that asserts "the
@@ -139,14 +132,6 @@ class TestableFolderGridView : public FolderGridView {
     }
 };
 
-// a grid-targeted key press over keyPressFor: the crop and grid suites drive
-// their surfaces by name+scancode, not by raw Qt::Key
-inline void pressGridKey(TestableFolderGridView &grid, const QString &keyName, Qt::Key key,
-                         Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
-    QKeyEvent press = keyPressFor(key, keyName, modifiers);
-    grid.keyPressEvent(&press);
-}
-
 // a 16x8 with two colored halves: a solid square could never show a rotation
 inline QString writeRectImage(const QString &path) {
     QImage img(16, 8, QImage::Format_RGB32);
@@ -160,81 +145,16 @@ inline QString writeRectImage(const QString &path) {
     return path;
 }
 
-class CountingStripProxy : public ThumbnailStrip {
-  public:
-    using ThumbnailStrip::ThumbnailStrip;
-    void setThumbnail(int pos, std::shared_ptr<Thumbnail> thumb) override {
-        ++thumbnailCalls;
-        lastThumbnailPos = pos;
-        ThumbnailStrip::setThumbnail(pos, thumb);
-    }
-    void setDragHover(int index) override {
-        ++hoverCalls;
-        ThumbnailStrip::setDragHover(index);
-    }
-    int thumbnailCalls = 0;
-    int hoverCalls = 0;
-    int lastThumbnailPos = -1;
-};
-
 // the viewport position over a given row, for synthesized drags and drops
 inline QPoint dropPosOverThumbnail(const TestableFolderGridView &grid, int row) {
     return grid.rowRect(row).center();
 }
 
-// The synthesized drag events for drop tests. QDragMoveEvent/QDragEnterEvent
-// grew QPointF constructors and deprecated the QPoint ones (marker:
-// QT_DEPRECATED_SINCE(6, 16) — visible from any Qt that ships the header),
-// while the apt Qt on ubuntu-26.04 predates the QPointF overload entirely.
-// The two real toolchains this tree builds on, msys2 clang64's Qt 6.12 and
-// ubuntu-26.04's apt Qt, sit on either side of that line, and each branch
-// here compiles and runs on one of them. The cutoff is the oldest version
-// measured to carry the QPointF overload: this tree's own 6.12.
-inline QDragMoveEvent dragMoveEventAt(const QPoint &pos, Qt::DropActions actions, const QMimeData *data,
-                                      Qt::MouseButtons buttons, Qt::KeyboardModifiers modifiers) {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
-    return QDragMoveEvent(QPointF(pos), actions, data, buttons, modifiers);
-#else
-    return QDragMoveEvent(pos, actions, data, buttons, modifiers);
-#endif
-}
-
-inline QDragEnterEvent dragEnterEventAt(const QPoint &pos, Qt::DropActions actions, const QMimeData *data,
-                                        Qt::MouseButtons buttons, Qt::KeyboardModifiers modifiers) {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
-    return QDragEnterEvent(QPointF(pos), actions, data, buttons, modifiers);
-#else
-    return QDragEnterEvent(pos, actions, data, buttons, modifiers);
-#endif
-}
-
 // A recording ICoreView for headless Core tests: counts the display sink
 // calls and keeps the last arguments. The mode entries are counted, not
-// stored — the mode itself is Core's state, readable there.
-// The same contract as RecordingView, but the calls are EXPECTATIONS rather
-// than a tally: a test states what the view should be asked to do, and an
-// unmentioned call fails the test instead of being silently counted. That is
-// the difference between "the repaint did not happen" checked against a number
-// the test had to remember to read, and EXPECT_CALL(...).Times(0).
-//
-// Both exist on purpose. RecordingView is right for a test that only needs the
-// side effects (what size arrived, in what order); this one is right when the
-// CALLS are the subject.
-class MockCoreView : public ICoreView {
-  public:
-    MOCK_METHOD(void, showImage, (std::shared_ptr<const QImage>), (override));
-    MOCK_METHOD(void, showAnimation, (const std::shared_ptr<QMovie> &), (override));
-    MOCK_METHOD(void, showVideo, (const QString &), (override));
-    MOCK_METHOD(void, closeImage, (), (override));
-    MOCK_METHOD(void, repaintView, (), (override));
-    MOCK_METHOD(void, setUpdatesEnabled, (bool), (override));
-    MOCK_METHOD(void, showWindowDefault, (), (override));
-    MOCK_METHOD(void, toggleFullscreenInfoBar, (), (override));
-    MOCK_METHOD(void, setLoopPlayback, (bool), (override));
-    MOCK_METHOD(void, onSortingChanged, (SortingMode), (override));
-    MOCK_METHOD(void, onScalingFinished, (std::unique_ptr<const QImage>), (override));
-};
-
+// stored — the mode itself is Core's state, readable there. A tally is right
+// for a test that only needs the side effects; when the CALLS are the
+// subject, the suite that needs it defines a gmock mock of its own.
 class RecordingView : public ICoreView {
   public:
     int showImageCalls = 0;
@@ -283,25 +203,6 @@ class RecordingView : public ICoreView {
         Q_UNUSED(scaled)
         scalingResults++;
     }
-};
-
-// A scripted crop surface: the ICropSurface implementation without the
-// widget tree. The intent legs are real signals.
-class FakeCropSurface : public QObject, public ICropSurface {
-    Q_OBJECT
-  public:
-    int toggleCalls = 0;
-    bool active = false;
-    void toggle() override {
-        ++toggleCalls;
-        active = !active;
-    }
-    bool isActive() const override {
-        return active;
-    }
-  signals:
-    void cropRequested(QRect rect) override;
-    void cropAndSaveRequested(QRect rect) override;
 };
 
 // A file's bytes, with a test failure (not a silent empty array) when it cannot

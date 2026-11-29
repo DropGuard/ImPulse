@@ -45,6 +45,25 @@ class TestCrop : public ::testing::Test {
 // overlay's geometry is pushed from the viewer at entry and the zoom
 // relays are physically disconnected while cropping, so there is nothing
 // for the reset to guard: the view must be exactly where the user left it.
+namespace coretest {
+
+// A KeyPress the way ShortcutBuilder will see it: with a real native scan code,
+// because a synthesized event's default 0 yields an empty shortcut name and
+// would silently resolve to nothing.
+inline QKeyEvent keyPressFor(Qt::Key key, const QString &keyName, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+    return QKeyEvent(QEvent::KeyPress, key, modifiers, scanCodeFor(keyName), 0u, 0u, QString(), false, 0);
+}
+
+// a grid-targeted key press over keyPressFor: this suite drives its surface
+// by name+scancode, not by raw Qt::Key
+inline void pressGridKey(TestableFolderGridView &grid, const QString &keyName, Qt::Key key,
+                         Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+    QKeyEvent press = keyPressFor(key, keyName, modifiers);
+    grid.keyPressEvent(&press);
+}
+
+} // namespace coretest
+
 TEST_F(TestCrop, cropEntryRespectsTheUserZoom) {
     QImage big(2000, 1200, QImage::Format_RGB32);
     big.fill(Qt::darkCyan);
