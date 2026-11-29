@@ -35,7 +35,13 @@ class Loader : public QObject {
     // was decoded. Jobs already inside run() are not drained and keep their
     // place in the pool's records, but only their current generation can
     // deduplicate another request or deliver an ordinary result.
-    void loadWindow(const QString &target, const QSet<QString> &window, const LoadPolicy &policy);
+    //
+    // `decodeTarget` is the caller's answer to "does the target still need a
+    // decode": when it holds the target's pixels already (a cache revisit),
+    // no fresh tier-1 job is submitted for it — its delivery would replace
+    // the held pixels with scaled ones. The drain, the promote and the window
+    // keeps run either way.
+    void loadWindow(const QString &target, const QSet<QString> &window, const LoadPolicy &policy, bool decodeTarget);
 
     // UI-thread result invalidation only: neither overload waits for a decode
     // or discards a request-bound completion. The whole-loader form also drops

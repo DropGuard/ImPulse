@@ -1129,7 +1129,7 @@ TEST_F(TestEditSave, aSaveReloadSurvivesLoaderWindowPruning) {
     EXPECT_TRUE(loader.isLoading(img));
     // Internal convergence may change the window even though user navigation
     // is gated. A required save continuation is not a disposable preload.
-    loader.loadWindow(other, QSet<QString>{other}, policy);
+    loader.loadWindow(other, QSet<QString>{other}, policy, true);
     EXPECT_TRUE(loader.isLoading(img));
     hold.release();
     ASSERT_TRY_TRUE_TIMEOUT(delivered && !loader.isBusy(), 10000);

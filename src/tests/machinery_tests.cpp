@@ -465,7 +465,7 @@ TEST_F(TestMachinery, loadWindowPromotesTheTargetAndDropsThePassedFiles) {
     // the stop on c: a and b are behind us and die in the drain, c's
     // queued job is promoted rather than re-created
     QSet<QString> window{c};
-    loader.loadWindow(c, window, loadPolicy());
+    loader.loadWindow(c, window, loadPolicy(), true);
     EXPECT_TRUE(loader.isLoading(c));
     EXPECT_TRUE(!loader.isLoading(a));
     EXPECT_TRUE(!loader.isLoading(b));
@@ -501,7 +501,7 @@ TEST_F(TestMachinery, loadWindowPromotionKeepsTheTier) {
     loader.loadAsyncFull(path, loadPolicy()); // tier-2, queued behind the gate
     EXPECT_TRUE(loader.isLoading(path));
 
-    loader.loadWindow(path, QSet<QString>{path}, loadPolicy());
+    loader.loadWindow(path, QSet<QString>{path}, loadPolicy(), true);
     EXPECT_TRUE(loader.isLoading(path));
 
     gate.store(true);

@@ -395,6 +395,44 @@ TEST_F(TestDecode, cachedFullImageReflipsWithoutRedecoding) {
     EXPECT_EQ(ready.count(), 1);
 }
 
+// A revisit through the production navigation path — loadFocused, not the
+// model.load() leg pinned above — must hold the cached full image too. The
+// flip window's drain still runs, but a fresh tier-1 decode for a target
+// whose full pixels are cached lands later and REPLACES those pixels with
+// scaled ones (publishImage swaps the cache wholesale), forcing a full
+// re-decode and a visible quality flip on every cache revisit. The fixture
+// is genuinely scaled (twice the screen) so the replacement would really be
+// smaller, not merely re-flagged.
+TEST_F(TestDecode, aCacheRevisitThroughLoadFocusedKeepsTheFullPixelsAndSubmitsNothing) {
+    resetFixture();
+    const QString path = m_fixtureDir + "/big.jpg";
+    ASSERT_TRUE(writeBigImage(path, "jpg", offscreenScreenPixels() * 2));
+
+    WorkerPool pool(1);
+    DirectoryModel model(pool, EngineBridge::instance());
+    QSignalSpy ready(&model, &DirectoryModel::imageReady);
+    EXPECT_TRUE(model.setDirectory(m_fixtureDir));
+    ASSERT_TRY_EQ_TIMEOUT(model.listing().fileCount(), 4, 10000);
+
+    // the revisit's starting point: full pixels cached, m_scaledCache empty
+    model.load(path, false); // full quality, decoded on the pool
+    ASSERT_TRY_TRUE_TIMEOUT(ready.count() >= 1, 10000);
+    waitLoaderIdle(model);
+    ASSERT_FALSE(model.scaledCacheHolds(path));
+    ready.clear();
+
+    model.loadFocused(path, true, false);
+    EXPECT_EQ(ready.count(), 1) << "the cached pixels, synchronously";
+    EXPECT_EQ(ready.at(0).at(2).toBool(), false);
+    waitLoaderIdle(model);
+    // nothing was submitted behind the cache answer: still one delivery, and
+    // the cache still holds the full image
+    EXPECT_EQ(ready.count(), 1);
+    EXPECT_FALSE(model.scaledCacheHolds(path)) << "a scaled decode replaced the cached full image";
+    ASSERT_TRUE(model.cachedImage(path));
+    EXPECT_EQ(model.cachedImage(path)->getImage()->size(), offscreenScreenPixels() * 2);
+}
+
 TEST_F(TestDecode, upgradeToFullRefusesWhatWasNeverScaled) {
     resetFixture();
     EXPECT_TRUE(writeBigImage(m_fixtureDir + "/big.png", "png", offscreenScreenPixels() * 2));

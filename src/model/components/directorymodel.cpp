@@ -994,7 +994,11 @@ void DirectoryModel::loadPathImpl(const QString &filePath, bool forward, bool wi
         if(!neighbor.isEmpty())
             window.insert(neighbor);
     }
-    m_loader.loadWindow(filePath, window, LoadPolicy::fromSettings());
+    // the flip window drains the flight's queue even when the target's pixels
+    // are already held; a cached target takes no fresh tier-1 decode, whose
+    // delivery would replace the held pixels with scaled ones and force a
+    // full re-decode through the upgrade leg
+    m_loader.loadWindow(filePath, window, LoadPolicy::fromSettings(), !m_cache.contains(filePath));
     // the direction neighbor no earlier flip submitted
     if(!neighbor.isEmpty())
         preload(neighbor);

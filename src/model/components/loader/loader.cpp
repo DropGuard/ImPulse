@@ -86,7 +86,8 @@ void Loader::reloadAsync(const QString &path, bool scaled, const LoadPolicy &pol
     m_pool.submit(PoolOwner::SaveReload, 2, std::move(job));
 }
 
-void Loader::loadWindow(const QString &target, const QSet<QString> &window, const LoadPolicy &policy) {
+void Loader::loadWindow(const QString &target, const QSet<QString> &window, const LoadPolicy &policy,
+                        bool decodeTarget) {
     auto dropped = m_pool.drain(PoolOwner::Loader);
     std::unique_ptr<LoaderRunnable> promote;
     std::vector<std::unique_ptr<LoaderRunnable>> kept;
@@ -108,7 +109,7 @@ void Loader::loadWindow(const QString &target, const QSet<QString> &window, cons
         resubmit(std::move(job), 0);
     if(promote)
         resubmit(std::move(promote), 2);
-    else
+    else if(decodeTarget)
         doLoadAsync(target, 2, true, policy);
 }
 
