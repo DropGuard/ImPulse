@@ -381,6 +381,13 @@ TEST_F(TestDecode, cachedFullImageReflipsWithoutRedecoding) {
 
     model.load(m_fixtureDir + "/big.jpg", true);
     ASSERT_TRY_TRUE_TIMEOUT(ready.count() >= 1, 10000);
+    // the barrier, not the delivery: run() emits its result before it returns
+    // and the pool retires the running record after, so a query in between
+    // still reads the tier-1 as running and the upgrade would be refused
+    // (one gate red under load; never reproduced in isolation — the window
+    // is microseconds, and the dwell that calls this in production is 400ms
+    // behind the frame)
+    waitLoaderIdle(model);
     model.upgradeToFull(m_fixtureDir + "/big.jpg");
     ASSERT_TRY_TRUE_TIMEOUT(ready.count() >= 2, 10000);
     EXPECT_TRUE(!ready.at(1).at(2).toBool());

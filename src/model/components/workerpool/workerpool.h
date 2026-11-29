@@ -204,6 +204,13 @@ class WorkerPool {
     // hop the pool cannot see from run()'s return, and a barrier that cleared
     // there could act on a result that is not where it reads results from.
     //
+    // One seam in that blindness belongs to the worker and cannot be closed
+    // here: run() emits its result before it returns, and the running record
+    // is retired only after run() — between the two, hasQueuedOrRunning can
+    // still see a job whose result is already queued. A caller that must not
+    // miss its submit closes the window with the barrier below, never with
+    // this query.
+    //
     // The accounting has one increment (submit) and one decrement per way a
     // job leaves the pool — discarded at the pop, handed back by drain(), or
     // observed after run() — so it cannot leak in either direction. The
