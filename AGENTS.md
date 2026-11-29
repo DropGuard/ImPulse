@@ -71,7 +71,7 @@ baselines). What remains here needs judgment.
 - **State locks never span waits.** Guards live to block end, not to the
   semicolon; sleeping under a read lock starves the engine writer (std
   `RwLock` has no writer preference). Reference pattern: `wait_for` in
-  `engine/qimgv-engine/tests/watcher_tests.rs`.
+  `engine/qimgv-engine/tests/watcher_live_tests.rs`.
 - **A break-probe's revert must reach the build.** ninja rebuilds an object
   only when a source is newer than it. Putting a saved copy back with `mv` or
   `cp -p` restores the old mtime, so ninja rebuilds nothing and the probed

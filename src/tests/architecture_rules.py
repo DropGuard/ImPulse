@@ -218,7 +218,7 @@ else:
     if re.search(r'#\[cfg\(test\)\]|#\[test\]', fd_text):
         failures.append("R10 uninstrumented tests: watcher/fd.rs carries test code — it is excluded "
                         "from the hook's Miri trigger, so its tests never run under the interpreter "
-                        "and fake their coverage; tests for fd behavior live in watcher_tests.rs "
+                        "and fake their coverage; tests for fd behavior live in watcher_live_tests.rs "
                         "(the real-machinery pins) or in pair.rs/apply.rs (the pure layer)")
 
 # The same rule over the Windows shell: fd_windows.rs is the ReadDirectoryChangesW
@@ -248,7 +248,7 @@ else:
     if re.search(r'#\[cfg\(test\)\]|#\[test\]', fdw_text):
         failures.append("R10 uninstrumented tests: watcher/fd_windows.rs carries test code — it is excluded "
                         "from the hook's Miri trigger, so its tests never run under the interpreter "
-                        "and fake their coverage; tests for fd behavior live in watcher_tests.rs "
+                        "and fake their coverage; tests for fd behavior live in watcher_live_tests.rs "
                         "(the real-machinery pins) or in pair.rs/apply.rs (the pure layer)")
 
 # The glue both shells share — the WatchCmd vocabulary, the stream dispatch,

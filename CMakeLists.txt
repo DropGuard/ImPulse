@@ -202,8 +202,8 @@ endif()
 # is real syscalls by design):
 #   cd engine/qimgv-engine
 #   PROPTEST_CASES=8 MIRIFLAGS="-Zmiri-disable-isolation" RUSTUP_TOOLCHAIN=nightly \
-#   cargo +nightly miri test --lib --test watcher_tests --test model_tests \
-#     --test property_tests --test meta_tests
+#   cargo +nightly miri test --lib --test watcher_tests --test watcher_apply_tests \
+#     --test model_tests --test property_tests --test meta_tests
 # (prop cases reduced for interpreter overhead — ~6 min total, meta_tests alone
 # ~4; -Zmiri-disable-isolation because the fixtures exercise real fs semantics;
 # miri's own flags go through MIRIFLAGS, not the rustc command line.)
