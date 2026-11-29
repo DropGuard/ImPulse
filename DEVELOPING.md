@@ -245,6 +245,15 @@ effects matter. A table of cases is `TEST_P`, so a failure names its case.
 A new test is run by name before its suite is trusted: a green suite is only
 evidence if the test you think ran actually ran.
 
+A regression test earns its keep while there is a plausible change that would
+make it fail without the change itself being wrong — a decision the structure
+does not enforce, so a refactor could silently bypass it. A test that only
+describes how the past was wrong is a memorial: git history already keeps
+that record. When a fix makes the failure structurally impossible, the test
+retires with the rule, the way the review rules retired to the runtime or
+the compiler and the view tests went with the QGraphicsView; when the guard
+stays live code, the test stays with it.
+
 The pre-commit hook runs the build, ctest and the lint gate. By hand:
 
 ```bash
