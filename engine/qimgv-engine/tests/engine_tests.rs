@@ -229,10 +229,10 @@ fn sort_keys_decide_identically_to_natural() {
         "img.png",
         "[Album] VOL.003",
         "0gallery (2)",
-        "（3447）Arona",
-        "【萝莉】101-200期",
-        "为萝莉而战_101期_01.jpeg",
-        "为萝莉而战_395期_68.jpeg",
+        "（3447）Sample",
+        "【示例】101-200期",
+        "测试集_101期_01.jpeg",
+        "测试集_395期_68.jpeg",
         "",
         "x",
         "X",
@@ -254,7 +254,7 @@ fn sort_keys_decide_identically_to_natural() {
         seed ^= seed << 17;
         seed
     };
-    let alphabet = ['a', 'B', '0', '9', '（', '【', '萝', '1', '.', '-'];
+    let alphabet = ['a', 'B', '0', '9', '（', '【', '测', '1', '.', '-'];
     for _ in 0..3000 {
         let name_a: String = (0..1 + next() % 12)
             .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
