@@ -1620,3 +1620,66 @@ fn the_watcher_admits_the_named_file_on_the_scanners_content_rule() {
         WatchAction::Ignored(IgnoreReason::ExtensionRejected)
     );
 }
+
+// The platform fact remove_listed leans on, verified against the real Windows
+// file system rather than injected stat values: a name whose deletion is
+// pending behind an open handle fails fs::metadata with NotFound. The handle
+// must have been opened WITH FILE_SHARE_DELETE — that is the only way the name
+// can be delete-pending at all, and it is what this app's own shared reads
+// hold — so the event's plan records the stat failure and a REMOVED record for
+// the name removes the row instead of reading it as an overwrite. The
+// injected tests above exercise the decision; this one pins the fact the
+// decision consumes. Observed on the box: metadata stays Err(NotFound) while
+// the handle is open and after it drops; a handle WITHOUT FILE_SHARE_DELETE
+// refuses the delete outright (sharing violation) and never reaches the
+// pending state.
+#[test]
+#[cfg(windows)]
+fn a_delete_pending_file_fails_its_stat_so_the_removal_removes() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    const FILE_SHARE_DELETE: u32 = 0x4;
+
+    let (mut st, dir, p) = state_with_file();
+    let filter = NameFilter::from_extensions(["jpg"]);
+    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .open(&p)
+        .unwrap();
+    std::fs::remove_file(&p).unwrap(); // accepted: the name is delete-pending now
+
+    let meta = std::fs::metadata(&p);
+    assert_eq!(
+        meta.as_ref().err().map(|e| e.kind()),
+        Some(std::io::ErrorKind::NotFound),
+        "a delete-pending name must fail its stat, or remove_listed would read the removal as an overwrite"
+    );
+
+    let ev = raw_event(dir.path(), Some("a.jpg"), false, RawWatchKind::Deleted);
+    let plan = qimgv_engine::watcher::Prestat::of_event(&ev, &overrides);
+    assert!(
+        plan.stat(&p).is_err(),
+        "the event's own plan must carry the stat failure the decision consumes"
+    );
+    match apply_event_with_stats(&mut st, &filter, &mut overrides, false, &ev, &plan) {
+        WatchAction::Changed {
+            kind: qimgv_engine::watcher::Applied::Removed,
+            ..
+        } => {}
+        other => panic!("unexpected: {other:?}"),
+    }
+    assert_eq!(
+        st.file_count(),
+        0,
+        "the row is gone while the deletion is pending"
+    );
+    drop(held);
+    assert!(
+        std::fs::metadata(&p).is_err(),
+        "the name never comes back after the handle drops"
+    );
+}
