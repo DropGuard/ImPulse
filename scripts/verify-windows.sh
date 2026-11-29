@@ -69,6 +69,15 @@ record() {
     printf '%s\t%s\t%s\t%s\n' "$stamp" "$sha" "$1" "$2" >> "$ledger_dir/runs.tsv"
 }
 
+# The build's fan-out on the box. Priority yields CPU, but memory and I/O stay
+# with the job count: ninja's default is every core, and a box with other work
+# can cap it here (QIMGV_VERIFY_BUILD_JOBS=6). The knob travels to the remote
+# shell with the build command; empty means the box's default, as before.
+build_jobs=${QIMGV_VERIFY_BUILD_JOBS:-}
+if [ -n "$build_jobs" ]; then
+    echo "verify-windows: build fan-out capped at $build_jobs"
+fi
+
 # shellcheck disable=SC2086
 ssh $ssh_opts "$remote" 'test -f ~/bin/keep-awake.ps1'
 probe=$?
@@ -112,7 +121,8 @@ awake=\$!
 echo "verify-windows: \$(git log --oneline -1) (was on \${orig:-detached HEAD})"
 touch $remote_dir/started
 echo "verify-windows: priority ${run_nice:-normal (QIMGV_HOOK_NICE=0)}"
-$run_nice cmake --build build --target check > $remote_dir/check.log 2>&1
+# shellcheck disable=SC2086
+$run_nice env ${build_jobs:+CMAKE_BUILD_PARALLEL_LEVEL=$build_jobs} cmake --build build --target check > $remote_dir/check.log 2>&1
 rc=\$?
 if [ build/Testing/Temporary/LastTest.log -nt $remote_dir/started ]; then
     cp build/Testing/Temporary/LastTest.log $remote_dir/LastTest.log
