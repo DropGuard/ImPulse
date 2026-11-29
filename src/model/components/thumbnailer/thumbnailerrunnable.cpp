@@ -277,10 +277,14 @@ void ThumbnailerRunnable::waitForProcess(QProcess &process, const CancelToken *c
     constexpr int slice = 200;
     while(!process.waitForFinished(slice)) {
         if(cancel->requested()) {
-            // Killing is the point, and the reap after it is what makes the kill
-            // final: after this returns the process is gone either way.
+            // Killing is the point, and the reap after it is what makes the
+            // kill final: after this returns the process is gone either way.
+            // One slice cannot promise that — the OS teardown of a killed
+            // child outlasts 200 ms under load, measured red on Windows — so
+            // the reap keeps polling until the deadline, still bounded.
             process.kill();
-            process.waitForFinished(slice);
+            while(!process.waitForFinished(slice) && !deadline.hasExpired()) {
+            }
             return;
         }
         // NotRunning covers both a failure to start and a finish that raced the

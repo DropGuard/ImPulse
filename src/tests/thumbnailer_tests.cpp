@@ -85,7 +85,8 @@ TEST_F(TestThumbnailer, waitForProcessKillsARealProcessOnTheMark) {
     t.start();
     ThumbnailerRunnable::waitForProcess(process, &token, 8000);
     EXPECT_TRUE(t.elapsed() < 4000) << "a marked wait held the worker for the full timeout";
-    EXPECT_EQ(process.state(), QProcess::NotRunning);
+    EXPECT_EQ(process.state(), QProcess::NotRunning)
+        << "after the reap nothing is left running — an orphan here is the leak the slice-poll exists to prevent";
 }
 
 TEST_F(TestThumbnailer, waitForProcessWithoutATokenWaitsInTheOneCall) {
