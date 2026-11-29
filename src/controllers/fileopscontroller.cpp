@@ -487,7 +487,9 @@ void FileOpsController::doInteractiveMove(const QString &path, const QString &de
                 // unlinks the reparse point itself and never the target. The two
                 // alternatives a reader might reach for both fail — QDir::rmdir
                 // refuses a symlink outright, and removeRecursively follows it
-                // and empties the target first (both measured on Linux).
+                // and empties the target first (both measured on Linux). A
+                // refused removal leaves the source link behind, which is the
+                // next move attempt's own discovery.
                 FileOperations::removeSymlink(entryPath);
             }
             continue;

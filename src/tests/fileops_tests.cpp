@@ -464,7 +464,7 @@ TEST_F(TestFileOps, aSymlinkIsRemovedAsALinkNeverFollowingIt) {
     ASSERT_TRUE(QFileInfo(link).isSymLink());
 
     // removeSymlink: the link goes, the target and its contents stay
-    EXPECT_TRUE(FileOperations::removeSymlink(link));
+    EXPECT_TRUE(FileOperations::removeSymlink(link) == FileOpResult::SUCCESS);
     EXPECT_FALSE(QFileInfo::exists(link));
     EXPECT_TRUE(QFileInfo(real).isDir());
     EXPECT_TRUE(QFileInfo::exists(real + "/keep.txt"));
@@ -487,6 +487,38 @@ TEST_F(TestFileOps, aSymlinkIsRemovedAsALinkNeverFollowingIt) {
     EXPECT_EQ(result, FileOpResult::SUCCESS);
     EXPECT_FALSE(QFileInfo::exists(link));
     EXPECT_TRUE(QFileInfo::exists(real + "/keep.txt"));
+}
+
+// The refusal's words: a link removal that fails names the failing call
+// instead of the bare OTHER_ERROR every failure used to answer. The one
+// construction where the failure is deterministic is a parent directory the
+// process may no longer write — a mode-bit fact Windows ACLs do not map, so
+// this is the POSIX-only construction, like the suite's other mode-bits skip.
+TEST_F(TestFileOps, aRefusedSymlinkRemovalCarriesTheFailingCall) {
+#ifndef Q_OS_UNIX
+    GTEST_SKIP() << "needs a directory a mode bit can make unwritable";
+#endif
+    resetFixture();
+    const QString real = m_fixtureDir + "/refused-target";
+    ASSERT_TRUE(QDir().mkpath(real));
+    const QString link = m_fixtureDir + "/refused-link";
+    if(!FileOperations::createSymlink(real, link))
+        GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
+    ASSERT_TRUE(QFileInfo(link).isSymLink());
+    ASSERT_TRUE(QFile::setPermissions(m_fixtureDir, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+
+    FileOpResult refused;
+    FileOperations::removeDir(link, false, refused);
+    EXPECT_EQ(refused.code, FileOpResult::OTHER_ERROR);
+    EXPECT_FALSE(refused.detail.isEmpty()) << "the refusal arrived without the failing call words";
+
+    ASSERT_TRUE(
+        QFile::setPermissions(m_fixtureDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+    // permissions restored: the link goes now, and the target was never touched
+    FileOpResult result = FileOpResult::OTHER_ERROR;
+    FileOperations::removeDir(link, false, result);
+    EXPECT_EQ(result, FileOpResult::SUCCESS);
+    EXPECT_TRUE(QFileInfo::exists(real));
 }
 
 // The sibling case of aSymlinkIsRemovedAsALinkNeverFollowingIt: the directory

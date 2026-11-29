@@ -163,7 +163,7 @@ void FileOperations::removeDir(const QString &dirPath, bool recursive, FileOpRes
         return;
     }
     if(info.isSymLink()) {
-        result = removeSymlink(dirPath) ? FileOpResult::SUCCESS : FileOpResult::OTHER_ERROR;
+        result = removeSymlink(dirPath);
         return;
     }
     QDir dir(dirPath);
@@ -190,9 +190,13 @@ void FileOperations::removeDir(const QString &dirPath, bool recursive, FileOpRes
             it.next();
             const QFileInfo fi = it.fileInfo();
             if(fi.isSymLink() && fi.isDir())
-                removeSymlink(fi.filePath());
+                removeSymlink(fi.filePath()); // the recursion below owns the verdict
         }
     }
+    // QDir::rmdir and removeRecursively answer bool only — there is no native
+    // detail to attach without changing the removal mechanism, so the sweep
+    // and the recursion report the empty/not-empty split they can answer
+    // truthfully and no more.
     if(recursive ? dir.removeRecursively() : dir.rmdir(dirPath))
         result = FileOpResult::SUCCESS;
     else if(!recursive && !dir.isEmpty())
@@ -317,9 +321,15 @@ void FileOperations::copyFileTo(const QString &srcFilePath, const QString &destD
         result = copied;
         // fail; revert — a revert that itself fails means the previous file only
         // exists as the backup, so say where it is instead of losing the trail
-        if(exists && !QFile::rename(tmpPath, destFile.absoluteFilePath()))
+        QFile backup(tmpPath);
+        if(exists && !backup.rename(destFile.absoluteFilePath())) {
+            // the user's file is still reachable, but only at the backup path:
+            // that fact rides with the copy's error, not in a log alone
+            result.detail += QStringLiteral("; the overwritten file is still at ") + tmpPath + QStringLiteral(" (") +
+                             backup.errorString() + QLatin1Char(')');
             qCritical() << "[FileOperations] copy failed and the backup could not be"
                         << "restored to" << destFile.absoluteFilePath() << "— it is still in" << tmpPath;
+        }
     }
     return;
 }
@@ -428,9 +438,13 @@ void FileOperations::moveFileTo(const QString &srcFilePath, const QString &destD
     }
     // could not COPY: the destination is untouched, so the backup goes back
     result = copied;
-    if(exists && !QFile::rename(tmpPath, destFile.absoluteFilePath()))
+    QFile backup(tmpPath);
+    if(exists && !backup.rename(destFile.absoluteFilePath())) {
+        result.detail += QStringLiteral("; the overwritten file is still at ") + tmpPath + QStringLiteral(" (") +
+                         backup.errorString() + QLatin1Char(')');
         qCritical() << "[FileOperations] copy failed and the backup could not be"
                     << "restored to" << destFile.absoluteFilePath() << "— it is still in" << tmpPath;
+    }
 }
 
 void FileOperations::rename(const QString &srcFilePath, const QString &newName, bool force, FileOpResult &result) {
@@ -655,18 +669,21 @@ bool FileOperations::createSymlink(const QString &target, const QString &linkPat
 #endif
 }
 
-bool FileOperations::removeSymlink(const QString &linkPath) {
+FileOpResult FileOperations::removeSymlink(const QString &linkPath) {
     // QFile::remove unlinks the symlink itself on every platform (verified on
     // Linux: the target's contents survive). It is the whole answer there.
-    if(QFile::remove(linkPath))
-        return true;
+    QFile link(linkPath);
+    if(link.remove())
+        return FileOpResult::SUCCESS;
 #ifdef _WIN32
     // A DIRECTORY symlink is a reparse point, and QFile::remove can answer
     // ACCESS_DENIED on one. RemoveDirectoryW's documented contract is exactly
     // what a link removal needs: it removes the specified link regardless of
     // whether the target is empty, and never touches the target.
-    return ::RemoveDirectoryW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(linkPath).utf16())) != 0;
+    if(::RemoveDirectoryW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(linkPath).utf16())) != 0)
+        return FileOpResult::SUCCESS;
+    return FileOpResult::fromWin32(::GetLastError());
 #else
-    return false;
+    return FileOpResult::fromQt(link);
 #endif
 }

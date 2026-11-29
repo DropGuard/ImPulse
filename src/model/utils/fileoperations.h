@@ -118,8 +118,11 @@ class FileOperations {
     // reader might reach for instead are both wrong here, measured on Linux:
     // QDir().rmdir refuses a symlink outright (returns false, link survives),
     // and QDir(link).removeRecursively FOLLOWS the link and empties the target
-    // before failing — a data-loss bug wrapped in a plausible name.
-    static bool removeSymlink(const QString &linkPath);
+    // before failing — a data-loss bug wrapped in a plausible name. The result
+    // carries the failing platform call's own words: the link removal used to
+    // answer a bare OTHER_ERROR, indistinguishable from a permission refusal
+    // anywhere else in the tree.
+    static FileOpResult removeSymlink(const QString &linkPath);
 
     // the description, then the platform's own words when it said any
     static QString decodeResult(const FileOpResult &result);
