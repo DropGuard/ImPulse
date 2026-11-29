@@ -80,6 +80,7 @@ qt_add_lrelease(qimgv TS_FILES ${TS_FILES})
 add_library(qimgv_base STATIC
     base/appversion.cpp
     base/settings.cpp
+    base/settings_serialization.cpp
     base/settings_theme.cpp
     base/sharedresources.cpp
     base/shortcutbuilder.cpp

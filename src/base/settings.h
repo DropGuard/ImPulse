@@ -336,6 +336,12 @@ class Settings : public QObject {
 
   private: // null-initialized: a directly-constructed instance is safe to destroy
     // even if its cache setup never ran (getInstance calls setupCache())
+    // The one QSettings gate and the write-if-changed discipline, as statics:
+    // the serialization half of this class (shortcuts, scripts) lives in its
+    // own translation unit, and both halves must share one spelling of the
+    // guard, not two.
+    static QSettings *uiThreadOnly(QSettings *conf, const char *caller);
+    static void writeIfChanged(QSettings *conf, QAnyStringView key, const QVariant &value);
     QSettings *m_settingsConf = nullptr, *m_stateConf = nullptr, *m_themeConf = nullptr;
     QDir *m_tmpDir = nullptr, *m_confDir = nullptr;
     ColorScheme m_colorScheme;
