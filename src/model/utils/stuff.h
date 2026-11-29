@@ -10,17 +10,14 @@
 // The distinction is real and not decoration: on Windows fs::path must be
 // built from wstring (UTF-16), because a narrow string is read in the ANSI
 // code page and a non-ASCII path stops resolving. CharType had no users and
-// is gone; StdString has eight, all in directorymanager.cpp.
+// is gone; StdString's users are all in directorymanager.cpp.
 #ifdef _WIN32
 using StdString = std::wstring;
 #else
 using StdString = std::string;
 #endif
 
-int clamp(int x, int lower, int upper);
-int probeOS();
 StdString toStdString(const QString &str);
-QString fromStdString(const StdString &str);
 
 // Milliseconds since this binary's first startup checkpoint ran. The epoch is
 // the FIRST call (main entry on every real startup), not the process's exec —
