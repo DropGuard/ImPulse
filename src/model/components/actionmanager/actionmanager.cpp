@@ -390,8 +390,7 @@ void ActionManager::applyKeyboardProjection() {
 // QShortcuts. So there is nothing to de-claim — a key belongs to exactly one
 // surface by construction, and Qt's context rules do the rest. That
 // construction is not a hope: R12c keeps the default tables disjoint, and
-// dropGlobalEntriesClaimedByScopes holds the line against config load and
-// editor inserts.
+// enforceDisjointness holds the line against config load and editor inserts.
 void ActionManager::reproject() {
     QMap<QString, QList<QKeySequence>> projected;
     for(auto it = m_shortcuts.constBegin(); it != m_shortcuts.constEnd(); ++it) {

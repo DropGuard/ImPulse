@@ -202,7 +202,6 @@ class ImageViewerV2 : public QGraphicsView {
     void scrollSmooth(int dx, int dy);
     void scrollPrecise(int dx, int dy);
     void updateFitWindowScale();
-    void updateFitWindowStretchScale();
     void updateMinScale();
     void fitFree(float scale);
     void applySavedViewportPos();

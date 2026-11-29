@@ -16,8 +16,6 @@ class ImageAnimated : public Image {
     int width() override;
     QSize size() override;
 
-    bool isEdited();
-
     int frameCount();
 
   private:

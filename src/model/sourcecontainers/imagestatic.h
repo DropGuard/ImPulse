@@ -41,7 +41,6 @@ class ImageStatic : public Image {
     bool discardEditedImage();
 
   public slots:
-    void crop(QRect newRect);
     bool save(const QString &destPath, int jpegQuality);
 
   private:

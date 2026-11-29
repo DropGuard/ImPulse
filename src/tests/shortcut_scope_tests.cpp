@@ -354,8 +354,8 @@ TEST_F(TestShortcutScope, defaultKeymapProjectsOntoTheRegistry) {
 // The scopes own their keys instead of layering — two live claims of one
 // key are ambiguous with NEITHER firing (dispatch_probe_tests), so the
 // grid's tokens are not in the global table at all (R12c keeps the
-// default tables disjoint, dropGlobalEntriesClaimedByScopes the live
-// ones) and the resolver asks the focused grid's table first. This pins
+// default tables disjoint, enforceDisjointness the live ones) and the
+// resolver asks the focused grid's table first. This pins
 // the resolver's ranking; the delivery leg lives in
 // returnKeyMeansFolderViewInTheDocumentAndGridOpenInTheGrid.
 // The folder view's home button is wired end to end: the grid's

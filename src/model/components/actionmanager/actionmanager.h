@@ -358,11 +358,6 @@ class ActionManager : public QObject {
 
     void initDefaults();
     void initShortcuts();
-    // the one-key-one-surface law on the live tables: global entries whose
-    // token a scope table claims are erased (they would be ambiguous in the
-    // owning scope — two live claims of one key fire nothing). Runs at
-    // config load and on every editor insert.
-    void dropGlobalEntriesClaimedByScopes();
     void validateShortcuts(QMap<QString, QString> &map);
     void readShortcuts();
     void readGridShortcuts();
