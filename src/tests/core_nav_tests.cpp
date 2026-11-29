@@ -1038,6 +1038,106 @@ TEST_F(TestCoreNav, aFolderKeyPressedBeforeTheNeighboursArriveWaitsForThem) {
     EXPECT_TRY_TRUE_TIMEOUT(core.isSettled() && core.currentFilePath() == dirC + QStringLiteral("/three.png"), 10000);
 }
 
+// The neighbours are the engine's open-time capture, and the parent is not
+// watched: a sibling renamed after this folder opened keeps being offered, and
+// the open that answers it fails at the synchronous usability check. One
+// recompute — the folder re-open, which is when the engine reads the parent
+// again — is worth a keypress: the command lands on whatever now sorts
+// adjacent, and no error is reported for an answer it recovered from.
+TEST_F(TestCoreNav, aSiblingRenamedBehindTheAppIsRetriedOnceOntoItsNewName) {
+    coretest::FakeOverlayHost overlayFake;
+    Core::Deps deps;
+    deps.overlays = &overlayFake;
+    Core core(deps);
+    const QString parent = uniqueDir("adjrename");
+    const QString dirA = parent + QStringLiteral("/aaa");
+    const QString dirB = parent + QStringLiteral("/bbb");
+    QDir().mkpath(dirA);
+    QDir().mkpath(dirB);
+    writeImage(dirA + QStringLiteral("/one.png"));
+    writeImage(dirB + QStringLiteral("/two.png"));
+
+    EXPECT_TRUE(core.loadPath(dirA + QStringLiteral("/one.png")));
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+
+    // the engine watches aaa, not the parent: the rename is invisible to it
+    // until the next open re-reads the parent
+    const QString dirB2 = parent + QStringLiteral("/bbb2");
+    ASSERT_TRUE(QDir().rename(dirB, dirB2));
+
+    const int errorsBefore = overlayFake.errorCalls;
+    core.nextDirectory();
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled() && core.directoryModel()->listing().directoryPath() == dirB2, 10000);
+    EXPECT_EQ(core.currentFilePath(), dirB2 + QStringLiteral("/two.png"));
+    EXPECT_EQ(overlayFake.errorCalls, errorsBefore);
+}
+
+// The deleted half of the same staleness: the recompute's fresh answer is
+// trusted as-is, so a neighbour that vanished without a replacement is skipped
+// and the command lands on the folder that now sorts adjacent.
+TEST_F(TestCoreNav, aSiblingDeletedBehindTheAppRetriesOntoWhateverNowSortsAdjacent) {
+    coretest::FakeOverlayHost overlayFake;
+    Core::Deps deps;
+    deps.overlays = &overlayFake;
+    Core core(deps);
+    const QString parent = uniqueDir("adjdeleted");
+    const QString dirA = parent + QStringLiteral("/aaa");
+    const QString dirB = parent + QStringLiteral("/bbb");
+    const QString dirC = parent + QStringLiteral("/ccc");
+    for(const QString &dir : {dirA, dirB, dirC})
+        QDir().mkpath(dir);
+    writeImage(dirA + QStringLiteral("/one.png"));
+    writeImage(dirB + QStringLiteral("/two.png"));
+    writeImage(dirC + QStringLiteral("/three.png"));
+
+    EXPECT_TRUE(core.loadPath(dirA + QStringLiteral("/one.png")));
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+
+    ASSERT_TRUE(QDir(dirB).removeRecursively());
+
+    const int errorsBefore = overlayFake.errorCalls;
+    core.nextDirectory();
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled() && core.directoryModel()->listing().directoryPath() == dirC, 10000);
+    EXPECT_EQ(core.currentFilePath(), dirC + QStringLiteral("/three.png"));
+    EXPECT_EQ(overlayFake.errorCalls, errorsBefore);
+}
+
+// The bound on the recompute: an answer that still fails usability after the
+// refresh is setDirectory's to report, not a second refresh's to chase. The
+// one sibling the fresh report can name and the usability check still refuse
+// is an unreadable directory (the parent scan lists directories by type, not
+// readability), so this is the POSIX-only construction; without the one-chain
+// arm this command re-opens the folder forever and isSettled never returns.
+TEST_F(TestCoreNav, aNeighbourStillUnusableAfterTheRefreshReportsAndDoesNotLoop) {
+#ifndef Q_OS_UNIX
+    GTEST_SKIP() << "needs a directory a mode bit can make unreadable";
+#endif
+    coretest::FakeOverlayHost overlayFake;
+    Core::Deps deps;
+    deps.overlays = &overlayFake;
+    Core core(deps);
+    const QString parent = uniqueDir("adjlocked");
+    const QString dirA = parent + QStringLiteral("/aaa");
+    const QString dirB = parent + QStringLiteral("/bbb");
+    QDir().mkpath(dirA);
+    QDir().mkpath(dirB);
+    writeImage(dirA + QStringLiteral("/one.png"));
+
+    EXPECT_TRUE(core.loadPath(dirA + QStringLiteral("/one.png")));
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+
+    ASSERT_TRUE(QFile::setPermissions(dirB, QFileDevice::Permissions())); // mode 0
+    const int errorsBefore = overlayFake.errorCalls;
+    core.nextDirectory();
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(overlayFake.errorCalls, errorsBefore + 1);
+    EXPECT_EQ(overlayFake.lastError, QStringLiteral("Could not load folder: ") + dirB);
+    // the chain ended where it started: the failed open left the folder, and
+    // settling proves no recompute loop is chasing the same answer
+    EXPECT_EQ(core.directoryModel()->listing().directoryPath(), dirA);
+    ASSERT_TRUE(QFile::setPermissions(dirB, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+}
+
 TEST_F(TestCoreNav, destroyingTheCoreFreesTheWholeWindowTree) {
     const QMap<QString, int> before = coretest::widgetClasses();
     const int beforeTotal = QApplication::allWidgets().size();

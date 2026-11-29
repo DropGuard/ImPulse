@@ -532,6 +532,33 @@ void NavigationController::deferRowCommand(std::function<void()> command) {
     m_deferredRowCommands.push_back(std::move(command));
 }
 
+// The neighbours are the engine's open-time capture: watcher.rs reads the
+// parent once per open and does not watch it, so a folder renamed or deleted
+// since this folder opened keeps being offered until the folder is opened
+// again — and the re-open IS the recompute. Armed before the refresh, cleared
+// once the retried command has run: its outcome (a landing, a boundary, or
+// setDirectory's reset and error) is the chain's end, and a second unusable
+// answer must report rather than loop. reset also clears the arm, so a
+// superseding open or a canceled wait cannot leave later commands without the
+// recompute they were promised.
+void NavigationController::refreshNeighboursAndRetry(std::function<void()> command) {
+    if(m_neighbourRefreshArmed)
+        return;
+    m_neighbourRefreshArmed = true;
+    // the model call, not this->setDirectory: the wrapper no-ops on the folder
+    // already shown, and a refresh must not reset the folder the user is in.
+    // A named open still landing keeps its name listed through the re-open.
+    if(!m_model->setDirectory(m_model->listing().directoryPath(), m_namedOpenFile)) {
+        m_neighbourRefreshArmed = false;
+        m_overlays->showError(tr("Could not load folder: ") + m_model->listing().directoryPath());
+        return;
+    }
+    awaitSiblings([this, command = std::move(command)]() mutable {
+        command();
+        m_neighbourRefreshArmed = false;
+    });
+}
+
 void NavigationController::runDeferredRowCommands() {
     // what is queued at adoption is due now, in arrival order; a command that
     // opens another directory starts its own window, and anything it queues
@@ -556,6 +583,19 @@ void NavigationController::nextDirectory() {
     if(next.isEmpty()) {
         return;
     }
+    // the neighbour was captured when this folder opened, and the parent is
+    // not watched: a folder renamed or deleted since then keeps being offered,
+    // and the open that answers it fails at the synchronous usability check.
+    // One recompute per command: the refresh re-opens this folder (the engine
+    // reads the neighbours once per open) and runs the command again against
+    // the fresh answer; a second unusable answer falls through to
+    // setDirectory, whose reset and error end the chain.
+    if(!m_neighbourRefreshArmed && !DirectoryManager::directoryUsable(next)) {
+        refreshNeighboursAndRetry([this] {
+            nextDirectory();
+        });
+        return;
+    }
     if(!setDirectory(next))
         return;
     m_overlays->showMessageDirectory(QFileInfo(next).baseName());
@@ -578,6 +618,13 @@ void NavigationController::prevDirectory(bool selectLast) {
         return;
     QString prev = m_model->listing().adjacentDirectory(false);
     if(prev.isEmpty()) {
+        return;
+    }
+    // the same one-recompute rule as nextDirectory, preserving selectLast
+    if(!m_neighbourRefreshArmed && !DirectoryManager::directoryUsable(prev)) {
+        refreshNeighboursAndRetry([this, selectLast] {
+            prevDirectory(selectLast);
+        });
         return;
     }
     if(!setDirectory(prev))
@@ -858,6 +905,7 @@ void NavigationController::reset() {
     m_namedLoadFailed = false;
     // a superseding open retires row steps that were waiting on the old landing
     m_deferredRowCommands.clear();
+    m_neighbourRefreshArmed = false;
     m_state->hasActiveImage = false;
     m_state->currentFilePath = "";
     if(m_state->pendingListedToken) {

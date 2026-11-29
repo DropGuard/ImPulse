@@ -82,6 +82,11 @@ class DirectoryManager : public QObject {
     QString prevOfFile(const QString &filePath) const;
     QString nextOfFile(const QString &filePath) const;
     QDateTime lastModified(const QString &filePath) const;
+    // The synchronous checks setDirectory itself performs before asking the
+    // engine. Public because a caller that commits more than the open on
+    // success (navigation's reset) asks the same question first, so the
+    // recoverable case — a neighbour that went stale — never reaches it.
+    static bool directoryUsable(const QString &dirPath);
 
     QString firstFile() const;
     QString lastFile() const;
@@ -134,7 +139,6 @@ class DirectoryManager : public QObject {
 
     void pullSnapshot();
     void applySnapshot(EngineBridge::Snapshot snapshot);
-    static bool directoryUsable(const QString &dirPath);
     static std::filesystem::file_time_type fileTimeFromMs(qint64 ms);
 
     void readSettings();

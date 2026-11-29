@@ -140,6 +140,10 @@ class NavigationController : public QObject {
     void onFilesReconciled(const ListingFileChanges &changes);
     // true when the folder key has to wait for the neighbours; `retry` runs it again
     bool awaitSiblings(std::function<void()> retry);
+    // the neighbour the open answered with is gone: one re-open of the shown
+    // folder (the engine reads the neighbours once per open) and the command
+    // runs again against the fresh answer
+    void refreshNeighboursAndRetry(std::function<void()> command);
     // A command that steps by listing row, issued while the named open's row is
     // still landing: queued, not guessed. The queue drains in order at adoption;
     // a refusal retires it (and reset, and a superseding open).
@@ -178,6 +182,10 @@ class NavigationController : public QObject {
     // Row-stepping commands that arrived before the named open's row landed.
     // They run at adoption, in arrival order; a refusal clears them unrun.
     std::vector<std::function<void()>> m_deferredRowCommands;
+    // armed for the one neighbour recompute an adjacent-directory command may
+    // take; cleared when the retried command has run and by reset, so a
+    // superseding open cannot leave later commands without the recompute
+    bool m_neighbourRefreshArmed = false;
     Randomizer m_randomizer;
     FolderEndAction m_folderEndAction;
     bool m_loopSlideshow;
