@@ -14,7 +14,7 @@
 #include <exiv2/exiv2.hpp>
 #endif
 
-// FileOperations through the engine, the save path, and ImageLib's transforms
+// The save path, and ImageLib's transforms
 class TestImageOps : public ::testing::Test, protected EngineStackFixture {
   protected:
     TestImageOps() : EngineStackFixture("image-ops") {
@@ -332,76 +332,6 @@ TEST_F(TestImageOps, rolledBackSaveRestoresTheRowInsteadOfRebuildingIt) {
     EXPECT_TRUE(QFile::setPermissions(dest, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
 }
 
-TEST_F(TestImageOps, fileOperationsRoundTrip) {
-    resetFixture();
-    QString destDir = m_fixtureDir + "/destdir";
-    EXPECT_TRUE(QDir().mkpath(destDir));
-
-    FileOpResult result;
-    FileOperations::copyFileTo(m_fixtureDir + "/img1.jpg", destDir, false, result);
-    EXPECT_EQ(result, FileOpResult::SUCCESS);
-    QByteArray srcBytes;
-    {
-        QFile src(m_fixtureDir + "/img1.jpg");
-        EXPECT_TRUE(src.open(QIODevice::ReadOnly));
-        srcBytes = src.readAll();
-        QFile dst(destDir + "/img1.jpg");
-        EXPECT_TRUE(dst.open(QIODevice::ReadOnly));
-        EXPECT_EQ(dst.readAll(), srcBytes);
-    }
-    // the read-back handles close with the block above: Windows refuses
-    // to rename a file another handle in this same process holds open,
-    // and the rename below is exactly that case
-
-    FileOperations::copyFileTo(m_fixtureDir + "/img1.jpg", destDir, false, result);
-    EXPECT_EQ(result, FileOpResult::DESTINATION_FILE_EXISTS);
-    {
-        QFile dst2(destDir + "/img1.jpg");
-        EXPECT_TRUE(dst2.open(QIODevice::ReadOnly));
-        EXPECT_EQ(dst2.readAll(), srcBytes);
-    }
-
-    FileOperations::moveFileTo(m_fixtureDir + "/img2.jpg", destDir, false, result);
-    EXPECT_EQ(result, FileOpResult::SUCCESS);
-    EXPECT_TRUE(!QFile::exists(m_fixtureDir + "/img2.jpg"));
-    EXPECT_TRUE(QFile::exists(destDir + "/img2.jpg"));
-
-    FileOperations::rename(destDir + "/img1.jpg", "renamed.jpg", false, result);
-    EXPECT_EQ(result, FileOpResult::SUCCESS);
-    EXPECT_TRUE(!QFile::exists(destDir + "/img1.jpg"));
-    EXPECT_TRUE(QFile::exists(destDir + "/renamed.jpg"));
-
-    FileOperations::removeFile(destDir + "/renamed.jpg", result);
-    EXPECT_EQ(result, FileOpResult::SUCCESS);
-    EXPECT_TRUE(!QFile::exists(destDir + "/renamed.jpg"));
-
-    FileOperations::removeDir(destDir, false, result);
-    EXPECT_EQ(result, FileOpResult::DIRECTORY_NOT_EMPTY);
-    FileOperations::removeDir(destDir, true, result);
-    EXPECT_EQ(result, FileOpResult::SUCCESS);
-    EXPECT_TRUE(!QDir(destDir).exists());
-}
-
-TEST_F(TestImageOps, fileOperationsFailurePaths) {
-    resetFixture();
-    FileOpResult result;
-    EXPECT_TRUE(QDir().mkpath(m_fixtureDir + "/destdir"));
-    FileOperations::copyFileTo(m_fixtureDir + "/nope.jpg", m_fixtureDir + "/destdir", false, result);
-    EXPECT_EQ(result, FileOpResult::SOURCE_DOES_NOT_EXIST);
-    FileOperations::rename(m_fixtureDir + "/nope.jpg", "x.jpg", false, result);
-    EXPECT_EQ(result, FileOpResult::SOURCE_DOES_NOT_EXIST);
-    FileOperations::removeFile(m_fixtureDir + "/nope.jpg", result);
-    EXPECT_EQ(result, FileOpResult::SOURCE_DOES_NOT_EXIST);
-    FileOperations::copyFileTo(m_fixtureDir + "/img1.jpg", m_fixtureDir + "/nowhere", false, result);
-    EXPECT_EQ(result, FileOpResult::DESTINATION_DOES_NOT_EXIST);
-    FileOperations::copyFileTo(m_fixtureDir + "/img1.jpg", m_fixtureDir, false, result);
-    EXPECT_EQ(result, FileOpResult::NOTHING_TO_DO);
-    FileOperations::removeDir(m_fixtureDir + "/nowhere", true, result);
-    EXPECT_TRUE(result != FileOpResult::SUCCESS);
-    EXPECT_TRUE(!QFile::exists(m_fixtureDir + "/nope.jpg"));
-    EXPECT_TRUE(!QDir(m_fixtureDir + "/nowhere").exists());
-}
-
 // Two ways a failed save can still cost you something, asserted separately
 // because QCOMPARE stops a slot at its first failure.
 //
@@ -554,94 +484,6 @@ TEST_F(TestImageOps, imageLibScaledUsesTheCvPaths) {
     EXPECT_TRUE(!dst->isNull());
     EXPECT_EQ(dst->size(), QSize(8, 8));
     EXPECT_TRUE(dst->format() == QImage::Format_RGB32 || dst->format() == QImage::Format_ARGB32);
-}
-
-// the copy/move/rename trio's force-and-rollback dance: destination
-// preservation on failure, modification-time preservation on overwrite
-TEST_F(TestImageOps, fileOperationsCopyMoveRenameMatrices) {
-    resetFixture();
-    EXPECT_TRUE(writeBigImage(m_fixtureDir + "/src.png", "png", QSize(8, 8)));
-    QFile src(m_fixtureDir + "/src.png");
-    // futimens accepts a read-only handle on POSIX, but SetFileTime needs
-    // FILE_WRITE_ATTRIBUTES, which a read-only open does not carry — the
-    // write-capable open is the one path both platforms accept, and it
-    // changes no bytes
-    EXPECT_TRUE(src.open(QIODevice::ReadWrite));
-    EXPECT_TRUE(src.setFileTime(QDateTime(QDate(2020, 1, 2), QTime(3, 4, 5)), QFileDevice::FileModificationTime));
-    src.close();
-    QDir().mkpath(m_fixtureDir + "/destdir");
-    FileOpResult result;
-
-    // move: same dir is nothing, missing source, missing dest dir
-    FileOperations::moveFileTo(m_fixtureDir + "/src.png", m_fixtureDir, false, result);
-    EXPECT_EQ(result, FileOpResult::NOTHING_TO_DO);
-    FileOperations::moveFileTo(m_fixtureDir + "/nope.png", m_fixtureDir + "/destdir", false, result);
-    EXPECT_EQ(result, FileOpResult::SOURCE_DOES_NOT_EXIST);
-    FileOperations::moveFileTo(m_fixtureDir + "/src.png", m_fixtureDir + "/nowhere", false, result);
-    EXPECT_EQ(result, FileOpResult::DESTINATION_DOES_NOT_EXIST);
-    // happy move relocates the file
-    FileOperations::moveFileTo(m_fixtureDir + "/src.png", m_fixtureDir + "/destdir", false, result);
-    EXPECT_EQ(result, FileOpResult::SUCCESS);
-    EXPECT_TRUE(QFileInfo::exists(m_fixtureDir + "/destdir/src.png"));
-
-    // rename: same name is nothing, dest-dir collision, forced rename
-    FileOperations::rename(m_fixtureDir + "/destdir/src.png", "src.png", false, result);
-    EXPECT_EQ(result, FileOpResult::NOTHING_TO_DO);
-    QDir().mkpath(m_fixtureDir + "/destdir/blocked");
-    FileOperations::rename(m_fixtureDir + "/destdir/src.png", "blocked", false, result);
-    EXPECT_EQ(result, FileOpResult::DESTINATION_DIR_EXISTS);
-    FileOperations::rename(m_fixtureDir + "/destdir/src.png", "renamed.png", false, result);
-    EXPECT_EQ(result, FileOpResult::SUCCESS);
-    EXPECT_TRUE(QFileInfo::exists(m_fixtureDir + "/destdir/renamed.png"));
-
-    // copy: a forced overwrite preserves the source's modification time
-    QFileInfo destInfo(m_fixtureDir + "/destdir/renamed.png");
-    QDateTime before = destInfo.lastModified();
-    // The source's mtime must differ from the destination's for the "preserves
-    // the source's time" assertion to mean anything. Sleeping 1100 ms bought
-    // that with wall-clock time; setting it says it directly, cannot be
-    // shortened by a coarse clock, and costs nothing.
-    EXPECT_TRUE(writeBigImage(m_fixtureDir + "/newer.png", "png", QSize(8, 8)));
-    {
-        // one portable path: setFileTime through a write-capable open (the
-        // read-only alternative only exists on POSIX, where futimens accepts
-        // it; SetFileTime needs FILE_WRITE_ATTRIBUTES)
-        QFile backdate(m_fixtureDir + "/newer.png");
-        EXPECT_TRUE(backdate.open(QIODevice::ReadWrite));
-        EXPECT_TRUE(backdate.setFileTime(QDateTime::fromSecsSinceEpoch(before.toSecsSinceEpoch() - 60),
-                                         QFileDevice::FileModificationTime));
-    }
-    FileOperations::copyFileTo(m_fixtureDir + "/newer.png", m_fixtureDir + "/destdir", true, result);
-    EXPECT_EQ(result, FileOpResult::SUCCESS);
-    QFileInfo overwritten(m_fixtureDir + "/destdir/renamed.png");
-    EXPECT_TRUE(overwritten.exists());
-    // content is the NEWER image now
-    QImage reloaded(overwritten.absoluteFilePath());
-    EXPECT_EQ(reloaded.size(), QSize(8, 8));
-    Q_UNUSED(before);
-}
-
-TEST_F(TestImageOps, fileOperationsRemoveDirAndTrash) {
-    resetFixture();
-    QDir().mkpath(m_fixtureDir + "/tree/nested");
-    EXPECT_TRUE(writeBigImage(m_fixtureDir + "/tree/nested/x.png", "png", QSize(4, 4)));
-    FileOpResult result;
-    // non-recursive removal of a non-empty dir refuses
-    FileOperations::removeDir(m_fixtureDir + "/tree", false, result);
-    EXPECT_EQ(result, FileOpResult::DIRECTORY_NOT_EMPTY);
-    EXPECT_TRUE(QDir(m_fixtureDir + "/tree").exists());
-    // recursive removal takes the whole tree
-    FileOperations::removeDir(m_fixtureDir + "/tree", true, result);
-    EXPECT_EQ(result, FileOpResult::SUCCESS);
-    EXPECT_TRUE(!QDir(m_fixtureDir + "/tree").exists());
-    // missing dir
-    FileOperations::removeDir(m_fixtureDir + "/tree", true, result);
-    EXPECT_EQ(result, FileOpResult::SOURCE_DOES_NOT_EXIST);
-
-    // trash: only the deterministic branch is pinned — the XDG trash
-    // target is Qt's own mechanism and environment-dependent
-    FileOperations::moveToTrash(m_fixtureDir + "/missing.jpg", result);
-    EXPECT_EQ(result, FileOpResult::SOURCE_DOES_NOT_EXIST);
 }
 
 TEST_F(TestImageOps, imageStaticDiscardsTheUnsavedEdit) {

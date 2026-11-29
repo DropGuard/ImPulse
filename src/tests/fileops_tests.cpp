@@ -233,6 +233,7 @@ TEST_F(TestFileOps, copyFileToNamesItsRefusals) {
 TEST_F(TestFileOps, copyFileToReportsCollisionWithoutForceAndOverwritesWithForce) {
     resetFixture();
     QString src = makeFile(m_fixtureDir + "/a.txt", "new");
+    stampMTime(src); // the forced overwrite below pins the timestamp restore
     QString destDir = m_fixtureDir + "/dest";
     EXPECT_TRUE(QDir().mkpath(destDir));
     makeFile(destDir + "/a.txt", "old");
@@ -243,9 +244,13 @@ TEST_F(TestFileOps, copyFileToReportsCollisionWithoutForceAndOverwritesWithForce
     EXPECT_EQ(contentOf(destDir + "/a.txt"), QByteArray("old")); // untouched without force
 
     result = FileOpResult::OTHER_ERROR;
+    // the forced overwrite restores the source's timestamp too: the copy is
+    // meant to be indistinguishable from the original, overwrite or not
+    const QDateTime srcMTime = QFileInfo(src).lastModified();
     FileOperations::copyFileTo(src, destDir, true, result);
     EXPECT_EQ(result, FileOpResult::SUCCESS);
     EXPECT_EQ(contentOf(destDir + "/a.txt"), QByteArray("new"));
+    EXPECT_EQ(QFileInfo(destDir + "/a.txt").lastModified(), srcMTime);
     // the overwrite moves the old file aside first; the successful copy must
     // have removed it again — no trail left behind
     const QStringList trail = QDir(destDir).entryList(QStringList() << "a.txt*", QDir::Files);
@@ -320,6 +325,25 @@ TEST_F(TestFileOps, moveFileToMovesContentAndRemovesTheSource) {
     EXPECT_TRUE(!QFileInfo::exists(src)); // the source is gone
     EXPECT_EQ(contentOf(destDir + "/a.txt"), QByteArray("content"));
     EXPECT_EQ(QFileInfo(destDir + "/a.txt").lastModified(), srcMTime);
+}
+
+TEST_F(TestFileOps, moveFileToNamesItsRefusals) {
+    resetFixture();
+    QString src = makeFile(m_fixtureDir + "/a.txt", "x");
+
+    // the destination being the source's own directory is a no-op, not a move
+    FileOpResult result = FileOpResult::OTHER_ERROR;
+    FileOperations::moveFileTo(src, m_fixtureDir, false, result);
+    EXPECT_EQ(result, FileOpResult::NOTHING_TO_DO);
+
+    result = FileOpResult::OTHER_ERROR;
+    FileOperations::moveFileTo(m_fixtureDir + "/missing.txt", m_fixtureDir + "/dest", false, result);
+    EXPECT_EQ(result, FileOpResult::SOURCE_DOES_NOT_EXIST);
+
+    EXPECT_TRUE(QDir().mkpath(m_fixtureDir + "/dest"));
+    result = FileOpResult::OTHER_ERROR;
+    FileOperations::moveFileTo(src, m_fixtureDir + "/nowhere", false, result);
+    EXPECT_EQ(result, FileOpResult::DESTINATION_DOES_NOT_EXIST);
 }
 
 // A cross-directory move is a copy followed by a source removal, and those two
@@ -409,6 +433,11 @@ TEST_F(TestFileOps, renameMovesTheFileAndRefusesCollisions) {
     result = FileOpResult::OTHER_ERROR;
     FileOperations::rename(m_fixtureDir + "/c.txt", "dircollision", true, result);
     EXPECT_EQ(result, FileOpResult::DESTINATION_DIR_EXISTS);
+
+    // a missing source is named, not invented
+    result = FileOpResult::OTHER_ERROR;
+    FileOperations::rename(m_fixtureDir + "/missing.txt", "x.txt", false, result);
+    EXPECT_EQ(result, FileOpResult::SOURCE_DOES_NOT_EXIST);
 
     // the no-op cases: same name and empty name
     result = FileOpResult::OTHER_ERROR;
