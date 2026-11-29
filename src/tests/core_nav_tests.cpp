@@ -1421,3 +1421,16 @@ TEST_F(TestCoreNav, navigationControllerConstructsAndWalksStandalone) {
     ASSERT_TRY_TRUE_TIMEOUT(nav.slideshowTickArmed(), 10000);
     nav.stopSlideshow();
 }
+
+// The executor pool sizes itself from the hardware: decode, scale and
+// thumbnails share one pool, and no knob divides them anymore — the
+// thumbnailerThreads slider is gone (upstream never needed this much
+// concurrency, and the knob's name stopped being true the day the pool
+// went shared). Pinned at the seam Core owns: construction sizes the
+// owned pool. Never below 2, so a stuck mpv frame grab cannot starve
+// decoding.
+TEST_F(TestCoreNav, thePoolIsSizedByTheHardware) {
+    FreshSettings fresh;
+    Core core;
+    EXPECT_EQ(core.executor().threadCount(), qMax(2, QThread::idealThreadCount()));
+}

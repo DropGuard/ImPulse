@@ -189,8 +189,9 @@ endforeach()
 set(CPP_TEST_TARGETS
     engine_contract_tests engine_stack_tests
     core_nav_tests core_fileops_tests core_delivery_tests gui_widget_tests
-    crop_tests grid_tests shortcut_scope_tests overlay_keys_tests
+    crop_tests grid_tests shortcut_resolver_tests shortcut_delivery_tests overlay_keys_tests
     presenter_tests edit_save_tests slideshow_tests clipboard_tests print_tests
+    shortcut_persistence_tests shortcut_registry_tests shortcut_dialog_tests
     dispatch_probe_tests harness_sanity_tests)
 
 add_custom_target(check
@@ -218,7 +219,11 @@ endforeach()
 
 # Migrated to GoogleTest: discovery, filtering and per-case processes are the
 # framework's now (see dispatch_probe_tests for the full rationale).
-foreach(suite grid_tests slideshow_tests clipboard_tests print_tests overlay_keys_tests crop_tests presenter_tests edit_save_tests shortcut_scope_tests)
+# The shortcut suites are one concern each: the resolver's tables, the
+# window-delivery legs, the config's round trip, the registry and its law,
+# and the settings dialog's own page.
+foreach(suite grid_tests slideshow_tests clipboard_tests print_tests overlay_keys_tests crop_tests presenter_tests edit_save_tests
+              shortcut_resolver_tests shortcut_delivery_tests shortcut_persistence_tests shortcut_registry_tests shortcut_dialog_tests)
     add_executable(${suite} ${suite}.cpp core_test_helpers.h)
     target_link_libraries(${suite} PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
     qimgv_gtest_discover(${suite})

@@ -670,3 +670,22 @@ TEST_F(TestFileOps, aFailureThePlatformReportedCarriesWhatItSaid) {
     EXPECT_FALSE(removed.detail.isEmpty()) << "a Qt-made call that failed reported nothing";
     EXPECT_TRUE(QFile::exists(src));
 }
+
+// The Save As prefill for an edited image: the desktop's numbered-variant
+// pattern, so the quick path writes a copy and the original survives.
+TEST_F(TestFileOps, saveAsSuggestsTheFirstFreeNumberedVariant) {
+    resetFixture();
+    const QString dir = m_fixtureDir;
+    EXPECT_EQ(FileOperations::nextFreeVariantPath(QDir(dir).filePath("test.jpg")), QDir(dir).filePath("test (1).jpg"));
+
+    EXPECT_TRUE(QFile(QDir(dir).filePath("test (1).jpg")).open(QIODevice::WriteOnly));
+    EXPECT_EQ(FileOperations::nextFreeVariantPath(QDir(dir).filePath("test.jpg")), QDir(dir).filePath("test (2).jpg"));
+
+    EXPECT_TRUE(QFile(QDir(dir).filePath("test (2).jpg")).open(QIODevice::WriteOnly));
+    EXPECT_EQ(FileOperations::nextFreeVariantPath(QDir(dir).filePath("test.jpg")), QDir(dir).filePath("test (3).jpg"));
+
+    // suffix-less and multi-dot names keep their shape
+    EXPECT_EQ(FileOperations::nextFreeVariantPath(QDir(dir).filePath("test")), QDir(dir).filePath("test (1)"));
+    EXPECT_EQ(FileOperations::nextFreeVariantPath(QDir(dir).filePath("archive.tar.jpg")),
+              QDir(dir).filePath("archive.tar (1).jpg"));
+}
