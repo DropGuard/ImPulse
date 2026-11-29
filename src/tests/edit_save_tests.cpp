@@ -13,6 +13,7 @@
 #endif
 
 #include "core_test_helpers.h"
+#include "headless_core_fixture.h"
 #include "testhelpers.h"
 #include "core.h"
 #include "settings.h"
@@ -23,7 +24,7 @@
 #include "utils/imagefactory.h"
 #include "gui/dialogs/settingsdialog.h"
 
-class TestEditSave : public ::testing::Test {
+class TestEditSave : public ::testing::Test, protected HeadlessCore {
   protected:
     IsolatedHome m_home;
     coretest::AppSingletons m_singletons;
@@ -37,28 +38,6 @@ class TestEditSave : public ::testing::Test {
         QDir().mkpath(dir);
         return dir;
     }
-
-    // A headless Core over the three fakes, built on first use — see
-    // core_fileops_tests for why it is lazy.
-    Core &core() {
-        if(!m_core)
-            m_core = std::make_unique<Core>(headlessDeps());
-        return *m_core;
-    }
-
-    Core::Deps headlessDeps() {
-        Core::Deps deps;
-        deps.headless = true;
-        deps.ui = &m_ui;
-        deps.overlays = &m_overlays;
-        deps.view = &m_view;
-        return deps;
-    }
-
-    coretest::FakeInteractions m_ui;
-    coretest::FakeOverlayHost m_overlays;
-    coretest::RecordingView m_view;
-    std::unique_ptr<Core> m_core;
 
     void SetUp() override {
         EXPECT_TRUE(m_home.path() != nullptr);

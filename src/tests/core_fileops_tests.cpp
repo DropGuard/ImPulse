@@ -18,12 +18,14 @@
 #include "components/directorymanager/enginebridge.h"
 #include "core.h"
 #include "core_test_helpers.h"
+#include "headless_core_fixture.h"
+#include "headless_core_fixture.h"
 #include "settings.h"
 #include "engine_stack_fixture.h"
 #include "testhelpers.h"
 #include "utils/fileoperations.h"
 
-class TestCoreFileOps : public ::testing::Test, protected EngineStackFixture {
+class TestCoreFileOps : public ::testing::Test, protected EngineStackFixture, protected HeadlessCore {
   protected:
     TestCoreFileOps() : EngineStackFixture("core-fileops") {
     }
@@ -51,31 +53,6 @@ class TestCoreFileOps : public ::testing::Test, protected EngineStackFixture {
         EXPECT_TRUE(QDir().mkpath(m_alpha));
         writeImage(QDir(m_alpha).filePath("a.png"));
     }
-
-    // A headless Core over the three fakes, built on first use. Most of this
-    // suite's tests opened with the same eight lines building exactly this —
-    // the fixture is what a gtest suite is for — but a few drive a component
-    // directly and have no Core at all, so constructing it eagerly would make
-    // them pay for a window-less Core they never touch.
-    Core &core() {
-        if(!m_core)
-            m_core = std::make_unique<Core>(headlessDeps());
-        return *m_core;
-    }
-
-    Core::Deps headlessDeps() {
-        Core::Deps deps;
-        deps.headless = true;
-        deps.ui = &m_ui;
-        deps.overlays = &m_overlays;
-        deps.view = &m_view;
-        return deps;
-    }
-
-    coretest::FakeInteractions m_ui;
-    coretest::FakeOverlayHost m_overlays;
-    coretest::RecordingView m_view;
-    std::unique_ptr<Core> m_core;
 };
 
 TEST_F(TestCoreFileOps, quickCopyLandsInTheConfiguredFolder) {

@@ -31,6 +31,7 @@
 #include "components/directorymanager/enginebridge.h"
 #include "core.h"
 #include "core_test_helpers.h"
+#include "headless_core_fixture.h"
 #include "manual_scheduler.h"
 #include "pool_hold.h"
 #include "settings.h"
@@ -67,7 +68,7 @@ bool writeSplitImage(const QString &path) {
 }
 } // namespace
 
-class TestCoreDelivery : public ::testing::Test, protected EngineStackFixture {
+class TestCoreDelivery : public ::testing::Test, protected EngineStackFixture, protected HeadlessCore {
   protected:
     TestCoreDelivery() : EngineStackFixture("core-delivery") {
     }
@@ -94,29 +95,6 @@ class TestCoreDelivery : public ::testing::Test, protected EngineStackFixture {
         EXPECT_TRUE(QDir().mkpath(m_alpha));
         writeImage(QDir(m_alpha).filePath("a.png"));
     }
-
-    // A headless Core over the three fakes, built on first use — the same
-    // lazy construction as the file-operations suite (some tests here drive
-    // a component directly and never touch Core).
-    Core &core() {
-        if(!m_core)
-            m_core = std::make_unique<Core>(headlessDeps());
-        return *m_core;
-    }
-
-    Core::Deps headlessDeps() {
-        Core::Deps deps;
-        deps.headless = true;
-        deps.ui = &m_ui;
-        deps.overlays = &m_overlays;
-        deps.view = &m_view;
-        return deps;
-    }
-
-    coretest::FakeInteractions m_ui;
-    coretest::FakeOverlayHost m_overlays;
-    coretest::RecordingView m_view;
-    std::unique_ptr<Core> m_core;
 };
 
 // QPixmap::fromImage is free only for RGB32 and ARGB32_Premultiplied; every
