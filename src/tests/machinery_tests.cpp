@@ -576,6 +576,80 @@ TEST_F(TestMachinery, loadWindowPromotionKeepsTheTier) {
     EXPECT_TRUE(!finishedScaled) << "a promoted tier-2 job arrived dressed as tier-1";
 }
 
+// the LoaderRunnable shape: a QObject job whose result delivery is a queued
+// hop to the thread that submitted it — exactly the hop the pool's completion
+// observation must follow, never overtake
+class DeliveryJob : public QObject, public PoolJob {
+    Q_OBJECT
+  public:
+    void run() override {
+        emit done();
+    }
+  signals:
+    void done();
+};
+
+// The mechanism behind "worker idle is not UI completion" (decode_tests) and
+// behind the reload-switch frame counts (core_fileops_tests), pinned here
+// without any fixture decode: after run() returns, the job's own queued
+// delivery is still in flight, and hasOutstandingWork must hold until a spin
+// has executed that delivery — and never clear while the delivery is running.
+TEST_F(TestMachinery, completionIsOutstandingUntilAfterItsQueuedDelivery) {
+    WorkerPool pool(1);
+    QObject receiver; // test-thread affinity: the delivery queues here
+    auto owned = std::make_unique<DeliveryJob>();
+    bool delivered = false;
+    bool deliveredWhileOutstanding = false;
+    QObject::connect(owned.get(), &DeliveryJob::done, &receiver, [&] {
+        delivered = true;
+        deliveredWhileOutstanding = pool.hasOutstandingWork(PoolOwner::Loader);
+    });
+    pool.submit(PoolOwner::Loader, 0, std::move(owned));
+    pool.waitForOwner(PoolOwner::Loader);
+    EXPECT_FALSE(delivered) << "the delivery ran without the event loop spinning";
+    EXPECT_TRUE(pool.hasOutstandingWork(PoolOwner::Loader)) << "run() returned; the delivery has not landed";
+    QCoreApplication::processEvents();
+    EXPECT_TRUE(delivered);
+    EXPECT_TRUE(deliveredWhileOutstanding) << "the observation overtook the delivery it exists to follow";
+    EXPECT_FALSE(pool.hasOutstandingWork(PoolOwner::Loader));
+}
+
+// The two exits that will never deliver: a job marked while queued dies at
+// the pop, and a drained job comes back never-started. Both must retire
+// their completion on the spot, or a barrier would wait for an observation
+// nobody owes.
+TEST_F(TestMachinery, cancelledAndDrainedJobsNeverWaitForAnObservation) {
+    WorkerPool pool(1);
+    std::atomic_bool gate{false};
+    std::atomic_int starts{0};
+    pool.submit(PoolOwner::Scaler, 0, std::make_unique<HoldJob>(&gate, &starts));
+    ASSERT_TRY_EQ_TIMEOUT(starts.load(), 1, 10000);
+
+    // marked while queued, discarded at the pop: nothing to observe, nothing
+    // to deliver
+    pool.submit(PoolOwner::Loader, 0, std::make_unique<DeliveryJob>());
+    pool.cancel(PoolOwner::Loader);
+    EXPECT_TRUE(pool.hasOutstandingWork(PoolOwner::Loader)) << "marked, but not yet discarded";
+    gate.store(true);
+    pool.waitForOwner(PoolOwner::Loader);
+    EXPECT_FALSE(pool.hasOutstandingWork(PoolOwner::Loader));
+    QCoreApplication::processEvents();
+    EXPECT_FALSE(pool.hasOutstandingWork(PoolOwner::Loader)) << "a discard queued a delivery";
+
+    // drain: the job comes back and dies with the vector, never having run
+    gate.store(false); // the first hold left it open; this hold must hold
+    pool.submit(PoolOwner::Scaler, 0, std::make_unique<HoldJob>(&gate, &starts));
+    ASSERT_TRY_EQ_TIMEOUT(starts.load(), 2, 10000);
+    pool.submit(PoolOwner::Loader, 0, std::make_unique<DeliveryJob>());
+    EXPECT_TRUE(pool.hasOutstandingWork(PoolOwner::Loader));
+    EXPECT_EQ(pool.drain(PoolOwner::Loader).size(), 1u);
+    EXPECT_FALSE(pool.hasOutstandingWork(PoolOwner::Loader));
+    gate.store(true);
+    pool.waitForAll();
+    QCoreApplication::processEvents();
+    EXPECT_FALSE(pool.hasOutstandingWork(PoolOwner::Loader));
+}
+
 // The checkpoint contract's other half: a thumbnail job canceled before
 // its decode still produces the report object taskEnd dereferences — an
 // empty QImage becomes the error thumbnail, never a null Thumbnail, and a
@@ -1026,3 +1100,5 @@ TEST_F(TestMachinery, destroyingTheScalerReleasesTheImageItWasHolding) {
     coretest::drainEvents();
     EXPECT_TRUE(image.use_count() == 1) << "a destroyed Scaler still holds its last request, and the image inside it";
 }
+
+#include "machinery_tests.moc"

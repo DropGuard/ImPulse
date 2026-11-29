@@ -1001,6 +1001,49 @@ TEST_F(TestCoreFileOps, aReloadForACompletingOrFailingAfterSwitchToBDoesNotTouch
     EXPECT_EQ(m_overlays.errorCalls, errorBaseline);
 }
 
+// The reload-switch case above pins the tracked reload; this pins the leg that
+// flaked: an ordinary load for an already-displayed file. Navigating to a
+// cached file clears framePending with the cache frame, and the upgrade decode
+// it submitted is the only thing left — so a settled answer while that decode's
+// queued delivery is still in flight is exactly the barrier acting on a frame
+// that has not landed.
+TEST_F(TestCoreFileOps, anOrdinaryLoadHoldsSettledThroughItsQueuedDelivery) {
+    WorkerPool pool(1);
+    PixelRecordingView view;
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    deps.view = &view;
+    Core core(deps);
+
+    const QString dir = uniqueDir("upgradehold");
+    // big enough for the screen: the first pass decodes tier-1, so the cache
+    // holds the scaled form and the revisit submits the full-quality upgrade
+    const QString a = QDir(dir).filePath("a.jpg");
+    ASSERT_TRUE(writeBigImage(a, "jpg", offscreenScreenPixels() * 2));
+    auto model = core.directoryModel();
+    ASSERT_TRUE(model->setDirectory(dir));
+    ASSERT_TRY_TRUE_TIMEOUT(model->listing().isSettled(), 10000);
+    model->load(a, true, true);
+    ASSERT_TRY_TRUE_TIMEOUT(model->cachedImage(a) && !model->loaderBusy(), 10000);
+
+    {
+        testpool::PoolHold hold(pool);
+        ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+        ASSERT_TRUE(core.loadPath(a));
+        ASSERT_EQ(core.currentFilePath(), a);
+        const int framesOnCache = view.displayedColors.size();
+        ASSERT_GE(framesOnCache, 1) << "the cached frame was not shown at once";
+        hold.release();
+        pool.waitForOwner(PoolOwner::Loader);
+        EXPECT_FALSE(core.isSettled()) << "worker idle is not UI completion";
+        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+        const int framesAfterSettle = view.displayedColors.size();
+        ASSERT_GT(framesAfterSettle, framesOnCache) << "the upgrade's frame never landed";
+        QCoreApplication::processEvents();
+        EXPECT_EQ(view.displayedColors.size(), framesAfterSettle) << "a frame arrived after settle";
+    }
+}
+
 // F5 can overlap an edit already queued on the pool, and then the save's own
 // full-quality redisplay. The draft must reach disk and its frame must land.
 TEST_F(TestCoreFileOps, reloadAndSaveRedisplayPreserveAnInFlightDraftAndFrame) {

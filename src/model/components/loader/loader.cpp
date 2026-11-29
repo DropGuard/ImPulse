@@ -41,11 +41,14 @@ void Loader::clearTasks() {
 }
 
 bool Loader::isBusy() const {
-    const auto any = [](const LoaderRunnable &) {
-        return true;
-    };
-    return m_pool.hasQueuedOrRunning<LoaderRunnable>(PoolOwner::Loader, any) ||
-           m_pool.hasQueuedOrRunning<LoaderRunnable>(PoolOwner::SaveReload, any);
+    // Barrier semantics, not dedup semantics: a decode whose run() returned
+    // but whose queued delivery has not executed yet still holds this —
+    // worker idle is not UI completion, and a barrier that cleared here could
+    // act on a frame that is not on screen. isLoading() below deliberately
+    // keeps the narrower question, so a fresh request inside that delivery
+    // window is deduplicated against real work only, never swallowed by a
+    // report that is already in flight.
+    return m_pool.hasOutstandingWork(PoolOwner::Loader) || m_pool.hasOutstandingWork(PoolOwner::SaveReload);
 }
 
 bool Loader::isLoading(const QString &path) const {

@@ -593,11 +593,13 @@ bool Core::firstFramePending() const {
 }
 
 bool Core::isSettled() const {
-    // the frame leg: an idle loader can still have the finished job's queued
-    // delivery in flight, and until it lands nothing is on screen to act on
-    // the edit/save and pixel legs stay busy through queued UI delivery,
-    // including a pixel callback's modal loop. The duplicate-print guard is
-    // separate and is not used to gate navigation.
+    // every async kind this gates is tracked through its queued UI delivery:
+    // the pool retires load work only when its result lands on this thread,
+    // and the edit/save and pixel legs count their own deliveries, including
+    // a pixel callback's modal loop. framePending covers the one window those
+    // cannot see — between a cache frame's display and the decode navigation
+    // submitted behind it. The duplicate-print guard is separate and is not
+    // used to gate navigation.
     return m_model && m_model->listing().isSettled() && !m_model->loaderBusy() && !m_nav->framePending() &&
            !m_model->editBusy() && !m_model->pixelsBusy();
 }

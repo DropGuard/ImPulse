@@ -32,6 +32,7 @@ void WorkerPool::submit(PoolOwner owner, int priority, std::unique_ptr<PoolJob> 
         std::lock_guard<std::mutex> lock(m_mutex);
         seq = m_nextSeq++;
         m_queue.push_back(Entry{owner, priority, seq, std::move(job)});
+        ++m_unobserved[owner]; // outstanding until observed, however it ends
     }
     m_workAvailable.notify_one();
     // logged outside the lock: a stderr write must not pace the workers
@@ -45,6 +46,9 @@ std::vector<std::unique_ptr<PoolJob>> WorkerPool::drain(PoolOwner owner) {
         for(auto it = m_queue.begin(); it != m_queue.end();) {
             if(it->owner == owner) {
                 taken.push_back(std::move(it->job));
+                // handed back never-started: it will never run, so no delivery
+                // can follow and the observation must not wait for one
+                --m_unobserved[owner];
                 it = m_queue.erase(it);
             } else {
                 ++it;
@@ -77,6 +81,23 @@ bool WorkerPool::anyQueuedOrRunning(PoolOwner owner, const std::function<bool(co
             return true;
     for(const Running &r : m_running)
         if(r.owner == owner && match(*r.job))
+            return true;
+    return false;
+}
+
+bool WorkerPool::hasOutstandingWork(PoolOwner owner) const {
+    // one lock for the whole answer: the unobserved count and the two lists
+    // change under the same mutex, and answering from two locks could read a
+    // submit that lands between them as already-retired
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_unobserved.find(owner);
+    if(it != m_unobserved.end() && it->second > 0)
+        return true;
+    for(const Entry &e : m_queue)
+        if(e.owner == owner)
+            return true;
+    for(const Running &r : m_running)
+        if(r.owner == owner)
             return true;
     return false;
 }
@@ -123,7 +144,8 @@ void WorkerPool::workerLoop() {
         // the job is past it (it runs to completion and delivers). No third
         // outcome, no window.
         if(job->cancelRequested()) {
-            m_idle.notify_all(); // the queue just shrank: waiters re-check
+            --m_unobserved[entry.owner]; // discarded at the pop: no run, no delivery, nothing to observe
+            m_idle.notify_all();         // the queue just shrank: waiters re-check
             lock.unlock();
             qCDebug(lcSchedPool) << "discard cancelled owner" << static_cast<int>(entry.owner) << "seq" << entry.seq;
             entry.job.reset(); // destroyed outside the lock, like every job
@@ -134,6 +156,21 @@ void WorkerPool::workerLoop() {
         lock.unlock(); // the lock never spans run()
         qCDebug(lcSchedPool) << "run owner" << static_cast<int>(entry.owner) << "seq" << entry.seq;
         job->run(); // queued signal delivery needs nothing from us
+        // Observe the completion on the constructing thread. Posted after
+        // run() returned and therefore after the emit inside run() posted its
+        // own delivery there — the same worker thread performs the two posts
+        // in that order, so the target queue runs the delivery first and this
+        // second: hasOutstandingWork clears only once the result has landed
+        // where the barrier's readers read it. Posted outside the lock; if
+        // the pool dies first, the functor dies with its context and the
+        // count dies with the pool.
+        QMetaObject::invokeMethod(
+            &m_completionObserver,
+            [this, owner = entry.owner] {
+                std::lock_guard<std::mutex> completionLock(m_mutex);
+                --m_unobserved[owner];
+            },
+            Qt::QueuedConnection);
         // Retire the record and the job in that order, with the record going
         // under the lock: cancel() reaches a job only through a record and only
         // while it holds this mutex, so a live record always names a live job

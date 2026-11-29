@@ -268,9 +268,12 @@ TEST_F(TestDecode, theCapturedSourceFactoryCountsExactlyOneUnpermittedGuiThreadD
 // notice is applied before the finished frame is - with nothing cached the
 // notice has nothing to reload, the old frame lands after it, and nothing ever
 // reloads. The test reaches the same state deterministically: the decode has
-// finished (the loader is idle) but its delivery is still queued, because the
-// event loop has not run; the file is rewritten with a later mtime; then the
-// loop runs. The first frame the model publishes must be the new content.
+// run to completion (the pool no longer holds the job) but its delivery is
+// still queued, because the event loop has not run; loaderBusy() deliberately
+// holds through that delivery, so the worker-retired observable is the pool's
+// own record, read with the dedup query. The file is rewritten with a later
+// mtime; then the loop runs. The first frame the model publishes must be the
+// new content.
 TEST_F(TestDecode, aFrameOlderThanTheDiskIsNeverPublished) {
     resetFixture();
     const QString path = m_fixtureDir + "/stale.png";
@@ -287,12 +290,17 @@ TEST_F(TestDecode, aFrameOlderThanTheDiskIsNeverPublished) {
 
     model.load(path, true);
     // no event loop from here until the rewrite: the decode runs on the pool,
-    // its finished() waits in this thread's queue
+    // its finished() waits in this thread's queue. The spin reads only the
+    // pool's worker record — processing events here would deliver the frame
+    // and untest the race.
     QElapsedTimer deadline;
     deadline.start();
-    while(model.loaderBusy() && deadline.elapsed() < 10000)
+    const auto anyJob = [](const LoaderRunnable &) {
+        return true;
+    };
+    while(pool.hasQueuedOrRunning<LoaderRunnable>(PoolOwner::Loader, anyJob) && deadline.elapsed() < 10000)
         QThread::msleep(1);
-    ASSERT_FALSE(model.loaderBusy()) << "the decode never finished";
+    ASSERT_FALSE(pool.hasQueuedOrRunning<LoaderRunnable>(PoolOwner::Loader, anyJob)) << "the decode never finished";
     ASSERT_EQ(ready.count(), 0) << "the frame was delivered before the rewrite - nothing is being tested";
     {
         QImage fresh(20, 10, QImage::Format_RGB32);

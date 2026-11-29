@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QtGlobal>
+#include <QObject>
 #include <atomic>
 #include <functional>
 #include <type_traits>
@@ -11,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 // The one executor the image pipeline runs on: Loader decodes, Scaler scales,
@@ -189,6 +191,29 @@ class WorkerPool {
             return match(*typed);
         });
     }
+    // Is there work of `owner` whose outcome has not been observed on the
+    // thread this pool was constructed on — queued, inside run(), or finished
+    // with its result still in flight to that thread? This is the barrier
+    // question, and it is deliberately not the dedup question:
+    // hasQueuedOrRunning answers "would submitting this again add a second
+    // copy of work already pending", which must stay blind to a finished job
+    // whose report is already queued — a fresh request inside that window is
+    // legitimate and must not be swallowed. hasOutstandingWork additionally
+    // counts the finished job until its queued delivery has executed, because
+    // a worker going idle says nothing about the frame: delivery is a queued
+    // hop the pool cannot see from run()'s return, and a barrier that cleared
+    // there could act on a result that is not where it reads results from.
+    //
+    // The accounting has one increment (submit) and one decrement per way a
+    // job leaves the pool — discarded at the pop, handed back by drain(), or
+    // observed after run() — so it cannot leak in either direction. The
+    // observation is a queued functor on `m_completionObserver`, which lives
+    // on the constructing thread: a job's own delivery was posted to that
+    // same queue by the same worker before run() returned, and the
+    // observation is posted after, so the queue executes delivery first. A
+    // job whose run() emits nothing is observed all the same — the functor
+    // does not depend on what run() did.
+    bool hasOutstandingWork(PoolOwner owner) const;
     // blocks until `owner` has nothing queued and nothing inside run()
     void waitForOwner(PoolOwner owner);
     void waitForAll();
@@ -224,6 +249,15 @@ class WorkerPool {
     std::condition_variable m_idle;          // waitForOwner/waitForAll wait here
     std::deque<Entry> m_queue;
     std::deque<Running> m_running; // one record per job inside run()
+    // The completion observation lands here. A QObject member rather than a
+    // base: the pool itself stays a plain object, and the observer carries
+    // only the thread affinity the queued functor dispatches through.
+    QObject m_completionObserver;
+    // Per-owner count of jobs submitted but not yet observed on the
+    // constructing thread — the hasOutstandingWork leg beyond queued/running.
+    // A map rather than an array over the enum so a PoolOwner added later
+    // cannot silently index past a fixed size.
+    std::unordered_map<PoolOwner, unsigned> m_unobserved;
     unsigned long m_nextSeq = 0;
     bool m_stopping = false;
 };
