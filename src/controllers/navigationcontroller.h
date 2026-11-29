@@ -154,6 +154,11 @@ class NavigationController : public QObject {
     // a refusal retires it (and reset, and a superseding open).
     void deferRowCommand(std::function<void()> command);
     void runDeferredRowCommands();
+    // the named open's landing: the listing adopted the row (the neighbor
+    // preload, the dwell re-arm, and the markers clearing before the deferred
+    // queue drains) or refused it (retire the frame, say why the path is not
+    // openable). A later choice of file or open retires this landing silently.
+    void landNamedOpen(const QString &filePath);
 
     // the navigation slice of State this controller writes: currentFilePath,
     // directoryPath, viewMode, slideshow, shuffle, pendingListedToken,

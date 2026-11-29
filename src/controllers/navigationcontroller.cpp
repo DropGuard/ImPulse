@@ -361,80 +361,84 @@ bool NavigationController::loadPathInternal(const QString &path) {
         m_framePending = true;
         m_model->loadNamed(filePath);
         m_state->pendingListedToken = m_model->listing().whenListed(dir, [this, filePath] {
-            m_state->pendingListedToken = 0;
-            if(filePath != m_state->currentFilePath) {
-                // a later choice of file or open owns the screen now; this
-                // landing is not that open's to act on. (A duplicate arm for
-                // the same open still matches currentFilePath, and adopting
-                // twice is harmless bookkeeping.)
-                m_model->discardNamed(filePath);
-                return;
-            }
-            int idx = m_model->listing().indexOfFile(filePath);
-            if(idx != -1) {
-                // adopted: the row exists now. The first frame was submitted
-                // at the open, so nothing is loaded again here — only what
-                // needed row identity happens: the neighbor the open would
-                // have preloaded, and a failure that waited for the verdict.
-                m_thumbPanelPresenter.selectAndFocus(filePath);
-                m_folderViewPresenter.selectAndFocus(filePath);
-                m_host->updateInfoString();
-                if(!m_namedLoadFailed && settings->usePreloader()) {
-                    const QString next = m_model->listing().nextOfFile(filePath);
-                    if(!next.isEmpty())
-                        m_model->preload(next);
-                }
-                if(m_namedFrameShown && m_model->scaledCacheHolds(filePath)) {
-                    // the frame arrived before this landing, so the dwell its
-                    // display scheduled may have fired while the file was not
-                    // yet a row and been refused; re-arm it now that the row
-                    // exists (a landing under the dwell leaves two timers, and
-                    // the second one refuses harmlessly)
-                    m_scheduler.after(UpgradeDwellMs, this, [this, filePath] {
-                        if(m_state->currentFilePath == filePath)
-                            m_model->upgradeToFull(filePath);
-                    });
-                }
-                if(m_namedLoadFailed)
-                    m_overlays->showMessage(tr("Load failed: ") + filePath);
-                // the markers fall BEFORE the queue drains: a queued step asks
-                // the same question again and must now see the landed row
-                m_namedOpenFile.clear();
-                m_namedFrameShown = false;
-                m_namedLoadFailed = false;
-                runDeferredRowCommands();
-            } else {
-                // refused: the engine's membership rule decided, and a frame
-                // or delivery this open started is not a row. Retire it, and
-                // say why the path is not openable.
-                m_model->discardNamed(filePath);
-                if(m_namedFrameShown) {
-                    m_view->closeImage();
-                    m_state->hasActiveImage = false;
-                }
-                m_state->currentFilePath = "";
-                m_framePending = false;
-                if(m_state->delayModel) {
-                    m_host->showGui();
-                    m_state->delayModel = false;
-                }
-                const QFileInfo info(filePath);
-                if(info.isDir())
-                    m_overlays->showError(tr("This is now a folder: ") + filePath);
-                else if(!info.exists())
-                    m_overlays->showError(tr("No longer exists: ") + filePath);
-                else
-                    m_overlays->showError(tr("Not in this folder's listing: ") + filePath);
-                m_namedOpenFile.clear();
-                m_namedFrameShown = false;
-                m_namedLoadFailed = false;
-                m_deferredRowCommands.clear(); // a refused name has no rows to step
-            }
+            landNamedOpen(filePath);
         });
         return true;
     } else {
         enterMode(MODE_FOLDERVIEW);
         return true;
+    }
+}
+
+void NavigationController::landNamedOpen(const QString &filePath) {
+    m_state->pendingListedToken = 0;
+    if(filePath != m_state->currentFilePath) {
+        // a later choice of file or open owns the screen now; this
+        // landing is not that open's to act on. (A duplicate arm for
+        // the same open still matches currentFilePath, and adopting
+        // twice is harmless bookkeeping.)
+        m_model->discardNamed(filePath);
+        return;
+    }
+    int idx = m_model->listing().indexOfFile(filePath);
+    if(idx != -1) {
+        // adopted: the row exists now. The first frame was submitted
+        // at the open, so nothing is loaded again here — only what
+        // needed row identity happens: the neighbor the open would
+        // have preloaded, and a failure that waited for the verdict.
+        m_thumbPanelPresenter.selectAndFocus(filePath);
+        m_folderViewPresenter.selectAndFocus(filePath);
+        m_host->updateInfoString();
+        if(!m_namedLoadFailed && settings->usePreloader()) {
+            const QString next = m_model->listing().nextOfFile(filePath);
+            if(!next.isEmpty())
+                m_model->preload(next);
+        }
+        if(m_namedFrameShown && m_model->scaledCacheHolds(filePath)) {
+            // the frame arrived before this landing, so the dwell its
+            // display scheduled may have fired while the file was not
+            // yet a row and been refused; re-arm it now that the row
+            // exists (a landing under the dwell leaves two timers, and
+            // the second one refuses harmlessly)
+            m_scheduler.after(UpgradeDwellMs, this, [this, filePath] {
+                if(m_state->currentFilePath == filePath)
+                    m_model->upgradeToFull(filePath);
+            });
+        }
+        if(m_namedLoadFailed)
+            m_overlays->showMessage(tr("Load failed: ") + filePath);
+        // the markers fall BEFORE the queue drains: a queued step asks
+        // the same question again and must now see the landed row
+        m_namedOpenFile.clear();
+        m_namedFrameShown = false;
+        m_namedLoadFailed = false;
+        runDeferredRowCommands();
+    } else {
+        // refused: the engine's membership rule decided, and a frame
+        // or delivery this open started is not a row. Retire it, and
+        // say why the path is not openable.
+        m_model->discardNamed(filePath);
+        if(m_namedFrameShown) {
+            m_view->closeImage();
+            m_state->hasActiveImage = false;
+        }
+        m_state->currentFilePath = "";
+        m_framePending = false;
+        if(m_state->delayModel) {
+            m_host->showGui();
+            m_state->delayModel = false;
+        }
+        const QFileInfo info(filePath);
+        if(info.isDir())
+            m_overlays->showError(tr("This is now a folder: ") + filePath);
+        else if(!info.exists())
+            m_overlays->showError(tr("No longer exists: ") + filePath);
+        else
+            m_overlays->showError(tr("Not in this folder's listing: ") + filePath);
+        m_namedOpenFile.clear();
+        m_namedFrameShown = false;
+        m_namedLoadFailed = false;
+        m_deferredRowCommands.clear(); // a refused name has no rows to step
     }
 }
 
