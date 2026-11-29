@@ -82,46 +82,6 @@
 #include <QCheckBox>
 #include <QSettings>
 
-// FloatingWidget::setContainerSize is protected; the pin reaches it the way
-// the widget hierarchy does — through a subclass.
-class ProbeWidget : public FloatingWidget {
-  public:
-    explicit ProbeWidget(FloatingWidgetContainer *parent) : FloatingWidget(parent) {
-    }
-    void pokeContainerSize(QSize size) {
-        setContainerSize(size);
-    }
-};
-
-class TestableContextMenu : public ContextMenu {
-  public:
-    using ContextMenu::keyPressEvent;
-    using ContextMenu::showAt;
-    void pressKey(Qt::Key k) {
-        QKeyEvent press(QEvent::KeyPress, k, Qt::NoModifier);
-        keyPressEvent(&press);
-    }
-};
-
-;
-
-// The presenter's remaining two view connections (thumbnailsRequested and
-// draggedOver) end in IDirectoryView *methods* rather than signals, so the
-// observable is the call arriving at the view. This proxy counts them and still
-// forwards, so the real strip path runs underneath.
-;
-
-// The overlay-proxy lifetime helper. A file-scope template rather than a class
-// member: moc refuses a template inside a slots section ("Template function as
-// signal or slot"), and this is a mechanism, not a test case.
-template <typename Proxy> void proxyOutlivesItsContainer() {
-    auto *container = new FloatingWidgetContainer();
-    auto proxy = std::make_unique<Proxy>(container);
-    proxy->init();    // materializes the overlay as the container's child
-    delete container; // the tree frees the overlay right here
-    proxy.reset();    // the proxy destructor must not touch it now
-}
-
 // The settings bus's pool wait, measured rather than asserted as a duration:
 // the job releases itself at a deadline, so the narrow (owner-scoped) wait
 // returns long before it and the old global wait could only return after it.
@@ -1369,4 +1329,95 @@ TEST_F(TestCoreNav, batchTrashAllSuccessStillReportsTheCount) {
     EXPECT_TRUE(overlayFake.lastSuccess.contains(QStringLiteral("2 files")) &&
                 !overlayFake.lastSuccess.contains(QStringLiteral("failed")))
         << qPrintable(QStringLiteral("all-success batch reported: \"") + overlayFake.lastSuccess + "\"");
+}
+
+// The NavigationController pilot moved here from core_fileops_tests.cpp with
+// its recording host: constructing, attaching and walking WITHOUT Core is a
+// navigation subject, and the fakes it needs are this suite's usual seams.
+// The coordinator kernel, recorded: NavigationController's calls into
+// guiSetImage / updateInfoString / showGui are the INavigationHost contract —
+// a real Core forwards the first into the window's display sink; this fake
+// keeps counts, which is what makes those calls assertable without a window.
+class RecordingNavHost : public INavigationHost {
+  public:
+    int guiSetImageCalls = 0;
+    int updateInfoStringCalls = 0;
+    int showGuiCalls = 0;
+    void guiSetImage(std::shared_ptr<Image> img) override {
+        Q_UNUSED(img)
+        ++guiSetImageCalls;
+    }
+    void updateInfoString() override {
+        ++updateInfoStringCalls;
+    }
+    void showGui() override {
+        ++showGuiCalls;
+    }
+    int viewModeChanges = 0;
+    ViewMode lastMode = MODE_DOCUMENT;
+    void onViewModeChanged(ViewMode mode) override {
+        ++viewModeChanges;
+        lastMode = mode;
+    }
+};
+
+// The NavigationController pilot's payoff pin: the controller constructs,
+// attaches and walks WITHOUT Core — no crop seam, no DialogHost, no ui_
+// fake, no window tree. The kernel contract lands on the recording host,
+// which is the first time guiSetImage/updateInfoString/showGui are
+// assertable independently of the window. The engine stack below is the
+// same shape Core's constructor builds, minus everything that is not
+// navigation's.
+TEST_F(TestCoreNav, navigationControllerConstructsAndWalksStandalone) {
+    WorkerPool pool(2);
+    EngineBridge &bridge = EngineBridge::instance();
+    Thumbnailer thumbnailer(pool);
+    DirectoryPresenter thumbPresenter(thumbnailer);
+    DirectoryPresenter folderPresenter(thumbnailer);
+
+    State state;
+    RecordingNavHost host;
+    coretest::RecordingView view;
+    coretest::FakeOverlayHost overlays;
+
+    // no dwell is driven here: the production scheduler, as Core hands it
+    NavigationController nav(&state, &host, &view, &overlays, thumbPresenter, folderPresenter, QtScheduler::instance());
+    DirectoryModel model(pool, bridge);
+    nav.attachModel(&model);
+
+    const QString dir = uniqueDir("navstandalone");
+    const QString a = QDir(dir).filePath("a.png");
+    const QString b = QDir(dir).filePath("b.png");
+    writeImage(a);
+    writeImage(b);
+
+    EXPECT_TRUE(nav.loadPath(a));
+    EXPECT_TRY_EQ_TIMEOUT(state.currentFilePath.value(), a, 10000);
+    EXPECT_TRY_TRUE_TIMEOUT(host.guiSetImageCalls >= 1, 10000);
+    EXPECT_TRUE(host.updateInfoStringCalls >= 1);
+    // State's default delayModel IS the cold-open handshake: the first
+    // ready item raises the GUI — the controller honoring the state, not
+    // a load event of its own. Exactly once: the handshake consumes it.
+    EXPECT_EQ(host.showGuiCalls, 1);
+
+    nav.nextImage();
+    EXPECT_TRY_EQ_TIMEOUT(state.currentFilePath.value(), b, 10000);
+    EXPECT_EQ(host.showGuiCalls, 1); // the handshake is spent; later items do not re-raise
+    // the path moving is not the frame landing: navigation is asynchronous
+    ASSERT_TRY_TRUE_TIMEOUT(!nav.framePending() && !model.loaderBusy(), 10000);
+
+    nav.startSlideshow();
+    EXPECT_TRUE(nav.slideshowClock().isActive());
+    nav.stopSlideshow();
+    EXPECT_TRUE(!nav.slideshowClock().isActive());
+
+    // and a slideshow started while the frame is still decoding arms its clock
+    // when the frame lands: the type is unknown until then, and guessing
+    // "still" would cut an animation short
+    model.unload(a);
+    nav.jumpToFirst();
+    ASSERT_EQ(state.currentFilePath.value(), a);
+    nav.startSlideshow();
+    ASSERT_TRY_TRUE_TIMEOUT(nav.slideshowClock().isActive(), 10000);
+    nav.stopSlideshow();
 }
