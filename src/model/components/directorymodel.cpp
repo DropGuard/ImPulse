@@ -224,31 +224,42 @@ void DirectoryModel::startSave(const QString &path, const QString &destination, 
     emit saveStateChanged();
 }
 
+// the flight this report still belongs to: found by path, held only while
+// the ticket matches. Semantic clauses (saving, saveResult, refreshingPaths)
+// stay at the call site - this answers only "is this report for the flight
+// the path now carries".
+DirectoryModel::EditFlight *DirectoryModel::flightFor(const QString &path, quint64 ticket) {
+    auto it = m_editFlights.find(path);
+    if(it == m_editFlights.end() || it->ticket.value != ticket)
+        return nullptr;
+    return &*it;
+}
+
 void DirectoryModel::onSaveFinished(quint64 ticket, const QString &path, SaveResult result, SaveJob::Receipt receipt) {
-    const auto it = m_editFlights.find(path);
-    if(it == m_editFlights.end() || it->ticket.value != ticket || !it->saving || it->saveResult)
+    EditFlight *flight = flightFor(path, ticket);
+    if(!flight || !flight->saving || flight->saveResult)
         return;
-    it->saveResult = result;
-    it->saveReceipt = std::move(receipt);
+    flight->saveResult = result;
+    flight->saveReceipt = std::move(receipt);
     if(result == SaveResult::Saved) {
-        const auto draft = m_edits.constFind(it->draftId);
-        if(draft != m_edits.cend() && draft->image->getImage() == it->savedPixels)
-            finishEdit(it->draftId);
-        it->changedPaths.insert(it->destination);
+        const auto draft = m_edits.constFind(flight->draftId);
+        if(draft != m_edits.cend() && draft->image->getImage() == flight->savedPixels)
+            finishEdit(flight->draftId);
+        flight->changedPaths.insert(flight->destination);
         // A first edit may have decoded its own original without caching it.
         // Later saves must wait for that original too, not fail on a cache gap.
-        if(!it->draftId.isNull() || !m_cache.contains(path))
-            it->changedPaths.insert(path);
+        if(!flight->draftId.isNull() || !m_cache.contains(path))
+            flight->changedPaths.insert(path);
     }
     // The watch may see our commit before this report. It defers those paths
     // rather than synchronously decoding them or announcing our own save as a
     // divergence. Redisplay is full quality, but never on this thread.
-    for(const auto &changed : std::as_const(it->changedPaths)) {
+    for(const auto &changed : std::as_const(flight->changedPaths)) {
         if(m_dirManager.containsFile(changed) && !hasEdit(changed))
-            it->refreshingPaths.insert(changed);
+            flight->refreshingPaths.insert(changed);
     }
-    const auto refreshing = it->refreshingPaths;
-    const QString destination = it->destination;
+    const auto refreshing = flight->refreshingPaths;
+    const QString destination = flight->destination;
     for(const auto &changed : refreshing) {
         unload(changed);
         m_scaledCache.remove(changed);
@@ -276,36 +287,35 @@ bool DirectoryModel::redisplayHeld(const QString &path) const {
 void DirectoryModel::reloadSaveImage(quint64 ticket, const QString &path, const QString &changed) {
     // The save owns redisplay now; a preceding F5 cannot publish over it.
     m_reloads.remove(changed);
-    m_loader.reloadAsync(
-        changed, false, LoadPolicy::fromSettings(), [this, ticket, path, changed](auto image, const QString &, bool) {
-            const auto it = m_editFlights.constFind(path);
-            if(it == m_editFlights.cend() || it->ticket.value != ticket || !it->refreshingPaths.contains(changed))
-                return;
-            if(!publishImage(image.value_or(nullptr), changed, false)) {
-                reloadSaveImage(ticket, path, changed);
-                return;
-            }
-            finishSaveRefresh(ticket, path, changed);
-        });
+    m_loader.reloadAsync(changed, false, LoadPolicy::fromSettings(),
+                         [this, ticket, path, changed](auto image, const QString &, bool) {
+                             EditFlight *flight = flightFor(path, ticket);
+                             if(!flight || !flight->refreshingPaths.contains(changed))
+                                 return;
+                             if(!publishImage(image.value_or(nullptr), changed, false)) {
+                                 reloadSaveImage(ticket, path, changed);
+                                 return;
+                             }
+                             finishSaveRefresh(ticket, path, changed);
+                         });
 }
 
 void DirectoryModel::finishSaveRefresh(quint64 ticket, const QString &path, const QString &changed) {
-    const auto it = m_editFlights.find(path);
-    if(it != m_editFlights.end() && it->ticket.value == ticket && it->refreshingPaths.remove(changed) &&
-       it->refreshingPaths.isEmpty())
+    EditFlight *flight = flightFor(path, ticket);
+    if(flight && flight->refreshingPaths.remove(changed) && flight->refreshingPaths.isEmpty())
         completeSave(ticket, path);
 }
 
 void DirectoryModel::completeSave(quint64 ticket, const QString &path) {
-    const auto it = m_editFlights.find(path);
-    if(it == m_editFlights.end() || it->ticket.value != ticket)
+    EditFlight *found = flightFor(path, ticket);
+    if(!found)
         return;
-    const auto &saveResult = it->saveResult;
+    const auto &saveResult = found->saveResult;
     if(!saveResult)
         return;
     const SaveResult result = *saveResult;
-    EditFlight flight = std::move(*it);
-    m_editFlights.erase(it);
+    EditFlight flight = std::move(*found);
+    m_editFlights.remove(path);
     const auto pipeline = m_editPipelines.value(path);
     if(!pipeline)
         return;
@@ -637,11 +647,11 @@ bool DirectoryModel::startEdit(const QString &path, EditTransform transform, Ope
 
 void DirectoryModel::onEditFinished(quint64 ticket, const QString &path, const std::shared_ptr<ImageStatic> &base,
                                     const QByteArray &digest, const std::shared_ptr<const QImage> &pixels) {
-    const auto it = m_editFlights.find(path);
-    if(it == m_editFlights.end() || it->ticket.value != ticket)
+    EditFlight *found = flightFor(path, ticket);
+    if(!found)
         return;
-    EditFlight flight = std::move(*it);
-    m_editFlights.erase(it);
+    EditFlight flight = std::move(*found);
+    m_editFlights.remove(path);
     const auto pipeline = m_editPipelines.value(path);
     if(!pipeline)
         return;

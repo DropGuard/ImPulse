@@ -262,6 +262,9 @@ class DirectoryModel : public QObject {
     void onSaveFinished(quint64 ticket, const QString &path, SaveResult result, SaveJob::Receipt receipt);
     void reloadSaveImage(quint64 ticket, const QString &path, const QString &changed);
     bool saveRefreshPending(const QString &path) const;
+    // the flight this report still belongs to: found by path, held only while
+    // the ticket matches - null when the report is a stale one
+    EditFlight *flightFor(const QString &path, quint64 ticket);
     // One judgment, one spelling: the path's redisplay is spoken for — a save
     // flight still owes the file its refresh, or a reload is in flight. Every
     // frame delivery and every new decode request asks this first; a delivery
