@@ -2,19 +2,6 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="es_ES">
 <context>
-    <name>ChangelogWindow</name>
-    <message>
-        <location filename="../../gui/overlays/changelogwindow.ui" line="154"/>
-        <source>Close, never show changelogs</source>
-        <translation type="unfinished">Cerrar y no mostrar más</translation>
-    </message>
-    <message>
-        <location filename="../../gui/overlays/changelogwindow.ui" line="170"/>
-        <source>Close</source>
-        <translation>Cerrar</translation>
-    </message>
-</context>
-<context>
     <name>ContextMenu</name>
     <message>
         <location filename="../../gui/contextmenu.ui" line="229"/>

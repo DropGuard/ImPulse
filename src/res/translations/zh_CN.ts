@@ -2,19 +2,6 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="zh_CN">
 <context>
-    <name>ChangelogWindow</name>
-    <message>
-        <location filename="../../gui/overlays/changelogwindow.ui" line="154"/>
-        <source>Close, never show changelogs</source>
-        <translation>关闭,从不显示更新日志</translation>
-    </message>
-    <message>
-        <location filename="../../gui/overlays/changelogwindow.ui" line="170"/>
-        <source>Close</source>
-        <translation>关闭</translation>
-    </message>
-</context>
-<context>
     <name>ContextMenu</name>
             <message>
             <source>Set as wallpaper</source>

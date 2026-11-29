@@ -270,7 +270,6 @@ ALLOWED_KEY_DOORS = {
     'widgets/gui/overlays/copyoverlay.cpp',          # modal surface with its own per-destination hotkeys
     'widgets/gui/overlays/saveconfirmoverlay.cpp',   # modal prompt: its three answers + Esc, rest to the action system
     'widgets/gui/dialogs/resizedialog.cpp',          # modal dialog: Enter applies, Esc rejects
-    'widgets/gui/overlays/changelogwindow.cpp',      # Esc-only window
     'widgets/gui/customwidgets/styledcombobox.cpp',  # input routing (ignore-all)
     'widgets/gui/customwidgets/spinboxinputfix.cpp', # numeric input guard
     'widgets/gui/customwidgets/keysequenceedit.cpp', # the keymap's capture device
@@ -291,7 +290,6 @@ ALLOWED_OVERRIDE_DOORS = {
     'widgets/gui/overlays/copyoverlay.cpp',          # digits 1-9 are its per-destination hotkeys
     'widgets/gui/crop/cropoverlay.cpp',              # the save chord commits the pending crop first
     'widgets/gui/customwidgets/spinboxinputfix.cpp', # the spin box owns its editing keys (arrows included)
-    'widgets/gui/overlays/changelogwindow.cpp',      # Esc-local what's-new popup (filter on the focused button)
     'widgets/gui/contextmenu.cpp',                   # popup: owns its keyboard outright
     'widgets/gui/folderview/fvoptionspopup.cpp',     # popup: owns its keyboard outright
     'widgets/gui/customwidgets/keysequenceedit.cpp', # the capture device takes every raw key

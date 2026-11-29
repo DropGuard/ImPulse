@@ -2,19 +2,6 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="tr_TR">
 <context>
-    <name>ChangelogWindow</name>
-    <message>
-        <location filename="../../gui/overlays/changelogwindow.ui" line="154"/>
-        <source>Close, never show changelogs</source>
-        <translation>Kapat, değişiklik günlüğünü asla gösterme</translation>
-    </message>
-    <message>
-        <location filename="../../gui/overlays/changelogwindow.ui" line="170"/>
-        <source>Close</source>
-        <translation>Kapat</translation>
-    </message>
-</context>
-<context>
     <name>ContextMenu</name>
     <message>
         <location filename="../../gui/contextmenu.ui" line="229"/>

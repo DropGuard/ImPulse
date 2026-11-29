@@ -129,7 +129,6 @@ using SettingRow::STR;
 
 inline constexpr SettingDesc K_VideoPlayback = Bool("videoPlayback", true);
 inline constexpr SettingDesc K_UseSystemColorScheme = Bool("useSystemColorScheme", false);
-inline constexpr SettingDesc K_ShowChangelogs = Bool("showChangelogs", true);
 inline constexpr SettingDesc K_BlurBackground = Bool("blurBackground", true);
 inline constexpr SettingDesc K_PlayVideoSounds = Bool("playVideoSounds", false);
 inline constexpr SettingDesc K_UsePreloader = Bool("usePreloader", true);
@@ -196,7 +195,6 @@ inline constexpr SettingDesc K_Language = STR("language", "en_US");
 inline constexpr const SettingDesc *kAllSettings[] = {
     &K_VideoPlayback,
     &K_UseSystemColorScheme,
-    &K_ShowChangelogs,
     &K_BlurBackground,
     &K_PlayVideoSounds,
     &K_UsePreloader,

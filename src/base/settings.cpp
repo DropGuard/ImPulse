@@ -420,14 +420,6 @@ void Settings::setLastVersion(QVersionNumber &ver) {
     store(K_LastVerMicro, ver.microVersion());
 }
 //------------------------------------------------------------------------------
-void Settings::setShowChangelogs(bool mode) {
-    store(K_ShowChangelogs, mode);
-}
-
-bool Settings::showChangelogs() {
-    return load<bool>(K_ShowChangelogs);
-}
-//------------------------------------------------------------------------------
 qreal Settings::backgroundOpacity() {
     return load<double>(K_BackgroundOpacity);
 }

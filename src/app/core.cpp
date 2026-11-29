@@ -395,9 +395,6 @@ void Core::loadTranslation() {
 void Core::onUpdate() {
 
     qDebug() << "Updated: " << settings->lastVersion().toString() << ">" << appVersion.toString();
-    // TODO: finish changelogs
-    //if(settings->showChangelogs())
-    //    mw->showChangelogWindow();
     m_overlays->showMessage(tr("Updated: ") + settings->lastVersion().toString() + " > " + appVersion.toString(), 4000);
     settings->setLastVersion(appVersion);
 }

@@ -282,8 +282,8 @@ TEST_F(DispatchProbe, lineEditsOwnTheirPlainKeys) {
 
     // Esc in a line edit is NOT vetoed either: the Esc action fires even
     // while text is being edited. Doors hosting editors (rename overlay,
-    // resize dialog's editors, changelog's close button) need their own
-    // veto on top of the subject-changing rule.
+    // resize dialog's editors) need their own veto on top of the
+    // subject-changing rule.
     escFired.clear();
     edit->setFocus();
     deliverKey(&host, Qt::Key_Escape);
