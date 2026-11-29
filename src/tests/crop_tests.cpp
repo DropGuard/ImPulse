@@ -352,6 +352,99 @@ TEST_F(TestCrop, cropPanelConnectionsDeliver) {
     EXPECT_EQ(cancel.count(), 0);
 }
 
+// The AR resize, characterized case by case before its "split this up"
+// refactor: with the aspect locked to 16:9 and the selection at the full
+// image, a press on each of the overlay's eight handles and a drag inward
+// must keep the ratio through the KeepAspectRatio + toSize() rounding, move
+// the dragged edge, and leave the anchor corner exactly where it was (the
+// cases without an anchor move keep the top-left). The press points come
+// from the selection rect the signal reports — the corner/edge/center of the
+// rect, which is where the handles sit by construction; which case a press
+// selects stays production's decision, asserted here through the outcomes.
+namespace {
+struct ArScenario {
+    const char *what;
+    int handle;   // the overlay's own handle index (0..7)
+    QPoint delta; // the drag, chosen to shrink inward
+    int anchor;   // the pre-rect corner that must not move: 1 bottomRight,
+                  // 2 bottomLeft, 3 topRight, 0 none (topLeft stays)
+};
+} // namespace
+
+class ArResizeTest : public TestCrop, public ::testing::WithParamInterface<ArScenario> {};
+
+TEST_P(ArResizeTest, arResizeKeepsTheRatioAndTheAnchor) {
+    const ArScenario scenario = GetParam();
+    QPixmap pm(480, 300);
+    pm.fill(Qt::darkCyan);
+    ViewerWidget viewer;
+    viewer.resize(800, 600);
+    viewer.show();
+    coretest::drainEvents();
+    viewer.showImage(std::make_unique<QPixmap>(pm));
+    coretest::drainEvents();
+    CropOverlay overlay(&viewer);
+    overlay.setAspectRatio(QPointF(16, 9));
+    overlay.setLockAspectRatio(true);
+    QSignalSpy selection(&overlay, &CropOverlay::selectionChanged);
+    overlay.selectAll();
+    ASSERT_GE(selection.count(), 1);
+    const QRect pre = selection.last().at(0).toRect();
+    ASSERT_EQ(pre, QRect(0, 0, 480, 300)) << "selectAll selected the whole image";
+
+    // the press point: the handles sit on the selection's SCREEN rect, so the
+    // probe is placed from viewer->imageRect() — corners hold their corner
+    // point, edges a few pixels in — well inside a 16 px handle. The drag is
+    // a screen-space delta; the overlay divides it by the live scale before
+    // the AR math sees it.
+    const QRect screen = viewer.imageRect();
+    const int sx = screen.x(), sy = screen.y(), sw = screen.width(), sh = screen.height();
+    const int scx = sx + sw / 2, scy = sy + sh / 2;
+    QPoint press;
+    switch(scenario.handle) {
+    case 0: press = {sx + 8, sy + 8}; break;
+    case 1: press = {sx + sw - 8, sy + 8}; break;
+    case 2: press = {sx + 8, sy + sh - 8}; break;
+    case 3: press = {sx + sw - 8, sy + sh - 8}; break;
+    case 4: press = {sx + 8, scy - 8}; break;
+    case 5: press = {sx + sw - 8, scy - 8}; break;
+    case 6: press = {scx - 8, sy + 8}; break;
+    default: press = {scx - 8, sy + sh - 8}; break;
+    }
+
+    QMouseEvent pressEvent(QEvent::MouseButtonPress, press, press, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&overlay, &pressEvent);
+    QMouseEvent moveEvent(QEvent::MouseMove, press + scenario.delta, press + scenario.delta, Qt::NoButton,
+                          Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&overlay, &moveEvent);
+
+    ASSERT_GT(selection.count(), 1) << scenario.what << ": the drag produced no selection";
+    const QRect post = selection.last().at(0).toRect();
+    EXPECT_NE(post.size(), pre.size()) << scenario.what << ": the drag did nothing";
+    // the ratio survives KeepAspectRatio followed by toSize() rounding
+    // (about a pixel per edge on a few-hundred-pixel rect)
+    const double ratio = double(post.width()) / double(post.height());
+    EXPECT_NEAR(ratio, 16.0 / 9.0, 0.06) << qPrintable(
+        QStringLiteral("%1: %2x%3").arg(scenario.what).arg(post.width()).arg(post.height()));
+    switch(scenario.anchor) {
+    case 1: EXPECT_EQ(post.bottomRight(), pre.bottomRight()) << scenario.what; break;
+    case 2: EXPECT_EQ(post.bottomLeft(), pre.bottomLeft()) << scenario.what; break;
+    case 3: EXPECT_EQ(post.topRight(), pre.topRight()) << scenario.what; break;
+    default: EXPECT_EQ(post.topLeft(), pre.topLeft()) << scenario.what; break;
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ar, ArResizeTest,
+    ::testing::Values(ArScenario{"top_left_handle", 0, {60, 40}, 1}, ArScenario{"top_right_handle", 1, {-60, 40}, 2},
+                      ArScenario{"bottom_left_handle", 2, {60, -40}, 3},
+                      ArScenario{"bottom_right_handle", 3, {-60, -40}, 0}, ArScenario{"left_edge", 4, {60, 0}, 3},
+                      ArScenario{"right_edge", 5, {-60, 0}, 0}, ArScenario{"top_edge", 6, {0, 40}, 2},
+                      ArScenario{"bottom_edge", 7, {0, -40}, 0}),
+    [](const ::testing::TestParamInfo<ArScenario> &scenarioInfo) {
+        return scenarioInfo.param.what;
+    });
+
 TEST_F(TestCrop, cropAndSaveWritesTheCroppedFile) {
     Core core;
     coretest::FakeInteractions fake;
