@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QString>
+#include <QStringList>
+#include <functional>
 #include "gui/dialogs/dialogresult.h"
 
 // The questions the command surface asks the user, abstracted so tests can
@@ -18,5 +20,24 @@ class IUserInteractions {
     // sticky-batch semantics (see dialogresult.h)
     virtual DialogResult fileReplaceDialog(const QString &src, const QString &dst, FileReplaceMode mode,
                                            bool multiple) = 0;
-    // non-blocking notice over the current view (auto-hiding overlay)
+    // Production returns immediately and replies when its nonmodal question is
+    // answered. The default preserves synchronous scripted providers.
+    virtual void requestFileReplacement(const QString &source, const QString &target, FileReplaceMode mode,
+                                        bool multiple, std::function<void(DialogResult)> reply) {
+        reply(fileReplaceDialog(source, target, mode, multiple));
+    }
+    // Discard a pending question without calling its reply.
+    virtual void dismissFileReplacement() {
+    }
+    virtual void showFileOperationReport(const QString &, const QStringList &) {
+    }
+    // Non-modal file-operation status: operation is an already translated title,
+    // path is the current item, and completed/total count items, not bytes.
+    // total == 0 means scanning with indeterminate progress. Cancellation stays
+    // visible until hideFileOperationProgress(), and cancel may synchronously hide it.
+    // Defaults keep scripted providers that do not display progress compatible.
+    virtual void showFileOperationProgress(const QString &, const QString &, int, int, bool, std::function<void()>) {
+    }
+    virtual void hideFileOperationProgress() {
+    }
 };

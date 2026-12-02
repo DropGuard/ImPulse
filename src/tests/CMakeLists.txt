@@ -188,7 +188,7 @@ endforeach()
 
 set(CPP_TEST_TARGETS
     engine_contract_tests engine_stack_tests
-    core_nav_tests core_fileops_tests core_delivery_tests cold_open_tests gui_widget_tests
+    core_nav_tests core_fileops_tests fileops_service_tests core_delivery_tests cold_open_tests gui_widget_tests
     crop_tests grid_tests shortcut_resolver_tests shortcut_delivery_tests overlay_keys_tests
     presenter_tests edit_save_tests slideshow_tests clipboard_tests print_tests
     shortcut_persistence_tests shortcut_registry_tests shortcut_dialog_tests
@@ -237,6 +237,12 @@ add_executable(core_fileops_tests core_fileops_tests.cpp core_test_helpers.h)
 target_link_libraries(core_fileops_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
 target_include_directories(core_fileops_tests PRIVATE ${CMAKE_SOURCE_DIR}/engine/qimgv-engine-ffi/include)
 qimgv_gtest_discover(core_fileops_tests)
+
+# The asynchronous file-operation plan/executor: model-layer tests keep pool,
+# scan, conflict parking and cancellation independent of the widget tree.
+add_executable(fileops_service_tests fileops_service_tests.cpp)
+target_link_libraries(fileops_service_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_model)
+qimgv_gtest_discover(fileops_service_tests)
 
 # What Core delivers, when, and what it retires: the display pipeline, the
 # commands' UI-thread decode guard, the listing's convergence with the disk,

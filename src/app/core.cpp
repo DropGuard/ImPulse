@@ -80,7 +80,7 @@ Core::Core(const Deps &deps)
     // it is constructed here, once — the listing arrives later, via attachModel
     m_nav = new NavigationController(&m_state, this, m_view, m_overlays, m_thumbPanelPresenter, m_folderViewPresenter,
                                      deps.scheduler ? *deps.scheduler : QtScheduler::instance(), this);
-    m_fileOps = new FileOpsController(m_state, m_selection, this, m_view, m_dialogs, m_ui, m_overlays, this);
+    m_fileOps = new FileOpsController(m_state, m_selection, this, m_view, m_dialogs, m_ui, m_overlays, m_pool, this);
     m_transfer = new TransferController(m_selection, *m_nav, *m_fileOps, m_dialogs, m_overlays, this);
     m_editing =
         new EditController(m_state, m_selection, *m_nav, this, m_dialogs, m_overlays, m_crop, m_mw != nullptr, this);
@@ -124,6 +124,10 @@ Core::~Core() {
     ++m_printToken;
     m_printBusy = false;
     m_transfer->stopClipboard();
+    // FileOpsService drains jobs through the pool during destruction. QObject
+    // children otherwise outlive the owned pool, which is a Core member.
+    delete m_fileOps;
+    m_fileOps = nullptr;
     // the window tree is Core's to tear down — the single-owner rule puts the
     // top-level window here, and this delete is the first full destruction in
     // the app's history (until the ownership unification, MW was never freed
@@ -598,7 +602,7 @@ bool Core::isSettled() const {
     // submitted behind it. The duplicate-print guard is separate and is not
     // used to gate navigation.
     return m_model && m_model->listing().isSettled() && !m_model->loaderBusy() && !m_nav->framePending() &&
-           !m_model->editBusy() && !m_model->pixelsBusy();
+           !m_model->editBusy() && !m_model->pixelsBusy() && !m_fileOps->fileOperationBusy();
 }
 
 void Core::guiSetImage(std::shared_ptr<Image> img) {

@@ -9,8 +9,11 @@
 #include <QObject>
 #include <QString>
 
+#include "components/fileopsservice.h"
 #include "gui/dialogs/dialogresult.h"
 #include "utils/fileoperations.h" // FileOpResult
+#include <memory>
+#include <optional>
 
 struct State;
 class DirectoryModel;
@@ -20,6 +23,7 @@ class ICoreView;
 class IOverlayHost;
 class IUserInteractions;
 class DialogHost;
+class WorkerPool;
 
 class FileOpsController : public QObject {
     Q_OBJECT
@@ -29,11 +33,13 @@ class FileOpsController : public QObject {
     // controller takes them by setter too and Core forwards each replacement:
     // a copy taken once at construction would keep answering to the old one.
     FileOpsController(const State &state, const SelectionQuery &selection, INavigationHost *host, ICoreView *view,
-                      DialogHost *dialogs, IUserInteractions *ui, IOverlayHost *overlays, QObject *parent = nullptr);
+                      DialogHost *dialogs, IUserInteractions *ui, IOverlayHost *overlays, WorkerPool &pool,
+                      QObject *parent = nullptr);
     // the listing materializes on first load — the model arrives then
     void attachModel(DirectoryModel *model);
     void setUserInteractions(IUserInteractions *ui);
     void setOverlayHost(IOverlayHost *overlays);
+    bool fileOperationBusy() const;
 
   public slots:
     // what a keystroke, an overlay or a drop ends up invoking — the
@@ -51,13 +57,21 @@ class FileOpsController : public QObject {
     void moveCurrentFile(const QString &destDirectory);
     void interactiveCopy(const QList<QString> &paths, const QString &destDirectory);
     void interactiveMove(const QList<QString> &paths, const QString &destDirectory);
+    void cancelFileOperation();
 
   private:
     FileOpResult removeFile(const QString &filePath, bool trash);
     void outputError(const FileOpResult &error) const;
     void reportBatchRemoval(const QString &doneVerb, int total, int successCount) const;
-    void doInteractiveCopy(const QString &path, const QString &destDirectory, DialogResult &overwriteFiles);
-    void doInteractiveMove(const QString &path, const QString &destDirectory, DialogResult &overwriteFiles);
+    FileOpsService::OperationId startFileOperation(const QList<QString> &paths, const QString &destDirectory,
+                                                   FileOpsService::Mode mode, const FileOpsService::Options &options,
+                                                   const QString &title, bool currentMove = false,
+                                                   bool quickCopy = false);
+    void onFileOperationProgress(FileOpsService::OperationId operationId, quint64 completed, quint64 total,
+                                 const QString &currentPath);
+    void onFileOperationConflict(FileOpsService::OperationId operationId, const FileOpsService::Conflict &conflict);
+    void onFileOperationItem(FileOpsService::OperationId operationId, const FileOpsService::ItemResult &item);
+    void onFileOperationFinished(FileOpsService::OperationId operationId, const FileOpsService::Summary &summary);
 
     const State &m_state;
     const SelectionQuery &m_selection;
@@ -66,5 +80,14 @@ class FileOpsController : public QObject {
     DialogHost *m_dialogs;
     IUserInteractions *m_ui;
     IOverlayHost *m_overlays;
+    FileOpsService m_fileOps;
+    FileOpsService::OperationId m_activeOperation = 0;
+    FileOpsService::Mode m_activeMode = FileOpsService::Mode::Copy;
+    bool m_currentMove = false;
+    bool m_currentMoveSucceeded = false;
+    bool m_quickCopy = false;
+    QString m_activeTitle;
+    QString m_activeSource;
+    QStringList m_failureReport;
     DirectoryModel *m_model = nullptr; // arrives via attachModel
 };

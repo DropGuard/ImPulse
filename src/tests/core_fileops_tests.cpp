@@ -14,16 +14,49 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QThread>
+#include <atomic>
+#include <chrono>
+#include <memory>
+#include <utility>
 
 #include "components/directorymanager/enginebridge.h"
+#include "components/workerpool/workerpool.h"
 #include "core.h"
 #include "core_test_helpers.h"
-#include "headless_core_fixture.h"
 #include "headless_core_fixture.h"
 #include "settings.h"
 #include "engine_stack_fixture.h"
 #include "testhelpers.h"
 #include "utils/fileoperations.h"
+
+namespace {
+struct FileOpsGateState {
+    std::atomic_bool started{false};
+    std::atomic_bool released{false};
+    std::atomic_bool finishedAfterRelease{false};
+};
+
+// A separate owner holds the only worker without interfering with FileOps'
+// cancellation. The deadline also bounds teardown when an assertion fails.
+class FileOpsGateJob final : public PoolJob {
+  public:
+    explicit FileOpsGateJob(std::shared_ptr<FileOpsGateState> state) : m_state(std::move(state)) {
+    }
+
+    void run() override {
+        m_state->started.store(true);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while(!m_state->released.load() && std::chrono::steady_clock::now() < deadline)
+            QThread::msleep(1);
+        m_state->finishedAfterRelease.store(m_state->released.load());
+    }
+
+  private:
+    std::shared_ptr<FileOpsGateState> m_state;
+};
+
+} // namespace
 
 class TestCoreFileOps : public ::testing::Test, protected EngineStackFixture, protected HeadlessCore {
   protected:
@@ -66,10 +99,12 @@ TEST_F(TestCoreFileOps, quickCopyLandsInTheConfiguredFolder) {
     EXPECT_TRY_EQ_TIMEOUT(core().currentFilePath(), img, 10000);
 
     actionManager->invokeAction(QStringLiteral("quickCopy"));
-    EXPECT_TRY_EQ_TIMEOUT(QFileInfo::exists(QDir(dest).filePath("qc.png")), true, 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
+    EXPECT_TRUE(QFileInfo::exists(QDir(dest).filePath("qc.png")));
 
     // second press: the same-name file is skipped, still exactly one copy
     actionManager->invokeAction(QStringLiteral("quickCopy"));
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
     EXPECT_EQ(QDir(dest).entryList(QDir::Files).size(), 1);
 }
 
@@ -84,20 +119,19 @@ TEST_F(TestCoreFileOps, moveCurrentFileRelandsOnDiskAndCopyKeepsTheOriginal) {
     EXPECT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
 
     core().fileOps().copyCurrentFile(copyDst);
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
     EXPECT_TRUE(QFileInfo::exists(copyDst + QStringLiteral("/moving.png")))
         << "copy did not produce the file at the destination";
     EXPECT_TRUE(QFileInfo::exists(file)) << "copy consumed the original";
 
-    // Separate destinations on purpose. Copying into the same directory the
-    // move targets first makes the move a collision, and an un-scripted
-    // collision is worse than a failed assert here: Core asks ui_ for the
-    // overwrite decision, and the production provider (the main window)
-    // blocks on a real modal dialog — the test does not fail, it hangs
-    // until the QTest watchdog kills the process at 300 s.
+    // Separate destinations keep the move free of collisions; replacement
+    // decisions are covered by the scripted tests below.
     core().fileOps().moveCurrentFile(moveDst);
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
     EXPECT_TRY_TRUE_TIMEOUT(!QFileInfo::exists(file), 10000) << "move left the original behind";
     EXPECT_TRUE(QFileInfo::exists(moveDst + QStringLiteral("/moving.png")));
-    EXPECT_EQ(m_ui.confirmCalls, 0); // no collision on this path
+    EXPECT_EQ(m_ui.replaceCalls, 0); // no collision on this path
+    EXPECT_EQ(m_ui.confirmCalls, 0);
 }
 
 TEST_F(TestCoreFileOps, declinedCollisionLeavesBothFilesWhereTheyWere) {
@@ -109,21 +143,59 @@ TEST_F(TestCoreFileOps, declinedCollisionLeavesBothFilesWhereTheyWere) {
     writeImage(clash);
     const QByteArray clashBytes = coretest::contentOf(clash);
 
-    m_ui.confirmAnswer = false; // the overwrite question is answered NO
-    EXPECT_TRUE(core().loadPath(file));
-    EXPECT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    m_ui.replaceAnswers << DialogResult{false, false, false} << DialogResult{false, false, false};
+    ASSERT_TRUE(core().loadPath(file));
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    const int imagesBefore = m_view.showImageCalls;
+    const int closesBefore = m_view.closeImageCalls;
+    const int successesBefore = m_overlays.successCalls;
 
     core().fileOps().moveCurrentFile(dst);
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
 
-    EXPECT_EQ(m_ui.confirmCalls, 1);
+    EXPECT_EQ(m_ui.replaceCalls, 1);
+    EXPECT_EQ(m_ui.confirmCalls, 0);
     EXPECT_TRUE(QFileInfo::exists(file)) << "a declined overwrite still moved the file";
     EXPECT_TRUE(QFileInfo::exists(clash));
+    EXPECT_EQ(core().currentFilePath(), file);
+    EXPECT_EQ(m_view.closeImageCalls, closesBefore + 1);
+    EXPECT_GT(m_view.showImageCalls, imagesBefore) << "the skipped move left the current image closed";
+    EXPECT_EQ(m_view.lastImageSize, QSize(8, 8));
+    EXPECT_EQ(m_overlays.successCalls, successesBefore) << "the skipped move was reported as successful";
 
     core().fileOps().copyCurrentFile(dst);
-    EXPECT_EQ(m_ui.confirmCalls, 2);
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
+    EXPECT_EQ(m_ui.replaceCalls, 2);
+    EXPECT_EQ(m_ui.confirmCalls, 0);
     // the destination kept its own bytes: the declined copy never wrote
     EXPECT_EQ(coretest::contentOf(clash), clashBytes);
     EXPECT_TRUE(QFileInfo::exists(file));
+    EXPECT_EQ(m_overlays.successCalls, successesBefore) << "the skipped copy was reported as successful";
+}
+
+TEST_F(TestCoreFileOps, movingCurrentFileToItsOwnDirectoryRestoresTheImageWithoutSuccess) {
+    const QString file = QDir(m_alpha).filePath("a.png");
+    const QByteArray originalBytes = coretest::contentOf(file);
+    ASSERT_TRUE(core().loadPath(file));
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    const int imagesBefore = m_view.showImageCalls;
+    const int closesBefore = m_view.closeImageCalls;
+    const int successesBefore = m_overlays.successCalls;
+
+    core().fileOps().moveCurrentFile(m_alpha);
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+
+    EXPECT_EQ(core().currentFilePath(), file);
+    ASSERT_TRUE(QFileInfo::exists(file));
+    EXPECT_EQ(coretest::contentOf(file), originalBytes);
+    EXPECT_EQ(m_ui.replaceCalls, 0);
+    EXPECT_EQ(m_ui.confirmCalls, 0);
+    EXPECT_EQ(m_view.closeImageCalls, closesBefore + 1);
+    EXPECT_GT(m_view.showImageCalls, imagesBefore) << "the no-op move left the current image closed";
+    EXPECT_EQ(m_view.lastImageSize, QSize(8, 8));
+    EXPECT_EQ(m_overlays.successCalls, successesBefore) << "the no-op move was reported as successful";
 }
 
 TEST_F(TestCoreFileOps, interactiveCopyPlacesFileWithoutDialogs) {
@@ -132,6 +204,7 @@ TEST_F(TestCoreFileOps, interactiveCopyPlacesFileWithoutDialogs) {
     EXPECT_TRUE(QDir().mkpath(destDir));
 
     core().fileOps().interactiveCopy({src}, destDir);
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
 
     EXPECT_EQ(m_ui.replaceCalls, 0); // no collision, nothing to ask
     EXPECT_EQ(coretest::contentOf(QDir(destDir).filePath("f1.txt")), QByteArray("one"));
@@ -161,6 +234,7 @@ TEST_F(TestCoreFileOps, interactiveCopyDoesNotFollowDirectorySymlinks) {
     EXPECT_TRUE(QDir().mkpath(destDir));
 
     core().fileOps().interactiveCopy({srcDir}, destDir);
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
 
     // the real directory and its file arrive; the links arrive as links (or
     // are skipped), and nothing recurses through them
@@ -182,6 +256,7 @@ TEST_F(TestCoreFileOps, interactiveCopyOverwritesWhenScriptedYes) {
     m_ui.replaceAnswers << DialogResult{true, false, false};
 
     core().fileOps().interactiveCopy({src}, destDir);
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
 
     EXPECT_EQ(m_ui.replaceCalls, 1);
     EXPECT_EQ(m_ui.replaceArgs.at(0).first, src); // asked about THIS file
@@ -199,6 +274,7 @@ TEST_F(TestCoreFileOps, interactiveCopyYesToAllSticksAcrossTheBatch) {
     m_ui.replaceAnswers << DialogResult{true, true, false}; // one answer, whole batch
 
     core().fileOps().interactiveCopy(sources, destDir);
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
 
     EXPECT_EQ(m_ui.replaceCalls, 1); // the sticky answer suppresses the rest
     for(const char *n : {"f1", "f2", "f3"})
@@ -216,6 +292,7 @@ TEST_F(TestCoreFileOps, interactiveCopyNoToAllSkipsTheRestWithoutAsking) {
     m_ui.replaceAnswers << DialogResult{false, true, false}; // no + apply to all
 
     core().fileOps().interactiveCopy(sources, destDir);
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
 
     EXPECT_EQ(m_ui.replaceCalls, 1); // asked once for the first collision only
     for(const char *n : {"f1", "f2", "f3"})
@@ -234,6 +311,7 @@ TEST_F(TestCoreFileOps, interactiveCopyPlainYesAsksAgainForEachCollision) {
         m_ui.replaceAnswers << DialogResult{true, false, false}; // plain yes, no all
 
     core().fileOps().interactiveCopy(sources, destDir);
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
 
     EXPECT_EQ(m_ui.replaceCalls, 3); // the yes resets: one question per file
     for(const char *n : {"f1", "f2", "f3"})
@@ -251,6 +329,7 @@ TEST_F(TestCoreFileOps, interactiveCopyCancelStopsTheBatch) {
     m_ui.replaceAnswers << DialogResult{false, false, true}; // cancel
 
     core().fileOps().interactiveCopy(sources, destDir);
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
 
     EXPECT_EQ(m_ui.replaceCalls, 1); // the batch unwound at the first collision
     for(const char *n : {"f1", "f2", "f3"})
@@ -267,6 +346,7 @@ TEST_F(TestCoreFileOps, interactiveCopyOverwritesADirectoryCollisionWhenScripted
     m_ui.replaceAnswers << DialogResult{true, false, false}; // DIR_TO_FILE: yes
 
     core().fileOps().interactiveCopy({srcDir}, destDir);
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
 
     EXPECT_EQ(m_ui.replaceCalls, 1);
     EXPECT_EQ(coretest::contentOf(QDir(destDir).filePath("sdir/inner.txt")), QByteArray("inner"));
@@ -282,6 +362,7 @@ TEST_F(TestCoreFileOps, interactiveCopyDeclinedDirectoryOverwriteKeepsTheFile) {
     m_ui.replaceAnswers << DialogResult{false, false, false}; // no
 
     core().fileOps().interactiveCopy({srcDir}, destDir);
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
 
     EXPECT_EQ(m_ui.replaceCalls, 1);
     EXPECT_EQ(coretest::contentOf(QDir(destDir).filePath("sdir")), QByteArray("old file")); // intact
@@ -304,6 +385,7 @@ TEST_F(TestCoreFileOps, interactiveMoveDoesNotFollowDirectorySymlinks) {
     EXPECT_TRUE(QDir().mkpath(destDir));
 
     core().fileOps().interactiveMove({srcDir}, destDir);
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
 
     EXPECT_TRUE(QFileInfo::exists(QDir(destDir).filePath("mvsrcdir/real/inside.txt")));
     // The links moved as links, so nothing recursed. The source directory
@@ -323,6 +405,7 @@ TEST_F(TestCoreFileOps, interactiveMoveOverwritesADirectoryCollisionWhenScripted
     m_ui.replaceAnswers << DialogResult{true, false, false}; // DIR_TO_FILE: yes
 
     core().fileOps().interactiveMove({srcDir}, destDir);
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
 
     EXPECT_EQ(m_ui.replaceCalls, 1);
     EXPECT_EQ(coretest::contentOf(QDir(destDir).filePath("sdir/inner.txt")), QByteArray("inner"));
@@ -348,6 +431,7 @@ TEST_F(TestCoreFileOps, interactiveMoveYesToAllSticksAcrossTheBatch) {
     m_ui.replaceAnswers << DialogResult{true, true, false};
 
     core.fileOps().interactiveMove(sources, destDir);
+    ASSERT_TRY_TRUE_TIMEOUT(!core.fileOps().fileOperationBusy(), 10000);
 
     EXPECT_EQ(m_ui.replaceCalls, 1);
     for(const char *n : {"m1", "m2", "m3"}) {
@@ -371,6 +455,7 @@ TEST_F(TestCoreFileOps, directoryMoveKeepsDottedNamesAndRefusesSelfMoves) {
     EXPECT_TRUE(QDir().mkpath(root + "/otherdir"));
 
     core().fileOps().interactiveMove({QDir(root).filePath("thetop")}, QDir(root).filePath("otherdir"));
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
 
     // dotted directory names survive the move whole
     EXPECT_TRUE(QDir(root + "/otherdir/thetop/1. What/3. This is weird/X. Okay whatever").exists());
@@ -382,6 +467,7 @@ TEST_F(TestCoreFileOps, directoryMoveKeepsDottedNamesAndRefusesSelfMoves) {
 
     // a directory dropped into its own subtree is refused flat
     core().fileOps().interactiveMove({root + "/otherdir/thetop"}, root + "/otherdir/thetop/1. What");
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
     EXPECT_TRUE(QDir(root + "/otherdir/thetop/1. What/3. This is weird").exists());
     EXPECT_TRUE(!QDir(root + "/otherdir/thetop/1. What/thetop").exists());
     EXPECT_TRUE(!QDir(root + "/otherdir/thetop/1. What/1").exists());
@@ -400,6 +486,26 @@ TEST_F(TestCoreFileOps, removePermanentDeletesAfterScriptedConfirmation) {
     EXPECT_TRY_EQ_TIMEOUT(static_cast<int>(core().directoryModel()->listing().fileCount()), before - 1, 10000);
     EXPECT_TRUE(!QFileInfo::exists(QDir(m_alpha).filePath("a.png"))) << "the confirmed removal never reached the disk";
     EXPECT_EQ(m_ui.confirmCalls, 1);
+}
+
+TEST_F(TestCoreFileOps, destroyingCoreDeletesFileOperationsBeforeItsOwnedPool) {
+    auto state = std::make_shared<FileOpsGateState>();
+    bool controllerDestroyed = false;
+    auto subject = std::make_unique<Core>(headlessDeps());
+    QObject::connect(&subject->fileOps(), &QObject::destroyed, [&, state] {
+        controllerDestroyed = true;
+        state->released.store(true);
+    });
+    // With no injected executor, this job belongs to Core's own pool. A pool
+    // destroyed before the controller must hit the bounded deadline instead
+    // of observing the controller's destruction signal while still running.
+    subject->executor().submit(PoolOwner::Maintenance, 2, std::make_unique<FileOpsGateJob>(state));
+    ASSERT_TRY_TRUE_TIMEOUT(state->started.load(), 1000);
+
+    subject.reset();
+
+    EXPECT_TRUE(controllerDestroyed);
+    EXPECT_TRUE(state->finishedAfterRelease.load()) << "the owned pool joined its worker before deleting FileOps";
 }
 
 // Removing the file on screen used to fetch the full image to decide whether it
@@ -501,21 +607,39 @@ TEST_F(TestCoreFileOps, saveRequestTravelingTheInjectedHostWritesTheEdit) {
 
 TEST_F(TestCoreFileOps, headlessCoreConstructsWithoutAnyWidget) {
     const int widgetsBefore = QApplication::allWidgets().size();
+    struct ReportingInteractions : coretest::FakeInteractions {
+        int reportCalls = 0;
+        QStringList details;
+
+        void showFileOperationReport(const QString &, const QStringList &reportDetails) override {
+            ++reportCalls;
+            details = reportDetails;
+        }
+    } ui;
+    Core::Deps deps = headlessDeps();
+    deps.ui = &ui;
+    Core subject(deps);
 
     EXPECT_EQ(QApplication::allWidgets().size(), widgetsBefore);
-    EXPECT_TRUE(core().mainWindow() == nullptr) << "a headless Core still built a window";
+    EXPECT_TRUE(subject.mainWindow() == nullptr) << "a headless Core still built a window";
 
-    // the operations run, the display sink records, the messages land in
-    // the overlay fake — the full file-ops contract without a single widget
+    // Display and failure delivery both reach their injected sinks without
+    // constructing widgets, including the asynchronous operation report.
     const QString img = QDir(m_alpha).filePath("a.png");
-    EXPECT_TRUE(core().loadPath(img));
-    EXPECT_TRY_EQ_TIMEOUT(core().currentFilePath(), img, 10000);
-    EXPECT_TRY_EQ_TIMEOUT(m_view.showImageCalls, 1, 10000);
+    ASSERT_TRUE(subject.loadPath(img));
+    ASSERT_TRY_EQ_TIMEOUT(subject.currentFilePath(), img, 10000);
+    ASSERT_TRY_EQ_TIMEOUT(m_view.showImageCalls, 1, 10000);
     EXPECT_EQ(m_view.lastImageSize, QSize(8, 8));
 
-    core().fileOps().copyCurrentFile(QStringLiteral("/nonexistent-dir-xyz/nowhere"));
-    EXPECT_TRUE(m_overlays.errorCalls > 0) << "the failed copy never reached the injected host";
+    const QString invalidDestination = makeTxt(m_alpha, "not-a-directory", "blocked");
+    subject.fileOps().copyCurrentFile(invalidDestination);
+    ASSERT_TRY_TRUE_TIMEOUT(!subject.fileOps().fileOperationBusy(), 10000);
+    EXPECT_EQ(ui.reportCalls, 1) << "the failed copy never reached the injected interactions";
+    EXPECT_FALSE(ui.details.isEmpty());
+    EXPECT_TRUE(QFileInfo::exists(img));
+    EXPECT_EQ(coretest::contentOf(invalidDestination), QByteArray("blocked"));
+    EXPECT_EQ(QApplication::allWidgets().size(), widgetsBefore);
 
-    core().enableFolderView();
-    EXPECT_EQ(core().viewState().viewMode.value(), MODE_FOLDERVIEW); // the state is the truth
+    subject.enableFolderView();
+    EXPECT_EQ(subject.viewState().viewMode.value(), MODE_FOLDERVIEW); // the state is the truth
 }

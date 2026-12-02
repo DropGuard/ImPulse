@@ -7,6 +7,7 @@
 #include <QMimeData>
 #include <QLocale>
 #include <QProperty>
+#include <QPointer>
 #include <QWindow>
 
 struct State;
@@ -15,6 +16,9 @@ class WindowShell;
 class OverlayHost;
 class DialogHost;
 class CropController;
+class QProgressDialog;
+class QPushButton;
+class FileReplaceDialog;
 
 #include "gui/customwidgets/floatingwidgetcontainer.h"
 #include "gui/iuserinteractions.h"
@@ -59,6 +63,13 @@ class MW : public FloatingWidgetContainer, public IUserInteractions, public ICor
     bool showConfirmation(const QString &title, const QString &msg) override;
     DialogResult fileReplaceDialog(const QString &source, const QString &target, FileReplaceMode mode,
                                    bool multiple) override;
+    void requestFileReplacement(const QString &source, const QString &target, FileReplaceMode mode, bool multiple,
+                                std::function<void(DialogResult)> reply) override;
+    void dismissFileReplacement() override;
+    void showFileOperationReport(const QString &summary, const QStringList &details) override;
+    void showFileOperationProgress(const QString &operation, const QString &path, int completed, int total,
+                                   bool cancelling, std::function<void()> cancel) override;
+    void hideFileOperationProgress() override;
     DialogHost *dialogs();
     ViewerWidget *viewer();
     CropController *crop();
@@ -84,6 +95,21 @@ class MW : public FloatingWidgetContainer, public IUserInteractions, public ICor
     OverlayHost *m_overlayHost = nullptr;
     DialogHost *m_dialogHost = nullptr;
     CropController *m_cropController = nullptr;
+    QPointer<QProgressDialog> m_fileOperationProgress;
+    QPointer<QPushButton> m_fileOperationCancelButton;
+    QPointer<FileReplaceDialog> m_fileReplacementDialog;
+    std::function<void(DialogResult)> m_fileReplacementReply;
+    bool m_fileReplacementReplyActive = false;
+    quint64 m_fileReplacementGeneration = 0;
+    std::function<void()> m_cancelFileOperation;
+    QString m_fileOperationPath;
+    int m_fileOperationCompleted = 0;
+    int m_fileOperationTotal = 0;
+    bool m_fileOperationActive = false;
+    bool m_fileOperationCancelling = false;
+    void refreshFileOperationProgress();
+    void cancelFileOperation();
+    void finishFileReplacement(FileReplaceDialog *dialog, DialogResult result);
 
     QPropertyNotifier m_infoObserver;
     QPropertyNotifier m_slideshowObserver;

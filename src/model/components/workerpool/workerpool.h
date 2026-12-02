@@ -65,7 +65,9 @@ enum class PoolOwner : quint8 {
     // Thumbnailer's, because the two have opposite lifetimes — a sweep must not
     // be cancelled by the user changing folders (clearTasks cancels every
     // Thumbnailer job), and a sweep must not keep a folder change waiting.
-    Maintenance
+    Maintenance,
+    // Explicit file operations have an independent cancellation lifetime.
+    FileOps
 };
 
 // One job's cancellation state, held by the job and readable by the static

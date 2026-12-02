@@ -15,17 +15,26 @@ class FileReplaceDialog : public QDialog {
 
     void setMode(FileReplaceMode mode);
     void setMulti(bool);
-    DialogResult getResult();
+    void setAllowRename(bool allow);
+    const DialogResult &getResult() const;
 
     void setSource(const QString &src);
     void setDestination(const QString &dst);
+
+  public slots:
+    void reject() override;
+
   private slots:
     void onYesClicked();
     void onNoClicked();
     void onCancelClicked();
+    void onRenameClicked();
+    void updateRenameButton();
 
   private:
     Ui::FileReplaceDialog *m_ui;
-    bool m_multi;
-    DialogResult m_result;
+    FileReplaceMode m_mode = FILE_TO_FILE;
+    bool m_multi = false;
+    bool m_allowRename = false;
+    DialogResult m_result{false, false, true};
 };

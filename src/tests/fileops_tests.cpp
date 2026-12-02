@@ -5,14 +5,11 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QDateTime>
+#include <QScopeGuard>
 
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
 #include "utils/fileoperations.h"
-
-#ifdef Q_OS_WIN
-#include <QScopeGuard>
-#endif
 
 class FileOperationsTestPeer {
   public:
@@ -381,6 +378,179 @@ TEST_F(TestFileOps, moveFileToReportsASourceItCouldNotRemove) {
     // and nothing else was left in the destination directory
     const QStringList trail = QDir(destDir).entryList(QDir::Files, QDir::Name);
     EXPECT_EQ(trail, QStringList{QStringLiteral("a.txt")});
+}
+
+TEST_F(TestFileOps, backupAndRestoreUseNoReplaceAndPreserveDanglingLinks) {
+    resetFixture();
+    const QString source = m_fixtureDir + QStringLiteral("/dangling-link");
+    if(!FileOperations::createSymlink(QStringLiteral("missing-target"), source))
+        GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
+    ASSERT_TRUE(QFileInfo(source).isSymLink());
+
+    QString backup;
+    const FileOpResult backedUp = FileOperations::backupEntry(source, backup);
+    ASSERT_EQ(backedUp, FileOpResult::SUCCESS) << qPrintable(backedUp.detail);
+    ASSERT_TRUE(QFileInfo(backup).isSymLink()) << "backup must move the link entry, not copy its target";
+    EXPECT_FALSE(QFileInfo::exists(backup)); // the target is still dangling
+    EXPECT_FALSE(QFileInfo::exists(source));
+
+    makeFile(source, "new destination");
+    const FileOpResult refused = FileOperations::restoreBackup(backup, source);
+    EXPECT_NE(refused, FileOpResult::SUCCESS);
+    EXPECT_TRUE(QFileInfo(backup).isSymLink()) << "failed restore must leave the backup untouched";
+    EXPECT_EQ(contentOf(source), QByteArray("new destination")) << "restore must never replace an occupant";
+
+    ASSERT_TRUE(QFile::remove(source));
+    const FileOpResult restored = FileOperations::restoreBackup(backup, source);
+    EXPECT_EQ(restored, FileOpResult::SUCCESS) << qPrintable(restored.detail);
+    EXPECT_TRUE(QFileInfo(source).isSymLink());
+    EXPECT_FALSE(QFileInfo::exists(source));
+}
+
+TEST_F(TestFileOps, backupAndRestoreNeverCopyThroughAnOccupiedDanglingPath) {
+    resetFixture();
+    const QString source = makeFile(m_fixtureDir + QStringLiteral("/original.txt"), "original");
+    QString firstBackup;
+    ASSERT_EQ(FileOperations::backupEntry(source, firstBackup), FileOpResult::SUCCESS);
+    const qsizetype counterStart = firstBackup.lastIndexOf(QLatin1Char('-')) + 1;
+    bool parsed = false;
+    const quint64 nextCounter = firstBackup.mid(counterStart).toULongLong(&parsed) + 1;
+    ASSERT_TRUE(parsed);
+    ASSERT_EQ(FileOperations::restoreBackup(firstBackup, source), FileOpResult::SUCCESS);
+
+    const QString occupiedBackup = firstBackup.left(counterStart) + QString::number(nextCounter);
+    const QString trap = m_fixtureDir + QStringLiteral("/must-not-be-created");
+    if(!FileOperations::createSymlink(trap, occupiedBackup))
+        GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
+    QString refusedBackup = QStringLiteral("must be cleared");
+    const FileOpResult refused = FileOperations::backupEntry(source, refusedBackup);
+    EXPECT_NE(refused, FileOpResult::SUCCESS);
+    EXPECT_TRUE(refusedBackup.isEmpty()) << "failed backup must not claim a path it does not own";
+    EXPECT_EQ(contentOf(source), QByteArray("original"));
+    EXPECT_TRUE(QFileInfo(occupiedBackup).isSymLink());
+    EXPECT_FALSE(QFileInfo::exists(trap)) << "backup must not copy source bytes through a dangling occupant";
+
+    ASSERT_TRUE(QFile::remove(occupiedBackup));
+    QString backup;
+    ASSERT_EQ(FileOperations::backupEntry(source, backup), FileOpResult::SUCCESS);
+    ASSERT_TRUE(FileOperations::createSymlink(trap, source));
+    const FileOpResult restoreRefused = FileOperations::restoreBackup(backup, source);
+    EXPECT_NE(restoreRefused, FileOpResult::SUCCESS);
+    EXPECT_EQ(contentOf(backup), QByteArray("original"));
+    EXPECT_TRUE(QFileInfo(source).isSymLink());
+    EXPECT_FALSE(QFileInfo::exists(trap)) << "restore must not copy bytes through a dangling occupant";
+
+    const QString copySource = makeFile(m_fixtureDir + QStringLiteral("/dangling-target"), "copy source");
+    const QString copyDirectory = m_fixtureDir + QStringLiteral("/copy-dangling");
+    ASSERT_TRUE(QDir().mkpath(copyDirectory));
+    const QString copyDestination = copyDirectory + QStringLiteral("/dangling-target");
+    ASSERT_TRUE(FileOperations::createSymlink(trap, copyDestination));
+    FileOpResult copyResult;
+    FileOperations::copyFileTo(copySource, copyDirectory, false, copyResult);
+    EXPECT_EQ(copyResult, FileOpResult::DESTINATION_FILE_EXISTS);
+    EXPECT_TRUE(QFileInfo(copyDestination).isSymLink());
+    FileOperations::copyFileTo(copySource, copyDirectory, true, copyResult);
+    EXPECT_EQ(copyResult, FileOpResult::SUCCESS) << qPrintable(copyResult.detail);
+    EXPECT_EQ(contentOf(copyDestination), QByteArray("copy source"));
+    EXPECT_FALSE(QFileInfo::exists(trap)) << "legacy copy must displace the dangling link, not write its target";
+}
+
+TEST_F(TestFileOps, restoreEntryTimestampsWorksOnReadOnlyFilesAndReportsInvalidTimes) {
+    resetFixture();
+    const QString path = makeFile(m_fixtureDir + QStringLiteral("/readonly.txt"), "unchanged");
+    const QDateTime modified = QDateTime::currentDateTimeUtc().addDays(-30);
+    const QDateTime accessed = QDateTime::currentDateTimeUtc().addDays(-20);
+    ASSERT_TRUE(QFile::setPermissions(path, QFile::ReadOwner | QFile::ReadUser | QFile::ReadGroup | QFile::ReadOther));
+    const FileOpResult stamped = FileOperations::restoreEntryTimestamps(path, modified, accessed);
+    ASSERT_EQ(stamped, FileOpResult::SUCCESS) << qPrintable(stamped.detail);
+    EXPECT_EQ(QFileInfo(path).lastModified(), modified);
+    EXPECT_EQ(QFileInfo(path).lastRead(), accessed)
+        << QFileInfo(path).lastRead().toString(Qt::ISODateWithMs).toStdString() << " vs "
+        << accessed.toString(Qt::ISODateWithMs).toStdString();
+    EXPECT_EQ(contentOf(path), QByteArray("unchanged"));
+
+    const FileOpResult invalid = FileOperations::restoreEntryTimestamps(path, {}, accessed);
+    EXPECT_NE(invalid, FileOpResult::SUCCESS);
+    EXPECT_FALSE(invalid.detail.isEmpty());
+    EXPECT_EQ(contentOf(path), QByteArray("unchanged"));
+}
+
+TEST_F(TestFileOps, transferEntryToPathPreservesTimestampsAndNamesRefusals) {
+    resetFixture();
+    const QString source = makeFile(m_fixtureDir + QStringLiteral("/source.txt"), "source bytes");
+    const QDateTime modified = QDateTime::currentDateTimeUtc().addDays(-40);
+    const QDateTime accessed = QDateTime::currentDateTimeUtc().addDays(-35);
+    ASSERT_EQ(FileOperations::restoreEntryTimestamps(source, modified, accessed), FileOpResult::SUCCESS);
+    const QString destination = m_fixtureDir + QStringLiteral("/destination.txt");
+
+    const FileOpResult copied = FileOperations::transferEntryToPath(source, destination, false, false);
+    EXPECT_EQ(copied, FileOpResult::SUCCESS) << qPrintable(copied.detail);
+    EXPECT_EQ(QFileInfo(destination).lastModified(), modified);
+    EXPECT_EQ(QFileInfo(destination).lastRead(), accessed);
+    EXPECT_EQ(contentOf(destination), QByteArray("source bytes"));
+    EXPECT_EQ(contentOf(source), QByteArray("source bytes"));
+
+    EXPECT_EQ(FileOperations::transferEntryToPath(source, destination, false, false),
+              FileOpResult::DESTINATION_FILE_EXISTS);
+    EXPECT_EQ(contentOf(destination), QByteArray("source bytes"));
+    EXPECT_EQ(
+        FileOperations::transferEntryToPath(source, m_fixtureDir + QStringLiteral("/missing/out.txt"), false, true),
+        FileOpResult::DESTINATION_DOES_NOT_EXIST);
+    EXPECT_EQ(FileOperations::transferEntryToPath(m_fixtureDir + QStringLiteral("/absent"), destination, false, true),
+              FileOpResult::SOURCE_DOES_NOT_EXIST);
+
+    const QString directory = m_fixtureDir + QStringLiteral("/directory");
+    ASSERT_TRUE(QDir().mkpath(directory));
+    EXPECT_NE(FileOperations::transferEntryToPath(directory, destination, false, true), FileOpResult::SUCCESS);
+    EXPECT_EQ(contentOf(destination), QByteArray("source bytes"))
+        << "unsupported source type must be rejected before destination displacement";
+}
+
+TEST_F(TestFileOps, transferEntryToPathRollsBackAnOverwriteWhenSourceCannotBeRead) {
+#ifndef Q_OS_UNIX
+    GTEST_SKIP() << "needs mode-bit read refusal";
+#endif
+    resetFixture();
+    const QString source = makeFile(m_fixtureDir + QStringLiteral("/unreadable.txt"), "new");
+    const QString destination = makeFile(m_fixtureDir + QStringLiteral("/preserved.txt"), "old");
+    ASSERT_TRUE(QFile::setPermissions(source, {}));
+    const auto restorePermissions = qScopeGuard([&] {
+        QFile::setPermissions(source, QFile::ReadOwner | QFile::WriteOwner);
+    });
+    QFile probe(source);
+    if(probe.open(QIODevice::ReadOnly))
+        GTEST_SKIP() << "host can read a file with all permission bits cleared";
+    const FileOpResult failed = FileOperations::transferEntryToPath(source, destination, false, true);
+    EXPECT_NE(failed, FileOpResult::SUCCESS);
+    EXPECT_EQ(contentOf(destination), QByteArray("old"));
+    EXPECT_TRUE(QDir(m_fixtureDir).entryList({QStringLiteral("*.impulse-tmp-*")}, QDir::Files).isEmpty());
+}
+
+TEST_F(TestFileOps, transferEntryToPathKeepsCopyWhenMoveCannotRemoveSource) {
+#ifndef Q_OS_UNIX
+    GTEST_SKIP() << "needs a directory a mode bit can make unwritable";
+#endif
+    const coretest::Capability unwritable = coretest::unwritableDirectories();
+    if(!unwritable.ok)
+        GTEST_SKIP() << qPrintable(unwritable.reason);
+    resetFixture();
+    const QString sourceDir = m_fixtureDir + QStringLiteral("/transfer-source");
+    ASSERT_TRUE(QDir().mkpath(sourceDir));
+    const QString source = makeFile(sourceDir + QStringLiteral("/a.txt"), "new");
+    const QDateTime modified = QDateTime::currentDateTimeUtc().addDays(-50);
+    const QDateTime accessed = QDateTime::currentDateTimeUtc().addDays(-45);
+    ASSERT_EQ(FileOperations::restoreEntryTimestamps(source, modified, accessed), FileOpResult::SUCCESS);
+    const QString destination = m_fixtureDir + QStringLiteral("/transfer-destination.txt");
+
+    ASSERT_TRUE(QFile::setPermissions(sourceDir, QFile::Permissions(0x5555)));
+    const FileOpResult moved = FileOperations::transferEntryToPath(source, destination, true, false);
+    EXPECT_EQ(QFile::setPermissions(sourceDir, QFile::Permissions(0x7755)), true);
+
+    EXPECT_EQ(moved, FileOpResult::SOURCE_NOT_REMOVED) << qPrintable(moved.detail);
+    EXPECT_EQ(QFileInfo(destination).lastModified(), modified);
+    EXPECT_EQ(QFileInfo(destination).lastRead(), accessed);
+    EXPECT_EQ(contentOf(source), QByteArray("new"));
+    EXPECT_EQ(contentOf(destination), QByteArray("new"));
 }
 
 TEST_F(TestFileOps, renameMovesTheFileAndRefusesCollisions) {

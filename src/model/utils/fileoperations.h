@@ -86,6 +86,19 @@ class FileOperations {
   public:
     static void copyFileTo(const QString &srcFilePath, const QString &destDirPath, bool force, FileOpResult &result);
     static void moveFileTo(const QString &srcFilePath, const QString &destDirPath, bool force, FileOpResult &result);
+    // A single regular file or symlink, never its target. Forced replacement
+    // displaces the destination and restores it if the copy cannot land.
+    static FileOpResult transferEntryToPath(const QString &sourcePath, const QString &destinationPath, bool move,
+                                            bool overwrite);
+    // The backup name is claimed by a no-replace rename; failure leaves the
+    // entry at its original path. Only files and links may be displaced.
+    static FileOpResult backupEntry(const QString &path, QString &backupPath);
+    static FileOpResult restoreBackup(const QString &backupPath, const QString &path);
+    static FileOpResult removeEntry(const QString &path);
+    // Restore metadata without opening file contents for writing. Handles regular
+    // files and directories, and returns the failing native call's detail.
+    static FileOpResult restoreEntryTimestamps(const QString &path, const QDateTime &modified,
+                                               const QDateTime &accessed);
     static void rename(const QString &srcFilePath, const QString &newName, bool force, FileOpResult &result);
     static void removeFile(const QString &filePath, FileOpResult &result);
     static void removeDir(const QString &dirPath, bool recursive, FileOpResult &result);

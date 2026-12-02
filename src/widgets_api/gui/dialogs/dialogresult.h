@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QString>
+
 // The answer vocabulary of the file-replace question, shared by the dialog
 // that asks it, the interface that abstracts it (iuserinteractions.h), and
 // the Core state machines that consume it.
@@ -14,6 +16,8 @@ struct DialogResult {
     bool yes = false;
     bool all = false;
     bool cancel = false;
+    // A nonempty basename renames only this entry; all is ignored.
+    QString newName = {};
     bool operator==(bool const &cmp) const {
         return yes == cmp;
     }

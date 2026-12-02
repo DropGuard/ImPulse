@@ -21,6 +21,11 @@
 #include <QImage>
 #include <QMimeData>
 #include <QPixmap>
+#include <QPlainTextEdit>
+#include <QLineEdit>
+#include <QDialogButtonBox>
+#include <QPointer>
+#include <QProgressDialog>
 #include <QPushButton>
 #include <QSettings>
 #include <QEventLoop>
@@ -53,6 +58,7 @@
 #include <QSignalSpy>
 #include <QTest>
 #include "gui/customwidgets/styledcombobox.h"
+#include "gui/dialogs/filereplacedialog.h"
 #include "gui/dialogs/resizedialog.h"
 #include "gui/dialogs/settingsdialog.h"
 #include "gui/folderview/filesystemmodelcustom.h"
@@ -305,6 +311,448 @@ TEST_F(TestGuiWidgets, pendingRegistryHoldsOnlyTypedButUnsubmittedInput) {
         << "CropOverlay still implements IPendingSurface";
     EXPECT_TRUE(!overlays->hasPendingSurface())
         << "a selection alone changed the registry: nothing is applied yet, so nothing can be lost";
+}
+
+static FileReplaceDialog *activeFileReplacement(MW &window) {
+    const auto dialogs = window.findChildren<FileReplaceDialog *>();
+    for(auto *dialog : dialogs) {
+        if(dialog->isVisible())
+            return dialog;
+    }
+    return nullptr;
+}
+
+TEST_F(TestGuiWidgets, fileReplacementRequestIsNonModalAndDoesNotPumpEvents) {
+    State state;
+    MW window(&state);
+    int queued = 0;
+    int replies = 0;
+    DialogResult result;
+    QMetaObject::invokeMethod(
+        &window,
+        [&] {
+            ++queued;
+        },
+        Qt::QueuedConnection);
+
+    window.requestFileReplacement(QStringLiteral("/from/item.png"), QStringLiteral("/to/item.png"), FILE_TO_FILE, true,
+                                  [&](DialogResult answer) {
+                                      ++replies;
+                                      result = std::move(answer);
+                                  });
+    auto *dialog = activeFileReplacement(window);
+    ASSERT_NE(dialog, nullptr);
+    EXPECT_TRUE(dialog->isVisible());
+    EXPECT_EQ(dialog->windowModality(), Qt::NonModal);
+    EXPECT_FALSE(dialog->isModal());
+    EXPECT_EQ(queued, 0) << "opening the conflict dialog ran queued work inside itself";
+    EXPECT_EQ(replies, 0);
+
+    auto *overwrite = dialog->findChild<QPushButton *>(QStringLiteral("yesButton"));
+    auto *skip = dialog->findChild<QPushButton *>(QStringLiteral("noButton"));
+    auto *all = dialog->findChild<QCheckBox *>(QStringLiteral("applyAllCheckBox"));
+    ASSERT_NE(overwrite, nullptr);
+    ASSERT_NE(skip, nullptr);
+    ASSERT_NE(all, nullptr);
+    EXPECT_TRUE(all->text().contains(QStringLiteral("Overwrite")));
+    EXPECT_TRUE(all->text().contains(QStringLiteral("Skip")));
+    all->setChecked(true);
+    overwrite->click();
+    EXPECT_EQ(replies, 1);
+    EXPECT_TRUE(result.yes);
+    EXPECT_TRUE(result.all);
+    EXPECT_EQ(queued, 0) << "answering the conflict pumped queued work";
+
+    window.requestFileReplacement(QStringLiteral("/from/folder"), QStringLiteral("/to/folder"), DIR_TO_DIR, true,
+                                  [&](DialogResult answer) {
+                                      ++replies;
+                                      result = std::move(answer);
+                                  });
+    dialog = activeFileReplacement(window);
+    ASSERT_NE(dialog, nullptr);
+    EXPECT_TRUE(
+        dialog->findChild<QPushButton *>(QStringLiteral("yesButton"))->text().contains(QStringLiteral("Merge")));
+    dialog->findChild<QPushButton *>(QStringLiteral("noButton"))->click();
+    EXPECT_EQ(replies, 2);
+    EXPECT_FALSE(result.yes);
+    EXPECT_FALSE(result.all);
+    EXPECT_FALSE(queued);
+
+    window.requestFileReplacement(QStringLiteral("/from/item"), QStringLiteral("/to/dir"), FILE_TO_DIR, true,
+                                  [&](DialogResult answer) {
+                                      ++replies;
+                                      result = std::move(answer);
+                                  });
+    dialog = activeFileReplacement(window);
+    ASSERT_NE(dialog, nullptr);
+    EXPECT_FALSE(dialog->findChild<QPushButton *>(QStringLiteral("yesButton"))->isEnabled());
+    auto *renameEdit = dialog->findChild<QLineEdit *>(QStringLiteral("renameEdit"));
+    auto *rename = dialog->findChild<QPushButton *>(QStringLiteral("renameButton"));
+    ASSERT_NE(renameEdit, nullptr);
+    ASSERT_NE(rename, nullptr);
+    EXPECT_TRUE(renameEdit->text().isEmpty());
+    EXPECT_FALSE(rename->isEnabled());
+    renameEdit->setText(QStringLiteral("../bad"));
+    EXPECT_FALSE(rename->isEnabled());
+    renameEdit->setText(QStringLiteral("renamed.png"));
+    EXPECT_TRUE(rename->isEnabled());
+    dialog->findChild<QCheckBox *>(QStringLiteral("applyAllCheckBox"))->setChecked(true);
+    rename->click();
+    EXPECT_EQ(replies, 3);
+    EXPECT_EQ(result.newName, QStringLiteral("renamed.png"));
+    EXPECT_FALSE(result.all) << "Rename must never apply to all";
+}
+
+TEST_F(TestGuiWidgets, dismissingFileReplacementDropsStaleReplyAndDestroyCancelsOnce) {
+    State state;
+    int replies = 0;
+    QPointer<FileReplaceDialog> dialog;
+    auto window = std::make_unique<MW>(&state);
+    window->requestFileReplacement(QStringLiteral("/from/item"), QStringLiteral("/to/item"), FILE_TO_FILE, false,
+                                   [&](DialogResult) {
+                                       ++replies;
+                                   });
+    dialog = activeFileReplacement(*window);
+    ASSERT_TRUE(dialog);
+    window->dismissFileReplacement();
+    EXPECT_EQ(replies, 0);
+    ASSERT_TRUE(dialog);
+    EXPECT_FALSE(dialog->isVisible());
+    dialog->reject();
+    EXPECT_EQ(replies, 0) << "dismiss left a stale callback connected";
+
+    window->requestFileReplacement(QStringLiteral("/from/again"), QStringLiteral("/to/again"), FILE_TO_FILE, false,
+                                   [&](DialogResult answer) {
+                                       ++replies;
+                                       EXPECT_TRUE(answer.cancel);
+                                   });
+    dialog = activeFileReplacement(*window);
+    ASSERT_TRUE(dialog);
+    dialog->reject();
+    EXPECT_EQ(replies, 1);
+    dialog->deleteLater();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    EXPECT_TRUE(dialog.isNull());
+
+    window->requestFileReplacement(QStringLiteral("/from/last"), QStringLiteral("/to/last"), FILE_TO_FILE, false,
+                                   [&](DialogResult) {
+                                       ++replies;
+                                   });
+    dialog = activeFileReplacement(*window);
+    ASSERT_TRUE(dialog);
+    window.reset();
+    EXPECT_TRUE(dialog.isNull());
+    EXPECT_EQ(replies, 1) << "destroying the owner delivered a callback to a stale operation";
+}
+
+TEST_F(TestGuiWidgets, fileReplacementRepliesMayReenterHideAndDestroyTheirOwner) {
+    State state;
+    auto window = std::make_unique<MW>(&state);
+    int firstReplies = 0;
+    int secondReplies = 0;
+    window->requestFileReplacement(
+        QStringLiteral("/from/first"), QStringLiteral("/to/first"), FILE_TO_FILE, false, [&](DialogResult answer) {
+            ++firstReplies;
+            EXPECT_TRUE(answer.yes);
+            window->dismissFileReplacement();
+            window->requestFileReplacement(QStringLiteral("/from/second"), QStringLiteral("/to/second"), FILE_TO_FILE,
+                                           false, [&](DialogResult next) {
+                                               ++secondReplies;
+                                               EXPECT_TRUE(next.cancel);
+                                               window.reset();
+                                           });
+        });
+    QPointer<FileReplaceDialog> first = activeFileReplacement(*window);
+    ASSERT_TRUE(first);
+    first->findChild<QPushButton *>(QStringLiteral("yesButton"))->click();
+    EXPECT_EQ(firstReplies, 1);
+    EXPECT_EQ(secondReplies, 0);
+    ASSERT_NE(window, nullptr);
+    QPointer<FileReplaceDialog> second = activeFileReplacement(*window);
+    ASSERT_TRUE(second);
+    ASSERT_NE(first, second);
+    first->reject();
+    EXPECT_EQ(firstReplies, 1);
+    EXPECT_EQ(secondReplies, 0) << "the stale dialog delivered the next question's reply";
+    second->close();
+    EXPECT_EQ(secondReplies, 1);
+    EXPECT_EQ(window, nullptr);
+    EXPECT_TRUE(first.isNull());
+    EXPECT_TRUE(second.isNull());
+}
+
+TEST_F(TestGuiWidgets, fileReplacementCloseEscapeAndExternalDestructionCancel) {
+    State state;
+    MW window(&state);
+    int replies = 0;
+    const auto reply = [&](DialogResult result) {
+        ++replies;
+        EXPECT_TRUE(result.cancel);
+        EXPECT_FALSE(result.all);
+        EXPECT_TRUE(result.newName.isEmpty());
+    };
+    for(int gesture = 0; gesture != 3; ++gesture) {
+        window.requestFileReplacement(QStringLiteral("/from/item"), QStringLiteral("/to/item"), FILE_TO_FILE, true,
+                                      reply);
+        QPointer<FileReplaceDialog> dialog = activeFileReplacement(window);
+        ASSERT_TRUE(dialog);
+        dialog->findChild<QCheckBox *>(QStringLiteral("applyAllCheckBox"))->setChecked(true);
+        if(gesture == 0) {
+            dialog->close();
+        } else if(gesture == 1) {
+            QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+            QApplication::sendEvent(dialog, &escape);
+        } else {
+            delete dialog.data();
+        }
+        EXPECT_EQ(replies, gesture + 1);
+    }
+}
+
+TEST_F(TestGuiWidgets, fileReplacementRenameOnlyAcceptsBasenamesAndIsOptional) {
+    FileReplaceDialog dialog;
+    auto *edit = dialog.findChild<QLineEdit *>(QStringLiteral("renameEdit"));
+    auto *rename = dialog.findChild<QPushButton *>(QStringLiteral("renameButton"));
+    ASSERT_NE(edit, nullptr);
+    ASSERT_NE(rename, nullptr);
+    EXPECT_TRUE(rename->isHidden() || rename->parentWidget()->isHidden());
+    dialog.setAllowRename(true);
+    const QStringList invalid{QString(),
+                              QStringLiteral("."),
+                              QStringLiteral(".."),
+                              QStringLiteral("a/b"),
+                              QStringLiteral("a\\b"),
+                              QStringLiteral("a:b"),
+                              QStringLiteral("C:relative.png"),
+                              QStringLiteral("a\0b")};
+    for(const QString &name : invalid) {
+        edit->setText(name);
+        EXPECT_FALSE(rename->isEnabled()) << name.toStdString();
+    }
+    edit->setText(QStringLiteral("<name>.png"));
+    EXPECT_TRUE(rename->isEnabled());
+    dialog.setAllowRename(false);
+    EXPECT_FALSE(rename->isEnabled());
+    EXPECT_TRUE(dialog.getResult().cancel) << "an unanswered dialog must cancel by default";
+}
+
+TEST_F(TestGuiWidgets, fileReplacementInvalidRenameKeepsTheRequestOpen) {
+    State state;
+    MW window(&state);
+    int replies = 0;
+    DialogResult result;
+    window.requestFileReplacement(QStringLiteral("/from/item"), QStringLiteral("/to/dir"), FILE_TO_DIR, false,
+                                  [&](DialogResult answer) {
+                                      ++replies;
+                                      result = std::move(answer);
+                                  });
+    auto *dialog = activeFileReplacement(window);
+    ASSERT_NE(dialog, nullptr);
+    auto *edit = dialog->findChild<QLineEdit *>(QStringLiteral("renameEdit"));
+    auto *rename = dialog->findChild<QPushButton *>(QStringLiteral("renameButton"));
+    ASSERT_NE(edit, nullptr);
+    ASSERT_NE(rename, nullptr);
+    const QStringList invalid{QStringLiteral("a:b.png"), QStringLiteral("a\0b.png")};
+    for(const QString &name : invalid) {
+        edit->setText(name);
+        EXPECT_EQ(edit->text(), name);
+        EXPECT_FALSE(rename->isEnabled());
+        rename->click();
+        EXPECT_TRUE(QMetaObject::invokeMethod(dialog, "onRenameClicked", Qt::DirectConnection));
+        EXPECT_EQ(replies, 0) << "invalid rename closed the only pending conflict request";
+        EXPECT_TRUE(dialog->isVisible());
+    }
+    edit->setText(QStringLiteral("renamed.png"));
+    ASSERT_TRUE(rename->isEnabled());
+    rename->click();
+    EXPECT_EQ(replies, 1);
+    EXPECT_EQ(result.newName, QStringLiteral("renamed.png"));
+    EXPECT_FALSE(result.cancel);
+}
+
+TEST_F(TestGuiWidgets, asynchronousReplacementDefaultsPreserveScriptedProviders) {
+    coretest::FakeInteractions interactions;
+    interactions.replaceAnswers << DialogResult{true, true, false};
+    int replies = 0;
+    interactions.requestFileReplacement(QStringLiteral("/from/item"), QStringLiteral("/to/item"), FILE_TO_FILE, true,
+                                        [&](DialogResult result) {
+                                            ++replies;
+                                            EXPECT_TRUE(result.yes);
+                                            EXPECT_TRUE(result.all);
+                                            EXPECT_TRUE(result.newName.isEmpty());
+                                        });
+    EXPECT_EQ(replies, 1);
+    EXPECT_EQ(interactions.replaceCalls, 1);
+    interactions.dismissFileReplacement();
+}
+
+TEST_F(TestGuiWidgets, fileOperationReportIsPlainTextAndNonModal) {
+    State state;
+    MW window(&state);
+    int queued = 0;
+    QMetaObject::invokeMethod(
+        &window,
+        [&] {
+            ++queued;
+        },
+        Qt::QueuedConnection);
+    window.showFileOperationReport(QStringLiteral("2 failures"), {QStringLiteral("/from/a.png → /to/a.png: denied"),
+                                                                  QStringLiteral("<b>not markup</b>")});
+    auto *dialog = window.findChild<QDialog *>(QStringLiteral("fileOperationReport"));
+    ASSERT_NE(dialog, nullptr);
+    EXPECT_TRUE(dialog->isVisible());
+    EXPECT_EQ(dialog->windowModality(), Qt::NonModal);
+    auto *text = dialog->findChild<QPlainTextEdit *>();
+    ASSERT_NE(text, nullptr);
+    EXPECT_TRUE(text->isReadOnly());
+    EXPECT_TRUE(text->toPlainText().contains(QStringLiteral("2 failures")));
+    EXPECT_TRUE(text->toPlainText().contains(QStringLiteral("/from/a.png → /to/a.png: denied")));
+    EXPECT_TRUE(text->toPlainText().contains(QStringLiteral("<b>not markup</b>")));
+    EXPECT_EQ(queued, 0) << "showing the report pumped queued work";
+}
+
+TEST_F(TestGuiWidgets, fileOperationProgressIsNonModalAndUpdatesWithoutRunningTheEventLoop) {
+    State state;
+    MW window(&state);
+    int queued = 0;
+    QMetaObject::invokeMethod(
+        &window,
+        [&] {
+            ++queued;
+        },
+        Qt::QueuedConnection);
+
+    window.showFileOperationProgress(QStringLiteral("Copying"), QStringLiteral("/source"), 0, 0, false, {});
+    auto *dialog = window.findChild<QProgressDialog *>(QStringLiteral("fileOperationProgress"));
+    ASSERT_NE(dialog, nullptr);
+    EXPECT_TRUE(dialog->isVisible());
+    EXPECT_EQ(dialog->windowModality(), Qt::NonModal);
+    EXPECT_FALSE(dialog->isModal());
+    EXPECT_FALSE(dialog->autoClose());
+    EXPECT_FALSE(dialog->autoReset());
+    EXPECT_EQ(dialog->minimum(), 0);
+    EXPECT_EQ(dialog->maximum(), 0);
+    EXPECT_TRUE(dialog->labelText().contains(QStringLiteral("Scanning")));
+    EXPECT_EQ(queued, 0) << "showing progress ran queued work inside itself";
+
+    const QString path = QStringLiteral("/source/<second>.png");
+    window.showFileOperationProgress(QStringLiteral("Copying"), path, 2, 4, false, {});
+    EXPECT_EQ(window.findChild<QProgressDialog *>(QStringLiteral("fileOperationProgress")), dialog);
+    EXPECT_EQ(dialog->windowTitle(), QStringLiteral("Copying"));
+    EXPECT_EQ(dialog->maximum(), 4);
+    EXPECT_EQ(dialog->value(), 2);
+    EXPECT_TRUE(dialog->labelText().contains(path));
+    EXPECT_TRUE(dialog->labelText().contains(QStringLiteral("2 / 4")));
+    window.showFileOperationProgress(QStringLiteral("Copying"), path, 4, 4, false, {});
+    EXPECT_EQ(dialog->value(), 4);
+    EXPECT_TRUE(dialog->isVisible()) << "reaching the item total hid progress before the completion callback";
+    EXPECT_EQ(queued, 0) << "updating progress ran queued work inside itself";
+    QCoreApplication::processEvents();
+    EXPECT_EQ(queued, 1) << "the queued probe never ran";
+    window.hideFileOperationProgress();
+    EXPECT_FALSE(dialog->isVisible());
+}
+
+TEST_F(TestGuiWidgets, fileOperationCancelAndCloseRequestCancellationOnceAndReuseTheDialog) {
+    State state;
+    MW window(&state);
+    int cancelled = 0;
+    const auto cancel = [&] {
+        ++cancelled;
+    };
+    window.showFileOperationProgress(QStringLiteral("Copying"), QStringLiteral("/source/first"), 1, 3, false, cancel);
+    auto *dialog = window.findChild<QProgressDialog *>(QStringLiteral("fileOperationProgress"));
+    ASSERT_NE(dialog, nullptr);
+    auto *button = dialog->findChild<QPushButton *>();
+    ASSERT_NE(button, nullptr);
+    ASSERT_TRUE(button->isEnabled());
+
+    button->click();
+    EXPECT_EQ(cancelled, 1);
+    EXPECT_TRUE(dialog->isVisible());
+    EXPECT_FALSE(button->isEnabled());
+    EXPECT_TRUE(dialog->labelText().contains(QStringLiteral("Finishing current item…")));
+    dialog->close();
+    dialog->reject();
+    EXPECT_EQ(cancelled, 1);
+    EXPECT_TRUE(dialog->isVisible()) << "closing cancelled progress skipped the current-item finish";
+
+    // A delivery queued before Cancel must preserve the local cancel state.
+    window.showFileOperationProgress(QStringLiteral("Copying"), QStringLiteral("/source/second"), 2, 3, false, cancel);
+    EXPECT_FALSE(button->isEnabled());
+    EXPECT_TRUE(dialog->labelText().contains(QStringLiteral("Finishing current item…")));
+    EXPECT_TRUE(dialog->labelText().contains(QStringLiteral("/source/second")));
+    window.hideFileOperationProgress();
+    EXPECT_FALSE(dialog->isVisible());
+    dialog->close();
+    EXPECT_EQ(cancelled, 1);
+
+    window.showFileOperationProgress(QStringLiteral("Copying"), QStringLiteral("/another"), 0, 0, false, cancel);
+    EXPECT_EQ(window.findChild<QProgressDialog *>(QStringLiteral("fileOperationProgress")), dialog);
+    EXPECT_TRUE(button->isEnabled());
+    EXPECT_TRUE(dialog->isVisible());
+    EXPECT_FALSE(dialog->labelText().contains(QStringLiteral("Finishing current item…")));
+    dialog->close();
+    dialog->close();
+    EXPECT_EQ(cancelled, 2) << "the reused operation lost or repeated the close cancellation";
+    EXPECT_TRUE(dialog->isVisible());
+    window.hideFileOperationProgress();
+    EXPECT_FALSE(dialog->isVisible());
+}
+
+TEST_F(TestGuiWidgets, fileOperationCancellationMaySynchronouslyHideAndReuseTheDialog) {
+    State state;
+    MW window(&state);
+    int cancelled = 0;
+    const auto cancel = [&] {
+        ++cancelled;
+        window.hideFileOperationProgress();
+    };
+    window.showFileOperationProgress(QStringLiteral("Moving"), QStringLiteral("/source"), 1, 2, false, cancel);
+    QPointer<QProgressDialog> dialog = window.findChild<QProgressDialog *>(QStringLiteral("fileOperationProgress"));
+    ASSERT_TRUE(dialog);
+    auto *button = dialog->findChild<QPushButton *>();
+    ASSERT_NE(button, nullptr);
+    button->click();
+    EXPECT_EQ(cancelled, 1);
+    ASSERT_TRUE(dialog);
+    EXPECT_FALSE(dialog->isVisible()) << "the cancel handler re-showed synchronously finished progress";
+    window.showFileOperationProgress(QStringLiteral("Moving"), QStringLiteral("/next"), 0, 0, false, cancel);
+    EXPECT_EQ(window.findChild<QProgressDialog *>(QStringLiteral("fileOperationProgress")), dialog.data());
+    EXPECT_TRUE(button->isEnabled());
+    dialog->close();
+    EXPECT_EQ(cancelled, 2);
+    EXPECT_FALSE(dialog->isVisible());
+}
+
+TEST_F(TestGuiWidgets, fileOperationCallbacksDoNotOutliveTheWindow) {
+    State state;
+    int cancelled = 0;
+    QPointer<QProgressDialog> dialog;
+    {
+        MW window(&state);
+        window.showFileOperationProgress(QStringLiteral("Copying"), QStringLiteral("/source"), 0, 0, false, [&] {
+            ++cancelled;
+        });
+        dialog = window.findChild<QProgressDialog *>(QStringLiteral("fileOperationProgress"));
+        ASSERT_TRUE(dialog);
+    }
+    EXPECT_TRUE(dialog.isNull());
+    EXPECT_EQ(cancelled, 0) << "window destruction called a controller that may already be destroyed";
+
+    auto window = std::make_unique<MW>(&state);
+    window->showFileOperationProgress(QStringLiteral("Moving"), QStringLiteral("/source"), 0, 0, false, [&] {
+        ++cancelled;
+        window.reset();
+    });
+    dialog = window->findChild<QProgressDialog *>(QStringLiteral("fileOperationProgress"));
+    ASSERT_TRUE(dialog);
+    auto *button = dialog->findChild<QPushButton *>();
+    ASSERT_NE(button, nullptr);
+    button->click();
+    EXPECT_TRUE(dialog.isNull());
+    EXPECT_EQ(window, nullptr);
+    EXPECT_EQ(cancelled, 1);
 }
 
 TEST_F(TestGuiWidgets, dialogCheckboxBindingsAreSymmetric) {

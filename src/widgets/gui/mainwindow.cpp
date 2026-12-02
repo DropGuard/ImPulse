@@ -4,6 +4,56 @@
 #include "gui/overlayhost.h"
 #include "gui/dialoghost.h"
 #include "gui/crop/cropcontroller.h"
+#include "gui/dialogs/filereplacedialog.h"
+#include <QDialogButtonBox>
+#include <QPlainTextEdit>
+#include <QVBoxLayout>
+#include <QCloseEvent>
+#include <QLabel>
+#include <QProgressDialog>
+#include <QPushButton>
+
+namespace {
+// QProgressDialog normally hides and resets as soon as Cancel is pressed.
+// A file operation must remain visible while the current item finishes.
+class FileOperationProgressDialog : public QProgressDialog {
+  public:
+    explicit FileOperationProgressDialog(QWidget *parent) : QProgressDialog(parent) {
+        disconnect(this, &QProgressDialog::canceled, this, nullptr);
+        auto *button = new QPushButton(tr("Cancel"), this);
+        setCancelButton(button);
+        // QProgressDialog's default connection immediately calls cancel(),
+        // which hides the dialog. Translate the same gesture into its
+        // notification instead so it remains visible until the operation ends.
+        disconnect(button, nullptr, this, nullptr);
+        connect(button, &QPushButton::clicked, this, [this] {
+            emit canceled();
+        });
+        m_cancelButton = button;
+        setWindowModality(Qt::NonModal);
+        setAutoClose(false);
+        setAutoReset(false);
+        setMinimumDuration(0);
+    }
+
+    QPushButton *cancelButton() const {
+        return m_cancelButton;
+    }
+
+  protected:
+    void closeEvent(QCloseEvent *event) override {
+        event->ignore();
+        emit canceled();
+    }
+
+    void reject() override {
+        emit canceled();
+    }
+
+  private:
+    QPushButton *m_cancelButton = nullptr;
+};
+} // namespace
 
 MW::MW(State *state, QWidget *parent)
     : FloatingWidgetContainer(parent), m_appState(state), m_infoBarFullscreen(nullptr) {
@@ -111,6 +161,9 @@ MW::MW(State *state, QWidget *parent)
  *  ViewerWidget exists for input handling reasons (correct overlay hover handling)
  */
 MW::~MW() {
+    // Drop the controller callback before the QObject tree destroys the dialog.
+    dismissFileReplacement();
+    hideFileOperationProgress();
     // infoBarFullscreen is a non-QObject proxy and ordinary C++ member of MW:
     // nothing else deletes it, and its deleteLater dtor only matters while an
     // event loop is alive — the inner overlays themselves are Qt-parented and
@@ -432,6 +485,13 @@ void MW::close() {
 }
 
 void MW::closeEvent(QCloseEvent *event) {
+    // A window close means abort the pending conflict before the exit action
+    // unwinds the file operation's owner.
+    QPointer<MW> guard(this);
+    if(m_fileReplacementReplyActive)
+        finishFileReplacement(m_fileReplacementDialog, {false, false, true});
+    if(!guard)
+        return;
     // catch the close event when user presses X on the window itself
     event->accept();
     actionManager->invokeAction("exit");
@@ -453,6 +513,91 @@ void MW::resizeEvent(QResizeEvent *event) {
 
 DialogResult MW::fileReplaceDialog(const QString &src, const QString &dst, FileReplaceMode mode, bool multiple) {
     return m_dialogHost->fileReplaceDialog(src, dst, mode, multiple);
+}
+
+void MW::requestFileReplacement(const QString &source, const QString &target, FileReplaceMode mode, bool multiple,
+                                std::function<void(DialogResult)> reply) {
+    QPointer<MW> window(this);
+    const quint64 generation = ++m_fileReplacementGeneration;
+    dismissFileReplacement();
+    // Hiding an old question can synchronously reenter or destroy its owner.
+    if(!window || generation != m_fileReplacementGeneration)
+        return;
+
+    auto *dialog = new FileReplaceDialog(this);
+    dialog->setObjectName(QStringLiteral("fileReplacementDialog"));
+    dialog->setWindowModality(Qt::NonModal);
+    dialog->setSource(source);
+    dialog->setDestination(target);
+    dialog->setMode(mode);
+    dialog->setMulti(multiple);
+    dialog->setAllowRename(true);
+    m_fileReplacementDialog = dialog;
+    m_fileReplacementReply = std::move(reply);
+    m_fileReplacementReplyActive = true;
+    connect(dialog, &QDialog::finished, this, [this, dialog] {
+        finishFileReplacement(dialog, dialog->getResult());
+    });
+    connect(dialog, &QObject::destroyed, this, [this, generation] {
+        if(generation != m_fileReplacementGeneration || !m_fileReplacementReplyActive)
+            return;
+        m_fileReplacementDialog.clear();
+        m_fileReplacementReplyActive = false;
+        auto callback = std::move(m_fileReplacementReply);
+        m_fileReplacementReply = {};
+        if(callback)
+            callback({false, false, true});
+    });
+    // open() imposes window modality; show() also avoids nested event pumping.
+    dialog->show();
+}
+
+void MW::finishFileReplacement(FileReplaceDialog *dialog, DialogResult result) {
+    if(m_fileReplacementDialog != dialog || !m_fileReplacementReplyActive)
+        return;
+    m_fileReplacementDialog.clear();
+    m_fileReplacementReplyActive = false;
+    auto reply = std::move(m_fileReplacementReply);
+    m_fileReplacementReply = {};
+    dialog->deleteLater();
+    // Delivery is last: the recipient may synchronously delete this window.
+    if(reply)
+        reply(std::move(result));
+}
+
+void MW::dismissFileReplacement() {
+    QPointer<FileReplaceDialog> dialog = m_fileReplacementDialog;
+    m_fileReplacementDialog.clear();
+    m_fileReplacementReplyActive = false;
+    m_fileReplacementReply = {};
+    if(dialog) {
+        disconnect(dialog, nullptr, this, nullptr);
+        // Discard the callback before reject() can synchronously emit finished.
+        dialog->reject();
+        if(dialog)
+            dialog->deleteLater();
+    }
+}
+
+void MW::showFileOperationReport(const QString &summary, const QStringList &details) {
+    auto *dialog = new QDialog(this);
+    dialog->setObjectName(QStringLiteral("fileOperationReport"));
+    dialog->setWindowTitle(tr("File operation report"));
+    dialog->setWindowModality(Qt::NonModal);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    auto *layout = new QVBoxLayout(dialog);
+    auto *text = new QPlainTextEdit(dialog);
+    text->setReadOnly(true);
+    QString report = summary;
+    if(!details.isEmpty())
+        report += QStringLiteral("\n\n") + details.join(QLatin1Char('\n'));
+    text->setPlainText(report);
+    layout->addWidget(text);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
+    connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    dialog->resize(680, 360);
+    dialog->show();
 }
 
 // the view is a projection: everything shown is re-derived here from the
@@ -513,6 +658,83 @@ ThumbnailStrip *MW::getThumbnailPanel() {
 
 bool MW::showConfirmation(const QString &title, const QString &msg) {
     return m_dialogHost->showConfirmation(title, msg);
+}
+
+void MW::showFileOperationProgress(const QString &operation, const QString &path, int completed, int total,
+                                   bool cancelling, std::function<void()> cancel) {
+    if(!m_fileOperationProgress) {
+        auto *dialog = new FileOperationProgressDialog(this);
+        dialog->setObjectName(QStringLiteral("fileOperationProgress"));
+        auto *label = new QLabel(dialog);
+        label->setTextFormat(Qt::PlainText);
+        label->setWordWrap(true);
+        dialog->setLabel(label);
+        dialog->setMinimumWidth(360);
+        m_fileOperationProgress = dialog;
+        m_fileOperationCancelButton = dialog->cancelButton();
+        // The parent owns the dialog; this guarded observer also makes the
+        // connection harmless if the window disappears during cancellation.
+        connect(dialog, &QProgressDialog::canceled, this, [window = QPointer<MW>(this)] {
+            if(window)
+                window->cancelFileOperation();
+        });
+    }
+    if(!m_fileOperationActive) {
+        m_fileOperationProgress->reset();
+        m_fileOperationCancelling = false;
+        m_fileOperationActive = true;
+    }
+    m_fileOperationPath = path;
+    m_fileOperationCompleted = qMax(0, completed);
+    m_fileOperationTotal = qMax(0, total);
+    // A progress delivery already queued before Cancel must not re-enable it.
+    m_fileOperationCancelling = m_fileOperationCancelling || cancelling;
+    m_cancelFileOperation = m_fileOperationCancelling ? std::function<void()>{} : std::move(cancel);
+    m_fileOperationProgress->setWindowTitle(operation);
+    refreshFileOperationProgress();
+    m_fileOperationProgress->show();
+}
+
+void MW::refreshFileOperationProgress() {
+    if(!m_fileOperationProgress || !m_fileOperationActive)
+        return;
+    QString status = m_fileOperationTotal == 0
+                         ? tr("Scanning…")
+                         : tr("%1 / %2 items").arg(m_fileOperationCompleted).arg(m_fileOperationTotal);
+    if(m_fileOperationCancelling)
+        status.prepend(tr("Finishing current item…") + QLatin1Char('\n'));
+    if(!m_fileOperationPath.isEmpty())
+        status.append(QLatin1Char('\n') + m_fileOperationPath);
+    m_fileOperationProgress->setLabelText(status);
+    m_fileOperationProgress->setRange(0, m_fileOperationTotal);
+    // QProgressDialog only pumps events for a modal dialog. This one is
+    // explicitly NonModal, including during its indeterminate scan.
+    m_fileOperationProgress->setValue(qMin(m_fileOperationCompleted, m_fileOperationTotal));
+    if(m_fileOperationCancelButton)
+        m_fileOperationCancelButton->setEnabled(!m_fileOperationCancelling);
+}
+
+void MW::cancelFileOperation() {
+    if(!m_fileOperationActive || m_fileOperationCancelling)
+        return;
+    m_fileOperationCancelling = true;
+    auto cancel = std::move(m_cancelFileOperation);
+    m_cancelFileOperation = {};
+    refreshFileOperationProgress();
+    // The callback may synchronously hide this dialog, start another operation,
+    // or destroy the window. Do not access any members after invoking it.
+    if(cancel)
+        cancel();
+}
+
+void MW::hideFileOperationProgress() {
+    m_fileOperationActive = false;
+    m_fileOperationCancelling = false;
+    m_cancelFileOperation = {};
+    if(m_fileOperationProgress) {
+        m_fileOperationProgress->reset();
+        m_fileOperationProgress->hide();
+    }
 }
 
 void MW::readSettings() {

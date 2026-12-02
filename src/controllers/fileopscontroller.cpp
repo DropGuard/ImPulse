@@ -13,12 +13,12 @@
  */
 
 #include "fileopscontroller.h"
-#include <utility>
 
 #include "appstate.h"
 #include "selectionquery.h"
 #include "navigationcontroller.h" // INavigationHost
 #include "components/directorymodel.h"
+#include "components/workerpool/workerpool.h"
 #include "gui/icoreview.h"
 #include "gui/ioverlayhost.h"
 #include "gui/iuserinteractions.h"
@@ -35,12 +35,19 @@
 #include <QDBusPendingCall>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
+#include <QPointer>
+#include <algorithm>
+#include <limits>
 
 FileOpsController::FileOpsController(const State &state, const SelectionQuery &selection, INavigationHost *host,
                                      ICoreView *view, DialogHost *dialogs, IUserInteractions *ui,
-                                     IOverlayHost *overlays, QObject *parent)
+                                     IOverlayHost *overlays, WorkerPool &pool, QObject *parent)
     : QObject(parent), m_state(state), m_selection(selection), m_host(host), m_view(view), m_dialogs(dialogs), m_ui(ui),
-      m_overlays(overlays) {
+      m_overlays(overlays), m_fileOps(pool, this) {
+    connect(&m_fileOps, &FileOpsService::progress, this, &FileOpsController::onFileOperationProgress);
+    connect(&m_fileOps, &FileOpsService::conflict, this, &FileOpsController::onFileOperationConflict);
+    connect(&m_fileOps, &FileOpsService::itemFinished, this, &FileOpsController::onFileOperationItem);
+    connect(&m_fileOps, &FileOpsService::finished, this, &FileOpsController::onFileOperationFinished);
 }
 
 void FileOpsController::attachModel(DirectoryModel *model) {
@@ -249,312 +256,210 @@ void FileOpsController::showInDirectory() {
 // keypress copies the current file into the configured folder — no dialog,
 // no clobbering. Unconfigured, it says so instead of guessing.
 void FileOpsController::quickCopyToFixedDirectory() {
-    // The copy names a path, not a row: it must work for the file the user just
-    // opened while that open's listing is still landing. An empty selection is
-    // the only "nothing to copy".
     const QString source = m_selection.selectedPath();
     if(source.isEmpty())
         return;
-    QString destDir = settings->quickCopyDirectory();
+    const QString destDir = settings->quickCopyDirectory();
     if(destDir.isEmpty()) {
         m_overlays->showMessage(tr("Set the quick copy folder in settings first"));
         return;
     }
-    QFileInfo srcFi(source);
-    if(!srcFi.isFile()) {
-        m_overlays->showMessage(tr("Quick copy: not a regular file"));
-        return;
-    }
-    QDir(destDir).mkpath(".");
-    if(QFileInfo::exists(destDir + "/" + srcFi.fileName())) {
-        m_overlays->showMessage(tr("Already in the quick copy folder"));
-        return;
-    }
-    FileOpResult result;
-    FileOperations::copyFileTo(source, destDir, false, result);
-    if(result == FileOpResult::SUCCESS)
-        m_overlays->showMessage(tr("Copied to ") + destDir);
-    else
-        m_overlays->showError(FileOperations::decodeResult(result));
+    FileOpsService::Options options;
+    options.createDestination = true;
+    options.skipExisting = true;
+    options.regularFileOnly = true;
+    startFileOperation({source}, destDir, FileOpsService::Mode::Copy, options, tr("Quick copy"), false, true);
 }
 
 void FileOpsController::interactiveCopy(const QList<QString> &paths, const QString &destDirectory) {
-    DialogResult overwriteFiles;
-    for(const auto &path : paths) {
-        doInteractiveCopy(path, destDirectory, overwriteFiles);
-        if(overwriteFiles.cancel)
-            return;
-    }
-}
-
-// todo: replacing DIR with a FILE?
-void FileOpsController::doInteractiveCopy(const QString &path, const QString &destDirectory,
-                                          DialogResult &overwriteFiles) {
-    QFileInfo srcFi(path);
-    // SINGLE FILE COPY ===========================================================================
-    if(!srcFi.isDir()) {
-        FileOpResult result;
-        FileOperations::copyFileTo(path, destDirectory, overwriteFiles, result);
-        if(result == FileOpResult::DESTINATION_FILE_EXISTS) {
-            if(overwriteFiles.all) // skipping all
-                return;
-            overwriteFiles = m_ui->fileReplaceDialog(srcFi.absoluteFilePath(), destDirectory + "/" + srcFi.fileName(),
-                                                     FILE_TO_FILE, true);
-            if(!overwriteFiles || overwriteFiles.cancel)
-                return;
-            FileOperations::copyFileTo(path, destDirectory, true, result);
-        }
-        if(result != FileOpResult::SUCCESS && !(result == FileOpResult::DESTINATION_FILE_EXISTS && !overwriteFiles)) {
-            m_overlays->showError(FileOperations::decodeResult(result));
-            qDebug() << FileOperations::decodeResult(result);
-        }
-        if(!overwriteFiles.all) // copy attempt done; reset temporary flag
-            overwriteFiles.yes = false;
+    if(paths.isEmpty())
         return;
-    }
-    // DIR COPY (RECURSIVE) =======================================================================
-    QDir srcDir(srcFi.absoluteFilePath());
-    // a directory has no extension to re-attach: baseName() here truncated
-    // every dotted name at its first dot ("1. What" -> "1") — upstream
-    // issue #612's corruption signature. fileName() keeps the whole name.
-    QFileInfo dstFi(destDirectory + "/" + srcFi.fileName());
-    QDir dstDir(dstFi.absoluteFilePath());
-    // moving a directory into itself (or its own subtree) recurses forever,
-    // each pass re-entering the tree it is copying — issue #612's second
-    // bug, the one that shredded 5000 directories. Canonical paths, so
-    // symlinks and ../ cannot sneak a self-move past the check.
-    QString srcCanon = srcDir.canonicalPath();
-    QString dstCanon = dstDir.canonicalPath();
-    if(dstCanon.isEmpty())
-        dstCanon = dstDir.absolutePath();
-    if(dstCanon == srcCanon || dstCanon.startsWith(srcCanon + "/"))
-        return;
-    if(QFileInfo::exists(dstFi.absoluteFilePath()) && !dstFi.isDir()) { // overwriting file with a folder
-        if(!overwriteFiles && !overwriteFiles.all) {
-            overwriteFiles =
-                m_ui->fileReplaceDialog(srcFi.absoluteFilePath(), dstFi.absoluteFilePath(), DIR_TO_FILE, true);
-            if(!overwriteFiles || overwriteFiles.cancel)
-                return;
-            if(!overwriteFiles.all) // reset temp flag right away
-                overwriteFiles.yes = false;
-        }
-        // remove dst file; give up if not writable
-        FileOpResult result;
-        FileOperations::removeFile(dstFi.absoluteFilePath(), result);
-        if(result != FileOpResult::SUCCESS) {
-            m_overlays->showError(FileOperations::decodeResult(result));
-            qDebug() << FileOperations::decodeResult(result);
-            return;
-        }
-    }
-    // reached from both branches: a fresh destination needs creating, and a
-    // destination that was just a removed FILE needs creating too — the
-    // else-if here used to skip it, so "yes" on a dir-over-file collision
-    // deleted the file and then copied nothing into a directory that never
-    // existed
-    if(!dstDir.mkpath(".")) {
-        m_overlays->showError(tr("Could not create directory ") + dstDir.absolutePath());
-        qDebug() << "Could not create directory " << dstDir.absolutePath();
-        return;
-    }
-    // copy all contents. A symlink to a directory is NOT descended into:
-    // QFileInfo::isDir() answers true for one, so the recursion below would
-    // copy the target's contents — and a link pointing back up the tree
-    // recurses until the path stops resolving. Measured before the guard: a
-    // two-directory fixture with one link between them never terminated.
-    const QStringList entryList =
-        srcDir.entryList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
-    for(const auto &entry : std::as_const(entryList)) {
-        const QString entryPath = srcDir.absolutePath() + "/" + entry;
-        if(QFileInfo(entryPath).isSymLink()) {
-            // Copy the LINK, not what it points at: QFile::copy follows the
-            // link and would duplicate the target's contents (measured). A
-            // target the reader refuses to name (or a relative one) is
-            // re-anchored to the absolute resolved path, so the recreation
-            // lands correctly wherever the destination sits.
-            QString linkTarget = QFileInfo(entryPath).symLinkTarget();
-            if(linkTarget.isEmpty())
-                linkTarget = QFileInfo(entryPath).canonicalFilePath();
-            const QString linkDest = dstDir.absolutePath() + "/" + entry;
-            QFile::remove(linkDest);
-            FileOperations::createSymlink(linkTarget, linkDest);
-            continue;
-        }
-        doInteractiveCopy(entryPath, dstDir.absolutePath(), overwriteFiles);
-        if(overwriteFiles.cancel)
-            return;
-    }
+    startFileOperation(paths, destDirectory, FileOpsService::Mode::Copy, {}, tr("Copy"));
 }
 
 void FileOpsController::interactiveMove(const QList<QString> &paths, const QString &destDirectory) {
-    DialogResult overwriteFiles;
-    for(const auto &path : paths) {
-        doInteractiveMove(path, destDirectory, overwriteFiles);
-        if(overwriteFiles.cancel)
-            return;
-    }
-}
-
-// todo: replacing DIR with a FILE?
-void FileOpsController::doInteractiveMove(const QString &path, const QString &destDirectory,
-                                          DialogResult &overwriteFiles) {
-    QFileInfo srcFi(path);
-    // SINGLE FILE MOVE ===========================================================================
-    if(!srcFi.isDir()) {
-        FileOpResult result;
-        m_model->moveFileTo(path, destDirectory, overwriteFiles, result);
-        if(result == FileOpResult::DESTINATION_FILE_EXISTS) {
-            if(overwriteFiles.all) // skipping all
-                return;
-            overwriteFiles = m_ui->fileReplaceDialog(srcFi.absoluteFilePath(), destDirectory + "/" + srcFi.fileName(),
-                                                     FILE_TO_FILE, true);
-            if(!overwriteFiles || overwriteFiles.cancel)
-                return;
-            m_model->moveFileTo(path, destDirectory, true, result);
-        }
-        if(result == FileOpResult::SOURCE_NOT_REMOVED) {
-            // the destination has the file; only the source removal failed.
-            // A warning, not an error: reporting it red would contradict the
-            // file the user can see at the destination
-            m_overlays->showWarning(FileOperations::decodeResult(result));
-        } else if(result != FileOpResult::SUCCESS &&
-                  !(result == FileOpResult::DESTINATION_FILE_EXISTS && !overwriteFiles)) {
-            m_overlays->showError(FileOperations::decodeResult(result));
-            qDebug() << FileOperations::decodeResult(result);
-        }
-        if(!overwriteFiles.all) // move attempt done; reset temporary flag
-            overwriteFiles.yes = false;
+    if(paths.isEmpty())
         return;
-    }
-    // DIR MOVE (RECURSIVE) =======================================================================
-    QDir srcDir(srcFi.absoluteFilePath());
-    // same two fixes as the dir copy above: whole name, no self-subtree
-    QFileInfo dstFi(destDirectory + "/" + srcFi.fileName());
-    QDir dstDir(dstFi.absoluteFilePath());
-    QString srcCanon = srcDir.canonicalPath();
-    QString dstCanon = dstDir.canonicalPath();
-    if(dstCanon.isEmpty())
-        dstCanon = dstDir.absolutePath();
-    if(dstCanon == srcCanon || dstCanon.startsWith(srcCanon + "/"))
-        return;
-    if(QFileInfo::exists(dstFi.absoluteFilePath()) && !dstFi.isDir()) { // overwriting file with a folder
-        if(!overwriteFiles && !overwriteFiles.all) {
-            overwriteFiles =
-                m_ui->fileReplaceDialog(srcFi.absoluteFilePath(), dstFi.absoluteFilePath(), DIR_TO_FILE, true);
-            if(!overwriteFiles || overwriteFiles.cancel)
-                return;
-            if(!overwriteFiles.all) // reset temp flag right away
-                overwriteFiles.yes = false;
-        }
-        // remove dst file; give up if not writable
-        FileOpResult result;
-        FileOperations::removeFile(dstFi.absoluteFilePath(), result);
-        if(result != FileOpResult::SUCCESS) {
-            m_overlays->showError(FileOperations::decodeResult(result));
-            qDebug() << FileOperations::decodeResult(result);
-            return;
-        }
-    }
-    // reached from both branches: a fresh destination needs creating, and a
-    // destination that was just a removed FILE needs creating too — the
-    // else-if here used to skip it, so "yes" on a dir-over-file collision
-    // deleted the file and then copied nothing into a directory that never
-    // existed
-    if(!dstDir.mkpath(".")) {
-        m_overlays->showError(tr("Could not create directory ") + dstDir.absolutePath());
-        qDebug() << "Could not create directory " << dstDir.absolutePath();
-        return;
-    }
-    // move all contents. Same guard as the copy: a symlink to a directory
-    // reports isDir() true and would be descended into.
-    const QStringList entryList =
-        srcDir.entryList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
-    for(const auto &entry : std::as_const(entryList)) {
-        const QString entryPath = srcDir.absolutePath() + "/" + entry;
-        if(QFileInfo(entryPath).isSymLink()) {
-            // Move the LINK, not its target: QFile::copy (which moveFileTo
-            // uses) follows it. Recreate the same link at the destination and
-            // drop the original; a failure here is reported like any other.
-            // Same re-anchoring as the copy: a relative or unnamed target
-            // must not recreate the link against the wrong directory.
-            QString linkTarget = QFileInfo(entryPath).symLinkTarget();
-            if(linkTarget.isEmpty())
-                linkTarget = QFileInfo(entryPath).canonicalFilePath();
-            const QString linkDest = dstDir.absolutePath() + "/" + entry;
-            QFile::remove(linkDest);
-            if(FileOperations::createSymlink(linkTarget, linkDest)) {
-                // The link goes with the move, and only the link: removeSymlink
-                // unlinks the reparse point itself and never the target. The two
-                // alternatives a reader might reach for both fail — QDir::rmdir
-                // refuses a symlink outright, and removeRecursively follows it
-                // and empties the target first (both measured on Linux). A
-                // refused removal leaves the source link behind, which is the
-                // next move attempt's own discovery.
-                FileOperations::removeSymlink(entryPath);
-            }
-            continue;
-        }
-        doInteractiveMove(entryPath, dstDir.absolutePath(), overwriteFiles);
-        if(overwriteFiles.cancel)
-            return;
-    }
-    FileOpResult dirRmRes;
-    m_model->removeDir(srcDir.absolutePath(), false, false, dirRmRes);
+    startFileOperation(paths, destDirectory, FileOpsService::Mode::Move, {}, tr("Move"));
 }
 
 void FileOpsController::moveCurrentFile(const QString &destDirectory) {
-    if(m_model->listing().isEmpty())
-        return;
-    // pause updates to avoid flicker
-    m_view->setUpdatesEnabled(false);
-    // move fails during file playback, so we close it temporarily
-    m_view->closeImage();
-    FileOpResult result;
-    m_model->moveFileTo(m_selection.selectedPath(), destDirectory, false, result);
-    if(result == FileOpResult::SUCCESS) {
-        m_overlays->showMessageSuccess(tr("File moved."));
-    } else if(result == FileOpResult::DESTINATION_FILE_EXISTS) {
-        if(m_ui->showConfirmation(tr("File exists"), tr("Destination file exists. Overwrite?")))
-            m_model->moveFileTo(m_selection.selectedPath(), destDirectory, true, result);
-    }
-    if(result != FileOpResult::SUCCESS) {
-        // the move failed and the file is still here: show what is held, or
-        // let the pool bring it back
-        if(auto held = m_model->cachedImage(m_selection.selectedPath()))
-            m_host->guiSetImage(held);
-        else
-            m_model->load(m_selection.selectedPath(), true);
-        m_host->updateInfoString();
-        if(result != FileOpResult::DESTINATION_FILE_EXISTS) {
-            // a move whose copy landed but whose source could not be removed is
-            // a warning with an accurate message, not a plain error
-            if(result == FileOpResult::SOURCE_NOT_REMOVED)
-                m_overlays->showWarning(FileOperations::decodeResult(result));
-            else
-                outputError(result);
-        }
-    }
-    m_view->setUpdatesEnabled(true);
-    m_view->repaintView();
-}
-
-void FileOpsController::copyCurrentFile(const QString &destDirectory) {
-    // Path-bound, like the quick copy: the file on screen can be copied before
-    // its listing lands. The listing is not the authority here; an empty
-    // selection ("nothing on screen") is.
     const QString source = m_selection.selectedPath();
     if(source.isEmpty())
         return;
-    FileOpResult result;
-    m_model->copyFileTo(source, destDirectory, false, result);
-    if(result == FileOpResult::SUCCESS) {
-        m_overlays->showMessageSuccess(tr("File copied."));
-    } else if(result == FileOpResult::DESTINATION_FILE_EXISTS) {
-        if(m_ui->showConfirmation(tr("File exists"), tr("Destination file exists. Overwrite?")))
-            m_model->copyFileTo(source, destDirectory, true, result);
+    startFileOperation({source}, destDirectory, FileOpsService::Mode::Move, {}, tr("Move"), true);
+}
+
+void FileOpsController::copyCurrentFile(const QString &destDirectory) {
+    const QString source = m_selection.selectedPath();
+    if(source.isEmpty())
+        return;
+    startFileOperation({source}, destDirectory, FileOpsService::Mode::Copy, {}, tr("Copy"));
+}
+
+FileOpsService::OperationId
+FileOpsController::startFileOperation(const QList<QString> &paths, const QString &destDirectory,
+                                      FileOpsService::Mode mode, const FileOpsService::Options &options,
+                                      const QString &title, bool currentMove, bool quickCopy) {
+    if(paths.isEmpty())
+        return 0;
+    if(m_fileOps.busy()) {
+        m_overlays->showMessage(tr("Another file operation is already running."));
+        return 0;
     }
-    if(result != FileOpResult::SUCCESS && result != FileOpResult::DESTINATION_FILE_EXISTS)
-        outputError(result);
+    m_failureReport.clear();
+    m_activeMode = mode;
+    m_currentMove = currentMove;
+    m_currentMoveSucceeded = false;
+    m_quickCopy = quickCopy;
+    m_activeTitle = title;
+    m_activeSource = paths.constFirst();
+    if(currentMove) {
+        m_view->setUpdatesEnabled(false);
+        m_view->closeImage();
+    }
+    const auto id = m_fileOps.start(QStringList(paths), destDirectory, mode, options);
+    if(id == 0) {
+        if(currentMove) {
+            m_view->setUpdatesEnabled(true);
+            m_view->repaintView();
+        }
+        m_activeSource.clear();
+        return 0;
+    }
+    m_activeOperation = id;
+    return id;
+}
+
+void FileOpsController::onFileOperationProgress(FileOpsService::OperationId operationId, quint64 completed,
+                                                quint64 total, const QString &currentPath) {
+    if(operationId != m_activeOperation || !m_ui)
+        return;
+    const int done = int(std::min<quint64>(completed, quint64(std::numeric_limits<int>::max())));
+    const int count = int(std::min<quint64>(total, quint64(std::numeric_limits<int>::max())));
+    m_ui->showFileOperationProgress(m_activeTitle, currentPath, done, count, false, [this, operationId] {
+        if(operationId == m_activeOperation)
+            cancelFileOperation();
+    });
+}
+
+void FileOpsController::onFileOperationConflict(FileOpsService::OperationId operationId,
+                                                const FileOpsService::Conflict &conflict) {
+    if(operationId != m_activeOperation || !m_ui)
+        return;
+    FileReplaceMode mode = FILE_TO_FILE;
+    if(conflict.sourceDirectory && conflict.destinationDirectory)
+        mode = DIR_TO_DIR;
+    else if(conflict.sourceDirectory)
+        mode = DIR_TO_FILE;
+    else if(conflict.destinationDirectory)
+        mode = FILE_TO_DIR;
+    QPointer<FileOpsController> guard(this);
+    m_ui->requestFileReplacement(
+        conflict.sourcePath, conflict.destinationPath, mode, true,
+        [guard, operationId, conflictId = conflict.id](const DialogResult &answer) {
+            if(!guard || guard->m_activeOperation != operationId)
+                return;
+            if(answer.cancel) {
+                guard->m_fileOps.cancel(operationId);
+                return;
+            }
+            const auto resolution = !answer.newName.isEmpty() ? FileOpsService::Resolution::Rename
+                                                              : (answer.yes ? FileOpsService::Resolution::Overwrite
+                                                                            : FileOpsService::Resolution::Skip);
+            guard->m_fileOps.resolve(operationId, conflictId, resolution, answer.all, answer.newName);
+        });
+}
+
+void FileOpsController::onFileOperationItem(FileOpsService::OperationId operationId,
+                                            const FileOpsService::ItemResult &item) {
+    if(operationId != m_activeOperation)
+        return;
+    if(m_currentMove && item.sourcePath == m_activeSource && !item.skipped && item.result == FileOpResult::SUCCESS)
+        m_currentMoveSucceeded = true;
+    const bool warning = item.result == FileOpResult::SOURCE_NOT_REMOVED ||
+                         (item.result == FileOpResult::SUCCESS && !item.result.detail.isEmpty());
+    if((item.result != FileOpResult::SUCCESS && !item.skipped) || warning) {
+        m_failureReport.append(item.sourcePath + QStringLiteral(" -> ") + item.destinationPath + QStringLiteral(": ") +
+                               FileOperations::decodeResult(item.result));
+    }
+}
+
+void FileOpsController::onFileOperationFinished(FileOpsService::OperationId operationId,
+                                                const FileOpsService::Summary &summary) {
+    if(operationId != m_activeOperation)
+        return;
+
+    const bool currentMove = m_currentMove;
+    const bool currentMoveSucceeded = m_currentMoveSucceeded;
+    const bool quickCopy = m_quickCopy;
+    const FileOpsService::Mode mode = m_activeMode;
+    const QString source = m_activeSource;
+    const QStringList failureReport = m_failureReport;
+
+    // UI callbacks can start another operation. Retire this operation first,
+    // and stop touching the UI if a callback replaces it or destroys its owner.
+    m_activeOperation = 0;
+    m_activeSource.clear();
+    m_failureReport.clear();
+    m_currentMove = false;
+    m_currentMoveSucceeded = false;
+    m_quickCopy = false;
+    QPointer<FileOpsController> guard(this);
+    const auto stillIdle = [&guard] {
+        return guard && guard->m_activeOperation == 0;
+    };
+
+    if(currentMove) {
+        m_view->setUpdatesEnabled(true);
+        if(!stillIdle())
+            return;
+        // Skip, no-op, cancellation and SOURCE_NOT_REMOVED leave the source
+        // available. Restore it only if navigation still points at that file.
+        if(!currentMoveSucceeded && m_state.currentFilePath == source) {
+            if(auto held = m_model ? m_model->cachedImage(source) : nullptr)
+                m_host->guiSetImage(held);
+            else if(m_model)
+                m_model->load(source, true);
+            if(!stillIdle())
+                return;
+            m_host->updateInfoString();
+            if(!stillIdle())
+                return;
+        }
+        m_view->repaintView();
+        if(!stillIdle())
+            return;
+    }
+    if(m_ui) {
+        m_ui->dismissFileReplacement();
+        if(!stillIdle())
+            return;
+        m_ui->hideFileOperationProgress();
+        if(!stillIdle())
+            return;
+    }
+    if(!failureReport.isEmpty()) {
+        if(m_ui)
+            m_ui->showFileOperationReport(tr("File operation completed with warnings or failures."), failureReport);
+    } else if(quickCopy && summary.skipped > 0 && summary.succeeded == 0) {
+        m_overlays->showMessage(tr("Already in the quick copy folder"));
+    } else if(summary.cancelled) {
+        m_overlays->showMessage(tr("File operation cancelled."));
+    } else if(summary.failed == 0 && summary.skipped > 0 && summary.succeeded == 0) {
+        m_overlays->showMessage(tr("File operation skipped."));
+    } else if(summary.failed == 0 && summary.succeeded > 0) {
+        m_overlays->showMessageSuccess(mode == FileOpsService::Mode::Move ? tr("File moved.") : tr("File copied."));
+    }
+}
+
+void FileOpsController::cancelFileOperation() {
+    if(m_activeOperation != 0)
+        m_fileOps.cancel(m_activeOperation);
+}
+
+bool FileOpsController::fileOperationBusy() const {
+    return m_fileOps.busy();
 }
 
 void FileOpsController::showRenameDialog() {
