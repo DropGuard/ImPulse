@@ -17,6 +17,7 @@
 #include <QThread>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <utility>
 
@@ -56,6 +57,34 @@ class FileOpsGateJob final : public PoolJob {
     std::shared_ptr<FileOpsGateState> m_state;
 };
 
+class FileOpsPoolGate {
+  public:
+    explicit FileOpsPoolGate(WorkerPool &pool) : state(std::make_shared<FileOpsGateState>()), m_pool(pool) {
+        m_pool.submit(PoolOwner::Maintenance, 2, std::make_unique<FileOpsGateJob>(state));
+    }
+
+    ~FileOpsPoolGate() {
+        state->released.store(true);
+        m_pool.waitForOwner(PoolOwner::Maintenance);
+    }
+
+    std::shared_ptr<FileOpsGateState> state;
+
+  private:
+    WorkerPool &m_pool;
+};
+
+class RemovalView : public coretest::RecordingView {
+  public:
+    QList<bool> updateChanges;
+    std::function<void()> onUpdatesDisabled;
+
+    void setUpdatesEnabled(bool enabled) override {
+        updateChanges << enabled;
+        if(!enabled && onUpdatesDisabled)
+            onUpdatesDisabled();
+    }
+};
 } // namespace
 
 class TestCoreFileOps : public ::testing::Test, protected EngineStackFixture, protected HeadlessCore {
@@ -70,6 +99,16 @@ class TestCoreFileOps : public ::testing::Test, protected EngineStackFixture, pr
 
     static void writeImage(const QString &path) {
         EXPECT_TRUE(makeImageFile(path, QSize(8, 8)));
+    }
+
+    static void writeAnimation(const QString &path) {
+        const QByteArray gif =
+            QByteArray::fromBase64("R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACw"
+                                   "AAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQ"
+                                   "QEAA7");
+        QFile file(path);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        ASSERT_EQ(file.write(gif), gif.size());
     }
 
     QString uniqueDir(const QString &tag) {
@@ -482,10 +521,98 @@ TEST_F(TestCoreFileOps, removePermanentDeletesAfterScriptedConfirmation) {
     const int before = core().directoryModel()->listing().fileCount();
 
     core().fileOps().removePermanent();
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
 
     EXPECT_TRY_EQ_TIMEOUT(static_cast<int>(core().directoryModel()->listing().fileCount()), before - 1, 10000);
     EXPECT_TRUE(!QFileInfo::exists(QDir(m_alpha).filePath("a.png"))) << "the confirmed removal never reached the disk";
     EXPECT_EQ(m_ui.confirmCalls, 1);
+}
+
+TEST_F(TestCoreFileOps, cancellingQueuedRemovalRestoresTheCurrentAnimation) {
+    const QString animation = QDir(m_alpha).filePath("queued.gif");
+    writeAnimation(animation);
+    WorkerPool pool(1);
+    RemovalView view;
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    deps.view = &view;
+    Core subject(deps);
+    ASSERT_TRUE(subject.loadPath(animation));
+    ASSERT_TRY_TRUE_TIMEOUT(subject.isSettled(), 10000);
+    ASSERT_EQ(view.showAnimationCalls, 1);
+
+    FileOpsPoolGate gate(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(gate.state->started.load(), 1000);
+    const int closesBefore = view.closeImageCalls;
+    subject.fileOps().removePermanent();
+
+    EXPECT_TRUE(subject.fileOps().fileOperationBusy());
+    EXPECT_FALSE(subject.isSettled());
+    EXPECT_TRUE(QFileInfo::exists(animation)) << "removal ran before the queued worker could start";
+    EXPECT_EQ(view.closeImageCalls, closesBefore + 1);
+    EXPECT_EQ(view.updateChanges, QList<bool>({false}));
+    subject.fileOps().removePermanent();
+    EXPECT_EQ(m_ui.confirmCalls, 1) << "a busy operation opened another confirmation";
+
+    subject.fileOps().cancelFileOperation();
+    ASSERT_TRY_TRUE_TIMEOUT(!subject.fileOps().fileOperationBusy(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(subject.isSettled(), 10000);
+    EXPECT_TRUE(QFileInfo::exists(animation));
+    EXPECT_EQ(subject.currentFilePath(), animation);
+    EXPECT_EQ(view.showAnimationCalls, 2) << "cancellation left the current animation closed";
+    EXPECT_EQ(view.updateChanges, QList<bool>({false, true}));
+}
+
+TEST_F(TestCoreFileOps, cancellingTrashFromTheViewSetupDoesNotCloseTheRestoredAnimation) {
+    const QString animation = QDir(m_alpha).filePath("reentrant.gif");
+    writeAnimation(animation);
+    WorkerPool pool(1);
+    RemovalView view;
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    deps.view = &view;
+    Core subject(deps);
+    ASSERT_TRUE(subject.loadPath(animation));
+    ASSERT_TRY_TRUE_TIMEOUT(subject.isSettled(), 10000);
+    ASSERT_EQ(view.showAnimationCalls, 1);
+
+    FileOpsPoolGate gate(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(gate.state->started.load(), 1000);
+    const int closesBefore = view.closeImageCalls;
+    view.onUpdatesDisabled = [&] {
+        subject.fileOps().cancelFileOperation();
+    };
+    subject.fileOps().moveToTrash();
+
+    ASSERT_TRY_TRUE_TIMEOUT(!subject.fileOps().fileOperationBusy(), 10000);
+    EXPECT_TRUE(QFileInfo::exists(animation));
+    EXPECT_EQ(subject.currentFilePath(), animation);
+    EXPECT_EQ(view.updateChanges, QList<bool>({false, true}));
+    EXPECT_EQ(view.showAnimationCalls, 2);
+    EXPECT_EQ(view.closeImageCalls, closesBefore)
+        << "setup continued after synchronous cancellation restored the image";
+}
+
+TEST_F(TestCoreFileOps, removingAnimationThroughADirectoryAliasDoesNotRestoreTheDeletedSource) {
+    const QString animation = QDir(m_alpha).filePath("aliased.gif");
+    writeAnimation(animation);
+    const QString alias = QDir(m_base).filePath("alias");
+    if(!FileOperations::createSymlink(m_alpha, alias))
+        GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
+    const QString selectedPath = QDir(alias).filePath("aliased.gif");
+    ASSERT_TRUE(core().loadPath(selectedPath));
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    ASSERT_EQ(core().currentFilePath(), selectedPath);
+    ASSERT_EQ(m_view.showAnimationCalls, 1);
+    const int closesBefore = m_view.closeImageCalls;
+
+    core().fileOps().removePermanent();
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
+
+    EXPECT_FALSE(QFileInfo::exists(animation));
+    EXPECT_TRUE(QFileInfo(alias).isSymLink());
+    EXPECT_GE(m_view.closeImageCalls, closesBefore + 1);
+    EXPECT_EQ(m_view.showAnimationCalls, 1) << "the successful aliased removal restored cached deleted media";
 }
 
 TEST_F(TestCoreFileOps, destroyingCoreDeletesFileOperationsBeforeItsOwnedPool) {
@@ -525,6 +652,7 @@ TEST_F(TestCoreFileOps, removingAnUndecodableFileOnScreenRemovesIt) {
     const int before = core().directoryModel()->listing().fileCount();
 
     core().fileOps().removePermanent();
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
 
     ASSERT_TRY_EQ_TIMEOUT(static_cast<int>(core().directoryModel()->listing().fileCount()), before - 1, 10000);
     EXPECT_FALSE(QFileInfo::exists(broken)) << "the confirmed removal never reached the disk";

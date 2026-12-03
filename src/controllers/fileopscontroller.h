@@ -60,9 +60,9 @@ class FileOpsController : public QObject {
     void cancelFileOperation();
 
   private:
-    FileOpResult removeFile(const QString &filePath, bool trash);
+    void startRemoval(const QStringList &paths, FileOpsService::RemovalMode mode);
     void outputError(const FileOpResult &error) const;
-    void reportBatchRemoval(const QString &doneVerb, int total, int successCount) const;
+    void reportBatchRemoval(const QString &doneVerb, quint64 total, quint64 successCount) const;
     FileOpsService::OperationId startFileOperation(const QList<QString> &paths, const QString &destDirectory,
                                                    FileOpsService::Mode mode, const FileOpsService::Options &options,
                                                    const QString &title, bool currentMove = false,
@@ -83,8 +83,11 @@ class FileOpsController : public QObject {
     FileOpsService m_fileOps;
     FileOpsService::OperationId m_activeOperation = 0;
     FileOpsService::Mode m_activeMode = FileOpsService::Mode::Copy;
-    bool m_currentMove = false;
-    bool m_currentMoveSucceeded = false;
+    std::optional<FileOpsService::RemovalMode> m_removalMode;
+    quint64 m_removalTotal = 0;
+    quint64 m_removalSucceeded = 0;
+    bool m_currentImageClosed = false;
+    bool m_currentSourceRemoved = false;
     bool m_quickCopy = false;
     QString m_activeTitle;
     QString m_activeSource;

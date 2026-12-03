@@ -21,6 +21,11 @@ class FileOpsService : public QObject {
         Move
     };
     Q_ENUM(Mode)
+    enum class RemovalMode {
+        Permanent,
+        Trash
+    };
+    Q_ENUM(RemovalMode)
     enum class Resolution {
         Overwrite,
         Skip,
@@ -47,6 +52,10 @@ class FileOpsService : public QObject {
         QString destinationPath;
         FileOpResult result;
         bool skipped = false;
+        bool selectedRoot = true;
+        // The caller's spelling, extended by child names during a tree scan.
+        // sourcePath has physically resolved ancestors for filesystem access.
+        QString requestedSourcePath;
     };
     struct Summary {
         quint64 completed = 0;
@@ -70,6 +79,11 @@ class FileOpsService : public QObject {
     OperationId start(const QStringList &sources, const QString &destinationDirectory, Mode mode) {
         return start(sources, destinationDirectory, mode, Options{});
     }
+    // Permanent removal scans first, then removes entries bottom-up. Trash
+    // delegates each selected root to the system without traversing its tree.
+    // Both share the transfer busy state, progress, cancellation and reporting;
+    // removal ItemResults have an empty destinationPath.
+    OperationId startRemoval(const QStringList &sources, RemovalMode mode);
     bool busy() const;
     // Zero means the current operation. Cancellation retains completed items.
     void cancel(OperationId operationId = 0);

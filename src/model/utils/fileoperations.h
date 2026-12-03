@@ -94,7 +94,9 @@ class FileOperations {
     // entry at its original path. Only files and links may be displaced.
     static FileOpResult backupEntry(const QString &path, QString &backupPath);
     static FileOpResult restoreBackup(const QString &backupPath, const QString &path);
-    static FileOpResult removeEntry(const QString &path);
+    // A recursive deletion may retry a read-only child like QDir::removeRecursively;
+    // selected files and transfer cleanup keep the default refusal policy.
+    static FileOpResult removeEntry(const QString &path, bool retryReadOnly = false);
     // Restore metadata without opening file contents for writing. Handles regular
     // files and directories, and returns the failing native call's detail.
     static FileOpResult restoreEntryTimestamps(const QString &path, const QDateTime &modified,

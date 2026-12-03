@@ -1027,6 +1027,7 @@ TEST_F(TestCoreNav, batchTrashReportsHowManyFailed) {
         << "precondition broken: the folder view holds no two-file selection";
 
     core.fileOps().moveToTrash();
+    EXPECT_TRY_TRUE_TIMEOUT(!core.fileOps().fileOperationBusy(), 10000);
 
     EXPECT_TRUE(QFileInfo::exists(longFile)) << "the refused file vanished anyway";
     EXPECT_TRUE(overlayFake.errorCalls > 0) << "the failure report never reached the injected host";
@@ -1067,6 +1068,7 @@ TEST_F(TestCoreNav, batchTrashAllSuccessStillReportsTheCount) {
         << "precondition broken: the folder view holds no two-file selection";
 
     core.fileOps().moveToTrash();
+    ASSERT_TRY_TRUE_TIMEOUT(!core.fileOps().fileOperationBusy(), 10000);
 
     EXPECT_TRUE(!QFileInfo::exists(QDir(dir).filePath("a.png")));
     EXPECT_TRUE(!QFileInfo::exists(QDir(dir).filePath("b.png")));

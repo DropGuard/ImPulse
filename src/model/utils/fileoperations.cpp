@@ -568,15 +568,31 @@ FileOpResult FileOperations::restoreBackup(const QString &backupPath, const QStr
     return result;
 }
 
-FileOpResult FileOperations::removeEntry(const QString &path) {
+FileOpResult FileOperations::removeEntry(const QString &path, bool retryReadOnly) {
     const QFileInfo info(path);
     if(info.isSymLink())
         return removeSymlink(path);
     FileOpResult result;
-    if(info.isDir())
+    if(info.isDir()) {
         removeDir(path, false, result);
-    else
+    } else {
         removeFile(path, result);
+        if(retryReadOnly && result != FileOpResult::SUCCESS && info.isFile()) {
+            const QFile::Permissions permissions = info.permissions();
+            if(!(permissions & QFile::WriteUser)) {
+                // Match QDir::removeRecursively's retry for a read-only child,
+                // while leaving a retained file's permissions unchanged on failure.
+                QFile file(path);
+                if(!file.setPermissions(permissions | QFile::WriteUser))
+                    return FileOpResult::fromQt(file);
+                if(file.remove())
+                    return FileOpResult::SUCCESS;
+                result = FileOpResult::fromQt(file);
+                if(!file.setPermissions(permissions))
+                    result.detail += QStringLiteral("; could not restore original permissions: ") + file.errorString();
+            }
+        }
+    }
     return result;
 }
 
@@ -754,10 +770,10 @@ void FileOperations::rename(const QString &srcFilePath, const QString &newName, 
 
 void FileOperations::moveToTrash(const QString &filePath, FileOpResult &result) {
     QFileInfo file(filePath);
-    if(!file.exists()) {
+    if(!file.exists() && !file.isSymLink()) {
         result = FileOpResult::SOURCE_DOES_NOT_EXIST;
 #ifdef Q_OS_WIN32
-    } else if(!file.isWritable()) {
+    } else if(!file.isSymLink() && !file.isWritable()) {
         result = FileOpResult::SOURCE_NOT_WRITABLE;
 #endif
     } else {

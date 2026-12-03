@@ -10,9 +10,18 @@
 #include <QThread>
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
+#include <cstring>
 #include <functional>
 #include <utility>
 #include <vector>
+
+#ifndef Q_OS_WIN
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
 
 namespace {
 class FunctionJob final : public PoolJob {
@@ -550,8 +559,9 @@ TEST_F(TestFileOpsService, CancellationAfterAnItemKeepsTheFixedProgressTotal) {
                          if(fixed) {
                              EXPECT_EQ(total, 3U);
                          }
-                         if(total)
+                         if(total) {
                              fixed = true;
+                         }
                          EXPECT_LE(completed, total);
                          lastTotal = total;
                      });
@@ -756,4 +766,530 @@ TEST_F(TestFileOpsService, DestructionBeforeItemDeliveryLogsTheCompletedOutcome)
     EXPECT_NE(log.find("shutdown:"), std::string::npos);
     EXPECT_EQ(contents(path("destination/source.txt")), QByteArray("source"));
     QCoreApplication::processEvents();
+}
+
+TEST_F(TestFileOpsService, RemovalDefersFilesystemWorkToPoolAndSharesBusyState) {
+    QSemaphore entered, release;
+    m_pool.submit(PoolOwner::Maintenance, 2, std::make_unique<FunctionJob>([&] {
+                      entered.release();
+                      release.acquire();
+                  }));
+    const auto unblock = qScopeGuard([&] {
+        release.release();
+        m_pool.waitForOwner(PoolOwner::Maintenance);
+    });
+    ASSERT_TRUE(entered.tryAcquire(1, 5000));
+    EXPECT_EQ(m_service.startRemoval({}, FileOpsService::RemovalMode::Permanent), 0U);
+    const QString source = path("not-created-yet.txt");
+    const auto id = m_service.startRemoval({source}, FileOpsService::RemovalMode::Permanent);
+    ASSERT_NE(id, 0U);
+    EXPECT_TRUE(m_service.busy());
+    EXPECT_EQ(m_service.startRemoval({path("other.txt")}, FileOpsService::RemovalMode::Trash), 0U);
+    EXPECT_EQ(m_service.start({source}, path("destination"), FileOpsService::Mode::Copy), 0U);
+    EXPECT_TRUE(m_finished.empty());
+    EXPECT_TRUE(m_items.empty());
+    makeFile("not-created-yet.txt", "created after start");
+    release.release();
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_EQ(m_finished.front(), id);
+    EXPECT_EQ(m_summary.completed, 1U);
+    EXPECT_EQ(m_summary.succeeded, 1U);
+    EXPECT_EQ(m_summary.failed, 0U);
+    EXPECT_FALSE(m_summary.cancelled);
+    EXPECT_FALSE(QFileInfo::exists(source));
+    EXPECT_FALSE(m_service.busy());
+}
+
+TEST_F(TestFileOpsService, RemovalCancelDrainsQueuedJobsWithoutWaitingForBlockedPool) {
+    QSemaphore entered, release;
+    m_pool.submit(PoolOwner::Maintenance, 2, std::make_unique<FunctionJob>([&] {
+                      entered.release();
+                      release.acquire();
+                  }));
+    const auto unblock = qScopeGuard([&] {
+        release.release();
+        m_pool.waitForOwner(PoolOwner::Maintenance);
+    });
+    ASSERT_TRUE(entered.tryAcquire(1, 5000));
+    const QString source = makeFile("source.txt", "untouched");
+    for(const auto mode : {FileOpsService::RemovalMode::Permanent, FileOpsService::RemovalMode::Trash}) {
+        SCOPED_TRACE(static_cast<int>(mode));
+        const auto previousFinished = m_finished.size();
+        const auto id = m_service.startRemoval({source}, mode);
+        ASSERT_NE(id, 0U);
+        m_service.cancel(id);
+        ASSERT_EQ(m_finished.size(), previousFinished + 1);
+        EXPECT_EQ(m_finished.back(), id);
+        EXPECT_TRUE(m_summary.cancelled);
+        EXPECT_EQ(m_summary.completed, 0U);
+        EXPECT_TRUE(m_items.empty());
+        EXPECT_FALSE(m_service.busy());
+        EXPECT_EQ(contents(source), QByteArray("untouched"));
+    }
+}
+
+TEST_F(TestFileOpsService, RemovalCancelAfterWorkerReturnsBeforeDeliveryDoesNotStrandOperation) {
+    const QString source = makeFile("source.txt", "untouched");
+    const auto id = m_service.startRemoval({source}, FileOpsService::RemovalMode::Permanent);
+    // The first scan report is queued, but has not been delivered to the GUI.
+    m_pool.waitForOwner(PoolOwner::FileOps);
+    m_service.cancel(id);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_TRUE(m_summary.cancelled);
+    EXPECT_EQ(m_summary.completed, 0U);
+    EXPECT_TRUE(m_items.empty());
+    EXPECT_FALSE(m_service.busy());
+    EXPECT_EQ(contents(source), QByteArray("untouched"));
+}
+
+TEST_F(TestFileOpsService, RemovalCancelsLargeDirectoryScanBeforeRemovingAnyEntry) {
+    for(int index = 0; index < 300; ++index)
+        makeFile(QStringLiteral("folder/file-%1.txt").arg(index));
+    int scanNotifications = 0;
+    QObject context;
+    QObject::connect(&m_service, &FileOpsService::progress, &context,
+                     [this, &scanNotifications](quint64 id, quint64 completed, quint64 total, const QString &) {
+                         EXPECT_EQ(QThread::currentThread(), m_service.thread());
+                         if(!total && !completed && ++scanNotifications == 3)
+                             m_service.cancel(id);
+                     });
+    ASSERT_NE(m_service.startRemoval({path("folder")}, FileOpsService::RemovalMode::Permanent), 0U);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_GE(scanNotifications, 3);
+    EXPECT_TRUE(m_summary.cancelled);
+    EXPECT_EQ(m_summary.completed, 0U);
+    EXPECT_TRUE(m_items.empty());
+    EXPECT_EQ(QDir(path("folder")).entryList(QDir::Files).size(), 300);
+    EXPECT_FALSE(m_service.busy());
+}
+
+TEST_F(TestFileOpsService, PermanentRemovalReportsEveryEntryBottomUpWithFixedProgressTotal) {
+    makeFile("folder/nested/child.txt", "nested");
+    makeFile("folder/leaf.txt", "leaf");
+    makeFile("folder/.hidden.txt", "hidden");
+    ASSERT_TRUE(QDir().mkdir(path("folder/empty")));
+    quint64 lastCompleted = 0;
+    quint64 lastTotal = 0;
+    bool sawScan = false;
+    bool fixed = false;
+    QObject context;
+    QObject::connect(&m_service, &FileOpsService::progress, &context,
+                     [this, &lastCompleted, &lastTotal, &sawScan, &fixed](quint64, quint64 completed, quint64 total,
+                                                                          const QString &) {
+                         EXPECT_EQ(QThread::currentThread(), m_service.thread());
+                         EXPECT_GE(completed, lastCompleted);
+                         EXPECT_LE(completed, total);
+                         if(fixed) {
+                             EXPECT_EQ(total, 6U);
+                         }
+                         if(total) {
+                             fixed = true;
+                             EXPECT_EQ(total, 6U);
+                         } else {
+                             sawScan = true;
+                             EXPECT_EQ(completed, 0U);
+                         }
+                         lastCompleted = completed;
+                         lastTotal = total;
+                     });
+    const auto id = m_service.startRemoval({path("folder")}, FileOpsService::RemovalMode::Permanent);
+    ASSERT_NE(id, 0U);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_EQ(m_finished.front(), id);
+    EXPECT_TRUE(sawScan);
+    EXPECT_TRUE(fixed);
+    EXPECT_EQ(lastCompleted, 6U);
+    EXPECT_EQ(lastTotal, 6U);
+    EXPECT_EQ(m_summary.completed, 6U);
+    EXPECT_EQ(m_summary.succeeded, 6U);
+    EXPECT_EQ(m_summary.failed, 0U);
+    EXPECT_EQ(m_summary.skipped, 0U);
+    EXPECT_FALSE(m_summary.cancelled);
+    EXPECT_TRUE(m_conflicts.empty());
+    ASSERT_EQ(m_items.size(), 6U);
+    QStringList completedPaths;
+    for(const auto &item : m_items) {
+        EXPECT_EQ(item.result, FileOpResult::SUCCESS);
+        EXPECT_FALSE(item.skipped);
+        EXPECT_TRUE(item.destinationPath.isEmpty());
+        completedPaths.push_back(item.sourcePath);
+    }
+    EXPECT_LT(completedPaths.indexOf(path("folder/nested/child.txt")), completedPaths.indexOf(path("folder/nested")));
+    EXPECT_LT(completedPaths.indexOf(path("folder/nested")), completedPaths.indexOf(path("folder")));
+    EXPECT_LT(completedPaths.indexOf(path("folder/empty")), completedPaths.indexOf(path("folder")));
+    EXPECT_EQ(completedPaths.back(), path("folder"));
+    completedPaths.sort();
+    QStringList expected = {path("folder"),          path("folder/nested"), path("folder/nested/child.txt"),
+                            path("folder/leaf.txt"), path("folder/empty"),  path("folder/.hidden.txt")};
+    expected.sort();
+    EXPECT_EQ(completedPaths, expected);
+    EXPECT_FALSE(QFileInfo::exists(path("folder")));
+}
+
+TEST_F(TestFileOpsService, PermanentRemovalTreatsDirectoryAndDanglingSymlinksAsEntries) {
+    makeFile("external/nested/precious.txt", "precious");
+    makeFile("folder/inside.txt", "inside");
+    if(!FileOperations::createSymlink(path("external"), path("folder/directory-link")))
+        GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
+    const QString danglingTarget = makeFile("external/dangling-target.txt");
+    ASSERT_TRUE(FileOperations::createSymlink(danglingTarget, path("folder/dangling-link")));
+    ASSERT_TRUE(QFile::remove(danglingTarget));
+    ASSERT_TRUE(QFileInfo(path("folder/dangling-link")).isSymLink());
+    ASSERT_TRUE(FileOperations::createSymlink(path("external"), path("root-link")));
+    ASSERT_NE(m_service.startRemoval({path("folder"), path("root-link")}, FileOpsService::RemovalMode::Permanent), 0U);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_EQ(m_summary.completed, 5U);
+    EXPECT_EQ(m_summary.succeeded, 5U);
+    EXPECT_EQ(m_summary.failed, 0U);
+    EXPECT_EQ(m_items.size(), 5U);
+    EXPECT_FALSE(QFileInfo::exists(path("folder")));
+    EXPECT_FALSE(QFileInfo(path("root-link")).isSymLink());
+    EXPECT_EQ(contents(path("external/nested/precious.txt")), QByteArray("precious"));
+    EXPECT_TRUE(std::none_of(m_items.cbegin(), m_items.cend(), [this](const auto &item) {
+        return item.sourcePath.startsWith(path("external") + '/');
+    }));
+}
+
+TEST_F(TestFileOpsService, PermanentRemovalDeletesReadOnlyChildren) {
+    const QString child = makeFile("folder/readonly.txt", "child");
+    const QFile::Permissions originalPermissions = QFile::permissions(child);
+    const auto restorePermissions = qScopeGuard([&] {
+        if(QFileInfo::exists(child))
+            QFile::setPermissions(child, originalPermissions);
+    });
+    ASSERT_TRUE(QFile::setPermissions(child, QFile::ReadOwner));
+    ASSERT_NE(m_service.startRemoval({path("folder")}, FileOpsService::RemovalMode::Permanent), 0U);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_EQ(m_summary.succeeded, 2U);
+    EXPECT_EQ(m_summary.failed, 0U);
+    EXPECT_FALSE(QFileInfo::exists(path("folder")));
+}
+
+TEST_F(TestFileOpsService, PermanentRemovalKeepsSelectedReadOnlyFilePolicy) {
+    const QString source = makeFile("readonly.txt", "selected file");
+    const QFile::Permissions originalPermissions = QFile::permissions(source);
+    const auto restorePermissions = qScopeGuard([&] {
+        if(QFileInfo::exists(source))
+            QFile::setPermissions(source, originalPermissions);
+    });
+    ASSERT_TRUE(QFile::setPermissions(source, QFile::ReadOwner));
+    const QFile::Permissions readOnlyPermissions = QFile::permissions(source);
+    ASSERT_NE(m_service.startRemoval({source}, FileOpsService::RemovalMode::Permanent), 0U);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    ASSERT_EQ(m_items.size(), 1U);
+#ifdef Q_OS_WIN
+    EXPECT_EQ(m_items.front().result, FileOpResult::SOURCE_NOT_WRITABLE);
+    EXPECT_EQ(contents(source), QByteArray("selected file"));
+    EXPECT_EQ(QFile::permissions(source), readOnlyPermissions);
+#else
+    Q_UNUSED(readOnlyPermissions);
+    EXPECT_EQ(m_items.front().result, FileOpResult::SUCCESS);
+    EXPECT_FALSE(QFileInfo::exists(source));
+#endif
+}
+
+TEST_F(TestFileOpsService, PermanentRemovalRestoresReadOnlyChildPermissionsAfterFailedRetry) {
+#ifndef Q_OS_WIN
+    if(::geteuid() == 0)
+        GTEST_SKIP() << "root ignores directory permissions";
+#endif
+    const QString child = makeFile("folder/readonly.txt", "retained child");
+    const QFile::Permissions originalPermissions = QFile::permissions(child);
+    const auto restorePermissions = qScopeGuard([&] {
+        QFile::setPermissions(child, originalPermissions);
+    });
+    ASSERT_TRUE(QFile::setPermissions(child, QFile::ReadOwner));
+    const QFile::Permissions readOnlyPermissions = QFile::permissions(child);
+    ASSERT_FALSE(readOnlyPermissions & QFile::WriteUser);
+#ifdef Q_OS_WIN
+    // Qt's handle omits FILE_SHARE_DELETE, so clearing read-only cannot make
+    // this removal succeed. The file must keep its original permissions.
+    QFile holder(child);
+    ASSERT_TRUE(holder.open(QIODevice::ReadOnly)) << qPrintable(holder.errorString());
+#else
+    const QFile::Permissions directoryPermissions = QFile::permissions(path("folder"));
+    const auto restoreDirectoryPermissions = qScopeGuard([&] {
+        QFile::setPermissions(path("folder"), directoryPermissions);
+    });
+    ASSERT_TRUE(QFile::setPermissions(path("folder"), QFile::ReadOwner | QFile::ExeOwner));
+#endif
+    ASSERT_NE(m_service.startRemoval({path("folder")}, FileOpsService::RemovalMode::Permanent), 0U);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_EQ(m_summary.succeeded, 0U);
+    EXPECT_EQ(m_summary.failed, 2U);
+    ASSERT_EQ(m_items.size(), 2U);
+    EXPECT_EQ(m_items.front().sourcePath, child);
+    EXPECT_EQ(m_items.front().result, FileOpResult::OTHER_ERROR);
+    EXPECT_FALSE(m_items.front().result.detail.isEmpty());
+    EXPECT_TRUE(QFileInfo::exists(path("folder")));
+    EXPECT_EQ(contents(child), QByteArray("retained child"));
+    EXPECT_EQ(QFile::permissions(child), readOnlyPermissions);
+}
+
+TEST_F(TestFileOpsService, PermanentRemovalUnlinksFifosAndUnixSocketsAtRootsAndInsideDirectories) {
+#ifdef Q_OS_WIN
+    GTEST_SKIP() << "FIFO and Unix socket fixtures require POSIX filesystem APIs.";
+#else
+    makeFile("folder/regular.txt");
+    for(const QString &entry : {path("root-fifo"), path("folder/fifo")}) {
+        ASSERT_EQ(::mkfifo(QFile::encodeName(entry).constData(), 0600), 0) << std::strerror(errno);
+    }
+    std::vector<int> sockets;
+    const auto closeSockets = qScopeGuard([&] {
+        for(const int descriptor : sockets)
+            ::close(descriptor);
+    });
+    for(const QString &entry : {path("root-socket"), path("folder/socket")}) {
+        const int descriptor = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        ASSERT_GE(descriptor, 0) << std::strerror(errno);
+        sockets.push_back(descriptor);
+        sockaddr_un address{};
+        address.sun_family = AF_UNIX;
+        const QByteArray encoded = QFile::encodeName(entry);
+        ASSERT_LT(size_t(encoded.size()), sizeof(address.sun_path));
+        std::memcpy(address.sun_path, encoded.constData(), size_t(encoded.size()));
+        ASSERT_EQ(::bind(descriptor, reinterpret_cast<const sockaddr *>(&address), sizeof(address)), 0)
+            << std::strerror(errno);
+    }
+    ASSERT_NE(m_service.startRemoval({path("root-fifo"), path("root-socket"), path("folder")},
+                                     FileOpsService::RemovalMode::Permanent),
+              0U);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_EQ(m_summary.completed, 6U);
+    EXPECT_EQ(m_summary.succeeded, 6U);
+    EXPECT_EQ(m_summary.failed, 0U);
+    ASSERT_EQ(m_items.size(), 6U);
+    EXPECT_EQ(std::count_if(m_items.cbegin(), m_items.cend(),
+                            [](const auto &item) {
+                                return item.selectedRoot;
+                            }),
+              3);
+    for(const auto &item : m_items) {
+        EXPECT_EQ(item.result, FileOpResult::SUCCESS);
+        EXPECT_FALSE(QFileInfo::exists(item.sourcePath));
+    }
+#endif
+}
+
+TEST_F(TestFileOpsService, PermanentRemovalCancelAfterAnItemRetainsRemainingTreeAndFixedTotal) {
+    makeFile("folder/a.txt", "a");
+    makeFile("folder/b.txt", "b");
+    quint64 lastTotal = 0;
+    bool fixed = false;
+    QObject context;
+    QObject::connect(&m_service, &FileOpsService::progress, &context,
+                     [&lastTotal, &fixed](quint64, quint64 completed, quint64 total, const QString &) {
+                         if(fixed) {
+                             EXPECT_EQ(total, 3U);
+                         }
+                         if(total) {
+                             fixed = true;
+                         }
+                         EXPECT_LE(completed, total);
+                         lastTotal = total;
+                     });
+    QObject::connect(&m_service, &FileOpsService::itemFinished, &context, [this](quint64 id, const auto &) {
+        m_service.cancel(id);
+    });
+    m_service.startRemoval({path("folder")}, FileOpsService::RemovalMode::Permanent);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_TRUE(m_summary.cancelled);
+    EXPECT_EQ(m_summary.completed, 1U);
+    EXPECT_EQ(m_summary.succeeded, 1U);
+    EXPECT_EQ(m_summary.failed, 0U);
+    EXPECT_EQ(lastTotal, 3U);
+    ASSERT_EQ(m_items.size(), 1U);
+    EXPECT_FALSE(QFileInfo::exists(m_items.front().sourcePath));
+    EXPECT_TRUE(QFileInfo(path("folder")).isDir());
+    EXPECT_EQ(QDir(path("folder")).entryList(QDir::Files).size(), 1);
+}
+
+TEST_F(TestFileOpsService, PermanentRemovalKeepsUnplannedChildrenAndReportsPartialFailure) {
+    const QString planned = makeFile("folder/planned.txt", "planned");
+    bool added = false;
+    QObject context;
+    QObject::connect(&m_service, &FileOpsService::progress, &context,
+                     [this, &added](quint64, quint64 completed, quint64 total, const QString &) {
+                         if(added || !total || completed)
+                             return;
+                         EXPECT_EQ(total, 2U);
+                         added = true;
+                         makeFile("folder/unplanned.txt", "created after scan");
+                     });
+    m_service.startRemoval({path("folder")}, FileOpsService::RemovalMode::Permanent);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_TRUE(added);
+    EXPECT_EQ(m_summary.completed, 2U);
+    EXPECT_EQ(m_summary.succeeded, 1U);
+    EXPECT_EQ(m_summary.failed, 1U);
+    EXPECT_FALSE(m_summary.cancelled);
+    EXPECT_FALSE(QFileInfo::exists(planned));
+    EXPECT_EQ(contents(path("folder/unplanned.txt")), QByteArray("created after scan"));
+    ASSERT_EQ(m_items.size(), 2U);
+    EXPECT_EQ(m_items.front().sourcePath, planned);
+    EXPECT_EQ(m_items.front().result, FileOpResult::SUCCESS);
+    EXPECT_EQ(m_items.back().sourcePath, path("folder"));
+    EXPECT_EQ(m_items.back().result, FileOpResult::DIRECTORY_NOT_EMPTY);
+}
+
+TEST_F(TestFileOpsService, PermanentRemovalRejectsSourceAncestorSwappedAfterScanning) {
+    const QString source = makeFile("folder/child.txt", "planned source");
+    makeFile("external/child.txt", "precious");
+    if(!FileOperations::createSymlink(path("external"), path("probe-link")))
+        GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
+    bool swapped = false;
+    QObject context;
+    QObject::connect(&m_service, &FileOpsService::progress, &context,
+                     [this, &swapped](quint64, quint64 completed, quint64 total, const QString &) {
+                         if(swapped || !total || completed)
+                             return;
+                         swapped = true;
+                         ASSERT_TRUE(QDir().rename(path("folder"), path("saved-folder")));
+                         ASSERT_TRUE(FileOperations::createSymlink(path("external"), path("folder")));
+                     });
+    m_service.startRemoval({source}, FileOpsService::RemovalMode::Permanent);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_TRUE(swapped);
+    EXPECT_EQ(m_summary.completed, 1U);
+    EXPECT_EQ(m_summary.succeeded, 0U);
+    EXPECT_EQ(m_summary.failed, 1U);
+    EXPECT_EQ(contents(path("external/child.txt")), QByteArray("precious"));
+    EXPECT_EQ(contents(path("saved-folder/child.txt")), QByteArray("planned source"));
+    ASSERT_EQ(m_items.size(), 1U);
+    EXPECT_EQ(m_items.front().sourcePath, source);
+    EXPECT_NE(m_items.front().result, FileOpResult::SUCCESS);
+    EXPECT_FALSE(m_items.front().result.detail.isEmpty());
+}
+
+TEST_F(TestFileOpsService, TrashRemovalReportsOnlySelectedRootsWithoutTraversingChildren) {
+    const auto capability = coretest::trashOnThisMount(m_home.path());
+    if(!capability.ok)
+        GTEST_SKIP() << qPrintable(capability.reason);
+    for(int index = 0; index < 70; ++index)
+        makeFile(QStringLiteral("folder/nested/file-%1.txt").arg(index));
+    const QString source = makeFile("source.txt", "source");
+    quint64 lastTotal = 0;
+    QObject context;
+    QObject::connect(&m_service, &FileOpsService::progress, &context,
+                     [this, &lastTotal](quint64, quint64 completed, quint64 total, const QString &) {
+                         EXPECT_EQ(QThread::currentThread(), m_service.thread());
+                         if(total) {
+                             EXPECT_EQ(total, 2U);
+                         }
+                         EXPECT_LE(completed, total);
+                         lastTotal = total;
+                     });
+    m_service.startRemoval({path("folder"), source}, FileOpsService::RemovalMode::Trash);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_EQ(lastTotal, 2U);
+    EXPECT_EQ(m_summary.completed, 2U);
+    EXPECT_EQ(m_summary.succeeded, 2U);
+    EXPECT_EQ(m_summary.failed, 0U);
+    EXPECT_FALSE(m_summary.cancelled);
+    EXPECT_TRUE(m_conflicts.empty());
+    ASSERT_EQ(m_items.size(), 2U);
+    QStringList completedPaths;
+    for(const auto &item : m_items) {
+        EXPECT_EQ(item.result, FileOpResult::SUCCESS);
+        EXPECT_FALSE(item.skipped);
+        completedPaths.push_back(item.sourcePath);
+    }
+    completedPaths.sort();
+    QStringList expected = {path("folder"), source};
+    expected.sort();
+    EXPECT_EQ(completedPaths, expected);
+    EXPECT_FALSE(QFileInfo::exists(path("folder")));
+    EXPECT_FALSE(QFileInfo::exists(source));
+}
+
+TEST_F(TestFileOpsService, TrashRemovalContinuesAfterFailureAndReportsEachRoot) {
+    const auto capability = coretest::trashOnThisMount(m_home.path());
+    if(!capability.ok)
+        GTEST_SKIP() << qPrintable(capability.reason);
+    const QString missing = path("missing.txt");
+    const QString source = makeFile("source.txt", "source");
+    m_service.startRemoval({missing, source}, FileOpsService::RemovalMode::Trash);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_EQ(m_summary.completed, 2U);
+    EXPECT_EQ(m_summary.succeeded, 1U);
+    EXPECT_EQ(m_summary.failed, 1U);
+    EXPECT_FALSE(m_summary.cancelled);
+    EXPECT_FALSE(QFileInfo::exists(source));
+    ASSERT_EQ(m_items.size(), 2U);
+    EXPECT_EQ(m_items.front().sourcePath, missing);
+    EXPECT_EQ(m_items.front().result, FileOpResult::SOURCE_DOES_NOT_EXIST);
+    EXPECT_EQ(m_items.back().sourcePath, source);
+    EXPECT_EQ(m_items.back().result, FileOpResult::SUCCESS);
+}
+
+TEST_F(TestFileOpsService, TrashRemovalCancelAfterAnItemKeepsUnprocessedRoots) {
+    const auto capability = coretest::trashOnThisMount(m_home.path());
+    if(!capability.ok)
+        GTEST_SKIP() << qPrintable(capability.reason);
+    const QString first = makeFile("a.txt", "a");
+    const QString second = makeFile("b.txt", "b");
+    QObject context;
+    QObject::connect(&m_service, &FileOpsService::itemFinished, &context, [this](quint64 id, const auto &) {
+        m_service.cancel(id);
+    });
+    m_service.startRemoval({first, second}, FileOpsService::RemovalMode::Trash);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_TRUE(m_summary.cancelled);
+    EXPECT_EQ(m_summary.completed, 1U);
+    EXPECT_EQ(m_summary.succeeded, 1U);
+    EXPECT_EQ(m_summary.failed, 0U);
+    ASSERT_EQ(m_items.size(), 1U);
+    EXPECT_FALSE(QFileInfo::exists(m_items.front().sourcePath));
+    EXPECT_EQ(int(QFileInfo::exists(first)) + int(QFileInfo::exists(second)), 1);
+}
+
+TEST_F(TestFileOpsService, RemovalDestructionDrainsQueuedJobWithoutWaitingForBlockedPool) {
+    QSemaphore entered, release;
+    m_pool.submit(PoolOwner::Maintenance, 2, std::make_unique<FunctionJob>([&] {
+                      entered.release();
+                      release.acquire();
+                  }));
+    const auto unblock = qScopeGuard([&] {
+        release.release();
+        m_pool.waitForOwner(PoolOwner::Maintenance);
+    });
+    ASSERT_TRUE(entered.tryAcquire(1, 5000));
+    const QString source = makeFile("source.txt", "untouched");
+    auto service = std::make_unique<FileOpsService>(m_pool);
+    bool delivered = false;
+    QObject context;
+    QObject::connect(service.get(), &FileOpsService::itemFinished, &context, [&](quint64, const auto &) {
+        delivered = true;
+    });
+    ASSERT_NE(service->startRemoval({source}, FileOpsService::RemovalMode::Permanent), 0U);
+    EXPECT_TRUE(service->busy());
+    service.reset();
+    EXPECT_EQ(contents(source), QByteArray("untouched"));
+    release.release();
+    m_pool.waitForOwner(PoolOwner::Maintenance);
+    m_pool.waitForOwner(PoolOwner::FileOps);
+    QCoreApplication::processEvents();
+    EXPECT_FALSE(delivered);
+    EXPECT_EQ(contents(source), QByteArray("untouched"));
+}
+
+TEST_F(TestFileOpsService, PermanentRemovalDestructionAfterAnItemKeepsRemainingTree) {
+    makeFile("folder/a.txt", "a");
+    makeFile("folder/b.txt", "b");
+    auto service = std::make_unique<FileOpsService>(m_pool);
+    QString completedPath;
+    QObject context;
+    QObject::connect(service.get(), &FileOpsService::itemFinished, &context, [&](quint64, const auto &item) {
+        EXPECT_EQ(item.result, FileOpResult::SUCCESS);
+        completedPath = item.sourcePath;
+        service.reset();
+    });
+    ASSERT_NE(service->startRemoval({path("folder")}, FileOpsService::RemovalMode::Permanent), 0U);
+    ASSERT_TRY_TRUE_TIMEOUT(!completedPath.isEmpty(), 5000);
+    EXPECT_FALSE(service);
+    m_pool.waitForOwner(PoolOwner::FileOps);
+    QCoreApplication::processEvents();
+    EXPECT_FALSE(QFileInfo::exists(completedPath));
+    EXPECT_TRUE(QFileInfo(path("folder")).isDir());
+    EXPECT_EQ(QDir(path("folder")).entryList(QDir::Files).size(), 1);
 }

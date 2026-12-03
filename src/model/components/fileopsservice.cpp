@@ -170,6 +170,7 @@ struct FileOpsService::Report {
 struct FileOpsService::WorkerState {
     struct Node {
         QString source;
+        QString requestedSource;
         QString destination;
         EntryKind kind = Missing;
         int parent = -1;
@@ -190,6 +191,7 @@ struct FileOpsService::WorkerState {
     QStringList sources;
     QString destinationDirectory;
     Mode mode = Mode::Copy;
+    std::optional<RemovalMode> removalMode;
     Options options;
     bool started = false;
     FileOpResult destinationCheck = FileOpResult::SUCCESS;
@@ -213,7 +215,8 @@ struct FileOpsService::WorkerState {
 
     void result(Report &report, int index, FileOpResult outcome, bool skipped = false) {
         Node &node = nodes[size_t(index)];
-        report.items.push_back({node.source, node.destination, std::move(outcome), skipped});
+        report.items.push_back(
+            {node.source, node.destination, std::move(outcome), skipped, node.parent < 0, node.requestedSource});
         if(skipped || report.items.back().result != FileOpResult::SUCCESS)
             incompleteAncestors(index);
     }
@@ -246,11 +249,13 @@ struct FileOpsService::WorkerState {
     void scanRoot(Report &report) {
         const QString path = sources.at(rootCursor++);
         Node node;
+        node.requestedSource = path;
         node.source = sourceEntryPath(path, node.preflight);
         if(node.preflight != FileOpResult::SUCCESS)
             node.source = path;
         const QFileInfo info(node.source);
-        node.destination = destinationDirectory + QLatin1Char('/') + info.fileName();
+        if(!removalMode)
+            node.destination = destinationDirectory + QLatin1Char('/') + info.fileName();
         node.kind = entryKind(info);
         node.modified = info.lastModified();
         node.accessed = info.lastRead();
@@ -265,10 +270,10 @@ struct FileOpsService::WorkerState {
             node.skipped = true;
         } else if(node.kind == Missing) {
             node.preflight = FileOpResult::SOURCE_DOES_NOT_EXIST;
-        } else if(node.kind == Unsupported) {
+        } else if(!removalMode && node.kind == Unsupported) {
             node.preflight = FileOpResult::OTHER_ERROR;
             node.preflight.detail = QStringLiteral("Unsupported source entry type: ") + node.source;
-        } else if(node.kind == Directory) {
+        } else if(!removalMode && node.kind == Directory) {
             FileOpResult checked;
             const QString source = resolvedPath(node.source, checked);
             if(checked == FileOpResult::SUCCESS) {
@@ -284,7 +289,8 @@ struct FileOpsService::WorkerState {
         const int index = int(nodes.size());
         nodes.push_back(std::move(node));
         roots.push_back(index);
-        if(nodes.back().kind == Directory && nodes.back().preflight == FileOpResult::SUCCESS)
+        if(removalMode != RemovalMode::Trash && nodes.back().kind == Directory &&
+           nodes.back().preflight == FileOpResult::SUCCESS)
             directories.push_back(index);
     }
 
@@ -326,14 +332,16 @@ struct FileOpsService::WorkerState {
             const QFileInfo info = iterator->fileInfo();
             Node node;
             node.source = info.absoluteFilePath();
-            node.destination = nodes[size_t(scanningDirectory)].destination + QLatin1Char('/') + info.fileName();
+            node.requestedSource = QDir(nodes[size_t(scanningDirectory)].requestedSource).filePath(info.fileName());
+            if(!removalMode)
+                node.destination = nodes[size_t(scanningDirectory)].destination + QLatin1Char('/') + info.fileName();
             node.parent = scanningDirectory;
             node.kind = entryKind(info);
             node.modified = info.lastModified();
             node.accessed = info.lastRead();
             if(node.kind == Missing)
                 node.preflight = FileOpResult::SOURCE_DOES_NOT_EXIST;
-            else if(node.kind == Unsupported) {
+            else if(!removalMode && node.kind == Unsupported) {
                 node.preflight = FileOpResult::OTHER_ERROR;
                 node.preflight.detail = QStringLiteral("Unsupported source entry type: ") + node.source;
             }
@@ -384,13 +392,14 @@ struct FileOpsService::WorkerState {
 
     FileOpResult validate(const Node &node, bool finishing = false) const {
         FileOpResult checked = unchangedParent(node.source);
-        if(checked == FileOpResult::SUCCESS)
+        if(checked == FileOpResult::SUCCESS && !removalMode)
             checked = unchangedParent(node.destination);
         if(checked == FileOpResult::SUCCESS && entryKind(QFileInfo(node.source)) != node.kind) {
             checked = FileOpResult::OTHER_ERROR;
             checked.detail = QStringLiteral("The source entry changed after scanning: ") + node.source;
         }
-        if(checked == FileOpResult::SUCCESS && finishing && entryKind(QFileInfo(node.destination)) != Directory) {
+        if(checked == FileOpResult::SUCCESS && !removalMode && finishing &&
+           entryKind(QFileInfo(node.destination)) != Directory) {
             checked = FileOpResult::OTHER_ERROR;
             checked.detail =
                 QStringLiteral("The destination directory changed during the operation: ") + node.destination;
@@ -575,6 +584,42 @@ struct FileOpsService::WorkerState {
         children(task.node, false);
     }
 
+    void executeRemoval(Report &report) {
+        const Task task = tasks.back();
+        tasks.pop_back();
+        Node &node = nodes[size_t(task.node)];
+        report.currentPath = node.source;
+        if(task.skip || node.preflight != FileOpResult::SUCCESS) {
+            result(report, task.node, task.skip ? FileOpResult(FileOpResult::NOTHING_TO_DO) : node.preflight,
+                   task.skip);
+            children(task.node, true);
+            return;
+        }
+        FileOpResult outcome = validate(node);
+        if(outcome != FileOpResult::SUCCESS) {
+            result(report, task.node, outcome);
+            if(!task.finishDirectory)
+                children(task.node, true);
+            return;
+        }
+        if(removalMode == RemovalMode::Permanent && node.kind == Directory && !task.finishDirectory) {
+            tasks.push_back({task.node, true, false});
+            children(task.node, false);
+            return;
+        }
+        if(node.incomplete) {
+            outcome = FileOpResult::OTHER_ERROR;
+            outcome.detail = QStringLiteral("Some directory entries could not be removed.");
+        } else if(removalMode == RemovalMode::Trash) {
+            FileOperations::moveToTrash(node.source, outcome);
+        } else {
+            // Nonrecursive removal preserves entries added after the scan. Each
+            // job removes at most one entry, so cancellation retains the rest.
+            outcome = FileOperations::removeEntry(node.source, node.parent >= 0);
+        }
+        result(report, task.node, outcome);
+    }
+
     void step(Report &report, const CancelToken &cancel, bool stopping, const std::optional<Resolution> &answer,
               const QString &newName) {
         if(stopping || cancel.requested()) {
@@ -583,10 +628,12 @@ struct FileOpsService::WorkerState {
         }
         if(!started) {
             started = true;
-            destinationDirectory = resolvedPath(destinationDirectory, destinationCheck);
-            if(destinationDirectory.isEmpty() && destinationCheck == FileOpResult::SUCCESS) {
-                destinationCheck = FileOpResult::DESTINATION_DOES_NOT_EXIST;
-                destinationCheck.detail = QStringLiteral("The destination directory is empty.");
+            if(!removalMode) {
+                destinationDirectory = resolvedPath(destinationDirectory, destinationCheck);
+                if(destinationDirectory.isEmpty() && destinationCheck == FileOpResult::SUCCESS) {
+                    destinationCheck = FileOpResult::DESTINATION_DOES_NOT_EXIST;
+                    destinationCheck.detail = QStringLiteral("The destination directory is empty.");
+                }
             }
         }
         if(answer == Resolution::Rename)
@@ -606,11 +653,21 @@ struct FileOpsService::WorkerState {
         }
         report.total = quint64(nodes.size());
         if(!destinationPrepared) {
-            prepareDestination();
+            if(removalMode) {
+                destinationPrepared = true;
+                for(auto it = roots.rbegin(); it != roots.rend(); ++it)
+                    tasks.push_back({*it, false, false});
+            } else {
+                prepareDestination();
+            }
             return;
         }
-        if(!tasks.empty())
-            execute(report);
+        if(!tasks.empty()) {
+            if(removalMode)
+                executeRemoval(report);
+            else
+                execute(report);
+        }
         report.done = tasks.empty();
     }
 };
@@ -674,7 +731,7 @@ FileOpsService::~FileOpsService() {
     auto drained = m_pool.drain(PoolOwner::FileOps);
     m_pool.cancel(PoolOwner::FileOps);
     m_pool.waitForOwner(PoolOwner::FileOps);
-    if(m_operation) {
+    if(m_operation && m_operation->state->started) {
         // Queued Qt deliveries die with their receiver. Retain the actual
         // reports so shutdown cannot silently lose a completed item's outcome,
         // or the only location of a displaced destination.
@@ -713,6 +770,20 @@ FileOpsService::OperationId FileOpsService::start(const QStringList &sources, co
     m_operation->state->destinationDirectory = destinationDirectory;
     m_operation->state->mode = mode;
     m_operation->state->options = options;
+    const OperationId id = m_operation->id;
+    submitNext();
+    return id;
+}
+
+FileOpsService::OperationId FileOpsService::startRemoval(const QStringList &sources, RemovalMode mode) {
+    Q_ASSERT(QThread::currentThread() == thread());
+    if(m_closing || busy() || sources.isEmpty())
+        return 0;
+    m_operation = std::make_unique<Operation>();
+    m_operation->id = ++m_nextOperationId;
+    m_operation->state = std::make_shared<WorkerState>();
+    m_operation->state->sources = sources;
+    m_operation->state->removalMode = mode;
     const OperationId id = m_operation->id;
     submitNext();
     return id;
