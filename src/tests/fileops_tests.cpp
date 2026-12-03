@@ -11,6 +11,10 @@
 #include "engine_stack_fixture.h"
 #include "utils/fileoperations.h"
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 class FileOperationsTestPeer {
   public:
     static bool openShared(QFile &file, const QString &path, FileOpResult &result) {
@@ -483,7 +487,9 @@ TEST_F(TestFileOps, transferEntryToPathPreservesTimestampsAndNamesRefusals) {
     ASSERT_EQ(FileOperations::restoreEntryTimestamps(source, modified, accessed), FileOpResult::SUCCESS);
     const QString destination = m_fixtureDir + QStringLiteral("/destination.txt");
 
-    const FileOpResult copied = FileOperations::transferEntryToPath(source, destination, false, false);
+    bool sourceRemoved = true;
+    const FileOpResult copied = FileOperations::transferEntryToPath(source, destination, false, false, &sourceRemoved);
+    EXPECT_FALSE(sourceRemoved);
     EXPECT_EQ(copied, FileOpResult::SUCCESS) << qPrintable(copied.detail);
     EXPECT_EQ(QFileInfo(destination).lastModified(), modified);
     EXPECT_EQ(QFileInfo(destination).lastRead(), accessed);
@@ -492,7 +498,16 @@ TEST_F(TestFileOps, transferEntryToPathPreservesTimestampsAndNamesRefusals) {
 
     EXPECT_EQ(FileOperations::transferEntryToPath(source, destination, false, false),
               FileOpResult::DESTINATION_FILE_EXISTS);
+    sourceRemoved = true;
+    EXPECT_EQ(FileOperations::transferEntryToPath(source, destination, true, false, &sourceRemoved),
+              FileOpResult::DESTINATION_FILE_EXISTS);
+    EXPECT_FALSE(sourceRemoved);
+    EXPECT_EQ(contentOf(source), QByteArray("source bytes"));
     EXPECT_EQ(contentOf(destination), QByteArray("source bytes"));
+    sourceRemoved = true;
+    EXPECT_EQ(FileOperations::transferEntryToPath(source, source, true, true, &sourceRemoved),
+              FileOpResult::NOTHING_TO_DO);
+    EXPECT_FALSE(sourceRemoved);
     EXPECT_EQ(
         FileOperations::transferEntryToPath(source, m_fixtureDir + QStringLiteral("/missing/out.txt"), false, true),
         FileOpResult::DESTINATION_DOES_NOT_EXIST);
@@ -502,6 +517,8 @@ TEST_F(TestFileOps, transferEntryToPathPreservesTimestampsAndNamesRefusals) {
     const QString directory = m_fixtureDir + QStringLiteral("/directory");
     ASSERT_TRUE(QDir().mkpath(directory));
     EXPECT_NE(FileOperations::transferEntryToPath(directory, destination, false, true), FileOpResult::SUCCESS);
+    EXPECT_NE(FileOperations::transferEntryToPath(directory, destination, true, true), FileOpResult::SUCCESS);
+    EXPECT_TRUE(QFileInfo(directory).isDir());
     EXPECT_EQ(contentOf(destination), QByteArray("source bytes"))
         << "unsupported source type must be rejected before destination displacement";
 }
@@ -526,31 +543,201 @@ TEST_F(TestFileOps, transferEntryToPathRollsBackAnOverwriteWhenSourceCannotBeRea
     EXPECT_TRUE(QDir(m_fixtureDir).entryList({QStringLiteral("*.impulse-tmp-*")}, QDir::Files).isEmpty());
 }
 
-TEST_F(TestFileOps, transferEntryToPathKeepsCopyWhenMoveCannotRemoveSource) {
-#ifndef Q_OS_UNIX
-    GTEST_SKIP() << "needs a directory a mode bit can make unwritable";
-#endif
-    const coretest::Capability unwritable = coretest::unwritableDirectories();
-    if(!unwritable.ok)
-        GTEST_SKIP() << qPrintable(unwritable.reason);
+TEST_F(TestFileOps, transferEntryToPathOnlyFallsBackWhenRenameReportsCrossDevice) {
     resetFixture();
+    const coretest::CrossDeviceTempDir crossDevice = coretest::crossDeviceTempDir(m_fixtureDir);
+    if(!crossDevice.directory)
+        GTEST_SKIP() << qPrintable(crossDevice.reason);
     const QString sourceDir = m_fixtureDir + QStringLiteral("/transfer-source");
     ASSERT_TRUE(QDir().mkpath(sourceDir));
     const QString source = makeFile(sourceDir + QStringLiteral("/a.txt"), "new");
     const QDateTime modified = QDateTime::currentDateTimeUtc().addDays(-50);
     const QDateTime accessed = QDateTime::currentDateTimeUtc().addDays(-45);
     ASSERT_EQ(FileOperations::restoreEntryTimestamps(source, modified, accessed), FileOpResult::SUCCESS);
-    const QString destination = m_fixtureDir + QStringLiteral("/transfer-destination.txt");
+    const QString destination = crossDevice.directory->filePath(QStringLiteral("transferred.txt"));
 
-    ASSERT_TRUE(QFile::setPermissions(sourceDir, QFile::Permissions(0x5555)));
-    const FileOpResult moved = FileOperations::transferEntryToPath(source, destination, true, false);
-    EXPECT_EQ(QFile::setPermissions(sourceDir, QFile::Permissions(0x7755)), true);
-
-    EXPECT_EQ(moved, FileOpResult::SOURCE_NOT_REMOVED) << qPrintable(moved.detail);
+    bool sourceRemoved = false;
+    const FileOpResult moved = FileOperations::transferEntryToPath(source, destination, true, false, &sourceRemoved);
+    EXPECT_TRUE(sourceRemoved);
+    EXPECT_EQ(moved, FileOpResult::SUCCESS) << qPrintable(moved.detail);
     EXPECT_EQ(QFileInfo(destination).lastModified(), modified);
     EXPECT_EQ(QFileInfo(destination).lastRead(), accessed);
-    EXPECT_EQ(contentOf(source), QByteArray("new"));
+    EXPECT_FALSE(QFileInfo::exists(source));
     EXPECT_EQ(contentOf(destination), QByteArray("new"));
+}
+
+TEST_F(TestFileOps, transferEntryToPathSameDeviceMovePreservesEntryIdentity) {
+    resetFixture();
+    const QString source = makeFile(m_fixtureDir + QStringLiteral("/中文-source.txt"), "source bytes");
+    const QString alias = m_fixtureDir + QStringLiteral("/hard-link.txt");
+    std::error_code error;
+    std::filesystem::create_hard_link(coretest::nativePath(source), coretest::nativePath(alias), error);
+    if(error)
+        GTEST_SKIP() << "host cannot create a hard-link identity probe: " << error.message();
+    const QDateTime modified = QDateTime::currentDateTimeUtc().addDays(-33);
+    const QDateTime accessed = QDateTime::currentDateTimeUtc().addDays(-29);
+    ASSERT_EQ(FileOperations::restoreEntryTimestamps(source, modified, accessed), FileOpResult::SUCCESS);
+    const QString destination = m_fixtureDir + QStringLiteral("/中文-destination.txt");
+    const QFile::Permissions permissions = QFile::permissions(source);
+    QFile sharedReader;
+    FileOpResult opened;
+    ASSERT_TRUE(FileOperationsTestPeer::openShared(sharedReader, source, opened)) << qPrintable(opened.detail);
+
+    bool sourceRemoved = false;
+    const FileOpResult moved = FileOperations::transferEntryToPath(source, destination, true, false, &sourceRemoved);
+    EXPECT_TRUE(sourceRemoved);
+    ASSERT_EQ(moved, FileOpResult::SUCCESS) << qPrintable(moved.detail);
+    EXPECT_FALSE(QFileInfo::exists(source));
+    EXPECT_TRUE(std::filesystem::equivalent(coretest::nativePath(alias), coretest::nativePath(destination), error));
+    EXPECT_FALSE(error) << error.message();
+    EXPECT_EQ(QFileInfo(destination).lastModified(), modified);
+    EXPECT_EQ(QFileInfo(destination).lastRead(), accessed);
+    EXPECT_EQ(QFile::permissions(destination), permissions);
+    EXPECT_EQ(sharedReader.readAll(), QByteArray("source bytes"));
+}
+
+TEST_F(TestFileOps, transferEntryToPathDeniedRenameRestoresADanglingDestination) {
+    resetFixture();
+    const QString sourceDir = m_fixtureDir + QStringLiteral("/locked-source");
+    ASSERT_TRUE(QDir().mkpath(sourceDir));
+    const QString source = makeFile(sourceDir + QStringLiteral("/source.txt"), "source");
+    const QString destination = m_fixtureDir + QStringLiteral("/destination-link");
+    const QString linkText = m_fixtureDir + QStringLiteral("/missing-target");
+    if(!FileOperations::createSymlink(linkText, destination))
+        GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
+#ifdef Q_OS_WIN
+    QFile holder(source);
+    ASSERT_TRUE(holder.open(QIODevice::ReadOnly));
+    const int expectedError = ERROR_SHARING_VIOLATION;
+#else
+    const auto capability = coretest::unwritableDirectories();
+    if(!capability.ok)
+        GTEST_SKIP() << qPrintable(capability.reason);
+    ASSERT_TRUE(QFile::setPermissions(sourceDir, QFile::ReadOwner | QFile::ExeOwner));
+    const auto restore = qScopeGuard([&] {
+        QFile::setPermissions(sourceDir, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    });
+    const int expectedError = EACCES;
+#endif
+
+    bool sourceRemoved = true;
+    const FileOpResult refused = FileOperations::transferEntryToPath(source, destination, true, true, &sourceRemoved);
+    EXPECT_FALSE(sourceRemoved);
+    EXPECT_EQ(refused, FileOpResult::OTHER_ERROR);
+    EXPECT_EQ(refused.nativeError, expectedError) << qPrintable(refused.detail);
+    EXPECT_FALSE(refused.detail.isEmpty());
+    EXPECT_EQ(contentOf(source), QByteArray("source"));
+    EXPECT_TRUE(QFileInfo(destination).isSymLink());
+    std::error_code error;
+    EXPECT_EQ(std::filesystem::read_symlink(coretest::nativePath(destination), error), coretest::nativePath(linkText));
+    EXPECT_FALSE(error) << error.message();
+    EXPECT_FALSE(QFileInfo::exists(linkText));
+    EXPECT_TRUE(QDir(m_fixtureDir)
+                    .entryList({QStringLiteral("*.impulse-tmp-*")}, QDir::Files | QDir::Hidden | QDir::System)
+                    .isEmpty());
+}
+
+TEST_F(TestFileOps, transferEntryToPathSameDeviceMoveDoesNotNeedSourceReadPermission) {
+#ifndef Q_OS_UNIX
+    GTEST_SKIP() << "needs mode-bit read refusal";
+#endif
+    resetFixture();
+    const QString source = makeFile(m_fixtureDir + QStringLiteral("/unreadable.txt"), "unreadable source");
+    const QString destination = makeFile(m_fixtureDir + QStringLiteral("/destination.txt"), "old");
+    const QFile::Permissions permissions = QFile::permissions(source);
+    ASSERT_TRUE(QFile::setPermissions(source, {}));
+    const auto restore = qScopeGuard([&] {
+        QFile::setPermissions(source, permissions);
+        QFile::setPermissions(destination, permissions);
+    });
+    QFile probe(source);
+    if(probe.open(QIODevice::ReadOnly))
+        GTEST_SKIP() << "host can read a file with all permission bits cleared";
+
+    bool sourceRemoved = false;
+    const FileOpResult moved = FileOperations::transferEntryToPath(source, destination, true, true, &sourceRemoved);
+    EXPECT_TRUE(sourceRemoved);
+    ASSERT_EQ(moved, FileOpResult::SUCCESS) << qPrintable(moved.detail);
+    EXPECT_TRUE(moved.detail.isEmpty());
+    EXPECT_FALSE(QFileInfo::exists(source));
+    EXPECT_EQ(QFile::permissions(destination), QFile::Permissions{});
+    ASSERT_TRUE(QFile::setPermissions(destination, permissions));
+    EXPECT_EQ(contentOf(destination), QByteArray("unreadable source"));
+}
+
+TEST_F(TestFileOps, transferEntryToPathMovesSymlinkEntriesOnBothDevices) {
+    resetFixture();
+    auto crossDevice = coretest::crossDeviceTempDir(m_fixtureDir);
+    if(!crossDevice.directory)
+        GTEST_SKIP() << qPrintable(crossDevice.reason);
+    const QString target = makeFile(m_fixtureDir + QStringLiteral("/target.txt"), "precious file");
+    const QString targetDirectory = m_fixtureDir + QStringLiteral("/target-directory");
+    ASSERT_TRUE(QDir().mkdir(targetDirectory));
+    const QString keptChild = makeFile(targetDirectory + QStringLiteral("/kept.txt"), "precious child");
+    const QString sameDevice = m_fixtureDir + QStringLiteral("/same-device");
+    ASSERT_TRUE(QDir().mkdir(sameDevice));
+    const QStringList linkTexts{QStringLiteral("../missing-relative-target"), target, targetDirectory};
+    for(int i = 0; i < linkTexts.size(); ++i) {
+        const QString name = QStringLiteral("link-%1").arg(i);
+        const QString source = QDir(m_fixtureDir).filePath(name);
+        if(!FileOperations::createSymlink(linkTexts[i], source))
+            GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
+        QString previous = source;
+        for(const QString &directory : {sameDevice, crossDevice.directory->path()}) {
+            const QString destination = QDir(directory).filePath(name);
+            ASSERT_TRUE(FileOperations::createSymlink(QStringLiteral("missing-destination-target"), destination));
+            bool sourceRemoved = false;
+            const FileOpResult moved =
+                FileOperations::transferEntryToPath(previous, destination, true, true, &sourceRemoved);
+            EXPECT_TRUE(sourceRemoved);
+            ASSERT_EQ(moved, FileOpResult::SUCCESS) << qPrintable(moved.detail);
+            EXPECT_TRUE(moved.detail.isEmpty());
+            EXPECT_FALSE(QFileInfo(previous).isSymLink());
+            EXPECT_TRUE(QFileInfo(destination).isSymLink());
+            std::error_code error;
+            EXPECT_EQ(std::filesystem::read_symlink(coretest::nativePath(destination), error),
+                      coretest::nativePath(linkTexts[i]));
+            EXPECT_FALSE(error) << error.message();
+            EXPECT_FALSE(QFileInfo::exists(QDir(directory).filePath("missing-destination-target")));
+            EXPECT_TRUE(QDir(directory)
+                            .entryList({QStringLiteral("*.impulse-tmp-*")}, QDir::Files | QDir::Hidden | QDir::System)
+                            .isEmpty());
+            previous = destination;
+        }
+    }
+    EXPECT_EQ(contentOf(target), QByteArray("precious file"));
+    EXPECT_EQ(contentOf(keptChild), QByteArray("precious child"));
+    EXPECT_FALSE(QFileInfo::exists(m_fixtureDir + QStringLiteral("/missing-relative-target")));
+}
+
+TEST_F(TestFileOps, transferEntryToPathCrossDeviceCopyFailureRestoresTheDestination) {
+#ifndef Q_OS_UNIX
+    GTEST_SKIP() << "needs mode-bit read refusal";
+#endif
+    resetFixture();
+    auto crossDevice = coretest::crossDeviceTempDir(m_fixtureDir);
+    if(!crossDevice.directory)
+        GTEST_SKIP() << qPrintable(crossDevice.reason);
+    const QString source = makeFile(m_fixtureDir + QStringLiteral("/unreadable.txt"), "new");
+    const QString destination = makeFile(crossDevice.directory->filePath("destination.txt"), "old destination");
+    ASSERT_TRUE(QFile::setPermissions(source, {}));
+    const auto restore = qScopeGuard([&] {
+        QFile::setPermissions(source, QFile::ReadOwner | QFile::WriteOwner);
+    });
+    QFile probe(source);
+    if(probe.open(QIODevice::ReadOnly))
+        GTEST_SKIP() << "host can read a file with all permission bits cleared";
+
+    bool sourceRemoved = true;
+    const FileOpResult failed = FileOperations::transferEntryToPath(source, destination, true, true, &sourceRemoved);
+    EXPECT_FALSE(sourceRemoved);
+    EXPECT_NE(failed, FileOpResult::SUCCESS);
+    EXPECT_FALSE(failed.detail.isEmpty());
+    EXPECT_TRUE(QFileInfo::exists(source));
+    EXPECT_EQ(contentOf(destination), QByteArray("old destination"));
+    EXPECT_TRUE(QDir(crossDevice.directory->path())
+                    .entryList({QStringLiteral("*.impulse-tmp-*")}, QDir::Files | QDir::Hidden | QDir::System)
+                    .isEmpty());
 }
 
 TEST_F(TestFileOps, renameMovesTheFileAndRefusesCollisions) {

@@ -597,7 +597,9 @@ FileOpResult FileOperations::removeEntry(const QString &path, bool retryReadOnly
 }
 
 FileOpResult FileOperations::transferEntryToPath(const QString &sourcePath, const QString &destinationPath, bool move,
-                                                 bool overwrite) {
+                                                 bool overwrite, bool *sourceRemoved) {
+    if(sourceRemoved)
+        *sourceRemoved = false;
     const QFileInfo source(sourcePath);
     const QFileInfo destination(destinationPath);
     if(!source.exists() && !source.isSymLink())
@@ -644,43 +646,60 @@ FileOpResult FileOperations::transferEntryToPath(const QString &sourcePath, cons
             return displaced;
     }
 
+    FileOpResult transferred(FileOpResult::SUCCESS);
+    if(move)
+        transferred = renameNoReplace(sourcePath, destinationPath);
+    const bool renamed = move && transferred == FileOpResult::SUCCESS;
+    if(renamed && sourceRemoved)
+        *sourceRemoved = true;
+#ifdef Q_OS_WIN
+    const bool crossDevice = transferred.nativeError == ERROR_NOT_SAME_DEVICE;
+#else
+    const bool crossDevice = transferred.nativeError == EXDEV;
+#endif
     QDateTime modified, accessed;
-    FileOpResult copied;
-    if(source.isSymLink()) {
-        // copy_symlink preserves a relative link verbatim. symLinkTarget()
-        // expands it to an absolute path and would change a copied tree.
+    // A denied or unsupported rename is final. In particular, copying after a
+    // sharing/permission failure could leave a second copy the user never asked
+    // for. Only a different device requires copy/remove semantics.
+    if(!move || crossDevice) {
+        if(source.isSymLink()) {
+            // copy_symlink preserves a relative link verbatim. symLinkTarget()
+            // expands it to an absolute path and would change a copied tree.
 #ifdef Q_OS_WIN
-        const std::filesystem::path from(sourcePath.toStdWString());
-        const std::filesystem::path to(destinationPath.toStdWString());
+            const std::filesystem::path from(sourcePath.toStdWString());
+            const std::filesystem::path to(destinationPath.toStdWString());
 #else
-        const auto from = std::filesystem::u8path(sourcePath.toUtf8().constData());
-        const auto to = std::filesystem::u8path(destinationPath.toUtf8().constData());
+            const auto from = std::filesystem::u8path(sourcePath.toUtf8().constData());
+            const auto to = std::filesystem::u8path(destinationPath.toUtf8().constData());
 #endif
-        std::error_code error;
-        std::filesystem::copy_symlink(from, to, error);
+            std::error_code error;
+            std::filesystem::copy_symlink(from, to, error);
 #ifdef Q_OS_WIN
-        copied = error ? FileOpResult::fromWin32(error.value()) : FileOpResult(FileOpResult::SUCCESS);
+            transferred = error ? FileOpResult::fromWin32(error.value()) : FileOpResult(FileOpResult::SUCCESS);
 #else
-        copied = error ? FileOpResult::fromErrno(error.value()) : FileOpResult(FileOpResult::SUCCESS);
+            transferred = error ? FileOpResult::fromErrno(error.value()) : FileOpResult(FileOpResult::SUCCESS);
 #endif
-    } else {
-        copied = copyOnto(source, destination, modified, accessed);
+        } else {
+            transferred = copyOnto(source, destination, modified, accessed);
+        }
     }
 
-    if(copied != FileOpResult::SUCCESS) {
+    if(transferred != FileOpResult::SUCCESS) {
         if(!backupPath.isEmpty()) {
             const FileOpResult restored = restoreBackup(backupPath, destinationPath);
             if(restored != FileOpResult::SUCCESS)
-                copied.detail += QStringLiteral("; ") + restored.detail;
+                transferred.detail += QStringLiteral("; ") + restored.detail;
         }
-        return copied;
+        return transferred;
     }
 
     FileOpResult result(FileOpResult::SUCCESS);
-    if(!source.isSymLink())
+    if(!renamed && !source.isSymLink())
         retainTimestampWarning(result, destinationPath, modified, accessed);
-    if(move) {
+    if(move && !renamed) {
         const FileOpResult removed = removeEntry(sourcePath);
+        if(removed == FileOpResult::SUCCESS && sourceRemoved)
+            *sourceRemoved = true;
         if(removed != FileOpResult::SUCCESS) {
             result.code = FileOpResult::SOURCE_NOT_REMOVED;
             if(!removed.detail.isEmpty()) {

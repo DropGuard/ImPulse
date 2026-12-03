@@ -56,6 +56,7 @@ class FileOpsService : public QObject {
         // The caller's spelling, extended by child names during a tree scan.
         // sourcePath has physically resolved ancestors for filesystem access.
         QString requestedSourcePath;
+        bool sourceRemoved = false;
     };
     struct Summary {
         quint64 completed = 0;

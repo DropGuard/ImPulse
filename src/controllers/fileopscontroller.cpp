@@ -395,14 +395,12 @@ void FileOpsController::onFileOperationItem(FileOpsService::OperationId operatio
                                             const FileOpsService::ItemResult &item) {
     if(operationId != m_activeOperation)
         return;
-    if(!item.skipped && item.result == FileOpResult::SUCCESS) {
-        if(m_removalMode && item.selectedRoot)
-            ++m_removalSucceeded;
-        if(m_currentImageClosed && (samePath(item.requestedSourcePath, m_activeSource) ||
-                                    (m_removalMode == FileOpsService::RemovalMode::Trash &&
-                                     sameOrBelow(m_activeSource, item.requestedSourcePath))))
-            m_currentSourceRemoved = true;
-    }
+    if(!item.skipped && item.result == FileOpResult::SUCCESS && m_removalMode && item.selectedRoot)
+        ++m_removalSucceeded;
+    if(item.sourceRemoved && m_currentImageClosed &&
+       (samePath(item.requestedSourcePath, m_activeSource) ||
+        (m_removalMode == FileOpsService::RemovalMode::Trash && sameOrBelow(m_activeSource, item.requestedSourcePath))))
+        m_currentSourceRemoved = true;
     const bool warning = item.result == FileOpResult::SOURCE_NOT_REMOVED ||
                          (item.result == FileOpResult::SUCCESS && !item.result.detail.isEmpty());
     if((item.result != FileOpResult::SUCCESS && !item.skipped) || warning) {

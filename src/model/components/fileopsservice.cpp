@@ -213,10 +213,10 @@ struct FileOpsService::WorkerState {
             nodes[size_t(parent)].incomplete = true;
     }
 
-    void result(Report &report, int index, FileOpResult outcome, bool skipped = false) {
+    void result(Report &report, int index, FileOpResult outcome, bool skipped = false, bool sourceRemoved = false) {
         Node &node = nodes[size_t(index)];
-        report.items.push_back(
-            {node.source, node.destination, std::move(outcome), skipped, node.parent < 0, node.requestedSource});
+        report.items.push_back({node.source, node.destination, std::move(outcome), skipped, node.parent < 0,
+                                node.requestedSource, sourceRemoved});
         if(skipped || report.items.back().result != FileOpResult::SUCCESS)
             incompleteAncestors(index);
     }
@@ -428,6 +428,7 @@ struct FileOpsService::WorkerState {
     void finishDirectory(Report &report, int index) {
         Node &node = nodes[size_t(index)];
         FileOpResult outcome = validate(node, true);
+        bool sourceRemoved = false;
         if(outcome != FileOpResult::SUCCESS) {
             // No timestamp write or source removal may follow a changed path.
         } else if(node.incomplete) {
@@ -444,6 +445,7 @@ struct FileOpsService::WorkerState {
                                  QStringLiteral(": ") + stamped.detail;
             if(mode == Mode::Move) {
                 FileOpResult removed = FileOperations::removeEntry(node.source);
+                sourceRemoved = removed == FileOpResult::SUCCESS;
                 if(removed != FileOpResult::SUCCESS) {
                     removed.code = FileOpResult::SOURCE_NOT_REMOVED;
                     if(!outcome.detail.isEmpty())
@@ -462,7 +464,7 @@ struct FileOpsService::WorkerState {
                 outcome.detail += QStringLiteral("; the previous destination is preserved at ") + node.backup;
             node.backup.clear();
         }
-        result(report, index, outcome);
+        result(report, index, outcome, false, sourceRemoved);
     }
 
     void execute(Report &report) {
@@ -549,9 +551,10 @@ struct FileOpsService::WorkerState {
         resolution.reset();
         tasks.pop_back();
         if(node.kind != Directory) {
-            FileOpResult outcome =
-                FileOperations::transferEntryToPath(node.source, node.destination, mode == Mode::Move, overwrite);
-            result(report, task.node, outcome, outcome == FileOpResult::NOTHING_TO_DO);
+            bool sourceRemoved = false;
+            FileOpResult outcome = FileOperations::transferEntryToPath(node.source, node.destination,
+                                                                       mode == Mode::Move, overwrite, &sourceRemoved);
+            result(report, task.node, outcome, outcome == FileOpResult::NOTHING_TO_DO, sourceRemoved);
             return;
         }
         if(collision) {
@@ -607,17 +610,20 @@ struct FileOpsService::WorkerState {
             children(task.node, false);
             return;
         }
+        bool sourceRemoved = false;
         if(node.incomplete) {
             outcome = FileOpResult::OTHER_ERROR;
             outcome.detail = QStringLiteral("Some directory entries could not be removed.");
         } else if(removalMode == RemovalMode::Trash) {
             FileOperations::moveToTrash(node.source, outcome);
+            sourceRemoved = outcome == FileOpResult::SUCCESS;
         } else {
             // Nonrecursive removal preserves entries added after the scan. Each
             // job removes at most one entry, so cancellation retains the rest.
             outcome = FileOperations::removeEntry(node.source, node.parent >= 0);
+            sourceRemoved = outcome == FileOpResult::SUCCESS;
         }
-        result(report, task.node, outcome);
+        result(report, task.node, outcome, false, sourceRemoved);
     }
 
     void step(Report &report, const CancelToken &cancel, bool stopping, const std::optional<Resolution> &answer,

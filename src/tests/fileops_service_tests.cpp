@@ -12,11 +12,14 @@
 #include <atomic>
 #include <cerrno>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <utility>
 #include <vector>
 
-#ifndef Q_OS_WIN
+#ifdef Q_OS_WIN
+#include <windows.h>
+#else
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -356,9 +359,11 @@ TEST_F(TestFileOpsService, QuickOptionsCreateDestinationSkipExistingAndRejectNon
     EXPECT_EQ(contents(path("destination/a.txt")), QByteArray("new"));
 }
 
-TEST_F(TestFileOpsService, SourceRemovalFailureIsWarningAndKeepsBothCopies) {
-    const QString source = makeFile("source/file.txt", "copied");
-    ASSERT_TRUE(QDir().mkdir(path("destination")));
+TEST_F(TestFileOpsService, SameDeviceMoveDenialRestoresDestinationAndDoesNotCopy) {
+    const QString source = makeFile("source/file.txt", "kept source");
+    const QString destination = makeFile("destination/file.txt", "old destination");
+    ASSERT_TRUE(QDir().mkdir(path("empty-destination")));
+    overwrite();
 #ifdef Q_OS_WIN
     const QString native = QDir::toNativeSeparators(source);
     const HANDLE holder =
@@ -368,6 +373,191 @@ TEST_F(TestFileOpsService, SourceRemovalFailureIsWarningAndKeepsBothCopies) {
     const auto close = qScopeGuard([holder] {
         CloseHandle(holder);
     });
+    const int expectedError = int(ERROR_SHARING_VIOLATION);
+    const QString nativeTag = QStringLiteral("Win32 %1").arg(expectedError);
+#else
+    const auto capability = coretest::unwritableDirectories();
+    if(!capability.ok)
+        GTEST_SKIP() << qPrintable(capability.reason);
+    ASSERT_TRUE(QFile::setPermissions(path("source"), QFile::ReadOwner | QFile::ExeOwner));
+    const auto restore = qScopeGuard([&] {
+        QFile::setPermissions(path("source"), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    });
+    const int expectedError = EACCES;
+    const QString nativeTag = QStringLiteral("errno %1").arg(expectedError);
+#endif
+    ASSERT_NE(m_service.start({source}, path("destination"), FileOpsService::Mode::Move), 0U);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_EQ(m_summary.completed, 1U);
+    EXPECT_EQ(m_summary.failed, 1U);
+    EXPECT_EQ(m_summary.warnings, 0U);
+    EXPECT_EQ(m_summary.succeeded, 0U);
+    ASSERT_EQ(m_items.size(), 1U);
+    EXPECT_EQ(m_conflicts.size(), 1U);
+    EXPECT_EQ(m_items.front().result, FileOpResult::OTHER_ERROR);
+    EXPECT_FALSE(m_items.front().sourceRemoved);
+    EXPECT_EQ(m_items.front().result.nativeError, expectedError) << qPrintable(m_items.front().result.detail);
+    EXPECT_TRUE(m_items.front().result.detail.contains(nativeTag));
+    EXPECT_EQ(contents(source), QByteArray("kept source"));
+    EXPECT_EQ(contents(destination), QByteArray("old destination"));
+    EXPECT_TRUE(backups().isEmpty());
+
+    ASSERT_NE(m_service.start({source}, path("empty-destination"), FileOpsService::Mode::Move), 0U);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 2U, 5000);
+    EXPECT_EQ(m_summary.completed, 1U);
+    EXPECT_EQ(m_summary.failed, 1U);
+    EXPECT_EQ(m_summary.warnings, 0U);
+    EXPECT_EQ(m_summary.succeeded, 0U);
+    ASSERT_EQ(m_items.size(), 2U);
+    EXPECT_EQ(m_conflicts.size(), 1U);
+    EXPECT_EQ(m_items.back().result, FileOpResult::OTHER_ERROR);
+    EXPECT_FALSE(m_items.back().sourceRemoved);
+    EXPECT_EQ(m_items.back().result.nativeError, expectedError) << qPrintable(m_items.back().result.detail);
+    EXPECT_TRUE(m_items.back().result.detail.contains(nativeTag));
+    EXPECT_EQ(contents(source), QByteArray("kept source"));
+    EXPECT_FALSE(QFileInfo::exists(path("empty-destination/file.txt")));
+    EXPECT_TRUE(backups(path("empty-destination")).isEmpty());
+}
+
+TEST_F(TestFileOpsService, SameDeviceOverwriteMovePreservesFileIdentityAtUnicodePaths) {
+    const QString source = makeFile(QStringLiteral("来源/画像-Ж.txt"), "source identity");
+    const QString alias = path(QStringLiteral("别名-Ж.txt"));
+    std::error_code error;
+    std::filesystem::create_hard_link(coretest::nativePath(source), coretest::nativePath(alias), error);
+    if(error)
+        GTEST_SKIP() << "host cannot create a hard-link identity probe: " << error.message();
+    const QString destinationDirectory = path(QStringLiteral("移動先"));
+    const QString destination = makeFile(QStringLiteral("移動先/画像-Ж.txt"), "old destination");
+    overwrite();
+
+    ASSERT_NE(m_service.start({source}, destinationDirectory, FileOpsService::Mode::Move), 0U);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_EQ(m_summary.completed, 1U);
+    EXPECT_EQ(m_summary.succeeded, 1U);
+    EXPECT_EQ(m_summary.failed, 0U);
+    EXPECT_EQ(m_summary.warnings, 0U);
+    EXPECT_EQ(m_conflicts.size(), 1U);
+    ASSERT_EQ(m_items.size(), 1U);
+    EXPECT_EQ(m_items.front().sourcePath, source);
+    EXPECT_EQ(m_items.front().destinationPath, destination);
+    EXPECT_TRUE(m_items.front().sourceRemoved);
+    EXPECT_EQ(m_items.front().result, FileOpResult::SUCCESS);
+    EXPECT_FALSE(QFileInfo::exists(source));
+    EXPECT_EQ(contents(destination), QByteArray("source identity"));
+    EXPECT_TRUE(std::filesystem::equivalent(coretest::nativePath(alias), coretest::nativePath(destination), error));
+    EXPECT_FALSE(error) << error.message();
+    EXPECT_TRUE(backups(destinationDirectory).isEmpty());
+}
+
+TEST_F(TestFileOpsService, MovesRelativeAndDanglingSymlinksWithoutChangingLinkTextOrTargets) {
+    const QString target = makeFile("links/target.txt", "precious target");
+    ASSERT_TRUE(QDir().mkdir(path("links/source")));
+    const QString relative = path("links/source/relative-link");
+    const QString dangling = path("links/source/dangling-link");
+    const QString relativeText = QStringLiteral("../target.txt");
+    const QString danglingText = QStringLiteral("../missing.txt");
+    if(!FileOperations::createSymlink(relativeText, relative))
+        GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
+    ASSERT_TRUE(FileOperations::createSymlink(danglingText, dangling));
+    std::error_code error;
+    ASSERT_EQ(std::filesystem::read_symlink(coretest::nativePath(relative), error), coretest::nativePath(relativeText));
+    ASSERT_FALSE(error) << error.message();
+    ASSERT_EQ(std::filesystem::read_symlink(coretest::nativePath(dangling), error), coretest::nativePath(danglingText));
+    ASSERT_FALSE(error) << error.message();
+    makeFile("links/destination/relative-link", "old relative destination");
+    makeFile("links/destination/dangling-link", "old dangling destination");
+    overwrite();
+
+    ASSERT_NE(m_service.start({relative, dangling}, path("links/destination"), FileOpsService::Mode::Move), 0U);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_EQ(m_summary.completed, 2U);
+    EXPECT_EQ(m_summary.succeeded, 2U);
+    EXPECT_EQ(m_summary.failed, 0U);
+    EXPECT_EQ(m_summary.warnings, 0U);
+    EXPECT_EQ(m_conflicts.size(), 2U);
+    ASSERT_EQ(m_items.size(), 2U);
+    for(const auto &item : m_items) {
+        EXPECT_TRUE(item.sourceRemoved);
+        EXPECT_EQ(item.result, FileOpResult::SUCCESS) << qPrintable(item.result.detail);
+    }
+    EXPECT_FALSE(QFileInfo(relative).isSymLink());
+    EXPECT_FALSE(QFileInfo(dangling).isSymLink());
+    const QString movedRelative = path("links/destination/relative-link");
+    const QString movedDangling = path("links/destination/dangling-link");
+    EXPECT_TRUE(QFileInfo(movedRelative).isSymLink());
+    EXPECT_TRUE(QFileInfo(movedDangling).isSymLink());
+    EXPECT_EQ(std::filesystem::read_symlink(coretest::nativePath(movedRelative), error),
+              coretest::nativePath(relativeText));
+    EXPECT_FALSE(error) << error.message();
+    EXPECT_EQ(std::filesystem::read_symlink(coretest::nativePath(movedDangling), error),
+              coretest::nativePath(danglingText));
+    EXPECT_FALSE(error) << error.message();
+    EXPECT_EQ(contents(movedRelative), QByteArray("precious target"));
+    EXPECT_EQ(contents(target), QByteArray("precious target"));
+    EXPECT_FALSE(QFileInfo::exists(movedDangling));
+    EXPECT_FALSE(QFileInfo::exists(path("links/missing.txt")));
+    EXPECT_TRUE(backups(path("links/destination")).isEmpty());
+}
+
+TEST_F(TestFileOpsService, CrossDeviceMoveFallsBackToCopyAndRemovesSource) {
+    auto crossDevice = coretest::crossDeviceTempDir(path(""));
+    if(!crossDevice.directory)
+        GTEST_SKIP() << qPrintable(crossDevice.reason);
+    const QString source = makeFile("source/file.txt", "copied across devices");
+    const QString destinationDirectory = crossDevice.directory->path();
+    const QString destination = crossDevice.directory->filePath("file.txt");
+    {
+        QFile old(destination);
+        ASSERT_TRUE(old.open(QIODevice::WriteOnly));
+        ASSERT_EQ(old.write("old destination"), 15);
+    }
+    overwrite();
+
+    ASSERT_NE(m_service.start({source}, destinationDirectory, FileOpsService::Mode::Move), 0U);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_EQ(m_summary.completed, 1U);
+    EXPECT_EQ(m_summary.succeeded, 1U);
+    EXPECT_EQ(m_summary.failed, 0U);
+    EXPECT_EQ(m_summary.warnings, 0U);
+    EXPECT_EQ(m_conflicts.size(), 1U);
+    ASSERT_EQ(m_items.size(), 1U);
+    EXPECT_TRUE(m_items.front().sourceRemoved);
+    EXPECT_EQ(m_items.front().result, FileOpResult::SUCCESS) << qPrintable(m_items.front().result.detail);
+    EXPECT_FALSE(QFileInfo::exists(source));
+    EXPECT_EQ(contents(destination), QByteArray("copied across devices"));
+    EXPECT_TRUE(backups(destinationDirectory).isEmpty());
+}
+
+TEST_F(TestFileOpsService, CrossDeviceSourceRemovalFailureIsWarningAndKeepsBothCopies) {
+    auto crossDevice = coretest::crossDeviceTempDir(path(""));
+    if(!crossDevice.directory)
+        GTEST_SKIP() << qPrintable(crossDevice.reason);
+    const QString source = makeFile("source/file.txt", "copied across devices");
+    const QString destinationDirectory = crossDevice.directory->path();
+    const QString destination = crossDevice.directory->filePath("file.txt");
+    {
+        QFile old(destination);
+        ASSERT_TRUE(old.open(QIODevice::WriteOnly));
+        ASSERT_EQ(old.write("old destination"), 15);
+    }
+    overwrite();
+#ifdef Q_OS_WIN
+    const QString native = QDir::toNativeSeparators(source);
+    const HANDLE holder =
+        CreateFileW(reinterpret_cast<LPCWSTR>(native.utf16()), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+    const auto close = qScopeGuard([holder] {
+        CloseHandle(holder);
+    });
+    const QString probe = QDir::toNativeSeparators(crossDevice.directory->filePath("locked-source-probe"));
+    const BOOL renamed = MoveFileExW(reinterpret_cast<LPCWSTR>(native.utf16()),
+                                     reinterpret_cast<LPCWSTR>(probe.utf16()), MOVEFILE_WRITE_THROUGH);
+    const DWORD renameError = renamed ? ERROR_SUCCESS : GetLastError();
+    ASSERT_FALSE(renamed);
+    if(renameError != ERROR_NOT_SAME_DEVICE)
+        GTEST_SKIP() << "locked-source rename reports Win32 " << renameError
+                     << " before cross-device detection; copy/remove cannot be reached";
 #else
     const auto capability = coretest::unwritableDirectories();
     if(!capability.ok)
@@ -377,15 +567,21 @@ TEST_F(TestFileOpsService, SourceRemovalFailureIsWarningAndKeepsBothCopies) {
         QFile::setPermissions(path("source"), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     });
 #endif
-    m_service.start({source}, path("destination"), FileOpsService::Mode::Move);
+
+    ASSERT_NE(m_service.start({source}, destinationDirectory, FileOpsService::Mode::Move), 0U);
     ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_EQ(m_summary.completed, 1U);
     EXPECT_EQ(m_summary.warnings, 1U);
     EXPECT_EQ(m_summary.failed, 0U);
+    EXPECT_EQ(m_summary.succeeded, 0U);
+    EXPECT_EQ(m_conflicts.size(), 1U);
     ASSERT_EQ(m_items.size(), 1U);
+    EXPECT_FALSE(m_items.front().sourceRemoved);
     EXPECT_EQ(m_items.front().result, FileOpResult::SOURCE_NOT_REMOVED);
     EXPECT_FALSE(m_items.front().result.detail.isEmpty());
-    EXPECT_EQ(contents(source), QByteArray("copied"));
-    EXPECT_EQ(contents(path("destination/file.txt")), QByteArray("copied"));
+    EXPECT_EQ(contents(source), QByteArray("copied across devices"));
+    EXPECT_EQ(contents(destination), QByteArray("copied across devices"));
+    EXPECT_TRUE(backups(destinationDirectory).isEmpty());
 }
 
 TEST_F(TestFileOpsService, DestructionWhileAwaitingConflictNeverWaitsForGuiReply) {

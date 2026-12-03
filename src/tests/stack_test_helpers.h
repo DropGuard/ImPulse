@@ -14,8 +14,13 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QStorageInfo>
 #include <QString>
+#include <QStringList>
 #include <QTemporaryDir>
+#include <filesystem>
+#include <memory>
+#include <utility>
 
 #include "components/actionmanager/actionmanager.h"
 #include "components/scriptmanager/scriptmanager.h"
@@ -122,6 +127,59 @@ struct Capability {
     bool ok = false;
     QString reason;
 };
+
+inline std::filesystem::path nativePath(const QString &path) {
+#ifdef Q_OS_WIN
+    return std::filesystem::path(path.toStdWString());
+#else
+    return std::filesystem::u8path(path.toUtf8().constData());
+#endif
+}
+
+struct CrossDeviceTempDir {
+    std::unique_ptr<QTemporaryDir> directory;
+    QString reason;
+};
+
+// Find a writable second filesystem, proving EXDEV with a native rename rather
+// than inferring it from a mount name or from Qt's copy-capable rename.
+inline CrossDeviceTempDir crossDeviceTempDir(const QString &sourceDirectory) {
+    QTemporaryDir sourceProbe(QDir(sourceDirectory).filePath(QStringLiteral("cross-device-source-XXXXXX")));
+    if(!sourceProbe.isValid())
+        return {nullptr, QStringLiteral("could not stage the cross-device source probe")};
+    QStringList candidates{qEnvironmentVariable("QIMGV_TEST_CROSS_DEVICE_DIR"), QStringLiteral("/dev/shm"),
+                           QDir::tempPath()};
+    const auto volumes = QStorageInfo::mountedVolumes();
+    for(const QStorageInfo &storage : volumes) {
+        if(storage.isReady() && !storage.isReadOnly())
+            candidates.append(storage.rootPath());
+    }
+    candidates.removeDuplicates();
+    int probeIndex = 0;
+    for(const QString &base : std::as_const(candidates)) {
+        if(base.isEmpty() || !QDir(base).exists())
+            continue;
+        auto destination = std::make_unique<QTemporaryDir>(QDir(base).filePath(QStringLiteral("impulse-exdev-XXXXXX")));
+        if(!destination->isValid())
+            continue;
+        const QString from = sourceProbe.filePath(QStringLiteral("probe-%1").arg(probeIndex++));
+        const QString to = destination->filePath(QStringLiteral("probe"));
+        QFile probe(from);
+        if(!probe.open(QIODevice::WriteOnly))
+            return {nullptr, QStringLiteral("could not write the cross-device source probe")};
+        probe.close();
+        std::error_code error;
+        std::filesystem::rename(nativePath(from), nativePath(to), error);
+        if(error == std::errc::cross_device_link)
+            return {std::move(destination), {}};
+        if(!error) {
+            QFile::remove(to);
+            continue;
+        }
+        QFile::remove(from);
+    }
+    return {nullptr, QStringLiteral("no writable second filesystem returns a cross-device rename error")};
+}
 
 // The premise "a directory that refuses file creation". The probe stages
 // 0x5555 on a throwaway and tries to create inside — and the WRITE is the

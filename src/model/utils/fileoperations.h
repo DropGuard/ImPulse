@@ -43,10 +43,9 @@ struct FileOpResult {
         DESTINATION_DOES_NOT_EXIST,
         DIRECTORY_NOT_EMPTY,
         NOTHING_TO_DO, // todo: maybe just return SUCCESS?
-        // A cross-directory move copies, then removes the source. The copy landed
-        // and the source removal did not: the file exists at BOTH paths, and the
-        // caller must say so rather than report a failure that contradicts what
-        // the user can see at the destination.
+        // A copy/remove move landed the copy but could not remove the source:
+        // the file exists at BOTH paths. The caller must report that state
+        // rather than a failure that contradicts the visible destination.
         SOURCE_NOT_REMOVED,
         OTHER_ERROR
     };
@@ -86,10 +85,13 @@ class FileOperations {
   public:
     static void copyFileTo(const QString &srcFilePath, const QString &destDirPath, bool force, FileOpResult &result);
     static void moveFileTo(const QString &srcFilePath, const QString &destDirPath, bool force, FileOpResult &result);
-    // A single regular file or symlink, never its target. Forced replacement
-    // displaces the destination and restores it if the copy cannot land.
+    // A single regular file or symlink, never its target. Moves try a native
+    // no-replace rename first; only cross-device moves copy then remove. Forced
+    // replacement restores the displaced destination if the transfer cannot land.
+    // sourceRemoved reports the completed filesystem action independently of
+    // later backup-cleanup errors. It remains false until the source is removed.
     static FileOpResult transferEntryToPath(const QString &sourcePath, const QString &destinationPath, bool move,
-                                            bool overwrite);
+                                            bool overwrite, bool *sourceRemoved = nullptr);
     // The backup name is claimed by a no-replace rename; failure leaves the
     // entry at its original path. Only files and links may be displaced.
     static FileOpResult backupEntry(const QString &path, QString &backupPath);
