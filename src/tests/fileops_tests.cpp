@@ -158,8 +158,10 @@ TEST_F(TestFileOps, openSharedAllowsRenameWhileReaderIsAlive) {
     EXPECT_EQ(holder.error(), QFileDevice::NoError);
 }
 
-#ifdef Q_OS_WIN
 TEST_F(TestFileOps, readSharedReleasesWindowsHandleAndRefreshesNativeErrors) {
+#ifndef Q_OS_WIN
+    GTEST_SKIP() << "Windows file-sharing and native-error contract";
+#else
     resetFixture();
     const QByteArray bytes("shared bytes");
     const QString src = makeFile(m_fixtureDir + "/shared.bin", bytes);
@@ -206,8 +208,8 @@ TEST_F(TestFileOps, readSharedReleasesWindowsHandleAndRefreshesNativeErrors) {
     EXPECT_EQ(result, FileOpResult::SUCCESS);
     EXPECT_EQ(result.nativeError, 0);
     EXPECT_TRUE(result.detail.isEmpty());
-}
 #endif
+}
 
 TEST_F(TestFileOps, copyFileToCopiesContentKeepsSourceAndRestoresTimestamps) {
     resetFixture();
@@ -410,7 +412,10 @@ TEST_F(TestFileOps, backupAndRestoreUseNoReplaceAndPreserveDanglingLinks) {
     const FileOpResult backedUp = FileOperations::backupEntry(source, backup);
     ASSERT_EQ(backedUp, FileOpResult::SUCCESS) << qPrintable(backedUp.detail);
     ASSERT_TRUE(QFileInfo(backup).isSymLink()) << "backup must move the link entry, not copy its target";
-    EXPECT_FALSE(QFileInfo::exists(backup)); // the target is still dangling
+    // Qt on Windows reports the native link entry as existing even when its target is absent.
+    std::error_code error;
+    EXPECT_FALSE(std::filesystem::exists(coretest::nativePath(backup), error));
+    EXPECT_FALSE(error) << error.message();
     EXPECT_FALSE(QFileInfo::exists(source));
 
     makeFile(source, "new destination");
@@ -423,7 +428,8 @@ TEST_F(TestFileOps, backupAndRestoreUseNoReplaceAndPreserveDanglingLinks) {
     const FileOpResult restored = FileOperations::restoreBackup(backup, source);
     EXPECT_EQ(restored, FileOpResult::SUCCESS) << qPrintable(restored.detail);
     EXPECT_TRUE(QFileInfo(source).isSymLink());
-    EXPECT_FALSE(QFileInfo::exists(source));
+    EXPECT_FALSE(std::filesystem::exists(coretest::nativePath(source), error));
+    EXPECT_FALSE(error) << error.message();
 }
 
 TEST_F(TestFileOps, backupAndRestoreNeverCopyThroughAnOccupiedDanglingPath) {

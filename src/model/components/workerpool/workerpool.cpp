@@ -54,7 +54,7 @@ void WorkerPool::enqueue(PoolOwner owner, int priority, std::unique_ptr<PoolJob>
     }
     m_workAvailable.notify_all();
     // logged outside the lock: a stderr write must not pace the workers
-    qCDebug(lcSchedPool) << "submit owner" << static_cast<int>(owner) << "prio" << priority << "seq" << seq;
+    qCDebug(lcSchedPool, ) << "submit owner" << static_cast<int>(owner) << "prio" << priority << "seq" << seq;
 }
 
 std::vector<std::unique_ptr<PoolJob>> WorkerPool::drain(PoolOwner owner) {
@@ -74,7 +74,7 @@ std::vector<std::unique_ptr<PoolJob>> WorkerPool::drain(PoolOwner owner) {
         }
     }
     if(!taken.empty())
-        qCDebug(lcSchedPool) << "drain owner" << static_cast<int>(owner) << "took" << taken.size();
+        qCDebug(lcSchedPool, ) << "drain owner" << static_cast<int>(owner) << "took" << taken.size();
     m_idle.notify_all();
     return taken;
 }
@@ -170,14 +170,14 @@ void WorkerPool::workerLoop(bool serial) {
             --m_unobserved[entry.owner]; // discarded at the pop: no run, no delivery, nothing to observe
             m_idle.notify_all();         // the queue just shrank: waiters re-check
             lock.unlock();
-            qCDebug(lcSchedPool) << "discard cancelled owner" << static_cast<int>(entry.owner) << "seq" << entry.seq;
+            qCDebug(lcSchedPool, ) << "discard cancelled owner" << static_cast<int>(entry.owner) << "seq" << entry.seq;
             entry.job.reset(); // destroyed outside the lock, like every job
             lock.lock();
             continue;
         }
         m_running.push_back(Running{entry.owner, job, serial});
         lock.unlock(); // the lock never spans run()
-        qCDebug(lcSchedPool) << "run owner" << static_cast<int>(entry.owner) << "seq" << entry.seq;
+        qCDebug(lcSchedPool, ) << "run owner" << static_cast<int>(entry.owner) << "seq" << entry.seq;
         job->run(); // queued signal delivery needs nothing from us
         // Observe the completion on the constructing thread. Posted after
         // run() returned and therefore after the emit inside run() posted its

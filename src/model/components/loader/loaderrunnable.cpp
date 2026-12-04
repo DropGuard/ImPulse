@@ -28,6 +28,6 @@ void LoaderRunnable::run() {
     // the RESULT decides the tier: only formats with native scaled decode
     // (JPEG) produce a tier-1 image; everything else decodes full here
     bool resultScaled = m_scaled && image.has_value() && (*image)->isScaledResult();
-    qCDebug(lcLoaderPerf) << "L:" << t.elapsed() << "ms" << (resultScaled ? "[scaled]" : "[full]");
+    qCDebug(lcLoaderPerf, ) << "L:" << t.elapsed() << "ms" << (resultScaled ? "[scaled]" : "[full]");
     emit finished(image, m_path, resultScaled);
 }

@@ -44,8 +44,15 @@ class EngineStackTree : public ::testing::Environment {
     }
 };
 
+::testing::Environment *registerEngineStackTree() noexcept {
+    try {
+        return ::testing::AddGlobalTestEnvironment(new EngineStackTree);
+    } catch(...) {
+        qFatal("Could not register engine_stack test environment");
+    }
+}
+
 // GoogleTest owns the pointer from here on.
-[[maybe_unused]] const ::testing::Environment *const engineStackTree =
-    ::testing::AddGlobalTestEnvironment(new EngineStackTree);
+[[maybe_unused]] const ::testing::Environment *const engineStackTree = registerEngineStackTree();
 
 } // namespace

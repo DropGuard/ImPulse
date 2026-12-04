@@ -810,36 +810,40 @@ FileOpsService::FileOpsService(WorkerPool &pool, QObject *parent) : QObject(pare
 }
 
 FileOpsService::~FileOpsService() {
-    m_closing = true;
-    // No worker ever waits for a conflict reply. Drain first: the pool may
-    // silently discard a marked queued job without calling its run().
-    auto drained = m_pool.drain(PoolOwner::FileOps);
-    m_pool.cancel(PoolOwner::FileOps);
-    m_pool.waitForOwner(PoolOwner::FileOps);
-    if(m_operation && m_operation->state->started) {
-        // Queued Qt deliveries die with their receiver. Retain the actual
-        // reports so shutdown cannot silently lose a completed item's outcome,
-        // or the only location of a displaced destination.
-        const auto logReport = [](const std::shared_ptr<Report> &report) {
-            if(!report)
-                return;
-            for(size_t index = report->observedItems; index < report->items.size(); ++index) {
-                const ItemResult &item = report->items[index];
-                qInfo().noquote() << "[FileOpsService] shutdown:" << item.sourcePath << "->" << item.destinationPath
-                                  << FileOperations::decodeResult(item.result);
-            }
-            report->observedItems = report->items.size();
-        };
-        logReport(m_operation->deliveringReport);
-        logReport(m_operation->pendingReport);
-        // Close the iterator and retain/report backups on a worker. Consume the
-        // report directly after the barrier, without UI callbacks in a destructor.
-        auto finalReport = std::make_shared<Report>();
-        m_pool.submit(PoolOwner::FileOps, -1,
-                      std::make_unique<FileOpsJob>(this, m_operation->id, m_operation->state, true, std::nullopt,
-                                                   QString(), finalReport));
+    try {
+        m_closing = true;
+        // No worker ever waits for a conflict reply. Drain first: the pool may
+        // silently discard a marked queued job without calling its run().
+        auto drained = m_pool.drain(PoolOwner::FileOps);
+        m_pool.cancel(PoolOwner::FileOps);
         m_pool.waitForOwner(PoolOwner::FileOps);
-        logReport(finalReport);
+        if(m_operation && m_operation->state->started) {
+            // Queued Qt deliveries die with their receiver. Retain the actual
+            // reports so shutdown cannot silently lose a completed item's outcome,
+            // or the only location of a displaced destination.
+            const auto logReport = [](const std::shared_ptr<Report> &report) {
+                if(!report)
+                    return;
+                for(size_t index = report->observedItems; index < report->items.size(); ++index) {
+                    const ItemResult &item = report->items[index];
+                    qInfo().noquote() << "[FileOpsService] shutdown:" << item.sourcePath << "->" << item.destinationPath
+                                      << FileOperations::decodeResult(item.result);
+                }
+                report->observedItems = report->items.size();
+            };
+            logReport(m_operation->deliveringReport);
+            logReport(m_operation->pendingReport);
+            // Close the iterator and retain/report backups on a worker. Consume the
+            // report directly after the barrier, without UI callbacks in a destructor.
+            auto finalReport = std::make_shared<Report>();
+            m_pool.submit(PoolOwner::FileOps, -1,
+                          std::make_unique<FileOpsJob>(this, m_operation->id, m_operation->state, true, std::nullopt,
+                                                       QString(), finalReport));
+            m_pool.waitForOwner(PoolOwner::FileOps);
+            logReport(finalReport);
+        }
+    } catch(...) {
+        qFatal("FileOpsService shutdown cleanup failed");
     }
 }
 

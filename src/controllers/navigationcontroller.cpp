@@ -883,10 +883,10 @@ void NavigationController::onModelItemReady(std::shared_ptr<Image> img, const QS
         // ever starting a decode; at rest the dwell is the only cost, and it
         // is invisible behind the tier-1 image already on screen.
         if(scaled) {
-            qCDebug(lcSchedNav) << "dwell scheduled" << path << UpgradeDwellMs << "ms";
+            qCDebug(lcSchedNav, ) << "dwell scheduled" << path << UpgradeDwellMs << "ms";
             m_scheduler.after(UpgradeDwellMs, this, [this, path] {
                 const bool holds = m_state->currentFilePath == path;
-                qCDebug(lcSchedNav) << "dwell fired" << path << (holds ? "upgrade" : "superseded");
+                qCDebug(lcSchedNav, ) << "dwell fired" << path << (holds ? "upgrade" : "superseded");
                 if(holds)
                     m_model->upgradeToFull(path);
             });

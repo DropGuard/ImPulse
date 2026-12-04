@@ -122,7 +122,7 @@ bool DirectoryModel::loaderBusy() const {
 
 void DirectoryModel::onImageReady(std::shared_ptr<Image> img, const QString &path, bool scaled) {
     if(redisplayHeld(path)) {
-        qCDebug(lcSchedModel) << "frame withheld: a save or reload owns" << path;
+        qCDebug(lcSchedModel, ) << "frame withheld: a save or reload owns" << path;
         return;
     }
     if(!publishImage(img, path, scaled))
@@ -145,8 +145,8 @@ bool DirectoryModel::publishImage(const std::shared_ptr<Image> &img, const QStri
     const QDateTime onDisk = m_dirManager.lastModified(path);
     if(onDisk.isValid() && onDisk != img->lastModified() && m_staleRetried.value(path) != onDisk) {
         m_staleRetried.insert(path, onDisk);
-        qCDebug(lcSchedModel) << "stale frame, one retry" << path << "decoded" << img->lastModified() << "disk"
-                              << onDisk;
+        qCDebug(lcSchedModel, ) << "stale frame, one retry" << path << "decoded" << img->lastModified() << "disk"
+                                << onDisk;
         return false;
     }
     m_staleRetried.remove(path);
@@ -897,6 +897,6 @@ void DirectoryModel::upgradeToFull(const QString &filePath) {
     if(listed && !loading && scaledCached)
         m_loader.loadAsyncFull(filePath, LoadPolicy::fromSettings());
     else
-        qCDebug(lcSchedModel) << "upgrade refused" << filePath << "listed" << listed << "loading" << loading
-                              << "scaledCached" << scaledCached;
+        qCDebug(lcSchedModel, ) << "upgrade refused" << filePath << "listed" << listed << "loading" << loading
+                                << "scaledCached" << scaledCached;
 }

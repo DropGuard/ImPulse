@@ -520,7 +520,9 @@ TEST_F(TestFileOpsService, MovesRelativeAndDanglingSymlinksWithoutChangingLinkTe
     EXPECT_FALSE(error) << error.message();
     EXPECT_EQ(contents(movedRelative), QByteArray("precious target"));
     EXPECT_EQ(contents(target), QByteArray("precious target"));
-    EXPECT_FALSE(QFileInfo::exists(movedDangling));
+    // Follow the target: QFileInfo::exists observes native link entries on Windows.
+    EXPECT_FALSE(std::filesystem::exists(coretest::nativePath(movedDangling), error));
+    EXPECT_FALSE(error) << error.message();
     EXPECT_FALSE(QFileInfo::exists(path("links/missing.txt")));
     EXPECT_TRUE(backups(path("links/destination")).isEmpty());
 }
@@ -580,7 +582,9 @@ TEST_F(TestFileOpsService, SameDeviceDirectoryMoveRetainsIdentityAndReportsEvery
         EXPECT_EQ(std::filesystem::read_symlink(coretest::nativePath(movedDangling), error),
                   coretest::nativePath(danglingText));
         EXPECT_FALSE(error) << error.message();
-        EXPECT_FALSE(QFileInfo::exists(movedDangling));
+        // Follow the target: QFileInfo::exists observes native link entries on Windows.
+        EXPECT_FALSE(std::filesystem::exists(coretest::nativePath(movedDangling), error));
+        EXPECT_FALSE(error) << error.message();
         EXPECT_FALSE(QFileInfo::exists(path("destination/external")));
     }
     EXPECT_TRUE(backups().isEmpty());
@@ -913,21 +917,34 @@ TEST_F(TestFileOpsService, TrailingSlashAndDotKeepTheSourceDirectoryName) {
     EXPECT_FALSE(QFileInfo::exists(path("second-destination/child.txt")));
 }
 
-TEST_F(TestFileOpsService, SourceAncestorsResolveSymlinksBeforeDotDotWithoutFollowingRootLink) {
+TEST_F(TestFileOpsService, SourceAncestorsFollowNativeDotDotSemanticsWithoutFollowingRootLink) {
     makeFile("actual/folder/child.txt", "physical source");
     makeFile("folder/child.txt", "lexical decoy");
-    ASSERT_TRUE(QDir().mkpath(path("actual/inner")));
+    makeFile("actual/inner/child.txt", "ancestor source");
     if(!FileOperations::createSymlink(path("actual/inner"), path("alias")))
         GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
     FileOpsService::Options options;
     options.createDestination = true;
     m_service.start({path("alias/../folder")}, path("destination"), FileOpsService::Mode::Move, options);
     ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+#ifdef Q_OS_WIN
+    // Win32 collapses ".." before resolving native directory symlinks.
+    EXPECT_EQ(contents(path("destination/folder/child.txt")), QByteArray("lexical decoy"));
+    EXPECT_EQ(contents(path("actual/folder/child.txt")), QByteArray("physical source"));
+    EXPECT_FALSE(QFileInfo::exists(path("folder")));
+#else
+    // POSIX traverses the symlink before applying "..".
     EXPECT_EQ(contents(path("destination/folder/child.txt")), QByteArray("physical source"));
     EXPECT_EQ(contents(path("folder/child.txt")), QByteArray("lexical decoy"));
     EXPECT_FALSE(QFileInfo::exists(path("actual/folder")));
-    m_service.start({path("alias")}, path("second-destination"), FileOpsService::Mode::Copy, options);
+#endif
+    // Without "..", an ancestor symlink must be followed on both platforms.
+    m_service.start({path("alias/child.txt")}, path("ancestor-destination"), FileOpsService::Mode::Move, options);
     ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 2U, 5000);
+    EXPECT_EQ(contents(path("ancestor-destination/child.txt")), QByteArray("ancestor source"));
+    EXPECT_FALSE(QFileInfo::exists(path("actual/inner/child.txt")));
+    m_service.start({path("alias")}, path("second-destination"), FileOpsService::Mode::Copy, options);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 3U, 5000);
     EXPECT_TRUE(QFileInfo(path("second-destination/alias")).isSymLink());
 }
 

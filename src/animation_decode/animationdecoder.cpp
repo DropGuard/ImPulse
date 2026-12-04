@@ -28,7 +28,7 @@ QSize gifLogicalScreen(const QByteArray &bytes) {
     if(bytes.size() < 10 || (!bytes.startsWith("GIF87a") && !bytes.startsWith("GIF89a")))
         return {};
     const auto littleEndian16 = [&bytes](qsizetype offset) {
-        return int(quint8(bytes.at(offset))) | (int(quint8(bytes.at(offset + 1))) << 8);
+        return int(quint32(quint8(bytes.at(offset))) | (quint32(quint8(bytes.at(offset + 1))) << 8U));
     };
     return QSize(littleEndian16(6), littleEndian16(8));
 }
