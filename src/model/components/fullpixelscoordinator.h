@@ -26,6 +26,7 @@
 #include <QPointer>
 #include <algorithm>
 #include <functional>
+#include <utility>
 
 #include "documentinput.h"
 #include "fullpixelsjob.h"
@@ -41,6 +42,14 @@ class FullPixelsCoordinator : public QObject {
     using PixelCompletion = std::function<void(PixelResult)>;
 
     struct Deps {
+        Deps(WorkerPool &workerPool, quint64 &epoch,
+             std::function<DocumentInput::MirrorSnapshot(const QString &)> mirror,
+             std::function<DocumentInput::DraftSnapshot(const QString &)> draft,
+             std::function<std::shared_ptr<Image>(const QString &)> cached)
+            : pool(workerPool), directoryEpoch(epoch), mirrorAt(std::move(mirror)), draftAt(std::move(draft)),
+              cachedImage(std::move(cached)) {
+        }
+
         WorkerPool &pool;
         const quint64 &directoryEpoch;
         std::function<DocumentInput::MirrorSnapshot(const QString &)> mirrorAt;

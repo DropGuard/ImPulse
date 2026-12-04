@@ -537,6 +537,10 @@ TEST_F(TestImageOps, imageStaticLoadsCapturedIcoLayersByWidthAndKeepsTheFirstTie
         return ico;
     };
     struct IcoCase {
+        IcoCase(const char *description, QList<QSize> layerSizes, qsizetype selectedLayer)
+            : name(description), sizes(std::move(layerSizes)), selected(selectedLayer) {
+        }
+
         const char *name;
         QList<QSize> sizes;
         qsizetype selected;

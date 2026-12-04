@@ -363,6 +363,10 @@ TEST_F(TestCrop, cropPanelConnectionsDeliver) {
 // selects stays production's decision, asserted here through the outcomes.
 namespace {
 struct ArScenario {
+    ArScenario(const char *description, int handleIndex, QPoint drag, int anchorCorner)
+        : what(description), handle(handleIndex), delta(drag), anchor(anchorCorner) {
+    }
+
     const char *what;
     int handle;   // the overlay's own handle index (0..7)
     QPoint delta; // the drag, chosen to shrink inward

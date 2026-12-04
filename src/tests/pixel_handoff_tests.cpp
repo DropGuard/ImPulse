@@ -367,6 +367,10 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
     // Every assertion below reads its expectation here, so a failure names the
     // broken contract rather than a branch index.
     struct Verdict {
+        Verdict(OwnSavePublication event, bool shouldDeliver, QColor expectedPixel, const char *reason)
+            : publication(event), delivered(shouldDeliver), pixel(expectedPixel), why(reason) {
+        }
+
         OwnSavePublication publication;
         bool delivered;
         QColor pixel; // the expected first pixel when delivered
