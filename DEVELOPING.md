@@ -164,6 +164,16 @@ its full active display time before a single completion signal. Unknown frame
 counts remain playable with seeking controls disabled; changing the loop
 setting preserves pause state.
 
+**Action requirements apply at execution.** The action table marks resize,
+rotate, crop and flip as document edits. `ActionManager` checks the current
+navigation interaction state before delivering their business connections,
+including named invocation, menus and user-rebound Qt shortcuts. Only document
+interaction permits these edits; folder view refuses them silently and a
+slideshow asks the user to stop it first. Shortcut scope only controls key
+resolution. Save, save-as, discard, print and draft recovery retain their own
+selection and recovery semantics. The edit guard belongs to Core's QObject
+lifetime; once its owner is gone, document edits are refused.
+
 **An edit is a draft against a row, never a mutation of a file.**
 `DirectoryModel` holds the edited pixels keyed by draft, and the draft names
 its row by ID. The disk is reached only by an explicit save, which is refused

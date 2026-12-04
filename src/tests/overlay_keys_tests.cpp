@@ -141,7 +141,7 @@ TEST_F(TestOverlayKeys, saveConfirmOverlayAnswersItsKeys) {
     // ends at Core::requestSavePath, whose file dialog would block this
     // headless run forever, so its Core leg is disconnected and the
     // assertion is on the action emission itself
-    QObject::disconnect(actionManager->action("saveAs"), &QAction::triggered, nullptr, nullptr);
+    QObject::disconnect(actionManager->action("saveAs"), nullptr, &core.editing(), nullptr);
     QSignalSpy saveAction(actionManager->action("save"), &QAction::triggered);
     QSignalSpy saveAsAction(actionManager->action("saveAs"), &QAction::triggered);
     QSignalSpy folderViewAction(actionManager->action("folderView"), &QAction::triggered);
@@ -353,7 +353,7 @@ TEST_F(TestOverlayKeys, surfacesConsumeTheWalkButStillYieldDisplayKeys) {
     core.mainWindow()->overlays()->showSaveOverlay();
     auto *saveOverlay = core.mainWindow()->findChild<SaveConfirmOverlay *>();
     EXPECT_TRUE(saveOverlay && saveOverlay->isVisible());
-    QObject::disconnect(actionManager->action("saveAs"), &QAction::triggered, nullptr, nullptr);
+    QObject::disconnect(actionManager->action("saveAs"), nullptr, &core.editing(), nullptr);
     QSignalSpy saveAction(actionManager->action("save"), &QAction::triggered);
     press(saveOverlay, Qt::Key_Right, "Right");
     EXPECT_EQ(nextImage.count(), 0);

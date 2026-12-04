@@ -264,6 +264,13 @@ void Core::connectWindowComponents() {
 }
 
 void Core::initActions() {
+    actionManager->setDocumentEditGuard(this, [this] {
+        return m_nav->interactionState() == NavigationController::InteractionState::Document;
+    });
+    connect(actionManager, &ActionManager::documentEditRefused, m_nav, [this] {
+        if(m_nav->interactionState() == NavigationController::InteractionState::Slideshow)
+            m_nav->refuseEdit();
+    });
     actionManager->connectAction("nextImage", m_nav, &NavigationController::nextImage);
     actionManager->connectAction("prevImage", m_nav, &NavigationController::prevImage);
     actionManager->connectAction("resize", m_editing, &EditController::showResizeDialog);

@@ -49,20 +49,38 @@ ActionManager *ActionManager::getInstance() {
 // does nothing — exactly the silence R12 reads the table against the connects.
 void ActionManager::initActions() {
     for(const ActionDesc &row : ActionTable::kActions)
-        addAction(QString::fromLatin1(row.name));
+        addAction(QString::fromLatin1(row.name), row.requirement);
 }
 
-QAction *ActionManager::addAction(const QString &name) {
+QAction *ActionManager::addAction(const QString &name, ActionRequirement requirement) {
     if(m_actions.contains(name))
         qFatal("addAction: '%s' is already registered", qPrintable(name));
-    auto *a = new QAction(this);
+    auto *a = new RegisteredAction(requirement, this);
     a->setObjectName(name);
     // every projected shortcut is application-wide: the actions live on
     // ActionManager, not in any window's subtree, so a WindowShortcut context
     // could never resolve
     a->setShortcutContext(Qt::ApplicationShortcut);
     m_actions.insert(name, a);
+    connect(a, &QAction::triggered, this, [this, a](bool checked) {
+        if(allowAction(a))
+            emit a->invoked(checked);
+    });
     return a;
+}
+
+void ActionManager::setDocumentEditGuard(QObject *context, std::function<bool()> allowed) {
+    m_documentEditContext = context;
+    m_documentEditAllowed = std::move(allowed);
+}
+
+bool ActionManager::allowAction(const RegisteredAction *a) {
+    if(a->m_requirement == ActionRequirement::Unrestricted)
+        return true;
+    if(m_documentEditContext && m_documentEditAllowed && m_documentEditAllowed())
+        return true;
+    emit documentEditRefused();
+    return false;
 }
 //------------------------------------------------------------------------------
 // The keyboard projection. attachWindowSurface/attachGridSurface/setGridActive
@@ -824,10 +842,12 @@ const QList<QString> ActionManager::shortcutsForAction(const QString &action) {
 bool ActionManager::invokeAction(const QString &actionName) {
     ActionType type = validateAction(actionName);
     if(type == ActionType::ACTION_NORMAL) {
-        // validateAction just proved the lookup succeeds; trigger() on a
-        // stateless token is the whole dispatch — the same one-way fire the
-        // invokeMethod-by-name dance used to perform
-        m_actions.value(actionName)->trigger();
+        auto *a = m_actions.value(actionName);
+        if(!allowAction(a))
+            return false;
+        // Keep QAction observers and native keyboard delivery on the same
+        // trigger path. The relay rechecks the same pure predicate.
+        a->trigger();
         return true;
     } else if(type == ActionType::ACTION_SCRIPT) {
         QString scriptName = actionName;

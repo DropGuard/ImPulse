@@ -11,6 +11,7 @@
 #include <QApplication>
 
 #include "core_test_helpers.h"
+#include "manual_scheduler.h"
 #include "testhelpers.h"
 #include "core.h"
 #include "settings.h"
@@ -599,4 +600,117 @@ TEST_F(TestShortcutDelivery, replacingTheWindowSurfaceDetachesTheOldOne) {
 
     actionManager->attachWindowSurface(real);
     EXPECT_TRUE(real->actions().contains(fullscreen)) << "could not restore the real window";
+}
+
+// User bindings may move an edit verb out of its home scope. Both Qt's
+// global QAction carrier and the document/grid QShortcut carriers must
+// still enforce the same document-edit permission when they deliver it.
+TEST_F(TestShortcutDelivery, reboundEditsRespectDocumentStateThroughQtShortcutMap) {
+    ManualScheduler scheduler; // slideshow ticks cannot race the keyboard delivery assertions
+    Core::Deps deps;
+    deps.scheduler = &scheduler;
+    Core core(deps);
+    ASSERT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
+    ASSERT_TRUE(QTest::qWaitFor(
+        [&] {
+            return core.isSettled();
+        },
+        10000));
+    auto *mw = core.mainWindow();
+    mw->show();
+    ASSERT_TRUE(QTest::qWaitForWindowExposed(mw));
+    mw->activateWindow();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(mw));
+    mw->viewer()->setFocus(Qt::OtherFocusReason);
+    ASSERT_TRUE(QTest::qWaitFor(
+        [&] {
+            return mw->viewer()->hasFocus();
+        },
+        5000));
+
+    // Replace only the controller's business receivers. Keeping the registry's
+    // gate connected makes these counters execution witnesses without edits
+    // creating a draft that would prevent the later view/slideshow switches.
+    for(const char *name : {"rotateRight", "flipH"}) {
+        auto *action = actionManager->action(QString::fromLatin1(name));
+        ASSERT_NE(action, nullptr);
+        ASSERT_TRUE(QObject::disconnect(action, nullptr, &core.editing(), nullptr));
+    }
+    int rotations = 0;
+    int flips = 0;
+    QObject receiver;
+    actionManager->connectAction("rotateRight", &receiver, [&] {
+        ++rotations;
+    });
+    actionManager->connectAction("flipH", &receiver, [&] {
+        ++flips;
+    });
+    QSignalSpy refused(actionManager, &ActionManager::documentEditRefused);
+    ASSERT_TRUE(refused.isValid());
+
+    actionManager->insertShortcut(Scope::Global, "Ctrl+Shift+F6", "rotateRight");
+    actionManager->insertShortcut(Scope::Document, "Ctrl+Shift+F7", "flipH");
+    actionManager->insertShortcut(Scope::Grid, "Ctrl+Shift+F7", "flipH");
+    const auto modifiers = Qt::ControlModifier | Qt::ShiftModifier;
+
+    ASSERT_EQ(core.viewState().viewMode.value(), MODE_DOCUMENT);
+    ASSERT_FALSE(core.viewState().slideshow.value());
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F6, modifiers));
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F7, modifiers));
+    EXPECT_EQ(rotations, 1);
+    EXPECT_EQ(flips, 1);
+    EXPECT_EQ(refused.count(), 0);
+
+    core.startSlideshow();
+    ASSERT_TRUE(core.viewState().slideshow.value());
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F6, modifiers));
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F7, modifiers));
+    EXPECT_EQ(rotations, 1);
+    EXPECT_EQ(flips, 1);
+    EXPECT_EQ(refused.count(), 2); // both keys reached the gate; neither invoked the business receiver
+    EXPECT_TRUE(core.viewState().slideshow.value());
+
+    core.stopSlideshow();
+    ASSERT_FALSE(core.viewState().slideshow.value());
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F6, modifiers));
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F7, modifiers));
+    EXPECT_EQ(rotations, 2);
+    EXPECT_EQ(flips, 2);
+    EXPECT_EQ(refused.count(), 2);
+
+    core.enableFolderView();
+    ASSERT_EQ(core.viewState().viewMode.value(), MODE_FOLDERVIEW);
+    auto *grid = mw->getFolderView()->findChild<FolderGridView *>();
+    ASSERT_NE(grid, nullptr);
+    ASSERT_TRUE(QTest::qWaitFor(
+        [&] {
+            return grid->isVisible();
+        },
+        5000));
+    grid->setFocus(Qt::OtherFocusReason);
+    ASSERT_TRUE(QTest::qWaitFor(
+        [&] {
+            return grid->hasFocus();
+        },
+        5000));
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F6, modifiers));
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F7, modifiers));
+    EXPECT_EQ(rotations, 2);
+    EXPECT_EQ(flips, 2);
+    EXPECT_EQ(refused.count(), 4); // global and grid bindings cannot grant edit permission
+    EXPECT_EQ(core.viewState().viewMode.value(), MODE_FOLDERVIEW);
+
+    core.toggleFolderView();
+    ASSERT_EQ(core.viewState().viewMode.value(), MODE_DOCUMENT);
+    mw->viewer()->setFocus(Qt::OtherFocusReason);
+    ASSERT_TRUE(QTest::qWaitFor(
+        [&] {
+            return mw->viewer()->hasFocus();
+        },
+        5000));
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F6, modifiers));
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F7, modifiers));
+    EXPECT_EQ(rotations, 3);
+    EXPECT_EQ(flips, 3);
+    EXPECT_EQ(refused.count(), 4);
 }

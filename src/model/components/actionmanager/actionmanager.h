@@ -9,6 +9,8 @@
 #include <QDebug>
 #include <QStringList>
 #include <QAction>
+#include <QPointer>
+#include <functional>
 #include "shortcutbuilder.h"
 #include "components/scriptmanager/scriptmanager.h"
 #include "settings.h"
@@ -90,6 +92,26 @@ QString scopeLabel(Scope scope);
 QString scopeTag(Scope scope);
 // Parse a tag back; an unknown tag is the caller's error to handle.
 bool scopeFromTag(const QString &tag, Scope &out);
+
+// Execution requirements describe command semantics, independently of the
+// scopes users choose for their shortcuts.
+enum class ActionRequirement {
+    Unrestricted,
+    DocumentEdit
+};
+
+class RegisteredAction final : public QAction {
+    Q_OBJECT
+  public:
+    RegisteredAction(ActionRequirement requirement, QObject *parent) : QAction(parent), m_requirement(requirement) {
+    }
+
+  private:
+    friend class ActionManager;
+    const ActionRequirement m_requirement;
+    // Only ActionManager can relay a trigger after checking its requirement.
+    Q_SIGNAL void invoked(bool checked);
+};
 
 class ActionManager : public QObject {
     Q_OBJECT
@@ -196,7 +218,7 @@ class ActionManager : public QObject {
     // Every action is a QAction owned by this object's parent tree: the
     // standard Qt shape for what the hand-declared signal block used to be.
     // The registry's actions are stateless trigger tokens — trigger() fires
-    // triggered() into whatever Core connected, and that is the whole
+    // a checked invocation into whatever Core connected. That is the whole
     // contract. QAction's stateful face (checkable, checked, enabled) is
     // deliberately unused: state lives with its owners (WindowShell,
     // ViewerWidget, NavigationController), and mirroring it here is how
@@ -212,6 +234,9 @@ class ActionManager : public QObject {
     // QGuiApplicationPrivate::self, which a QCoreApplication leaves null —
     // the first registration would segfault there.
     QAction *action(const QString &name) const;
+    // The predicate is a pure pull from the owning controller. Without a live
+    // context, document edits fail closed; shortcut focus is not permission.
+    void setDocumentEditGuard(QObject *context, std::function<bool()> allowed);
     // Registration lives in actionmanager.cpp (initActions), connection in
     // core.cpp — two files that must agree, and a name that reaches here
     // without a registration is a typo the compiler cannot see. The qFatal
@@ -219,10 +244,10 @@ class ActionManager : public QObject {
     // suite's Core construction exercises every one of these connects.
     template <typename Receiver, typename Func>
     void connectAction(const QString &name, const Receiver *receiver, Func slot) {
-        QAction *a = action(name);
+        auto *a = m_actions.value(name, nullptr);
         if(!a)
             qFatal("connectAction: '%s' is not a registered action", qPrintable(name));
-        if(!QObject::connect(a, &QAction::triggered, receiver, slot))
+        if(!QObject::connect(a, &RegisteredAction::invoked, receiver, slot))
             qFatal("connectAction: '%s' could not be connected", qPrintable(name));
         m_connected.insert(name);
     }
@@ -301,10 +326,13 @@ class ActionManager : public QObject {
 
     // the registry's single registration point: one parented QAction per
     // name, every one of them a row of actions_table.h.
-    QAction *addAction(const QString &name);
+    QAction *addAction(const QString &name, ActionRequirement requirement);
     void initActions();
-    QMap<QString, QAction *> m_actions; // <name, trigger token>
-    QSet<QString> m_connected;          // the names connectAction has wired
+    bool allowAction(const RegisteredAction *action);
+    QMap<QString, RegisteredAction *> m_actions; // <name, trigger token>
+    QSet<QString> m_connected;                   // the names connectAction has wired
+    QPointer<QObject> m_documentEditContext;
+    std::function<bool()> m_documentEditAllowed;
 
     // the keyboard projection's state and its one apply-everything entry
     // point, called from every table mutation
@@ -353,7 +381,8 @@ class ActionManager : public QObject {
     // while one image is on screen — the walk, zoom, fit, the edit verbs and
     // the two commands that need the result to be visible. They used to live
     // in the global table with `if(viewMode == FOLDERVIEW) return` guards
-    // inside the commands; a binding that does not exist needs no guard.
+    // inside the commands. Execution requirements still apply when a user
+    // rebinds one of those commands into another scope.
     QMap<QString, QString> m_docDefaults, m_docShortcuts; // <shortcut, action>
 
     void initDefaults();
@@ -371,6 +400,7 @@ class ActionManager : public QObject {
     // them — invokeAction strips the prefix and fires this instead. R12
     // documents it as the expected connected-but-unregistered exception.
     void runScript(const QString &);
+    void documentEditRefused();
 };
 
 extern ActionManager *actionManager;

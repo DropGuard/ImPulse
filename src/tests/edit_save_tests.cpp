@@ -473,13 +473,11 @@ TEST_F(TestEditSave, theNavigationGateAsksTheDraftsNotTheDecoder) {
 }
 
 // The folder view edits nothing, however the command is reached. Its keymap
-// carries no edit binding, but invokeAction checks no scope, and the command
-// used to admit FolderView and loop over the whole multi-selection: every
+// carries no edit binding, and every registered entry checks the actual
+// interaction state. The command used to loop over the whole multi-selection: every
 // selected file paid a synchronous full decode and two whole-file digests on
 // the UI thread, for a transform no thumbnail can show. The Core is windowed
-// because only a real grid holds a selection: the headless fixture has none,
-// which is why the folder-view half of flipsEditInMemoryOnly passed over an
-// empty loop and pinned nothing.
+// because only a real grid holds a selection: the headless fixture has none.
 TEST_F(TestEditSave, folderViewSelectionIsNeverEdited) {
     const QString dir = uniqueDir("gridedit");
     const QString a = QDir(dir).filePath("a.png");
@@ -496,8 +494,10 @@ TEST_F(TestEditSave, folderViewSelectionIsNeverEdited) {
     ASSERT_TRUE(actionManager->invokeAction(QStringLiteral("gridSelectAll")));
     ASSERT_TRY_EQ_TIMEOUT(core.selection().currentSelection().count(), 2, 10000);
 
-    for(const char *action : {"rotateRight", "rotateLeft", "flipH", "flipV"})
-        EXPECT_TRUE(actionManager->invokeAction(QString::fromLatin1(action))) << action;
+    QSignalSpy refused(actionManager, &ActionManager::documentEditRefused);
+    EXPECT_FALSE(actionManager->invokeAction(QStringLiteral("flipH")));
+    actionManager->action(QStringLiteral("flipH"))->trigger();
+    EXPECT_EQ(refused.count(), 2);
     core.editing().resize(QSize(4, 4));
     core.editing().crop(QRect(0, 0, 4, 4));
 
@@ -561,7 +561,7 @@ TEST_F(TestEditSave, anEditDecodesNothingOnTheUiThread) {
 
     // cached: the full-resolution original is already held
     const int cached = UiDecodePermit::unpermittedDecodes();
-    core().editing().flipH();
+    ASSERT_TRUE(actionManager->invokeAction(QStringLiteral("flipH")));
     ASSERT_TRY_TRUE_TIMEOUT(model->hasEdit(img) && core().isSettled(), 10000);
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), cached) << "an edit of a cached image decoded on the UI thread";
     const auto editedCached = model->cachedImage(img);
@@ -574,7 +574,7 @@ TEST_F(TestEditSave, anEditDecodesNothingOnTheUiThread) {
     model->unload(img);
     ASSERT_FALSE(model->isLoaded(img));
     const int uncached = UiDecodePermit::unpermittedDecodes();
-    core().editing().flipH();
+    actionManager->action(QStringLiteral("flipH"))->trigger();
     ASSERT_TRY_TRUE_TIMEOUT(model->hasEdit(img) && core().isSettled(), 10000);
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uncached)
         << "an edit of an uncached image decoded on the UI thread";
@@ -592,9 +592,9 @@ TEST_F(TestEditSave, keystrokesQueuedBehindAnEditApplyInOrder) {
     ASSERT_TRUE(core().loadPath(img));
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
 
-    core().editing().rotateRight();
-    core().editing().rotateRight();
-    core().editing().rotateRight();
+    ASSERT_TRUE(actionManager->invokeAction(QStringLiteral("rotateRight")));
+    actionManager->action(QStringLiteral("rotateRight"))->trigger();
+    ASSERT_TRUE(actionManager->invokeAction(QStringLiteral("rotateRight")));
     ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->hasEdit(img) && core().isSettled(), 10000);
 
     const auto held = core().directoryModel()->cachedImage(img);

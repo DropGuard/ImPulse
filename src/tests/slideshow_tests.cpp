@@ -446,37 +446,49 @@ TEST_F(TestSlideshow, toggleSlideshowStartsThenStops) {
 // speaks: the clock's owner is the party that would destroy the work.
 TEST_F(TestSlideshow, editingIsRefusedWhileTheSlideshowRuns) {
     const QStringList files = slideshowFiles("show6");
-    EXPECT_TRUE(core().loadPath(files.at(0)));
-    EXPECT_TRUE(waitSettled(core()));
+    ASSERT_TRUE(core().loadPath(files.at(0)));
+    ASSERT_TRUE(waitSettled(core()));
     auto img = core().directoryModel()->cachedImage(core().currentFilePath());
     ASSERT_TRUE(img); // every observation below dereferences the image
     EXPECT_TRUE(!img->isEdited());
 
+    settings->setSlideshowInterval(60000);
     core().startSlideshow();
-    EXPECT_TRUE(core().viewState().slideshow);
+    ASSERT_TRUE(core().viewState().slideshow);
     const int messagesBefore = m_overlays.messageCalls;
 
+    // Surface callbacks can reach the controller without an action.
     core().editing().flipH();
     EXPECT_TRUE(!img->isEdited()) << "the edit landed while the slideshow was running";
     EXPECT_FALSE(core().directoryModel()->editPending(core().currentFilePath()))
         << "the refused edit was queued on the pool anyway";
     EXPECT_FALSE(core().directoryModel()->hasEdit(core().currentFilePath()));
     EXPECT_EQ(m_overlays.messageCalls, messagesBefore + 1);
-    EXPECT_TRUE(m_overlays.lastMessage.contains(QStringLiteral("Stop the slideshow")))
-        << qPrintable(QStringLiteral("unexpected refusal text: ") + m_overlays.lastMessage);
+    EXPECT_EQ(m_overlays.lastMessage, QStringLiteral("Stop the slideshow before editing."));
     EXPECT_TRUE(core().viewState().slideshow);        // the clock is untouched
     EXPECT_EQ(core().currentFilePath(), files.at(0)); // and nothing moved
 
-    // the refusal is the state's, not flipH's: another edit verb goes
-    // through the same gate
-    core().editing().rotateRight();
+    // The registry pins all six edit requirements. One verb here checks
+    // Core's guard and refusal delivery through both registered entries.
+    QSignalSpy refused(actionManager, &ActionManager::documentEditRefused);
+    EXPECT_FALSE(actionManager->invokeAction(QStringLiteral("flipH")));
+    EXPECT_EQ(refused.count(), 1);
     EXPECT_EQ(m_overlays.messageCalls, messagesBefore + 2);
-    EXPECT_TRUE(!img->isEdited());
+    EXPECT_EQ(m_overlays.lastMessage, QStringLiteral("Stop the slideshow before editing."));
+    actionManager->action(QStringLiteral("flipH"))->trigger();
+    EXPECT_EQ(refused.count(), 2);
+    EXPECT_EQ(m_overlays.messageCalls, messagesBefore + 3);
+    EXPECT_EQ(m_overlays.lastMessage, QStringLiteral("Stop the slideshow before editing."));
+    EXPECT_FALSE(core().directoryModel()->editPending(files.at(0)));
+    EXPECT_FALSE(core().directoryModel()->hasEdit(files.at(0)));
+    EXPECT_TRUE(core().viewState().slideshow);
+    EXPECT_EQ(core().currentFilePath(), files.at(0));
 
     // stopping the slideshow is the whole resolution — nothing else
     core().stopSlideshow();
-    core().editing().flipH();
-    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->hasEdit(core().currentFilePath()) && core().isSettled(), 10000);
+    ASSERT_TRUE(actionManager->invokeAction(QStringLiteral("flipH")));
+    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->hasEdit(files.at(0)) && core().isSettled(), 10000);
+    EXPECT_EQ(refused.count(), 2);
     // Re-read: an edit is a draft the model holds against the path, and
     // cachedImage() returns it. The pointer captured at the top is the
     // ORIGINAL, which an edit does not mutate in place.

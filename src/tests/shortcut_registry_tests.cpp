@@ -114,6 +114,92 @@ TEST_F(TestShortcutRegistry, invokeActionReportsAndReachesForEveryKindOfName) {
     scriptManager->removeScript(QStringLiteral("qtest-ping"));
 }
 
+// A raw QAction trigger (menus and Qt's native shortcut map) and a named
+// invocation must cross the same execution requirement before a business
+// receiver sees either. The original triggered signal alone cannot prove it.
+TEST_F(TestShortcutRegistry, documentEditRequirementsGuardEveryEntry) {
+    bool allowed = false;
+    QObject context;
+    actionManager->setDocumentEditGuard(&context, [&] {
+        return allowed;
+    });
+    for(const char *name : {"resize", "rotateRight", "rotateLeft", "crop", "flipH", "flipV"}) {
+        SCOPED_TRACE(name);
+        QObject receiver;
+        int delivered = 0;
+        actionManager->connectAction(QString::fromLatin1(name), &receiver, [&](bool checked) {
+            EXPECT_FALSE(checked);
+            ++delivered;
+        });
+        QSignalSpy refused(actionManager, &ActionManager::documentEditRefused);
+        allowed = false;
+        EXPECT_FALSE(actionManager->invokeAction(QString::fromLatin1(name)));
+        actionManager->action(QString::fromLatin1(name))->trigger();
+        EXPECT_EQ(delivered, 0);
+        EXPECT_EQ(refused.count(), 2);
+
+        // The six names pin the requirements; exercise the shared gate's
+        // live predicate and both delivery paths once.
+        if(QString::fromLatin1(name) == QStringLiteral("flipH")) {
+            allowed = true;
+            EXPECT_TRUE(actionManager->invokeAction(QString::fromLatin1(name)));
+            actionManager->action(QString::fromLatin1(name))->trigger();
+            EXPECT_EQ(delivered, 2);
+            EXPECT_EQ(refused.count(), 2);
+
+            allowed = false;
+            EXPECT_FALSE(actionManager->invokeAction(QString::fromLatin1(name)));
+            actionManager->action(QString::fromLatin1(name))->trigger();
+            EXPECT_EQ(delivered, 2);
+            EXPECT_EQ(refused.count(), 4);
+        }
+    }
+}
+
+TEST_F(TestShortcutRegistry, documentEditGuardNeverCallsADestroyedOwner) {
+    QObject receiver;
+    int delivered = 0;
+    int predicateReads = 0;
+    actionManager->connectAction(QStringLiteral("flipH"), &receiver, [&] {
+        ++delivered;
+    });
+    {
+        QObject context;
+        actionManager->setDocumentEditGuard(&context, [&] {
+            ++predicateReads;
+            return true;
+        });
+        EXPECT_TRUE(actionManager->invokeAction(QStringLiteral("flipH")));
+        EXPECT_EQ(delivered, 1);
+        EXPECT_GT(predicateReads, 0);
+    }
+    const int readsBefore = predicateReads;
+    QSignalSpy refused(actionManager, &ActionManager::documentEditRefused);
+    EXPECT_FALSE(actionManager->invokeAction(QStringLiteral("flipH")));
+    actionManager->action(QStringLiteral("flipH"))->trigger();
+    EXPECT_EQ(delivered, 1);
+    EXPECT_EQ(predicateReads, readsBefore);
+    EXPECT_EQ(refused.count(), 2);
+}
+
+// Save/discard/print act on a selection as well, and recovery is global.
+// Their availability must not accidentally follow the edit verbs' category
+// or their default shortcut scope.
+TEST_F(TestShortcutRegistry, selectionAndRecoveryActionsNeedNoDocumentEditPermission) {
+    actionManager->setDocumentEditGuard(nullptr, {});
+    for(const char *name : {"save", "saveAs", "discardEdits", "print", "recoverEdits"}) {
+        SCOPED_TRACE(name);
+        QObject receiver;
+        int delivered = 0;
+        actionManager->connectAction(QString::fromLatin1(name), &receiver, [&] {
+            ++delivered;
+        });
+        EXPECT_TRUE(actionManager->invokeAction(QString::fromLatin1(name)));
+        actionManager->action(QString::fromLatin1(name))->trigger();
+        EXPECT_EQ(delivered, 2);
+    }
+}
+
 // The projection: every keyboard token in the global table must appear on
 // its action's shortcut list, because QShortcutMap dispatches from those
 // lists, not from the tables. Pointer tokens never project (no QKeySequence

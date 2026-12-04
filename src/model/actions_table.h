@@ -46,6 +46,7 @@ struct ActionDesc {
         Reserved // never offered (unused today; spelled so the gap is visible)
     } policy = Policy::User;
     bool subjectChanging = false; // a walk here swaps the file under a surface
+    ActionRequirement requirement = ActionRequirement::Unrestricted;
 };
 
 struct DefaultBinding {
@@ -57,7 +58,8 @@ struct DefaultBinding {
 namespace ActionTable {
 
 constexpr ActionDesc MAKE(const char *name, const char *display, const char *category, Scope home,
-                          ActionDesc::Policy policy, bool subjectChanging) {
+                          ActionDesc::Policy policy, bool subjectChanging,
+                          ActionRequirement requirement = ActionRequirement::Unrestricted) {
     ActionDesc d;
     d.name = name;
     d.display = display;
@@ -65,6 +67,7 @@ constexpr ActionDesc MAKE(const char *name, const char *display, const char *cat
     d.home = home;
     d.policy = policy;
     d.subjectChanging = subjectChanging;
+    d.requirement = requirement;
     return d;
 }
 
@@ -79,9 +82,11 @@ constexpr ActionDesc kActions[] = {
     MAKE("fitNormal", "Original size", "View", Scope::Document, ActionDesc::Policy::User, false),
     MAKE("nextFitMode", "Next fit mode", "View", Scope::Document, ActionDesc::Policy::User, false),
     MAKE("toggleFitMode", "Toggle fit mode", "View", Scope::Document, ActionDesc::Policy::User, false),
-    MAKE("resize", "Resize", "Edit", Scope::Document, ActionDesc::Policy::User, false),
-    MAKE("rotateRight", "Rotate right", "Edit", Scope::Document, ActionDesc::Policy::User, false),
-    MAKE("rotateLeft", "Rotate left", "Edit", Scope::Document, ActionDesc::Policy::User, false),
+    MAKE("resize", "Resize", "Edit", Scope::Document, ActionDesc::Policy::User, false, ActionRequirement::DocumentEdit),
+    MAKE("rotateRight", "Rotate right", "Edit", Scope::Document, ActionDesc::Policy::User, false,
+         ActionRequirement::DocumentEdit),
+    MAKE("rotateLeft", "Rotate left", "Edit", Scope::Document, ActionDesc::Policy::User, false,
+         ActionRequirement::DocumentEdit),
     MAKE("scrollUp", "Scroll up", "View", Scope::Document, ActionDesc::Policy::User, false),
     MAKE("scrollDown", "Scroll down", "View", Scope::Document, ActionDesc::Policy::User, false),
     MAKE("scrollLeft", "Scroll left", "View", Scope::Inspect, ActionDesc::Policy::User, false),
@@ -95,7 +100,7 @@ constexpr ActionDesc kActions[] = {
     MAKE("save", "Save", "Edit", Scope::Document, ActionDesc::Policy::User, false),
     MAKE("saveAs", "Save as", "Edit", Scope::Document, ActionDesc::Policy::User, false),
     MAKE("setWallpaper", "Set as wallpaper", "File", Scope::Document, ActionDesc::Policy::User, false),
-    MAKE("crop", "Crop", "Edit", Scope::Document, ActionDesc::Policy::User, false),
+    MAKE("crop", "Crop", "Edit", Scope::Document, ActionDesc::Policy::User, false, ActionRequirement::DocumentEdit),
     MAKE("removeFile", "Delete permanently", "File", Scope::Global, ActionDesc::Policy::System, true),
     MAKE("copyFile", "Copy to folder", "File", Scope::Document, ActionDesc::Policy::User, false),
     MAKE("moveFile", "Move to folder", "File", Scope::Document, ActionDesc::Policy::User, false),
@@ -104,8 +109,10 @@ constexpr ActionDesc kActions[] = {
     MAKE("openSettings", "Preferences", "Window", Scope::Global, ActionDesc::Policy::User, false),
     MAKE("closeFullScreenOrExit", "Close fullscreen / quit", "Window", Scope::Global, ActionDesc::Policy::System, true),
     MAKE("exit", "Quit", "Window", Scope::Global, ActionDesc::Policy::System, true),
-    MAKE("flipH", "Flip horizontally", "Edit", Scope::Document, ActionDesc::Policy::User, false),
-    MAKE("flipV", "Flip vertically", "Edit", Scope::Document, ActionDesc::Policy::User, false),
+    MAKE("flipH", "Flip horizontally", "Edit", Scope::Document, ActionDesc::Policy::User, false,
+         ActionRequirement::DocumentEdit),
+    MAKE("flipV", "Flip vertically", "Edit", Scope::Document, ActionDesc::Policy::User, false,
+         ActionRequirement::DocumentEdit),
     MAKE("folderView", "Folder view", "Grid", Scope::Document, ActionDesc::Policy::User, true),
     MAKE("pauseVideo", "Pause / resume", "Playback", Scope::Document, ActionDesc::Policy::User, false),
     MAKE("frameStep", "Next frame", "Playback", Scope::Document, ActionDesc::Policy::User, false),

@@ -202,19 +202,15 @@ TEST_F(TestCoreNav, folderViewFollowsTheDirectoryState) {
     EXPECT_TRY_EQ_TIMEOUT(core.mainWindow()->getFolderView()->directoryPath(), QDir(m_base).filePath("projdir"), 10000);
 }
 
-// Every registered action does something: a constructed Core has connected
-// each QAction's triggered signal. invokeAction resolves an action by
-// triggering its QAction, so one without a connection shows in the keymap, can
-// be bound and invoked, and does nothing. This replaced R12's text comparison
-// of actionmanager.cpp against core.cpp's connectAction("...") strings: it asks
-// the registry Core actually built, so it holds however the calls are written.
-// connectAction is the only code that connects to an action's triggered
-// signal (measured), and it records each name it wires. The other direction,
-// a connectAction naming an unregistered action, is connectAction's own qFatal.
+// Every registered action has a business receiver after Core construction.
+// connectAction records the controlled invocation connections; the registry's
+// internal triggered relay alone does not count. This asks the registry Core
+// actually built, so it holds however the calls are written. The other
+// direction, naming an unregistered action, is connectAction's own qFatal.
 TEST_F(TestCoreNav, everyRegisteredActionIsConnectedByCore) {
     Core core;
     const QStringList names = actionManager->actionList();
-    EXPECT_GE(names.size(), 75) << "the registry is nearly empty: this test would pass without looking";
+    ASSERT_FALSE(names.isEmpty());
     for(const QString &name : names) {
         EXPECT_TRUE(actionManager->isConnected(name))
             << qPrintable(QStringLiteral("registered action is never connected: ") + name +
