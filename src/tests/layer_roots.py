@@ -5,15 +5,17 @@
 # (src/CMakeLists.txt). A file finds a project header only through the roots
 # its layer compiles with, or next to itself (the quoted-include lookup, which
 # stays inside the file's own layer). So which headers a layer can see is
-# decided by one fact: its set of include directories. CMake computes that set
-# at generate time, transitive usage requirements included, and
-# src/tests/CMakeLists.txt writes it out with $<TARGET_PROPERTY:...,
-# INCLUDE_DIRECTORIES>. This script compares it with ALLOWED below.
+# decided by its effective include search. CMake's target properties record the
+# explicit/transitive roots at generate time; src/tests/CMakeLists.txt writes
+# $<TARGET_PROPERTY:...,INCLUDE_DIRECTORIES>, and this script compares it with
+# ALLOWED below. Generator-injected roots such as CMAKE_INCLUDE_CURRENT_DIR do
+# not appear in that property: layer_compile.py also checks the real production
+# compile commands with legal includes and forbidden-header visibility probes.
 #
-# That is the whole include rule. The compiler enforces it for every include
-# line, through any chain of headers; this table is what a reviewer reads and
-# what a new link has to change. The ways around the roots are spellings:
-# "../", an absolute path, a macro. architecture_rules.py (R20) refuses those.
+# Together they guard the roots through which the compiler enforces direction
+# on every include chain. This table is what a reviewer reads and what a new
+# link has to change. The ways around the roots are spellings: "../", an
+# absolute path, a macro. architecture_rules.py (R20) refuses those.
 #
 # Directories under the build dir (each target's autogen include dir) and
 # outside the repository (Qt, system) are not the project's layering and are
@@ -32,7 +34,8 @@ FFI = 'engine/qimgv-engine-ffi/include'
 ALLOWED = {
     'base':          {'src/base'},
     'engine_access': {'src/engine_access', 'src/base', FFI},
-    'model':         {'src/model', 'src/engine_access', 'src/base'},
+    'animation_decode': {'src/animation_decode', 'src/animation_decode_api', 'src/base'},
+    'model':         {'src/model', 'src/engine_access', 'src/animation_decode_api', 'src/base'},
     'widgets':       {'src/widgets', 'src/widgets_api', 'src/model', 'src/base'},
     'controllers':   {'src/controllers', 'src/widgets_api', 'src/model', 'src/engine_access', 'src/base'},
     'app':           {'src/app', 'src/controllers', 'src/widgets', 'src/widgets_api', 'src/model',

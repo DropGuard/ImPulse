@@ -127,6 +127,40 @@ a rename, delete or replacement mid-decode cannot mix two inputs, and no handle
 is held while decoding. Videos are the exception: only a 16 KiB prefix is
 captured for classification, and mpv opens its own path.
 
+**Animation readers stay below the GUI.** The private `qimgv_animation_decode`
+static library owns each reader and buffer on the thread that constructs,
+uses and destroys them. An `ImageAnimated` caches its immutable source and first
+frame; playback has an independent cursor, so seeking cannot change a later
+first-frame export. Widgets receive image values through `AnimationSession`
+and create pixmaps only on the UI thread. The layer checks compile permitted
+and forbidden includes using the production compiler flags, including both
+bare names and paths with a layer prefix.
+
+`WorkerPool` owns a dedicated serial lane for the active animation session;
+waiting for demand never occupies a loader or thumbnail worker. Stop, seek and
+demand wake that lane explicitly. The session keeps at most one queued frame,
+and reserves its byte budget while decoding instead of counting frames alone.
+The default output-pixel budget is 64 MiB and follows the lifetime of queued,
+displayed and consumer-held frames, including shallow image copies, plus the
+producer's reservation for the next frame. Replacing a displayed frame does not
+release its credit while a caller still holds its `currentPixmap()` handle.
+Captured input and the cached first-frame source are separate from this budget;
+codec-private allocations and arbitrary deep copies made by callers are not
+included. Output dimensions and format are checked before reading and actual
+image bytes before publication. Unknown formats use a conservative 128-bit
+per-pixel preflight (a 2×2 GIF may be estimated at 64 bytes although its image
+uses 16); this can reject large frames such as 4K images under the default
+limit. Published frame values are immutable, including their shallow copies.
+GUI notifications carry no pixels and coalesce while the event loop is busy.
+Generation and seek revision checks reject stale results. Closing a session
+clears its mailbox and wakes cancellation without waiting for a codec call.
+
+Playback uses cumulative monotonic deadlines, preserves the remaining delay
+across a pause, and limits catch-up work per callback. The final frame receives
+its full active display time before a single completion signal. Unknown frame
+counts remain playable with seeking controls disabled; changing the loop
+setting preserves pause state.
+
 **An edit is a draft against a row, never a mutation of a file.**
 `DirectoryModel` holds the edited pixels keyed by draft, and the draft names
 its row by ID. The disk is reached only by an explicit save, which is refused

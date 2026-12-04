@@ -1,6 +1,7 @@
 ## SOURCES FOR QIMGV COMPONENTS
 
 target_sources(qimgv_model PRIVATE
+    animationsession.cpp
     directorymodel.cpp
     directorypresenter.cpp
     editdraftstore.cpp

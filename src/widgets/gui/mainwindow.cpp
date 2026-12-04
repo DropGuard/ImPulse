@@ -1,5 +1,6 @@
 #include "appstate.h"
 #include "mainwindow.h"
+#include "components/animationsession.h"
 #include "gui/windowshell.h"
 #include "gui/overlayhost.h"
 #include "gui/dialoghost.h"
@@ -335,10 +336,12 @@ void MW::showImage(std::shared_ptr<const QImage> image) {
     m_cropController->updateCropPanelData();
 }
 
-void MW::showAnimation(const std::shared_ptr<QMovie> &movie) {
+void MW::showAnimation(const std::shared_ptr<AnimationSession> &animation) {
+    if(!animation || !animation->source() || !animation->source()->firstFrame)
+        return;
     if(settings->autoResizeWindow())
-        m_windowShell->preShowResize(movie->frameRect().size());
-    m_viewerWidget->showAnimation(movie);
+        m_windowShell->preShowResize(animation->source()->firstFrame->size());
+    m_viewerWidget->showAnimation(animation);
     m_cropController->updateCropPanelData();
 }
 

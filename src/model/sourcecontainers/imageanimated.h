@@ -1,9 +1,7 @@
 #pragma once
 
 #include "image.h"
-#include <QByteArray>
-#include <QMovie>
-#include <QTimer>
+#include "animation/animationtypes.h"
 
 class ImageAnimated : public Image {
   public:
@@ -11,18 +9,14 @@ class ImageAnimated : public Image {
     ~ImageAnimated() override;
 
     std::shared_ptr<const QImage> getImage() override;
-    std::shared_ptr<QMovie> getMovie();
+    std::shared_ptr<const AnimationSource> animationSource() const;
     int height() override;
     int width() override;
     QSize size() override;
 
-    int frameCount();
+    int frameCount() const;
 
   private:
     void load() override;
-    const QByteArray m_sourceBytes;
-    QSize m_size;
-    int m_frameCount;
-    std::shared_ptr<QMovie> m_movie;
-    void loadMovie();
+    std::shared_ptr<const AnimationSource> m_source;
 };

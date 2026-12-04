@@ -9,12 +9,13 @@
 // Every method is here because Core calls it, not because MW has it — the
 // interface is Core's needs, and the window happens to be one implementation.
 
-#include <QMovie>
 #include <QImage>
 #include <QString>
 #include <memory>
 
 #include "settings.h" // SortingMode, ViewMode
+
+class AnimationSession;
 
 class ICoreView {
   public:
@@ -25,7 +26,7 @@ class ICoreView {
     // implementation, on the GUI thread, so the model layer and the headless
     // tests never construct a QPixmap.
     virtual void showImage(std::shared_ptr<const QImage> image) = 0;
-    virtual void showAnimation(const std::shared_ptr<QMovie> &movie) = 0;
+    virtual void showAnimation(const std::shared_ptr<AnimationSession> &movie) = 0;
     virtual void showVideo(const QString &file) = 0;
     virtual void closeImage() = 0;
     virtual void repaintView() = 0;

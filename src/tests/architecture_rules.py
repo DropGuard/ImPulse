@@ -458,6 +458,34 @@ for path, rel in sources():
         if why:
             failures.append(f"R20 {rel}:{lineno}: {why}; name the header from its layer's include root")
 
+# R21: animation decoding is private to the model's worker-side backend. GUI
+# layers receive immutable images and an AnimationSession; a forward declaration
+# must not smuggle a live codec or a GUI-only pixmap into the frame-value API.
+# Include isolation enforces the decoder API root, while this vocabulary check
+# also catches Qt's globally visible codec headers and forward declarations.
+_r21_codec = re.compile(r'\b(?:QMovie|QImageReader|QBuffer|AnimationDecoder)\b')
+_r21_value = re.compile(r'\b(?:QMovie|QImageReader|QBuffer|QPixmap|QObject)\b')
+for path, rel in sources():
+    if rel.startswith(('widgets/', 'widgets_api/')):
+        forbidden = _r21_codec
+    elif rel == 'base/animation/animationtypes.h':
+        forbidden = _r21_value
+    else:
+        continue
+    scanned['R21'] = scanned.get('R21', 0) + 1
+    text = text_of(path)
+    code = _r17_code(text)
+    for lineno, line in enumerate(code.splitlines(), 1):
+        if forbidden.search(line):
+            failures.append(f'R21 {rel}:{lineno}: animation codecs stay in the worker-side backend')
+    for lineno, line in enumerate(text.splitlines(), 1):
+        include = R20_INCLUDE.match(line)
+        header = (include.group(1) or include.group(2) or '') if include else ''
+        if forbidden.search(header):
+            failures.append(f'R21 {rel}:{lineno}: forbidden live-codec header in animation value/GUI layer')
+if scanned.get('R21', 0) < 10:
+    failures.append('R21: GUI/value scope unexpectedly empty')
+
 if failures:
     print("architecture violations:")
     for f in failures:

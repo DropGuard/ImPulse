@@ -171,7 +171,7 @@ set_tests_properties(SCHED_LOG_REACHES_OUTPUT PROPERTIES ENVIRONMENT "${TEST_ENV
 # layer is pulled in, so a call into a layer it does not link (a higher one)
 # is an undefined symbol and the build fails. A normal static link would only
 # pull the objects something references and could not see it.
-foreach(layer base engine_access model widgets controllers app)
+foreach(layer base engine_access animation_decode model widgets controllers app)
     add_executable(layer_link_${layer} layer_link_main.cpp)
     target_link_libraries(layer_link_${layer} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,qimgv_${layer}>")
 endforeach()
@@ -187,7 +187,7 @@ endforeach()
 # the file system tells the build system.
 
 set(CPP_TEST_TARGETS
-    engine_contract_tests engine_stack_tests
+    engine_contract_tests engine_stack_tests animation_decode_tests animation_tests animationsession_tests animation_viewer_tests
     core_nav_tests core_fileops_tests fileops_service_tests core_delivery_tests cold_open_tests gui_widget_tests
     crop_tests grid_tests shortcut_resolver_tests shortcut_delivery_tests overlay_keys_tests
     presenter_tests edit_save_tests slideshow_tests clipboard_tests print_tests
@@ -205,7 +205,7 @@ add_custom_target(check
 # executable. Measured: with the test binaries alone, the Windows check never
 # compiled main.cpp or one layer_link program.
 add_dependencies(check qimgv)
-foreach(layer base engine_access model widgets controllers app)
+foreach(layer base engine_access animation_decode model widgets controllers app)
     add_dependencies(check layer_link_${layer})
 endforeach()
 
@@ -228,6 +228,24 @@ foreach(suite grid_tests slideshow_tests clipboard_tests print_tests overlay_key
     target_link_libraries(${suite} PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
     qimgv_gtest_discover(${suite})
 endforeach()
+
+# Playback's codec contract is checked independently of the model/widget
+# archives. The API include root remains private to its direct consumers.
+add_executable(animation_decode_tests animation_decode_tests.cpp)
+target_link_libraries(animation_decode_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_animation_decode qimgv_base)
+qimgv_gtest_discover(animation_decode_tests)
+
+add_executable(animation_tests animation_tests.cpp)
+target_link_libraries(animation_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_model)
+qimgv_gtest_discover(animation_tests)
+
+add_executable(animationsession_tests animationsession_tests.cpp)
+target_link_libraries(animationsession_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_model)
+qimgv_gtest_discover(animationsession_tests)
+
+add_executable(animation_viewer_tests animation_viewer_tests.cpp)
+target_link_libraries(animation_viewer_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_widgets qimgv_resources)
+qimgv_gtest_discover(animation_viewer_tests)
 
 # Core's file operations: copy, move, rename, delete and trash driven through
 # scripted dialogs. Same object libraries as CORE_NAV, and after the delivery
@@ -290,16 +308,23 @@ set_tests_properties(ARCH_RULES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 
 # enforces the set on every include line; the spellings that get around it
 # ("../", absolute, macro) are R20 in architecture_rules.py.
 set(_layer_roots "")
-foreach(layer base engine_access model widgets controllers app)
+foreach(layer base engine_access animation_decode model widgets controllers app)
     string(APPEND _layer_roots
         "${layer}\t$<JOIN:$<TARGET_PROPERTY:qimgv_${layer},INCLUDE_DIRECTORIES>,\t>\n")
 endforeach()
 string(APPEND _layer_roots "exe\t$<JOIN:$<TARGET_PROPERTY:qimgv,INCLUDE_DIRECTORIES>,\t>\n")
-file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/layer_roots.txt CONTENT "${_layer_roots}")
+file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/layer_roots-$<CONFIG>.txt CONTENT "${_layer_roots}")
 add_test(NAME LAYER_ROOTS
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/layer_roots.py
-                 ${CMAKE_BINARY_DIR}/layer_roots.txt ${CMAKE_BINARY_DIR})
+                 ${CMAKE_BINARY_DIR}/layer_roots-$<CONFIG>.txt ${CMAKE_BINARY_DIR})
 set_tests_properties(LAYER_ROOTS PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 300)
+# Also compile temporary translation units using each production target's real
+# command. This catches implicit/compiler-added search roots the manifest does
+# not contain, with both successful includes and forbidden-header probes.
+add_test(NAME LAYER_COMPILE
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/layer_compile.py
+                 ${CMAKE_BINARY_DIR} $<CONFIG>)
+set_tests_properties(LAYER_COMPILE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 300)
 
 # Dispatch probes: QShortcutMap behavior pinned against the offscreen platform
 # with local QShortcuts only — no Core, no ActionManager, so it links neither

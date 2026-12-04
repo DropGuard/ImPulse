@@ -67,7 +67,10 @@ enum class PoolOwner : quint8 {
     // Thumbnailer job), and a sweep must not keep a folder change waiting.
     Maintenance,
     // Explicit file operations have an independent cancellation lifetime.
-    FileOps
+    FileOps,
+    // Long-lived playback runs on the pool's dedicated serial lane, never on
+    // an ordinary worker needed by loading, file operations or thumbnails.
+    Animation
 };
 
 // One job's cancellation state, held by the job and readable by the static
@@ -98,6 +101,7 @@ class PoolJob {
     // because a job that was never asked to stop has no reason to check.
     void requestCancel() {
         m_cancel.request();
+        onCancel();
     }
     // The read side is public because the pool's worker loop evaluates the mark
     // at the pop: a job marked while queued is discarded there, before it can
@@ -107,6 +111,10 @@ class PoolJob {
     }
 
   protected:
+    // Called under the pool's mutex. A sleeping pipeline must wake its own
+    // condition variable here; it must never call back into the pool.
+    virtual void onCancel() {
+    }
     // for the static helpers a run() body hands its work to, which cannot reach
     // a member of an object they were never given
     const CancelToken &cancelToken() const {
@@ -131,6 +139,9 @@ class WorkerPool {
     WorkerPool &operator=(const WorkerPool &) = delete;
 
     void submit(PoolOwner owner, int priority, std::unique_ptr<PoolJob> job);
+    // Shares ownership, cancellation and observation with ordinary jobs, but
+    // runs on one persistent pipeline thread created with the pool.
+    void submitSerial(PoolOwner owner, std::unique_ptr<PoolJob> job);
     // returns everything of `owner` that is queued but not started; running
     // jobs are not interrupted and complete normally
     std::vector<std::unique_ptr<PoolJob>> drain(PoolOwner owner);
@@ -233,6 +244,7 @@ class WorkerPool {
         int priority = 0;
         unsigned long seq = 0; // FIFO within one priority
         std::unique_ptr<PoolJob> job;
+        bool serial = false;
     };
     // A running job's owner and address, for the duration of run(). The record is
     // installed and removed under `mutex`, in the same sections that publish and
@@ -242,17 +254,20 @@ class WorkerPool {
     struct Running {
         PoolOwner owner;
         PoolJob *job;
+        bool serial;
     };
 
     // the untyped half: the template above supplies the type check, this owns
     // the lock and the two-list walk
     bool anyQueuedOrRunning(PoolOwner owner, const std::function<bool(const PoolJob &)> &match) const;
-    void workerLoop();
+    void enqueue(PoolOwner owner, int priority, std::unique_ptr<PoolJob> job, bool serial);
+    void workerLoop(bool serial);
     bool ownerIdle(PoolOwner owner); // mutex held
     bool allIdle();                  // mutex held
 
     int m_threadCount = 1; // as constructed; see threadCount()
     std::vector<std::thread> m_workers;
+    std::thread m_serialWorker;
     mutable std::mutex m_mutex;
     std::condition_variable m_workAvailable; // workers wait for submissions
     std::condition_variable m_idle;          // waitForOwner/waitForAll wait here

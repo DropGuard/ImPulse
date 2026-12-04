@@ -50,7 +50,8 @@ std::optional<std::shared_ptr<Image>> createCapturedImage(DocumentInfo::Source s
     }
     if(type == ANIMATED) {
         auto image = std::make_shared<ImageAnimated>(std::move(docInfo), std::move(source.bytes));
-        if(!image->getImage() || image->getImage()->isNull())
+        const auto firstFrame = image->getImage();
+        if(!firstFrame || firstFrame->isNull())
             return std::nullopt;
         return image;
     }
@@ -66,7 +67,8 @@ std::optional<std::shared_ptr<Image>> createCapturedImage(DocumentInfo::Source s
     // image — the view showed nothing, the cache cached it, and only a
     // null-check on the pixels could tell. Absence is the case the loader
     // already speaks: the decode simply failed.
-    if(!image->getImage() || image->getImage()->isNull()) {
+    const auto firstFrame = image->getImage();
+    if(!firstFrame || firstFrame->isNull()) {
         qDebug() << "ImageFactory: decode produced no pixels for" << imagePath;
         return std::nullopt;
     }

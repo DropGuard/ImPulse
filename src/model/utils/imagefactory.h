@@ -21,9 +21,9 @@ class ImageFactory {
     // (LoadPolicy::fromSettings) and the pool receives values.
     static std::optional<std::shared_ptr<Image>> createImage(const QString &path, bool scaled,
                                                              const LoadPolicy &policy);
-    // Static classification, metadata and pixels use the captured bytes without
-    // reopening the source path. ANIMATED and VIDEO retain their existing
-    // path-based playback/decode; this is not a snapshot guarantee for them.
+    // Classification, metadata, static pixels and animated playback use the
+    // captured bytes without reopening the source path. Video playback remains
+    // path-based because its streaming backend owns that input.
     static std::optional<std::shared_ptr<Image>> createImage(DocumentInfo::Source source, bool scaled,
                                                              const LoadPolicy &policy);
 };

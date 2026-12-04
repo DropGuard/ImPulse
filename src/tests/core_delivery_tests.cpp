@@ -115,7 +115,7 @@ namespace coretest {
 class MockCoreView : public ICoreView {
   public:
     MOCK_METHOD(void, showImage, (std::shared_ptr<const QImage>), (override));
-    MOCK_METHOD(void, showAnimation, (const std::shared_ptr<QMovie> &), (override));
+    MOCK_METHOD(void, showAnimation, (const std::shared_ptr<AnimationSession> &), (override));
     MOCK_METHOD(void, showVideo, (const QString &), (override));
     MOCK_METHOD(void, closeImage, (), (override));
     MOCK_METHOD(void, repaintView, (), (override));

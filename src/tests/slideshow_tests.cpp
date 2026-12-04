@@ -2,17 +2,47 @@
 #include <utility>
 #include <QSignalSpy>
 #include <QApplication>
+#include <QGraphicsPixmapItem>
 
 #include "core_test_helpers.h"
+#include "manual_scheduler.h"
 #include "testhelpers.h"
 #include "core.h"
 #include "settings.h"
 #include "sharedresources.h"
 #include "components/actionmanager/actionmanager.h"
+#include "components/animationsession.h"
 #include "components/scriptmanager/scriptmanager.h"
+#include "components/workerpool/workerpool.h"
+#include "sourcecontainers/imageanimated.h"
 #include "utils/inputmap.h"
 #include "utils/imagefactory.h"
 #include "gui/dialogs/settingsdialog.h"
+#include "gui/viewers/imageviewerv2.h"
+
+namespace {
+QByteArray twoFrameGif() {
+    return QByteArray::fromBase64("R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACw"
+                                  "AAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQ"
+                                  "QEAA7");
+}
+
+QByteArray singleFrameGif() {
+    return QByteArray::fromBase64("R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACw"
+                                  "AAAAAAgACAAAIBgABCAQQEAA7");
+}
+
+QColor displayedColor(ImageViewerV2 &viewer) {
+    const auto items = viewer.scene()->items();
+    for(auto *item : items) {
+        if(auto *pixmap = qgraphicsitem_cast<QGraphicsPixmapItem *>(item)) {
+            if(!pixmap->pixmap().isNull())
+                return pixmap->pixmap().toImage().pixelColor(0, 0);
+        }
+    }
+    return {};
+}
+} // namespace
 
 class TestSlideshow : public ::testing::Test {
   protected:
@@ -110,6 +140,221 @@ TEST_F(TestSlideshow, slideshowLifecycleRequestsLoopPlaybackOffThenOn) {
 
     core().stopSlideshow();
     EXPECT_EQ(m_view.loopPlaybackRequests, 2);
+}
+
+TEST_F(TestSlideshow, animatedSlideshowWaitsForPlaybackFinishedAndThenLoadsTheNextImage) {
+    const QString dir = uniqueDir("animated_show");
+    const QString animationPath = dir + "/01.gif";
+    const QString nextPath = dir + "/02.png";
+    QFile file(animationPath);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    const QByteArray bytes = twoFrameGif();
+    ASSERT_EQ(file.write(bytes), bytes.size());
+    file.close();
+    ASSERT_TRUE(makeImageFile(nextPath, QSize(8, 8)));
+
+    ManualScheduler scheduler;
+    Core::Deps deps;
+    deps.overlays = &m_overlays;
+    deps.scheduler = &scheduler;
+    Core c(deps);
+    ASSERT_NE(c.mainWindow(), nullptr);
+    auto *viewer = c.mainWindow()->viewer()->findChild<ImageViewerV2 *>();
+    ASSERT_NE(viewer, nullptr);
+    QSignalSpy frames(viewer, &ImageViewerV2::frameChanged);
+    QSignalSpy finished(viewer, &ImageViewerV2::playbackFinished);
+    QSignalSpy forwarded(c.mainWindow(), &MW::playbackFinished);
+    // Hold the actual terminal frame so its pixels and navigation state can be
+    // inspected before allowing the viewer's own timer to report completion.
+    QObject::connect(viewer, &ImageViewerV2::frameChanged, viewer, [viewer](int index) {
+        if(index == 1)
+            viewer->stopAnimation();
+    });
+    ASSERT_TRUE(c.loadPath(animationPath));
+    ASSERT_TRUE(waitSettled(c));
+    ASSERT_TRUE(viewer->hasAnimation());
+    const auto image = std::dynamic_pointer_cast<ImageAnimated>(c.directoryModel()->cachedImage(animationPath));
+    ASSERT_NE(image, nullptr);
+    ASSERT_EQ(image->frameCount(), 2);
+    ASSERT_NE(image->animationSource()->firstFrame, nullptr);
+    EXPECT_EQ(image->animationSource()->firstFrame->pixelColor(0, 0), QColor(Qt::red));
+
+    c.startSlideshow();
+    ASSERT_TRUE(c.viewState().slideshow);
+    EXPECT_FALSE(c.slideshowTickArmed());
+    EXPECT_EQ(scheduler.fireAll(), 0);
+    EXPECT_EQ(c.currentFilePath(), animationPath);
+    ASSERT_TRUE(QTest::qWaitFor(
+        [&] {
+            return frames.count() == 2;
+        },
+        10000));
+    EXPECT_EQ(frames.at(0).at(0).toInt(), 0);
+    EXPECT_EQ(frames.at(1).at(0).toInt(), 1);
+    EXPECT_EQ(displayedColor(*viewer), QColor(Qt::blue));
+    EXPECT_EQ(image->getImage(), image->animationSource()->firstFrame);
+    EXPECT_EQ(image->getImage()->pixelColor(0, 0), QColor(Qt::red));
+    EXPECT_EQ(finished.count(), 0);
+    EXPECT_EQ(forwarded.count(), 0);
+    EXPECT_EQ(c.currentFilePath(), animationPath);
+    EXPECT_FALSE(c.slideshowTickArmed());
+
+    // This signal originates in ImageViewerV2 and crosses ViewerWidget, MW and
+    // Core's connection to NavigationController before the next file is loaded.
+    viewer->startAnimation();
+    ASSERT_TRUE(QTest::qWaitFor(
+        [&] {
+            return forwarded.count() == 1;
+        },
+        10000));
+    EXPECT_EQ(finished.count(), 1);
+    EXPECT_EQ(c.currentFilePath(), nextPath);
+    ASSERT_TRUE(waitSettled(c));
+    EXPECT_FALSE(viewer->hasAnimation());
+    EXPECT_TRUE(c.slideshowTickArmed());
+
+    c.stopSlideshow();
+    EXPECT_FALSE(c.slideshowTickArmed());
+    ASSERT_TRUE(QMetaObject::invokeMethod(viewer, "onAnimationTimer", Qt::DirectConnection));
+    EXPECT_EQ(finished.count(), 1);
+    EXPECT_EQ(forwarded.count(), 1);
+    EXPECT_EQ(c.currentFilePath(), nextPath);
+    EXPECT_FALSE(c.slideshowTickArmed());
+}
+
+TEST_F(TestSlideshow, singleFrameAnimationKeepsTheSlideshowIntervalAfterViewerCompletion) {
+    const QString dir = uniqueDir("single_frame_show");
+    const QString animationPath = dir + "/01.gif";
+    const QString nextPath = dir + "/02.png";
+    QFile file(animationPath);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    const QByteArray bytes = singleFrameGif();
+    ASSERT_EQ(file.write(bytes), bytes.size());
+    file.close();
+    ASSERT_TRUE(makeImageFile(nextPath, QSize(8, 8)));
+    constexpr int intervalMs = 1500;
+    settings->setSlideshowInterval(intervalMs);
+
+    ManualScheduler scheduler;
+    Core::Deps deps;
+    deps.overlays = &m_overlays;
+    deps.scheduler = &scheduler;
+    Core c(deps);
+    ASSERT_NE(c.mainWindow(), nullptr);
+    auto *viewer = c.mainWindow()->viewer()->findChild<ImageViewerV2 *>();
+    ASSERT_NE(viewer, nullptr);
+    QSignalSpy finished(viewer, &ImageViewerV2::playbackFinished);
+    QSignalSpy forwarded(c.mainWindow(), &MW::playbackFinished);
+    ASSERT_TRUE(c.loadPath(animationPath));
+    ASSERT_TRUE(waitSettled(c));
+    const auto image = std::dynamic_pointer_cast<ImageAnimated>(c.directoryModel()->cachedImage(animationPath));
+    ASSERT_NE(image, nullptr);
+    ASSERT_EQ(image->frameCount(), 1);
+    EXPECT_LT(image->animationSource()->firstDelayMs, intervalMs);
+
+    c.startSlideshow();
+    ASSERT_TRUE(c.viewState().slideshow);
+    ASSERT_TRUE(c.slideshowTickArmed());
+    ASSERT_EQ(scheduler.pending().size(), 1u);
+    EXPECT_EQ(scheduler.pending().front().ms, intervalMs);
+    const quint64 tick = scheduler.pending().front().id;
+    ASSERT_TRUE(QTest::qWaitFor(
+        [&] {
+            return forwarded.count() == 1;
+        },
+        10000));
+    EXPECT_EQ(finished.count(), 1);
+    EXPECT_EQ(c.currentFilePath(), animationPath);
+    EXPECT_EQ(displayedColor(*viewer), QColor(Qt::red));
+    EXPECT_TRUE(c.viewState().slideshow);
+    ASSERT_TRUE(c.slideshowTickArmed());
+    ASSERT_EQ(scheduler.pending().size(), 1u);
+    EXPECT_EQ(scheduler.pending().front().id, tick);
+    EXPECT_EQ(scheduler.pending().front().ms, intervalMs);
+
+    ASSERT_TRUE(QMetaObject::invokeMethod(viewer, "onAnimationTimer", Qt::DirectConnection));
+    EXPECT_EQ(finished.count(), 1);
+    EXPECT_EQ(forwarded.count(), 1);
+    EXPECT_EQ(c.currentFilePath(), animationPath);
+    ASSERT_TRUE(scheduler.fireNext());
+    EXPECT_EQ(c.currentFilePath(), nextPath);
+    ASSERT_TRUE(waitSettled(c));
+    EXPECT_FALSE(viewer->hasAnimation());
+    EXPECT_TRUE(c.slideshowTickArmed());
+    c.stopSlideshow();
+    EXPECT_TRUE(scheduler.pending().empty());
+}
+
+TEST_F(TestSlideshow, animationDecodeFailureAdvancesTheSlideshowExactlyOnce) {
+    const QString dir = uniqueDir("failed_animation_show");
+    const QString animationPath = dir + "/01.gif";
+    const QString nextPath = dir + "/02.png";
+    const QString laterPath = dir + "/03.png";
+    QFile file(animationPath);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    const QByteArray bytes = twoFrameGif();
+    ASSERT_EQ(file.write(bytes), bytes.size());
+    file.close();
+    ASSERT_TRUE(makeImageFile(nextPath, QSize(8, 8)));
+    ASSERT_TRUE(makeImageFile(laterPath, QSize(8, 8)));
+
+    WorkerPool pool(1);
+    ManualScheduler scheduler;
+    Core::Deps deps;
+    deps.pool = &pool;
+    deps.overlays = &m_overlays;
+    deps.scheduler = &scheduler;
+    Core c(deps);
+    ASSERT_NE(c.mainWindow(), nullptr);
+    auto *viewer = c.mainWindow()->viewer()->findChild<ImageViewerV2 *>();
+    ASSERT_NE(viewer, nullptr);
+    ASSERT_TRUE(c.loadPath(animationPath));
+    ASSERT_TRUE(waitSettled(c));
+    const auto image = std::dynamic_pointer_cast<ImageAnimated>(c.directoryModel()->cachedImage(animationPath));
+    ASSERT_NE(image, nullptr);
+    ASSERT_EQ(image->frameCount(), 2);
+    c.startSlideshow();
+    ASSERT_TRUE(c.viewState().slideshow);
+    EXPECT_FALSE(c.slideshowTickArmed());
+
+    // Preserve the valid first-frame value while forcing a deterministic error
+    // in the worker's next decode. No codec-dependent corrupt-GIF tolerance is
+    // involved, and completion still has to cross the entire real GUI chain.
+    auto source = std::make_shared<AnimationSource>(*image->animationSource());
+    source->bytes = QByteArray("invalid captured animation");
+    auto session = std::make_shared<AnimationSession>(pool, source);
+    QSignalSpy finished(viewer, &ImageViewerV2::playbackFinished);
+    QSignalSpy forwarded(c.mainWindow(), &MW::playbackFinished);
+    c.mainWindow()->showAnimation(session);
+    EXPECT_EQ(displayedColor(*viewer), QColor(Qt::red));
+    ASSERT_TRUE(QTest::qWaitFor(
+        [&] {
+            return !session->error().isEmpty();
+        },
+        10000));
+    ASSERT_TRUE(QTest::qWaitFor(
+        [&] {
+            return forwarded.count() == 1;
+        },
+        10000));
+    EXPECT_EQ(finished.count(), 1);
+    EXPECT_EQ(c.currentFilePath(), nextPath);
+    ASSERT_TRUE(waitSettled(c));
+    EXPECT_FALSE(viewer->hasAnimation());
+    EXPECT_TRUE(c.slideshowTickArmed());
+    ASSERT_EQ(scheduler.pending().size(), 1u);
+    const quint64 tick = scheduler.pending().front().id;
+
+    ASSERT_TRUE(QMetaObject::invokeMethod(viewer, "onAnimationTimer", Qt::DirectConnection));
+    coretest::drainEvents();
+    EXPECT_EQ(finished.count(), 1);
+    EXPECT_EQ(forwarded.count(), 1);
+    EXPECT_EQ(c.currentFilePath(), nextPath);
+    ASSERT_EQ(scheduler.pending().size(), 1u);
+    EXPECT_EQ(scheduler.pending().front().id, tick);
+    EXPECT_FALSE(session->seek(0));
+    c.stopSlideshow();
+    EXPECT_TRUE(scheduler.pending().empty());
 }
 
 TEST_F(TestSlideshow, slideshowAdvanceIsSequentialAndArmsTheTimer) {

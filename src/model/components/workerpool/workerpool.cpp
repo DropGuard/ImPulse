@@ -1,4 +1,5 @@
 #include "workerpool.h"
+#include <algorithm>
 #include "utils/schedlog.h"
 
 WorkerPool::WorkerPool(int threadCount) {
@@ -7,18 +8,27 @@ WorkerPool::WorkerPool(int threadCount) {
     m_threadCount = threadCount;
     for(int i = 0; i < threadCount; ++i)
         m_workers.emplace_back([this] {
-            workerLoop();
+            workerLoop(false);
         });
+    m_serialWorker = std::thread([this] {
+        workerLoop(true);
+    });
 }
 
 WorkerPool::~WorkerPool() {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_stopping = true;
+        // Unlike finite jobs, a pipeline can be asleep waiting for demand.
+        // Its cancellation hook changes that predicate and wakes it explicitly.
+        for(const Running &r : m_running)
+            if(r.serial)
+                r.job->requestCancel();
     }
     m_workAvailable.notify_all();
     for(std::thread &w : m_workers)
         w.join();
+    m_serialWorker.join();
     // workers are gone, so nothing left in the queue ever ran; the pool exits
     // empty-handed rather than holding jobs whose owner may already be gone
     for(Entry &e : m_queue)
@@ -27,14 +37,22 @@ WorkerPool::~WorkerPool() {
 }
 
 void WorkerPool::submit(PoolOwner owner, int priority, std::unique_ptr<PoolJob> job) {
+    enqueue(owner, priority, std::move(job), false);
+}
+
+void WorkerPool::submitSerial(PoolOwner owner, std::unique_ptr<PoolJob> job) {
+    enqueue(owner, 0, std::move(job), true);
+}
+
+void WorkerPool::enqueue(PoolOwner owner, int priority, std::unique_ptr<PoolJob> job, bool serial) {
     unsigned long seq = 0;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         seq = m_nextSeq++;
-        m_queue.push_back(Entry{owner, priority, seq, std::move(job)});
+        m_queue.push_back(Entry{owner, priority, seq, std::move(job), serial});
         ++m_unobserved[owner]; // outstanding until observed, however it ends
     }
-    m_workAvailable.notify_one();
+    m_workAvailable.notify_all();
     // logged outside the lock: a stderr write must not pace the workers
     qCDebug(lcSchedPool) << "submit owner" << static_cast<int>(owner) << "prio" << priority << "seq" << seq;
 }
@@ -57,6 +75,7 @@ std::vector<std::unique_ptr<PoolJob>> WorkerPool::drain(PoolOwner owner) {
     }
     if(!taken.empty())
         qCDebug(lcSchedPool) << "drain owner" << static_cast<int>(owner) << "took" << taken.size();
+    m_idle.notify_all();
     return taken;
 }
 
@@ -68,8 +87,7 @@ void WorkerPool::cancel(PoolOwner owner) {
     for(const Running &r : m_running)
         if(r.owner == owner)
             r.job->requestCancel();
-    // no notify: cancel() changes no state any waiter is waiting on. A caller
-    // that wants to know the marked jobs are gone calls waitForOwner().
+    // requestCancel() also wakes any sleeping serial job through onCancel().
 }
 
 bool WorkerPool::anyQueuedOrRunning(PoolOwner owner, const std::function<bool(const PoolJob &)> &match) const {
@@ -117,19 +135,24 @@ void WorkerPool::waitForAll() {
     });
 }
 
-void WorkerPool::workerLoop() {
+void WorkerPool::workerLoop(bool serial) {
     std::unique_lock<std::mutex> lock(m_mutex);
     for(;;) {
-        m_workAvailable.wait(lock, [this] {
-            return m_stopping || !m_queue.empty();
+        m_workAvailable.wait(lock, [this, serial] {
+            return m_stopping || std::any_of(m_queue.begin(), m_queue.end(), [serial](const Entry &e) {
+                       return e.serial == serial;
+                   });
         });
         if(m_stopping)
             return;
         // highest priority wins, ties go to the older submission
-        auto best = m_queue.begin();
-        for(auto it = std::next(m_queue.begin()); it != m_queue.end(); ++it)
-            if(it->priority > best->priority || (it->priority == best->priority && it->seq < best->seq))
+        auto best = m_queue.end();
+        for(auto it = m_queue.begin(); it != m_queue.end(); ++it)
+            if(it->serial == serial && (best == m_queue.end() || it->priority > best->priority ||
+                                        (it->priority == best->priority && it->seq < best->seq)))
                 best = it;
+        if(best == m_queue.end())
+            continue;
         Entry entry = std::move(*best);
         m_queue.erase(best);
         PoolJob *job = entry.job.get();
@@ -152,7 +175,7 @@ void WorkerPool::workerLoop() {
             lock.lock();
             continue;
         }
-        m_running.push_back(Running{entry.owner, job});
+        m_running.push_back(Running{entry.owner, job, serial});
         lock.unlock(); // the lock never spans run()
         qCDebug(lcSchedPool) << "run owner" << static_cast<int>(entry.owner) << "seq" << entry.seq;
         job->run(); // queued signal delivery needs nothing from us

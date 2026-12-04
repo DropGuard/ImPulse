@@ -130,6 +130,15 @@ target_include_directories(qimgv_engine_access PRIVATE ${CMAKE_CURRENT_SOURCE_DI
 target_link_libraries(qimgv_engine_access PUBLIC qimgv_base PRIVATE qimgv_engine_ffi)
 target_include_directories(qimgv_engine_access PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/engine_access)
 
+# Codec objects never leave this private, independently linked backend. Only
+# model sees its narrow API; neither GUI usage requirements nor Qt's plugin
+# implementation headers can carry that API upward through the stack.
+add_library(qimgv_animation_decode STATIC animation_decode/animationdecoder.cpp)
+target_include_directories(qimgv_animation_decode
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/animation_decode_api
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/animation_decode)
+target_link_libraries(qimgv_animation_decode PRIVATE qimgv_base)
+
 add_library(qimgv_model STATIC
     model/components/documentinput.cpp
     model/components/fullpixelsjob.cpp
@@ -138,7 +147,7 @@ add_library(qimgv_model STATIC
 target_include_directories(qimgv_model PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/model)
 # PRIVATE: see above. The archive still reaches every link line (a static
 # library's private links are carried link-only).
-target_link_libraries(qimgv_model PUBLIC qimgv_base PRIVATE qimgv_engine_access)
+target_link_libraries(qimgv_model PUBLIC qimgv_base PRIVATE qimgv_engine_access qimgv_animation_decode)
 
 add_library(qimgv_widgets_api INTERFACE)
 target_include_directories(qimgv_widgets_api INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/widgets_api)

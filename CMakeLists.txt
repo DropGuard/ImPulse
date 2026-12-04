@@ -26,7 +26,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
-set(CMAKE_INCLUDE_CURRENT_DIR ON)
+# Layers share this CMake directory, but not its include root. Autogen supplies
+# each target's generated-header directory independently.
+set(CMAKE_INCLUDE_CURRENT_DIR OFF)
 
 # USER OPTIONS
 # Usage: cmake -DVIDEO_SUPPORT=ON [...]

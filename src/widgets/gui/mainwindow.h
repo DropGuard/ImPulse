@@ -50,7 +50,7 @@ class MW : public FloatingWidgetContainer, public IUserInteractions, public ICor
     ~MW() override;
     void onScalingFinished(std::unique_ptr<const QImage> scaled) override;
     void showImage(std::shared_ptr<const QImage> image) override;
-    void showAnimation(const std::shared_ptr<QMovie> &movie) override;
+    void showAnimation(const std::shared_ptr<AnimationSession> &movie) override;
     void showVideo(const QString &file) override;
 
     FolderView *getFolderView();

@@ -6,6 +6,7 @@
  */
 
 #include "core.h"
+#include "components/animationsession.h"
 #include "utils/stuff.h"
 #include <utility>
 
@@ -621,7 +622,7 @@ void Core::guiSetImage(std::shared_ptr<Image> img) {
             m_view->showImage(img->getImage());
     } else if(type == ANIMATED) {
         auto animated = dynamic_cast<ImageAnimated *>(img.get());
-        m_view->showAnimation(animated->getMovie());
+        m_view->showAnimation(std::make_shared<AnimationSession>(m_pool, animated->animationSource()));
     } else if(type == VIDEO) {
         auto video = dynamic_cast<Video *>(img.get());
         // workaround for mpv. If we play video while mainwindow is hidden we get black screen.

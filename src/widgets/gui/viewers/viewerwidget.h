@@ -44,7 +44,7 @@ class ViewerWidget : public FloatingWidgetContainer {
     bool interactionEnabled();
 
     bool showImage(std::unique_ptr<QPixmap> pixmap);
-    bool showAnimation(const std::shared_ptr<QMovie> &movie);
+    bool showAnimation(const std::shared_ptr<AnimationSession> &movie);
     void onScalingFinished(std::unique_ptr<QPixmap> scaled);
     bool isDisplaying();
     bool lockZoomEnabled();

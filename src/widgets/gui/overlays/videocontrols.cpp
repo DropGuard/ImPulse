@@ -55,13 +55,16 @@ void VideoControls::setPlaybackDuration(int duration) {
         if(hours)
             durationStr.prepend(QString("%1").arg(hours, 2, 10, QChar('0')) + ":");
     } else {
-        durationStr = QString::number(duration);
+        durationStr = duration > 0 ? QString::number(duration) : QStringLiteral("?");
     }
-    m_ui->seekBar->setRange(0, duration - 1);
+    m_ui->seekBar->setRange(0, qMax(0, duration - 1));
+    m_ui->seekBar->setEnabled(m_mode == PLAYBACK_VIDEO ? duration > 0 : duration > 1);
     m_ui->durationLabel->setText(durationStr);
     m_ui->positionLabel->setText(durationStr);
     recalculateGeometry();
-    m_ui->positionLabel->setText("");
+    const int position = qMax(0, m_lastPosition);
+    m_lastPosition = -1;
+    setPlaybackPosition(position);
 }
 
 void VideoControls::setPlaybackPosition(int pos) {

@@ -293,12 +293,12 @@ bool ViewerWidget::showImage(std::unique_ptr<QPixmap> pixmap) {
     return true;
 }
 
-bool ViewerWidget::showAnimation(const std::shared_ptr<QMovie> &movie) {
-    if(!movie)
+bool ViewerWidget::showAnimation(const std::shared_ptr<AnimationSession> &animation) {
+    if(!animation)
         return false;
     stopPlayback();
     enableImageViewer();
-    m_imageViewer->showAnimation(movie);
+    m_imageViewer->showAnimation(animation);
     hideCursorTimed(false);
     return true;
 }

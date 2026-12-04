@@ -584,8 +584,8 @@ TEST_F(TestMachinery, cancelledAndDrainedJobsNeverWaitForAnObservation) {
     QCoreApplication::processEvents();
     EXPECT_FALSE(pool.hasOutstandingWork(PoolOwner::Loader));
 }
-// Playback and static first-frame reads have independent cursors and retain
-// the captured input, even when only the view's shared movie is left alive.
+// The image owns one immutable first-frame cache and a captured descriptor.
+// Keeping the descriptor alive is sufficient after the image and path are gone.
 TEST_F(TestMachinery, imageAnimatedLoadsFramesFromAGif) {
     resetFixture();
     const QString path = m_fixtureDir + QStringLiteral("/动画.gif");
@@ -603,41 +603,45 @@ TEST_F(TestMachinery, imageAnimatedLoadsFramesFromAGif) {
     ASSERT_NE(animated, nullptr);
     EXPECT_EQ(animated->size(), QSize(2, 2));
     EXPECT_EQ(animated->frameCount(), 2);
-    auto movie = animated->getMovie();
-    ASSERT_NE(movie, nullptr);
-    ASSERT_TRUE(movie->isValid());
-    EXPECT_EQ(movie->cacheMode(), QMovie::CacheNone);
-    EXPECT_EQ(movie->currentFrameNumber(), 0);
-    EXPECT_EQ(movie->currentImage().pixelColor(0, 0), QColor(Qt::red));
+    const auto source = animated->animationSource();
+    ASSERT_NE(source, nullptr);
+    EXPECT_EQ(source, animated->animationSource());
+    EXPECT_EQ(source->bytes, gif);
+    EXPECT_EQ(source->format.toLower(), QByteArray("gif"));
+    EXPECT_EQ(source->frameCount, 2);
+    EXPECT_EQ(source->loopCount, -1);
+    EXPECT_EQ(source->firstDelayMs, 100);
+    const auto first = animated->getImage();
+    ASSERT_NE(first, nullptr);
+    ASSERT_FALSE(first->isNull());
+    EXPECT_EQ(first, source->firstFrame);
+    EXPECT_EQ(first->size(), QSize(2, 2));
+    EXPECT_EQ(first->pixelColor(0, 0), QColor(Qt::red));
+    for(int attempt = 0; attempt < 10; ++attempt)
+        EXPECT_EQ(animated->getImage(), first);
 
-    // The decoder is alive: this is more than a rename after job completion.
     ASSERT_TRUE(QFile::rename(path, moved));
     QImage replacement(7, 3, QImage::Format_RGB32);
     replacement.fill(Qt::green);
     ASSERT_TRUE(replacement.save(path, "PNG"));
-    ASSERT_TRUE(movie->jumpToNextFrame());
-    EXPECT_EQ(movie->currentFrameNumber(), 1);
-    EXPECT_EQ(movie->currentImage().pixelColor(0, 0), QColor(Qt::blue));
-    const auto first = animated->getImage();
-    ASSERT_NE(first, nullptr);
-    ASSERT_FALSE(first->isNull());
-    EXPECT_EQ(first->size(), QSize(2, 2));
-    EXPECT_EQ(first->pixelColor(0, 0), QColor(Qt::red));
-    EXPECT_EQ(movie->currentFrameNumber(), 1);
-
+    EXPECT_EQ(animated->getImage(), first);
+    EXPECT_EQ(animated->animationSource(), source);
+    EXPECT_EQ(source->bytes, gif);
     ASSERT_TRUE(QFile::remove(path));
     ASSERT_TRUE(QFile::remove(moved));
-    const auto afterDeletion = animated->getImage();
-    ASSERT_NE(afterDeletion, nullptr);
-    EXPECT_EQ(*afterDeletion, *first);
+    EXPECT_EQ(animated->getImage(), first);
     animated.reset();
     image.reset();
-    for(int loop = 0; loop < 2; ++loop) {
-        ASSERT_TRUE(movie->jumpToFrame(0));
-        EXPECT_EQ(movie->currentImage().pixelColor(0, 0), QColor(Qt::red));
-        ASSERT_TRUE(movie->jumpToNextFrame());
-        EXPECT_EQ(movie->currentImage().pixelColor(0, 0), QColor(Qt::blue));
-    }
+    EXPECT_EQ(source->bytes, gif);
+    EXPECT_EQ(source->firstFrame, first);
+    EXPECT_EQ(source->firstFrame->pixelColor(0, 0), QColor(Qt::red));
+
+    QFile broken(path);
+    ASSERT_TRUE(broken.open(QIODevice::WriteOnly));
+    const QByteArray truncated = gif.left(21); // valid header, no readable frame
+    ASSERT_EQ(broken.write(truncated), truncated.size());
+    broken.close();
+    EXPECT_FALSE(ImageFactory::createImage(path, false, loadPolicy()).has_value());
 }
 
 TEST_F(TestMachinery, capturedAnimationKeepsItsFramesWhenThePathChanges) {
@@ -682,11 +686,16 @@ TEST_F(TestMachinery, capturedAnimationKeepsItsFramesWhenThePathChanges) {
         ASSERT_NE(first, nullptr);
         ASSERT_FALSE(first->isNull());
         EXPECT_EQ(first->pixelColor(0, 0), QColor(Qt::red));
-        auto movie = animated->getMovie();
-        ASSERT_TRUE(movie->jumpToNextFrame());
-        EXPECT_EQ(movie->currentImage().pixelColor(0, 0), QColor(Qt::blue));
-        ASSERT_TRUE(movie->jumpToFrame(0));
-        EXPECT_EQ(movie->currentImage().pixelColor(0, 0), QColor(Qt::red));
+        const auto descriptor = animated->animationSource();
+        ASSERT_NE(descriptor, nullptr);
+        EXPECT_EQ(descriptor->bytes, gif);
+        EXPECT_EQ(descriptor->format.toLower(), QByteArray("gif"));
+        EXPECT_EQ(descriptor->frameCount, 2);
+        EXPECT_EQ(descriptor->firstFrame, first);
+        EXPECT_EQ(animated->getImage(), first);
+        EXPECT_EQ(descriptor, animated->animationSource());
+        EXPECT_EQ(descriptor->firstDelayMs, 100);
+        EXPECT_EQ(descriptor->loopCount, -1);
     }
 }
 

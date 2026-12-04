@@ -121,9 +121,14 @@ void NavigationController::stopSlideshow() {
 }
 
 void NavigationController::onPlaybackFinished() {
-    if(m_state->slideshow) {
-        nextImageSlideshow();
-    }
+    if(!m_state->slideshow)
+        return;
+    // Keep a known single-frame animation visible until the slideshow tick.
+    const auto img = m_model->cachedImage(m_state->currentFilePath);
+    const auto *animation = dynamic_cast<const ImageAnimated *>(img.get());
+    if(animation && animation->frameCount() == 1)
+        return;
+    nextImageSlideshow();
 }
 
 void NavigationController::syncRandomizer() {
@@ -744,8 +749,8 @@ void NavigationController::armSlideshowTick() {
 }
 
 void NavigationController::startSlideshowTimer() {
-    // start timer only for static images or single frame gifs
-    // for proper gifs and video we get a playbackFinished() signal.
+    // Static images and known single-frame animations use the slideshow clock.
+    // Multi-frame and unknown-count animations finish through playbackFinished().
     // The tick has already loaded the file, so the model holds it or it did
     // not decode; asking getImage() decoded a broken file a second time and
     // dereferenced the null. Nothing held plays nothing, so the clock keeps
@@ -762,7 +767,7 @@ void NavigationController::startSlideshowTimer() {
         armSlideshowTick();
     } else if(img->type() == ANIMATED) {
         auto anim = dynamic_cast<ImageAnimated *>(img.get());
-        if(anim && anim->frameCount() <= 1)
+        if(anim && anim->frameCount() == 1)
             armSlideshowTick();
     }
 }
