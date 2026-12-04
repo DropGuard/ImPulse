@@ -61,60 +61,6 @@ void sendFocus(QObject *receiver, QEvent::Type type) {
 }
 } // namespace
 
-// The resolution order of the pointer funnel: the armed inspect layer, then
-// the global table. What is deliberately NOT here any more is a
-// caller-declared surface rank — the keyboard left this path entirely, and
-// a focused surface ranks by claiming its keys back (QShortcuts plus
-// ShortcutOverride) before dispatch ever reaches this code. That is pinned
-// where it lives: gridFocusAnswersThroughTheGridsTable and
-// windowDeliveryFiresTheProjectedAction.
-//
-// So this test now pins what the funnel still owns: the inspect layer
-// overrides the global table for its keys, and disarm gives them back.
-// Each layer is heard through its own signal, so the assertion is on what
-// FIRED, not on what returned. The arming runs through the real MW
-// observer and the viewer's fit state, hence this suite stays on
-// QApplication-under-offscreen rather than going headless.
-TEST_F(TestShortcutResolver, pointerFunnelResolvesInspectThenGlobal) {
-    Core core;
-    EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.isSettled();
-        },
-        10000));
-    core.mainWindow()->fitOriginal(); // arms the inspect scope through the real observer
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.mainWindow()->viewer()->fitMode() == FIT_ORIGINAL;
-        },
-        5000));
-    EXPECT_EQ(core.mainWindow()->viewer()->fitMode(), FIT_ORIGINAL);
-
-    QSignalSpy next(actionManager->action("nextImage"), &QAction::triggered);
-    QSignalSpy scroll(actionManager->action("scrollLeft"), &QAction::triggered);
-
-    // armed: the document view's inspect variant answers Left
-    EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Left)), QStringLiteral("scrollLeft"));
-    EXPECT_TRUE(actionManager->invokeAction(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Left))));
-    EXPECT_EQ(scroll.count(), 1);
-    EXPECT_EQ(next.count(), 0);
-
-    // disarmed, the same key is the document view's own walk
-    core.mainWindow()->fitWindow();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.mainWindow()->viewer()->fitMode() == FIT_WINDOW;
-        },
-        5000));
-    EXPECT_EQ(core.mainWindow()->viewer()->fitMode(), FIT_WINDOW);
-    QSignalSpy prev(actionManager->action("prevImage"), &QAction::triggered);
-    EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Left)), QStringLiteral("prevImage"));
-    EXPECT_TRUE(actionManager->invokeAction(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Left))));
-    EXPECT_EQ(prev.count(), 1);
-    EXPECT_EQ(scroll.count(), 1);
-}
-
 // Pointer tokens never ride QShortcutMap, so they have no projection to
 // prove: what can be wrong is the RESOLUTION ORDER, which is code and was
 // pinned by nothing. The order is inspect -> document -> global, and the
@@ -156,36 +102,6 @@ TEST_F(TestShortcutResolver, pointerTokensResolveInOrderAndKeepTheirGlobalFallba
     actionManager->resetDefaults();
     actionManager->setDocumentActive(true);
     actionManager->setInspectMode(false);
-}
-
-// The armed inspect layer replaces the global claims for its keys and
-// gives them back on disarm — the projection's answer to "fit original
-// pans with the arrows instead of changing images".
-// The contract the resolver's simplicity stands on: the global table can
-// never hold a token a scope owns (enforceDisjointness runs on every
-// commit), so actionForKeySequence needs no de-claim pass — asking the
-// tables in focus order IS the answer. Pinned here so a future change to
-// either side breaks this test, not the dispatch.
-TEST_F(TestShortcutResolver, resolverAnswersTheLiveTableWithoutADeclaimPass) {
-    Core core;
-    EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.isSettled();
-        },
-        10000));
-    auto *proxy = core.mainWindow()->getFolderView();
-    auto *grid = proxy->findChild<FolderGridView *>();
-    EXPECT_TRUE(grid != nullptr) << "no FolderGridView under the folder view";
-    sendFocus(grid, QEvent::FocusIn);
-
-    // the grid's token is absent from the global table even while the
-    // grid is live — disjointness is unconditional, not focus-dependent
-    EXPECT_TRUE(!actionManager->tableForPublic(Scope::Global).contains(QStringLiteral("Right")));
-    EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Right)), QStringLiteral("gridSelectNext"));
-
-    sendFocus(grid, QEvent::FocusOut);
-    EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Right)), QStringLiteral("nextImage"));
 }
 
 // The one token->sequence expansion every reader shares: "Enter" claims

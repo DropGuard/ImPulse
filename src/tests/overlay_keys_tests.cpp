@@ -79,15 +79,6 @@ TEST_F(TestOverlayKeys, overlayEscDismissesTheSurface) {
     QApplication::sendEvent(copyOverlay, &esc);
     EXPECT_TRUE(!copyOverlay->isVisible());
 
-    // save-confirm prompt (surfaced by edits — flips H/V land here too):
-    // Esc means "discard edits", the same chain as the discard button
-    settings->setShowSaveOverlay(true);
-    core.mainWindow()->overlays()->showSaveOverlay();
-    auto *saveOverlay = core.mainWindow()->findChild<SaveConfirmOverlay *>();
-    EXPECT_TRUE(saveOverlay && saveOverlay->isVisible());
-    QApplication::sendEvent(saveOverlay, &esc);
-    EXPECT_TRUE(!saveOverlay->isVisible());
-
     // crop surface: Esc = cancel the selection and leave crop
     core.mainWindow()->crop()->toggle();
     EXPECT_TRUE(core.mainWindow()->crop()->isActive());

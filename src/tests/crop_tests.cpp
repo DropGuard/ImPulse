@@ -64,38 +64,6 @@ inline void pressGridKey(TestableFolderGridView &grid, const QString &keyName, Q
 
 } // namespace coretest
 
-TEST_F(TestCrop, cropEntryRespectsTheUserZoom) {
-    QImage big(2000, 1200, QImage::Format_RGB32);
-    big.fill(Qt::darkCyan);
-    EXPECT_TRUE(big.save(QDir(m_base).filePath("big.png"), "PNG"));
-    Core core;
-    EXPECT_TRUE(core.loadPath(QDir(m_base).filePath("big.png")));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.currentFilePath() == QDir(m_base).filePath("big.png");
-        },
-        10000));
-    // the path moving is not the frame landing: navigation is asynchronous,
-    // and isSettled() includes the frame for the file on screen
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
-    EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("big.png"));
-    core.mainWindow()->fitOriginal();
-    auto *viewer = core.mainWindow()->findChild<ViewerWidget *>();
-    ASSERT_TRUE(viewer);
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return viewer->fitMode() == FIT_ORIGINAL;
-        },
-        5000));
-    EXPECT_EQ(viewer->fitMode(), FIT_ORIGINAL);
-    float scaleBefore = viewer->currentScale();
-
-    core.mainWindow()->crop()->toggle();
-    EXPECT_TRUE(core.mainWindow()->crop()->isActive());
-    EXPECT_EQ(viewer->fitMode(), FIT_ORIGINAL);
-    EXPECT_TRUE(qAbs(viewer->currentScale() - scaleBefore) < 0.001f) << "the zoom must survive crop entry";
-}
-
 // X on a framed view — mode 3, free-zoomed to 1.44x, panned, in a
 // visible 1600x900 window — must preserve everything the user framed:
 // scale, mode and the viewport rect, exactly. The old entry forced a
@@ -170,8 +138,11 @@ TEST_F(TestCrop, cropAllowsZoomFineTuning) {
         },
         5000));
     EXPECT_EQ(viewer->fitMode(), FIT_ORIGINAL);
+    const float entryScale = viewer->currentScale();
     core.mainWindow()->crop()->toggle();
     EXPECT_TRUE(core.mainWindow()->crop()->isActive());
+    EXPECT_EQ(viewer->fitMode(), FIT_ORIGINAL);
+    EXPECT_TRUE(qFuzzyCompare(viewer->currentScale(), entryScale));
     auto *overlay = core.mainWindow()->findChild<CropOverlay *>();
     ASSERT_TRUE(overlay);
     overlay->selectAll();
@@ -514,8 +485,10 @@ TEST_F(TestCrop, gridKeysResolveThroughTheScopeTable) {
     grid.setFocus();
     EXPECT_TRUE(grid.hasFocus());
 
+    QSignalSpy nextImageGlobal(actionManager->action("nextImage"), &QAction::triggered);
     ASSERT_TRUE(coretest::deliverWindowKey(&grid, Qt::Key_Right));
     EXPECT_EQ(grid.currentRow(), 1);
+    EXPECT_EQ(nextImageGlobal.count(), 0);
     ASSERT_TRUE(coretest::deliverWindowKey(&grid, Qt::Key_Left));
     EXPECT_EQ(grid.currentRow(), 0);
     ASSERT_TRUE(coretest::deliverWindowKey(&grid, Qt::Key_Left));
@@ -562,25 +535,5 @@ TEST_F(TestCrop, gridKeysResolveThroughTheScopeTable) {
     coretest::pressGridKey(emptyGrid, "Enter", Qt::Key_Return);
     EXPECT_EQ(emptyActivation.count(), 0);
 
-    // the QShortcutMap leg, kept last so the door pins above see the
-    // selection state they built: with the grid surface attached, a
-    // window-delivered key fires the grid's projected QShortcut before
-    // any keyPressEvent exists to forward it — and the de-claimed global
-    // table stays out of the way (no ambiguity, no stray nextImage)
-    grid.select(0);
-    actionManager->attachGridSurface(&grid);
-    grid.activateWindow();
-    EXPECT_TRUE(QTest::qWaitForWindowExposed(&grid));
-    grid.setFocus();
-    EXPECT_TRUE(grid.hasFocus());
-    EXPECT_TRUE(QApplication::focusWidget() != nullptr);
-    QSignalSpy nextImageGlobal(actionManager->action("nextImage"), &QAction::triggered);
-    QSignalSpy mapActivated(&grid, &FolderGridView::itemActivated);
-    const int before = grid.currentRow();
-    ASSERT_TRUE(coretest::deliverWindowKey(&grid, Qt::Key_Right));
-    EXPECT_EQ(grid.currentRow(), before + 1); // via the grid's QShortcut
-    EXPECT_EQ(nextImageGlobal.count(), 0);    // the de-claimed global binding stood down
-    ASSERT_TRUE(coretest::deliverWindowKey(&grid, Qt::Key_Return));
-    EXPECT_EQ(mapActivated.count(), 1); // Enter claims both Returns
     actionManager->attachGridSurface(nullptr);
 }

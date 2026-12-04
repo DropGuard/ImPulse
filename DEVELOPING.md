@@ -296,14 +296,14 @@ effects matter. A table of cases is `TEST_P`, so a failure names its case.
 A new test is run by name before its suite is trusted: a green suite is only
 evidence if the test you think ran actually ran.
 
-A regression test earns its keep while there is a plausible change that would
-make it fail without the change itself being wrong — a decision the structure
-does not enforce, so a refactor could silently bypass it. A test that only
-describes how the past was wrong is a memorial: git history already keeps
-that record. When a fix makes the failure structurally impossible, the test
-retires with the rule, the way the review rules retired to the runtime or
-the compiler and the view tests went with the QGraphicsView; when the guard
-stays live code, the test stays with it.
+Tests are organized around current behavior contracts. Before keeping or
+adding a check, identify the behavior it guarantees, a plausible change that
+could break it, and why a stronger independent check does not already cover
+that failure. Keep the smallest set that distinguishes the required behavior.
+A past bug is evidence for understanding a contract, not a permanent reason
+to retain its test. Retire checks whose guarantees now follow from types,
+ownership or another stronger check. Expected results must come from the
+contract or an independent fixture, not from another call to the same code.
 
 The shared `check-*` presets are the project gate. Git hooks, SSH hosts,
 remote checkout handling, sleep prevention and per-user scheduling are local

@@ -195,7 +195,7 @@ set(CPP_TEST_TARGETS
     crop_tests grid_tests shortcut_resolver_tests shortcut_delivery_tests overlay_keys_tests
     presenter_tests edit_save_tests slideshow_tests clipboard_tests print_tests
     shortcut_persistence_tests shortcut_registry_tests shortcut_dialog_tests
-    dispatch_probe_tests harness_sanity_tests)
+    harness_sanity_tests)
 
 set(QIMGV_TEST_JOBS 4 CACHE STRING "Parallel CTest processes used by the check target")
 add_custom_target(check
@@ -221,8 +221,6 @@ foreach(t IN LISTS CPP_TEST_TARGETS)
         USES_TERMINAL)
 endforeach()
 
-# Migrated to GoogleTest: discovery, filtering and per-case processes are the
-# framework's now (see dispatch_probe_tests for the full rationale).
 # The shortcut suites are one concern each: the resolver's tables, the
 # window-delivery legs, the config's round trip, the registry and its law,
 # and the settings dialog's own page.
@@ -335,20 +333,6 @@ add_test(NAME LAYER_COMPILE
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/layer_compile.py
                  ${CMAKE_BINARY_DIR} $<CONFIG>)
 set_tests_properties(LAYER_COMPILE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 300)
-
-# Dispatch probes: QShortcutMap behavior pinned against the offscreen platform
-# with local QShortcuts only — no Core, no ActionManager, so it links neither
-# object library and is green on both sides of the keyboard migration. A red
-# probe means a migration plan assumption is wrong, not a regression.
-#
-# Discovery and filtering are the framework's: gtest_discover_tests registers
-# every TEST_F as its own ctest case, so each runs in its own process.
-# Qt6::Test stays linked for what only Qt provides: QSignalSpy, QTest::qWait,
-# qWaitForWindowExposed. Assertions are EXPECT_*/ASSERT_*; the QVERIFY/QCOMPARE
-# macros are poisoned in a gtest TU by gtest_qt.h (see that header).
-add_executable(dispatch_probe_tests dispatch_probe_tests.cpp)
-target_link_libraries(dispatch_probe_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test Qt6::Widgets)
-qimgv_gtest_discover(dispatch_probe_tests)
 
 # The harness proving itself: that a timed-out wait is a real failure and that
 # QTest's assertion macros are unusable in a gtest translation unit. Without

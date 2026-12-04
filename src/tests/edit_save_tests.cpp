@@ -89,6 +89,9 @@ TEST_F(TestEditSave, flipsEditInMemoryOnly) {
     const QString dir = uniqueDir("flips");
     const QString img = dir + QStringLiteral("/half.png");
     coretest::writeRectImage(img);
+    QImage original(img);
+    original.setPixelColor(1, 1, Qt::green);
+    ASSERT_TRUE(original.save(img, "PNG"));
 
     EXPECT_TRUE(core().loadPath(img));
     EXPECT_TRUE(QTest::qWaitFor(
@@ -127,74 +130,14 @@ TEST_F(TestEditSave, flipsEditInMemoryOnly) {
         10000));
     EXPECT_EQ(m_ui.confirmCalls, 0);
     EXPECT_EQ(coretest::contentOf(img), diskBefore); // never asked, never written
-
-    // and the folder view cannot edit at all: the key is not in its map
-    core().editing().discardEdits();
-    core().enableFolderView();
-    EXPECT_EQ(core().viewState().viewMode.value(), MODE_FOLDERVIEW);
-    const QByteArray beforeFolderFlip = coretest::contentOf(img);
-    core().editing().flipH();
-    EXPECT_EQ(m_ui.confirmCalls, 0); // no confirmation: no write path exists
-    EXPECT_EQ(coretest::contentOf(img), beforeFolderFlip);
+    const auto verticallyFlipped = core().directoryModel()->cachedImage(img);
+    ASSERT_TRUE(verticallyFlipped && verticallyFlipped->getImage());
+    EXPECT_EQ(*verticallyFlipped->getImage(), shown.flipped(Qt::Vertical));
+    EXPECT_NE(*verticallyFlipped->getImage(), shown);
 }
-TEST_F(TestEditSave, editingInDocumentModeEditsInMemoryWithoutConfirmation) {
-    const QString img = QDir(m_alpha).filePath("rect.png");
-    coretest::writeRectImage(img);
-    EXPECT_TRUE(core().loadPath(img));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core().isSettled();
-        },
-        10000));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core().directoryModel()->isLoaded(img);
-        },
-        10000));
-    const QByteArray diskBefore = coretest::contentOf(img);
-
-    core().editing().rotateLeft();
-
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            const auto image = core().directoryModel()->cachedImage(img);
-            return image && image->size() == QSize(8, 16);
-        },
-        10000));
-    const auto image = core().directoryModel()->cachedImage(img);
-    ASSERT_TRUE(image);
-    EXPECT_EQ(image->size(), QSize(8, 16));
-    EXPECT_EQ(m_ui.confirmCalls, 0);                 // document mode: in memory, no save, no ask
-    EXPECT_EQ(coretest::contentOf(img), diskBefore); // the disk file is untouched until save
-}
-TEST_F(TestEditSave, resizeEditsTheLoadedImage) {
-    const QString img = QDir(m_alpha).filePath("rect.png");
-    coretest::writeRectImage(img);
-    EXPECT_TRUE(core().loadPath(img));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core().isSettled();
-        },
-        10000));
-
-    core().editing().resize(QSize(4, 4));
-
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            const auto image = core().directoryModel()->cachedImage(img);
-            return image && image->size() == QSize(4, 4);
-        },
-        10000));
-    const auto image = core().directoryModel()->cachedImage(img);
-    ASSERT_TRUE(image);
-    EXPECT_EQ(image->size(), QSize(4, 4));
-    EXPECT_EQ(m_ui.confirmCalls, 0); // resize never asks
-}
-
 // resize commits to MEMORY only, so it needs a surface that can show the
-// result and a later Ctrl+S. A thumbnail grid shows neither. The
-// separation is structural now: resize's key is not in the folder view's
-// map at all, so there is nothing to refuse and no guard to forget.
+// result and a later Ctrl+S. A thumbnail grid shows neither: its default
+// keymap omits resize, and the direct command also refuses the folder view.
 TEST_F(TestEditSave, resizeBelongsToTheDocumentViewOnly) {
     const QString img = QDir(m_alpha).filePath("rect.png");
     coretest::writeRectImage(img);
@@ -237,42 +180,13 @@ TEST_F(TestEditSave, resizeBelongsToTheDocumentViewOnly) {
     const auto image = core().directoryModel()->cachedImage(img);
     ASSERT_TRUE(image);
     EXPECT_EQ(image->size(), QSize(4, 4));
-}
-
-TEST_F(TestEditSave, discardEditsRestoresTheOnDiskImage) {
-    const QString img = QDir(m_alpha).filePath("rect.png");
-    coretest::writeRectImage(img);
-    EXPECT_TRUE(core().loadPath(img));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core().isSettled();
-        },
-        10000));
-
-    core().editing().rotateLeft();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            const auto image = core().directoryModel()->cachedImage(img);
-            return image && image->size() == QSize(8, 16);
-        },
-        10000));
-    const auto edited = core().directoryModel()->cachedImage(img);
-    ASSERT_TRUE(edited);
-    EXPECT_EQ(edited->size(), QSize(8, 16));
-
-    core().editing().discardEdits();
-
-    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->cachedImage(img) && core().isSettled(), 10000);
-    const auto restored = core().directoryModel()->cachedImage(img);
-    ASSERT_TRUE(restored);
-    EXPECT_EQ(restored->size(), QSize(16, 8)); // back to the disk state
+    EXPECT_EQ(m_ui.confirmCalls, 0); // resize never asks
 }
 
 // The crop surface is a seam now (ICropSurface, Deps.crop): a headless
-// Core can hold one, toggle it under Core's own policy, and take its
-// intent through Core's public edit legs — all of which used to be
-// unreachable without a window (the old path dereferenced mw->crop()).
-TEST_F(TestEditSave, cropSurfaceTogglesThroughTheSeamAndIntentReachesTheEditLeg) {
+// Core opens its crop surface only after a document is available and
+// delegates each subsequent toggle to that surface.
+TEST_F(TestEditSave, cropSurfaceTogglesOnlyWithADocument) {
     const QString img = QDir(m_alpha).filePath("rect.png");
     coretest::writeRectImage(img);
 
@@ -297,23 +211,6 @@ TEST_F(TestEditSave, cropSurfaceTogglesThroughTheSeamAndIntentReachesTheEditLeg)
     core.editing().toggleCropPanel();
     EXPECT_EQ(crop.toggleCalls, 2);
     EXPECT_TRUE(!crop.isActive());
-
-    // the intent leg: the surface's crop lands in Core's edit pipeline.
-    // The fixture is 16x8; cropping to the left half leaves 8x8 in memory.
-    core.editing().toggleCropPanel();
-    QObject::connect(&crop, &coretest::FakeCropSurface::cropRequested, &core.editing(), &EditController::crop);
-    emit crop.cropRequested(QRect(0, 0, 8, 8));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            const auto image = core.directoryModel()->cachedImage(img);
-            return image && image->size() == QSize(8, 8);
-        },
-        10000));
-    const auto cropped = core.directoryModel()->cachedImage(img);
-    ASSERT_TRUE(cropped);
-    EXPECT_EQ(cropped->size(), QSize(8, 8));
-    EXPECT_TRUE(cropped->isEdited()); // in-memory: document mode never asks
-    EXPECT_EQ(m_ui.confirmCalls, 0);
 }
 
 // The edited-image export used to hand every consumer one fixed path,
@@ -571,6 +468,11 @@ TEST_F(TestEditSave, anEditDecodesNothingOnTheUiThread) {
     // uncached: the original must be decoded, and the pool does it
     core().editing().discardEdits();
     ASSERT_TRY_TRUE_TIMEOUT(!model->hasEdit(img) && core().isSettled(), 10000);
+    const auto restored = model->cachedImage(img);
+    ASSERT_TRUE(restored && restored->getImage());
+    EXPECT_FALSE(restored->isEdited());
+    EXPECT_EQ(restored->size(), QSize(16, 8));
+    EXPECT_EQ(*restored->getImage(), QImage(img));
     model->unload(img);
     ASSERT_FALSE(model->isLoaded(img));
     const int uncached = UiDecodePermit::unpermittedDecodes();
@@ -589,6 +491,7 @@ TEST_F(TestEditSave, anEditDecodesNothingOnTheUiThread) {
 TEST_F(TestEditSave, keystrokesQueuedBehindAnEditApplyInOrder) {
     const QString img = QDir(uniqueDir("editorder")).filePath("rect.png");
     coretest::writeRectImage(img);
+    const QByteArray diskBefore = coretest::contentOf(img);
     ASSERT_TRUE(core().loadPath(img));
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
 
@@ -604,6 +507,8 @@ TEST_F(TestEditSave, keystrokesQueuedBehindAnEditApplyInOrder) {
     // 270 degrees clockwise is 90 counter-clockwise: the blue right half rises
     EXPECT_EQ(pixels.pixelColor(4, 3), QColor(Qt::blue));
     EXPECT_EQ(pixels.pixelColor(4, 12), QColor(Qt::red));
+    EXPECT_EQ(m_ui.confirmCalls, 0);
+    EXPECT_EQ(coretest::contentOf(img), diskBefore);
 }
 
 // While an edit is in flight the core is not settled, navigation is refused

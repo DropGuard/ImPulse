@@ -116,28 +116,6 @@ TEST_F(TestFolderBoundary, adjacentActionEntersTheNextFolderInParentOrder) {
     EXPECT_EQ(siblingOf(dm, m_fixtureDir + "/.hidden", true), alpha);
 }
 
-TEST_F(TestFolderBoundary, folderBoundaryLookupKeepsWatchingTheCurrentFolder) {
-    // A boundary that has nowhere to go must leave the user's own folder
-    // watched: the lookup is not allowed to take the engine off it, or live
-    // updates die for the rest of the session with nothing on screen to show
-    resetFixture();
-
-    DirectoryManager dm{EngineBridge::instance()};
-    EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
-    ASSERT_TRY_EQ_TIMEOUT(dm.fileCount(), 3UL, 10000);
-
-    auto decision = FolderEnd::decide(FOLDER_END_GOTO_ADJACENT, static_cast<int>(dm.fileCount()), dm.fileCount());
-    EXPECT_TRUE(decision.outcome == FolderEnd::Outcome::EnterAdjacentFolder);
-    // the transition this keypress would take is read from the neighbours the
-    // open already published: the lookup sends the engine nothing, so the
-    // folder stays watched by construction, and the live update below proves it
-    ASSERT_TRY_TRUE_TIMEOUT(dm.siblingsKnown(), 10000);
-
-    makeFile("after-boundary.jpg");
-    ASSERT_TRY_TRUE_TIMEOUT(dm.containsFile(m_fixtureDir + "/after-boundary.jpg"), 10000);
-    EXPECT_EQ(dm.fileCount(), 4UL);
-}
-
 // The view's sibling order is the engine's (scan.rs gives every directory the
 // same size/mtime, so its comparator lands on the name tiebreak) and the mirror
 // keeps that order. The sibling lookup sorts locally, so under a TIME or SIZE

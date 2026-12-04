@@ -19,12 +19,14 @@ TEST_F(TestWireFormat, listingArenaRoundTripsThroughTheCppParser) {
     // multi-byte UTF-8: the arena stores BYTE lengths, so this is what
     // catches a producer/consumer disagreement about chars vs bytes
     makeFile(QStringLiteral("únicøde-日本.jpg"));
+    const QString wide = QStringLiteral("日本-ünicode-🎨.jpg");
+    makeFile(wide);
     makeFile(QString(120, QChar('x')) + QStringLiteral(".jpg")); // past any fixed buffer
 
     auto &bridge = EngineBridge::instance();
     openListed(bridge, m_fixtureDir, 0, false);
 
-    EXPECT_EQ(bridge.fileCount(), 5);
+    EXPECT_EQ(bridge.fileCount(), 6);
     EXPECT_EQ(bridge.dirCount(), 1);
 
     QByteArray arena;
@@ -57,38 +59,20 @@ TEST_F(TestWireFormat, listingArenaRoundTripsThroughTheCppParser) {
         EXPECT_FALSE(files[i].isDir);
         EXPECT_NE(files[i].id, 0U);
     }
+    bool foundWide = false;
+    for(const auto &file : files) {
+        if(file.name == wide) {
+            foundWide = true;
+            EXPECT_EQ(file.path, m_fixtureDir + QStringLiteral("/") + wide);
+        }
+    }
+    EXPECT_TRUE(foundWide);
+
     EngineBridge::EngineEntry dirRef;
     EXPECT_TRUE(bridge.entryAt(0, true, dirRef));
     EXPECT_EQ(dirs[0].name, dirRef.name);
     EXPECT_EQ(dirs[0].path, dirRef.path);
     EXPECT_EQ(dirs[0].isDir, true);
-}
-
-TEST_F(TestWireFormat, unicodeNamesSurviveTheArenaByteForByte) {
-    resetFixture();
-    const QString wide = QStringLiteral("日本-ünicode-🎨.jpg");
-    makeFile(wide);
-
-    auto &bridge = EngineBridge::instance();
-    openListed(bridge, m_fixtureDir, 0, false);
-
-    EXPECT_EQ(bridge.fileCount(), 4);
-
-    QByteArray arena;
-    quint32 fc = 0, dc = 0;
-    quint64 revision = 0;
-    EXPECT_TRUE(bridge.exportListing(arena, fc, dc, revision));
-    EngineBridge::Snapshot snapshot;
-    EXPECT_TRUE(EngineBridge::parseListing(arena, snapshot));
-
-    bool found = false;
-    for(const auto &f : snapshot.files) {
-        if(f.name == wide) {
-            found = true;
-            EXPECT_EQ(f.path, m_fixtureDir + QStringLiteral("/") + wide);
-        }
-    }
-    EXPECT_TRUE(found);
 }
 
 TEST_F(TestWireFormat, truncatedArenaStopsAtARecordBoundary) {

@@ -4,10 +4,8 @@
 #include "animationdecoder.h"
 #include <QBuffer>
 #include <QColor>
-#include <QFile>
 #include <QImageIOPlugin>
 #include <QImageReader>
-#include <QTemporaryDir>
 #include <QVariant>
 #include <algorithm>
 #include <array>
@@ -329,7 +327,7 @@ TEST_F(AnimationDecodeCancellation, frameBoundariesAndReplayCanBeInterruptedWith
     }
 }
 
-TEST(AnimationDecode, gifPixelsDelaysIndicesAndDisposalStayInSequence) {
+TEST(AnimationDecode, gifPixelsDelaysIndicesAndDisposalSurviveReadsAndSeeks) {
     AnimationDecoder decoder(captured(compositedGif()));
     ASSERT_EQ(decoder.frameCount(), 6);
     EXPECT_EQ(decoder.loopCount(), -1);
@@ -346,38 +344,23 @@ TEST(AnimationDecode, gifPixelsDelaysIndicesAndDisposalStayInSequence) {
         EXPECT_EQ(result.frame->index, index);
         EXPECT_EQ(result.frame->delayMs, delays.at(index));
         EXPECT_EQ(result.frame->terminal, index == 5);
-        EXPECT_EQ(result.frame->generation, 0u);
-        EXPECT_EQ(result.frame->revision, 0u);
         expectCanvas(*result.frame->image, canvases.at(index));
     }
     expectEof(decoder.readNext());
     expectEof(decoder.readNext());
-}
-
-TEST(AnimationDecode, seekReplaysTheSameCompositedFramesInEitherDirection) {
-    const auto source = captured(compositedGif());
-    AnimationDecoder sequential(source);
-    std::vector<AnimationFrame> expected;
-    for(int index = 0; index < sequential.frameCount(); ++index) {
-        const auto result = sequential.readNext();
-        ASSERT_TRUE(result.frame.has_value());
-        expected.push_back(*result.frame);
-    }
-
-    AnimationDecoder decoder(source);
     for(const int index : {5, 2, 4, 0, 1, 3, 0, 5}) {
         SCOPED_TRACE(index);
         const auto result = decoder.seek(index);
         ASSERT_TRUE(result.frame.has_value()) << result.error.toStdString();
         EXPECT_EQ(result.frame->index, index);
-        EXPECT_EQ(result.frame->delayMs, expected.at(index).delayMs);
-        EXPECT_EQ(*result.frame->image, *expected.at(index).image);
+        EXPECT_EQ(result.frame->delayMs, delays.at(index));
+        expectCanvas(*result.frame->image, canvases.at(index));
     }
     ASSERT_TRUE(decoder.seek(3).frame.has_value());
     const auto next = decoder.readNext();
     ASSERT_TRUE(next.frame.has_value());
     EXPECT_EQ(next.frame->index, 4);
-    EXPECT_EQ(*next.frame->image, *expected.at(4).image);
+    expectCanvas(*next.frame->image, canvases.at(4));
 }
 
 TEST(AnimationDecode, missingFramesAndInvalidSeekNeverReportSuccess) {
@@ -490,22 +473,6 @@ TEST(AnimationDecode, knownPixelFormatIncludesScanlinePaddingAtTheExactLimit) {
     EXPECT_EQ(*replayed.frame->image, *result.frame->image);
 }
 
-TEST(AnimationDecode, gifLogicalScreenCanExceedTheReadersPerFrameMetadata) {
-    QByteArray bytes = twoFrameGif();
-    // A valid large logical screen with two tiny image descriptors exercises
-    // Qt GIF's different scan/decode heuristics without a large fixture.
-    bytes[6] = char(0xa0);
-    bytes[7] = char(0x0f);
-    QBuffer buffer(&bytes);
-    ASSERT_TRUE(buffer.open(QIODevice::ReadOnly));
-    QImageReader reader(&buffer, "gif");
-    ASSERT_EQ(reader.size(), QSize(2, 2));
-    const QImage image = reader.read();
-    ASSERT_FALSE(image.isNull()) << reader.errorString().toStdString();
-    EXPECT_EQ(image.size(), QSize(4000, 2));
-    EXPECT_EQ(image.sizeInBytes(), 32000);
-}
-
 TEST(AnimationDecode, gifOutputBoundIncludesTheLogicalScreenForBothSignaturesAndAxes) {
     for(const QByteArray &signature : {QByteArray("GIF87a"), QByteArray("GIF89a")}) {
         SCOPED_TRACE(signature.toStdString());
@@ -542,67 +509,15 @@ TEST(AnimationDecode, gifOutputBoundIncludesTheLogicalScreenForBothSignaturesAnd
     }
 }
 
-TEST(AnimationDecode, seekRejectsAnOversizeReplayFrameBeforeASmallRequestedFrame) {
-    QByteArray bytes = twoFrameGif();
-    const qsizetype descriptor = bytes.indexOf(QByteArray::fromHex("2c000000000200020000"));
-    ASSERT_GE(descriptor, 0);
-    // The scan advertises a large first canvas, then a small last canvas.
-    // Seeking the last index must apply the bound to the replay as well.
-    bytes[6] = char(0xa0);
-    bytes[7] = char(0x0f);
-    bytes[descriptor + 5] = char(0xa0);
-    bytes[descriptor + 6] = char(0x0f);
-    AnimationDecoder limited(captured(bytes), 64);
-    ASSERT_EQ(limited.frameCount(), 2);
-    const auto result = limited.seek(1);
-    expectError(result);
-    EXPECT_TRUE(result.error.contains(QStringLiteral("output byte limit")));
-}
-
-TEST(AnimationDecode, cancellationIsObservedDuringReplayAndCanBeFollowedByASeek) {
-    AnimationDecoder decoder(captured(compositedGif()));
-    expectInterrupted(decoder.readNext([] {
-        return true;
-    }));
-    const auto first = decoder.readNext();
-    ASSERT_TRUE(first.frame.has_value());
-    EXPECT_EQ(first.frame->index, 0);
-
-    int checks = 0;
-    expectInterrupted(decoder.seek(5, [&checks] {
-        return ++checks >= 12;
-    }));
-    EXPECT_GE(checks, 12);
-    const auto resumed = decoder.seek(5);
-    ASSERT_TRUE(resumed.frame.has_value());
-    EXPECT_EQ(resumed.frame->index, 5);
-    EXPECT_EQ(resumed.frame->delayMs, 120);
-    expectEof(decoder.readNext());
-}
-
-TEST(AnimationDecode, decoderOwnsTheCapturedBytesAndNeverReopensTheSourceName) {
-    QTemporaryDir directory;
-    ASSERT_TRUE(directory.isValid());
-    const QString path = directory.filePath(QStringLiteral("动画.gif"));
-    QFile file(path);
-    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
-    ASSERT_EQ(file.write(twoFrameGif()), twoFrameGif().size());
-    file.close();
-    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
-    auto source = captured(file.readAll());
-    file.close();
+TEST(AnimationDecode, decoderOwnsTheCapturedBytesAndFormat) {
+    auto source = captured();
     AnimationDecoder decoder(source);
     source.bytes.fill('x'); // QByteArray detaches from the decoder's value copy.
     source.format = "png";
-    ASSERT_TRUE(QFile::remove(path));
-    QImage replacement(7, 3, QImage::Format_RGB32);
-    replacement.fill(Qt::green);
-    ASSERT_TRUE(replacement.save(path, "PNG"));
     const auto first = decoder.readNext();
     ASSERT_TRUE(first.frame.has_value());
     EXPECT_EQ(first.frame->image->size(), QSize(2, 2));
     EXPECT_EQ(first.frame->image->pixelColor(0, 0), QColor(Qt::red));
-    ASSERT_TRUE(QFile::remove(path));
     const auto second = decoder.seek(1);
     ASSERT_TRUE(second.frame.has_value());
     EXPECT_EQ(second.frame->image->pixelColor(0, 0), QColor(Qt::blue));

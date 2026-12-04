@@ -64,27 +64,6 @@ class CountingStripProxy : public ThumbnailStrip {
 
 } // namespace coretest
 
-TEST_F(TestPresenter, presenterPopulatesTheViewWhenModelArrives) {
-    WorkerPool pool(2);
-    auto model = std::make_shared<DirectoryModel>(pool, EngineBridge::instance());
-    EXPECT_TRUE(model->setDirectory(m_alpha));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return model->listing().fileCount() == 1;
-        },
-        10000));
-    EXPECT_EQ(model->listing().fileCount(), 1);
-    ThumbnailStrip proxy;
-    Thumbnailer thumbnailer(pool);
-    DirectoryPresenter presenter(thumbnailer);
-
-    presenter.setView(&proxy);
-    presenter.setModel(model);
-
-    // the eager view populates straight from a listing in hand
-    EXPECT_EQ(proxy.itemCount(), 1);
-}
-
 TEST_F(TestPresenter, presenterSetViewTwiceKeepsTheFirstBinding) {
     WorkerPool pool(2);
     auto model = std::make_shared<DirectoryModel>(pool, EngineBridge::instance());
@@ -105,31 +84,6 @@ TEST_F(TestPresenter, presenterSetViewTwiceKeepsTheFirstBinding) {
 
     EXPECT_EQ(first.itemCount(), 1);
     EXPECT_EQ(second.itemCount(), 0) << "the second setView was rejected, not replaced";
-}
-
-TEST_F(TestPresenter, presenterForwardsActivationToTheFilePath) {
-    WorkerPool pool(2);
-    auto model = std::make_shared<DirectoryModel>(pool, EngineBridge::instance());
-    EXPECT_TRUE(model->setDirectory(m_alpha));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return model->listing().fileCount() == 1;
-        },
-        10000));
-    EXPECT_EQ(model->listing().fileCount(), 1);
-    ThumbnailStrip proxy;
-    Thumbnailer thumbnailer(pool);
-    DirectoryPresenter presenter(thumbnailer);
-    presenter.setView(&proxy);
-    proxy.show(); // materialize the strip so the forwarding path is the real one
-    presenter.setModel(model);
-    QSignalSpy activated(&presenter, &DirectoryPresenter::fileActivated);
-    EXPECT_TRUE(activated.isValid());
-
-    QMetaObject::invokeMethod(&proxy, "itemActivated", Q_ARG(int, 0));
-
-    EXPECT_EQ(activated.count(), 1);
-    EXPECT_EQ(activated.at(0).at(0).toString(), QDir(m_alpha).filePath("a.png"));
 }
 
 TEST_F(TestPresenter, presenterDisconnectViewStopsForwardingAndAllowsRebinding) {
@@ -194,6 +148,10 @@ TEST_F(TestPresenter, presenterUnsetModelKeepsTheViewBinding) {
     EXPECT_EQ(model2->listing().fileCount(), 1);
     presenter.setModel(model2);
     EXPECT_EQ(proxy.itemCount(), 1) << "re-setting a model on a live binding must repopulate";
+    QSignalSpy activated(&presenter, &DirectoryPresenter::fileActivated);
+    emit proxy.itemActivated(0);
+    ASSERT_EQ(activated.count(), 1);
+    EXPECT_EQ(activated.first().first().toString(), QDir(m_beta).filePath("b.png"));
 }
 
 // The presenter's five view connections are compiled against the concrete

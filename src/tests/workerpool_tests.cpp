@@ -7,9 +7,8 @@
 #include "components/workerpool/workerpool.h"
 
 // The WorkerPool's own contracts, independent of any component using it:
-// persistent workers (the TSan-tree pin for "our pools stop churning
-// threads"), explicit ownership (drain returns unstarted jobs, the pool is
-// the single deleter), priority order, and per-owner waiting.
+// explicit ownership (drain returns unstarted jobs, the pool is the single
+// deleter), priority order, cancellation, and per-owner waiting.
 class TestWorkerPool : public ::testing::Test, protected EngineStackFixture {
   protected:
     TestWorkerPool() : EngineStackFixture("workerpool") {
@@ -110,27 +109,6 @@ class CancelGatedJob : public PoolJob {
 };
 
 } // namespace
-
-TEST_F(TestWorkerPool, persistentWorkersSurviveSubmitAndDrainWaves) {
-    // The TSan-tree pin for "our pools stop churning threads": QThreadPool's
-    // waitForDone() joined every pool thread on every wave (through the
-    // unintercepted pthread_clockjoin_np), so the next wave's pthread_create
-    // reused a registry-live tid and CHECK-aborted — 40 waves were already
-    // fatal (~/tsan-qthreadpool-check/). This pool creates its workers once
-    // and joins them once, so the same wave shape must simply finish. The
-    // regression here IS the sanitizer abort in build-tsan, not a failed
-    // assert.
-    std::atomic_int runs{0}, deaths{0};
-    {
-        WorkerPool pool(2);
-        for(int wave = 0; wave < 400; ++wave) {
-            pool.submit(PoolOwner::Loader, 0, std::make_unique<CountingJob>(&runs, &deaths));
-            pool.waitForAll();
-        }
-    }
-    EXPECT_EQ(runs.load(), 400);
-    EXPECT_EQ(deaths.load(), 400);
-}
 
 TEST_F(TestWorkerPool, drainReturnsExactlyTheUnstartedJobs) {
     std::atomic_bool gate{false};

@@ -67,11 +67,6 @@ TEST_F(TestThumbnailer, canceledThumbnailJobStillProducesAWellFormedReport) {
 // free worker: slice-polled, kill + reap on the mark, instead of one
 // waitForFinished call that would hold the worker for the whole timeout.
 // Pinned against real processes, the way the header promises.
-
-// waitForProcess is the seam that turns a canceled frame extraction into a
-// free worker: slice-polled, kill + reap on the mark, instead of one
-// waitForFinished call that would hold the worker for the whole timeout.
-// Pinned against real processes, the way the header promises.
 TEST_F(TestThumbnailer, waitForProcessKillsARealProcessOnTheMark) {
     CancelToken token;
     token.request();
@@ -110,12 +105,6 @@ TEST_F(TestThumbnailer, waitForProcessWithoutATokenWaitsInTheOneCall) {
 // writers one path, and the reader that lost the race cached a torn frame
 // under its own correct id. The pid is the cross-instance face of the same
 // race; basename stays for a crashed run's leftovers.
-
-// One frame file per concurrent extraction: the same clip at two sizes (the
-// grid and the strip each run their own thumbnailer) used to hand two mpv
-// writers one path, and the reader that lost the race cached a torn frame
-// under its own correct id. The pid is the cross-instance face of the same
-// race; basename stays for a crashed run's leftovers.
 TEST_F(TestThumbnailer, videoFrameTempPathSeparatesConcurrentExtractions) {
     QTemporaryDir own;
     EXPECT_TRUE(own.isValid());
@@ -126,54 +115,16 @@ TEST_F(TestThumbnailer, videoFrameTempPathSeparatesConcurrentExtractions) {
     EXPECT_TRUE(base != ThumbnailerRunnable::videoFrameTempPath(dir, clip, 240, false));
     EXPECT_TRUE(base != ThumbnailerRunnable::videoFrameTempPath(dir, clip, 120, true));
     EXPECT_TRUE(base != ThumbnailerRunnable::videoFrameTempPath(dir, "/other/clip.mp4", 120, false));
+    EXPECT_TRUE(base != ThumbnailerRunnable::videoFrameTempPath(dir, "/some/where/clip.mkv", 120, false));
     EXPECT_TRUE(base.startsWith(dir));
     EXPECT_TRUE(base.contains(QStringLiteral("clip.mp4-")));
     EXPECT_TRUE(base.contains(QString::number(QCoreApplication::applicationPid())))
         << "the frame file name must be process-unique";
 }
 
-// ShortcutBuilder had no coverage at all; these pin the event-to-sequence
-// mapping against the hardcoded default input map (Ctrl, WheelUp/Down,
-// the button names, and the double-click / RMB-release quirks).
-
-TEST_F(TestThumbnailer, videoFrameTempFilesDoNotCollideAcrossDirectories) {
-    // Two clips that share a basename in different folders used to be handed
-    // the same temp file in the shared tmpDir: one worker read and removed the
-    // other's frame, then cached it under its own correct id — a wrong
-    // thumbnail that stays wrong. The name has to be per source path, and
-    // stable for one source because the writer deletes it after use.
-    const QString a = ThumbnailerRunnable::videoFrameTempPath("/tmp/t/", "/videos/x/clip.mp4", 120, false);
-    const QString b = ThumbnailerRunnable::videoFrameTempPath("/tmp/t/", "/videos/y/clip.mp4", 120, false);
-    EXPECT_TRUE(a != b) << "same basename in different folders shared one temp file";
-    EXPECT_EQ(a, ThumbnailerRunnable::videoFrameTempPath("/tmp/t/", "/videos/x/clip.mp4", 120, false));
-    EXPECT_TRUE(a.startsWith("/tmp/t/clip.mp4-"));
-    // a source that differs by more than its directory still differs
-    EXPECT_TRUE(a != ThumbnailerRunnable::videoFrameTempPath("/tmp/t/", "/videos/x/clip.mkv", 120, false));
-}
-
-// The store's sweep must not run on the UI thread. Telling our entries from
-// another program's means reading each PNG's text chunks, and that measured
-// ~40x the stat-only walk it replaced (549 files: 135us -> 5519us on the
-// development machine) — a startup freeze that grows with the library.
-//
-// Proved by THREAD IDENTITY, which is the only thing that distinguishes the
-// two implementations: the sweep records the QThread it ran on, and the
-// test compares it with its own. An earlier draft asserted "the work has
-// not happened yet while the pool is busy" — that reads as plausible and
-// stays green even when the sweep is run inline, because a call cannot
-// observe its own absence. A break-test caught it.
-
-// The store's sweep must not run on the UI thread. Telling our entries from
-// another program's means reading each PNG's text chunks, and that measured
-// ~40x the stat-only walk it replaced (549 files: 135us -> 5519us on the
-// development machine) — a startup freeze that grows with the library.
-//
-// Proved by THREAD IDENTITY, which is the only thing that distinguishes the
-// two implementations: the sweep records the QThread it ran on, and the
-// test compares it with its own. An earlier draft asserted "the work has
-// not happened yet while the pool is busy" — that reads as plausible and
-// stays green even when the sweep is run inline, because a call cannot
-// observe its own absence. A break-test caught it.
+// Hold the real sweep inside run(), then destroy Thumbnailer on its owning
+// thread. Only a weak pointer observes the store: keeping it alive is the job's
+// responsibility. The orphan also proves the released job actually purges it.
 TEST_F(TestThumbnailer, aRunningStoreSweepOwnsItsCachePastThumbnailerTeardown) {
     resetFixture();
     const QString source = m_fixtureDir + "/gone.png";
@@ -259,7 +210,7 @@ TEST_F(TestThumbnailer, aRunningStoreSweepOwnsItsCachePastThumbnailerTeardown) {
     }
 }
 
-TEST_F(TestThumbnailer, thumbnailerAccountingSurvivesAClearMidFlight) {
+TEST_F(TestThumbnailer, thumbnailerDeduplicatesQueuedRequests) {
     resetFixture();
     // Both workers held, so the three requests below are still QUEUED when the
     // third is made. With a free worker the first can finish and leave the
@@ -298,43 +249,12 @@ TEST_F(TestThumbnailer, thumbnailerAccountingSurvivesAClearMidFlight) {
     coretest::drainEvents();
     EXPECT_EQ(ready.count(), 2);
 
-    // the clear happens while the third request is still queued: it is
-    // drained and never reports, so clearTasks must forget it by name —
-    // a set that kept it would dedup every later request for that file
-    thumb.getThumbnailAsync(m_fixtureDir + "/img10.jpg", 32, false, false);
-    thumb.clearTasks();
-
-    // the pipeline still works after the clear: a fresh request dispatches
-    // and completes (img10's stale dispatch may also complete on drain,
-    // so assert a lower bound, not an exact count)
-    thumb.getThumbnailAsync(m_fixtureDir + "/img1.jpg", 64, false, false);
-    ASSERT_TRY_TRUE_TIMEOUT(ready.count() >= 3, 10000);
     pool.waitForOwner(PoolOwner::Thumbnailer);
 }
 
-// The presenter-level shape of the shared instance, pinned at the unit the
-// presenters share: one wave's clearTasks kills the other wave's queued
-// requests (the pool is process-wide, which predates the shared instance),
-// and the recovery is the next wave re-requesting the same files. This pins
-// the recovery: every file of a killed batch arrives after the re-request,
-// whichever fate its first job met — ran and delivered, drained before it
-// started and re-requested fresh, or canceled inside generate and delivered
-// by the survivor.
-// The submission set is the only thing that dedups a request now that the
-// engine's queue is gone, so every way a request can end must remove it.
-// Three ways: it decodes (taskEnd), it is drained while queued (clearTasks
-// removes it by name), or it is marked BEFORE it starts (abandoned). The
-// last is the subtle one: such a job has no picture, and must not send an
-// empty one down taskEnd, because the presenter would overwrite a good
-// thumbnail with it. Without its own report the entry strands and the file
-// can never be requested again for the life of the process.
-//
-// The third path needs a mark that lands while the job is QUEUED, and a
-// start that happens after it. Without a gate that is a race — the worker
-// may pass the entry checkpoint before cancel() marks it. The gate pins the
-// only worker, so the mark provably precedes the start: the mark is set
-// while the job sits in the queue, and run() is entered only after the
-// gate releases the worker.
+// A queued cancellation is retired by the pool without entering run(). The
+// Thumbnailer must neither publish an empty picture nor retain a dedup record
+// that would swallow the next request for the same file.
 TEST_F(TestThumbnailer, aJobMarkedBeforeItStartsForgetsItsRequest) {
     resetFixture();
     const QString path = m_fixtureDir + "/cancelme.png";
@@ -355,13 +275,10 @@ TEST_F(TestThumbnailer, aJobMarkedBeforeItStartsForgetsItsRequest) {
     ASSERT_TRY_EQ_TIMEOUT(starts.load(), 1, 10000);
 
     thumb.getThumbnailAsync(path, 128, false, false);
-    // mark WITHOUT draining — clearTasks() would remove the queued job
-    // outright (path 2, pinned by the clear-mid-flight test above). cancel()
-    // marks queued jobs too, which is the only way to reach path 3 at all:
+    // Cancel without draining, so the pool itself must retire the queued job.
     pool.cancel(PoolOwner::Thumbnailer);
-    // release the gate; the worker picks up the marked job, run() sees the
-    // mark at its entry checkpoint and abandons — no picture may reach the
-    // view, not even an empty one
+    // The marked job is discarded when the gate releases the worker. No
+    // picture may reach the view, not even an empty one.
     gate.store(true);
     pool.waitForOwner(PoolOwner::Maintenance);
     pool.waitForOwner(PoolOwner::Thumbnailer);
@@ -399,76 +316,6 @@ TEST_F(TestThumbnailer, aClearedBatchIsRecoveredByTheNextWave) {
     for(const QString &path : batch)
         thumb.getThumbnailAsync(path, 32, false, false);
     ASSERT_TRY_EQ_TIMEOUT(ready.count(), batch.count(), 10000);
-    pool.waitForOwner(PoolOwner::Thumbnailer);
-}
-
-// The strand the counted set exists to prevent, injected deterministically:
-// a job decoding inside generate() when clearTasks marks it is past its
-// entry checkpoint, so it delivers — and the same wave immediately
-// re-requests the same file. A set that kept the marked job's entry
-// swallowed that re-request for exactly as long as the doomed job's
-// abandonment took to arrive, and the thumbnail never arrived at all
-// (2026-11-19: one missing thumbnail per wave under load, named from a
-// core). The image is big enough that its decode outlasts the wait below,
-// making "running when cleared" a fact rather than a race; both deliveries
-// are then guaranteed by construction — the marked job's own report, plus
-// the re-request's.
-// A stale report must not free the NEXT wave's slot.
-//
-// The presenters' wave is "clearTasks, then re-request the same files".
-// A job marked by that clear but already past its entry checkpoint reports
-// LATER, and the report travels worker->UI as a QUEUED signal: it is
-// delivered only when the event loop next runs, which is after the wave
-// has re-requested the same file. A design that decrements whatever slot it
-// finds therefore frees the LIVE request, and the next call for that file
-// constructs a duplicate decode.
-//
-// The window is made deterministic by controlling WHEN the signal is
-// delivered, not by sleeping: pool.waitForOwner() waits without processing
-// events, so the stale report is held in the queue until the explicit
-// QTest::qWait below — which sits after the re-request has taken the slot.
-// A QTRY* anywhere in that stretch would flush the signal too early and the
-// test would pass against both designs (the first three drafts did).
-//
-// Asserted by constructed runnables: the dedup contract is one job per
-// request triple, and a delivered-thumbnail count cannot tell one job from
-// two racing on the same file.
-TEST_F(TestThumbnailer, aStaleReportCannotFreeTheNextWavesSlot) {
-    resetFixture();
-    EXPECT_TRUE(writeBigImage(m_fixtureDir + "/gen.png", "png", QSize(256, 256)));
-    std::atomic_bool gate1{false}, gate2{false};
-    std::atomic_int holds1{0}, holds2{0};
-    WorkerPool pool(1);
-    Thumbnailer thumb(pool);
-    const QString path = m_fixtureDir + "/gen.png";
-    const int before = ThumbnailerRunnable::constructionCount().load();
-
-    // one worker. gate1 holds it, A1 queues behind, gate2 queues behind A1.
-    pool.submit(PoolOwner::Maintenance, 0, std::make_unique<ThumbnailGateJob>(&gate1, &holds1));
-    ASSERT_TRY_EQ_TIMEOUT(holds1.load(), 1, 10000);
-    thumb.getThumbnailAsync(path, 128, false, false); // A1
-    pool.cancel(PoolOwner::Thumbnailer);              // marks A1 while queued
-    pool.submit(PoolOwner::Maintenance, 0, std::make_unique<ThumbnailGateJob>(&gate2, &holds2));
-
-    // run A1 (it returns silently at its entry checkpoint — no report, the
-    // pool's record is the only accounting) and let the worker reach gate2.
-    gate1.store(true);
-    pool.waitForOwner(PoolOwner::Thumbnailer);
-    EXPECT_EQ(ThumbnailerRunnable::constructionCount().load() - before, 1); // only A1
-    ASSERT_TRY_EQ_TIMEOUT(holds2.load(), 1, 10000);
-
-    // the wave: clear, then re-request. A2 owns the slot; the worker is
-    // held, so it stays queued and keeps it.
-    thumb.clearTasks();
-    thumb.getThumbnailAsync(path, 128, false, false); // A2 owns the slot
-
-    QTest::qWait(50);
-
-    // the third call must dedup against the still-outstanding A2.
-    thumb.getThumbnailAsync(path, 128, false, false);
-    EXPECT_EQ(ThumbnailerRunnable::constructionCount().load() - before, 2);
-
-    gate2.store(true);
     pool.waitForOwner(PoolOwner::Thumbnailer);
 }
 

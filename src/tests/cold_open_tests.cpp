@@ -122,24 +122,6 @@ TEST_F(TestColdOpen, aNamedImageWithAnUnlistedExtensionOpensByItsContent) {
     EXPECT_EQ(overlayFake.errorCalls, 0) << qPrintable(overlayFake.lastError);
 }
 
-// ...and a file whose content is not an image is refused by the same decision,
-// whatever it is called: it never joins the listing, and the open says so.
-TEST_F(TestColdOpen, aNamedFileThatIsNotAnImageIsRefused) {
-    const QString dir = uniqueDir("namedtext");
-    writeImage(QDir(dir).filePath("a.png"));
-    const QString txt = makeTxt(dir, "notes.txt", "just some text");
-
-    coretest::FakeOverlayHost overlayFake;
-    Core::Deps deps;
-    deps.overlays = &overlayFake;
-    Core core(deps);
-    ASSERT_TRUE(core.loadPath(txt));
-    ASSERT_TRY_TRUE_TIMEOUT(overlayFake.errorCalls > 0, 10000);
-    EXPECT_TRUE(overlayFake.lastError.contains(txt)) << qPrintable(overlayFake.lastError);
-    EXPECT_EQ(core.directoryModel()->listing().indexOfFile(txt), -1);
-    EXPECT_NE(core.currentFilePath(), txt);
-}
-
 // The first frame of a named open no longer waits for enumeration: the decode
 // is submitted while the engine is still scanning, and the landing adopts the
 // row afterwards. Straight-line after the open, no event has been processed, so

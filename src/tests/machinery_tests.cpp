@@ -74,7 +74,7 @@ class TestMachinery : public ::testing::Test, protected EngineStackFixture {
 // junk config value flows into a switch that has no matching arm. Every
 // test here pins a failure mode of that shape.
 
-TEST_F(TestMachinery, randomizerWalksEveryImageOncePerCycle) {
+TEST_F(TestMachinery, randomizerStaysInRangeWithoutImmediateRepeats) {
     // the reshuffle reorders the whole vector, so a repeat across a
     // reshuffle boundary is by design; what must never happen is the same
     // image twice IN A ROW (permutations give consecutive positions

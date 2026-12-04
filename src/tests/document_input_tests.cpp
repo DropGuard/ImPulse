@@ -99,17 +99,6 @@ TEST(TestDocumentInput, saveAsFailureConflictAndAnotherSourceCannotAuthorizeARep
     }
 }
 
-TEST(TestDocumentInput, theOriginalRowsExactSavedStampAlsoClosesTheHandoff) {
-    const QString path = QStringLiteral("/images/a.png");
-    const auto committed = stamp(1700000002000LL);
-    SourceBinding binding(original, path);
-    ASSERT_TRUE(binding.acceptSave(saved(original, path, committed), ExecutionPhase::Queued,
-                                   mirror(original, 2, committed), committed));
-    EXPECT_EQ(binding.state(), BindingState::Bound);
-    EXPECT_FALSE(binding.observe(mirror({7, 21}, 1, committed), committed));
-    EXPECT_EQ(binding.state(), BindingState::Retired);
-}
-
 TEST(TestDocumentInput, aNewRowWithTheSavedStampIsNeverTheOwnSave) {
     // The engine keeps a row's ID across an in-place replace on both platforms
     // (the Windows REMOVED + rename pair included), so a different row bearing
@@ -117,14 +106,21 @@ TEST(TestDocumentInput, aNewRowWithTheSavedStampIsNeverTheOwnSave) {
     // save's own catch-up or after it.
     const QString path = QStringLiteral("/images/a.png");
     const auto committed = stamp(1700000002000LL);
-    SourceBinding binding(original, path);
-    ASSERT_TRUE(binding.acceptSave(saved(original, path, committed), ExecutionPhase::Queued,
-                                   mirror(original, 1, stamp()), committed));
-    EXPECT_EQ(binding.state(), BindingState::AwaitingOwnSave);
-    EXPECT_FALSE(binding.observe(mirror({7, 21}, 1, committed), committed));
-    EXPECT_EQ(binding.state(), BindingState::Retired);
-    EXPECT_EQ(binding.entry(), original);
-    EXPECT_FALSE(binding.accepts({7, 21}));
+    for(const bool caughtUp : {false, true}) {
+        SCOPED_TRACE(caughtUp);
+        SourceBinding binding(original, path);
+        ASSERT_TRUE(binding.acceptSave(saved(original, path, committed), ExecutionPhase::Queued,
+                                       mirror(original, 1, stamp()), committed));
+        EXPECT_EQ(binding.state(), BindingState::AwaitingOwnSave);
+        if(caughtUp) {
+            ASSERT_TRUE(binding.observe(mirror(original, 2, committed), committed));
+            EXPECT_EQ(binding.state(), BindingState::Bound);
+        }
+        EXPECT_FALSE(binding.observe(mirror({7, 21}, 2, committed), committed));
+        EXPECT_EQ(binding.state(), BindingState::Retired);
+        EXPECT_EQ(binding.entry(), original);
+        EXPECT_FALSE(binding.accepts({7, 21}));
+    }
 }
 
 TEST(TestDocumentInput, anObservedDiskChangePermanentlyRetiresTheSavedInput) {

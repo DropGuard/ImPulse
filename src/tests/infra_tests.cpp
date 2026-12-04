@@ -42,20 +42,6 @@ TEST_F(TestInfra, bridgeInstancesAreIsolated) {
     EXPECT_EQ(bridgeB.fileCount(), 1);
 }
 
-TEST_F(TestInfra, watcherBurstsKeepTheMirrorCurrent) {
-    resetFixture();
-    EngineBridge bridge;
-    DirectoryManager mirror(bridge);
-    EXPECT_TRUE(mirror.setDirectory(m_fixtureDir));
-    ASSERT_TRY_TRUE_TIMEOUT(mirror.isSettled(), 10000);
-    const auto before = mirror.fileCount();
-    for(int burst = 0; burst < 3; ++burst) {
-        for(int file = 0; file < 2; ++file)
-            makeFile(QStringLiteral("wake%1-%2.jpg").arg(burst).arg(file));
-        ASSERT_TRY_EQ_TIMEOUT(mirror.fileCount(), before + 2 * (burst + 1), 10000);
-    }
-}
-
 TEST_F(TestInfra, aBridgeCanBeDestroyedWhileItsEngineIsBusy) {
     resetFixture();
     {

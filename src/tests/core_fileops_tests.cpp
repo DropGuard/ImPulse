@@ -287,21 +287,6 @@ TEST_F(TestCoreFileOps, interactiveCopyDoesNotFollowDirectorySymlinks) {
     EXPECT_TRUE(QFileInfo(QDir(destDir).filePath("srcdir/real/up")).isSymLink());
 }
 
-TEST_F(TestCoreFileOps, interactiveCopyOverwritesWhenScriptedYes) {
-    const QString src = makeTxt(m_base, "f1.txt", "new");
-    const QString destDir = QDir(m_base).filePath("dst");
-    EXPECT_TRUE(QDir().mkpath(destDir));
-    makeTxt(destDir, "f1.txt", "old");
-    m_ui.replaceAnswers << DialogResult{true, false, false};
-
-    core().fileOps().interactiveCopy({src}, destDir);
-    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
-
-    EXPECT_EQ(m_ui.replaceCalls, 1);
-    EXPECT_EQ(m_ui.replaceArgs.at(0).first, src); // asked about THIS file
-    EXPECT_EQ(coretest::contentOf(QDir(destDir).filePath("f1.txt")), QByteArray("new"));
-}
-
 TEST_F(TestCoreFileOps, interactiveCopyYesToAllSticksAcrossTheBatch) {
     const QString destDir = QDir(m_base).filePath("dst");
     EXPECT_TRUE(QDir().mkpath(destDir));
@@ -352,7 +337,10 @@ TEST_F(TestCoreFileOps, interactiveCopyPlainYesAsksAgainForEachCollision) {
     core().fileOps().interactiveCopy(sources, destDir);
     ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
 
-    EXPECT_EQ(m_ui.replaceCalls, 3); // the yes resets: one question per file
+    ASSERT_EQ(m_ui.replaceCalls, 3); // the yes resets: one question per file
+    ASSERT_EQ(m_ui.replaceArgs.size(), sources.size());
+    for(qsizetype i = 0; i < sources.size(); ++i)
+        EXPECT_EQ(m_ui.replaceArgs.at(i).first, sources.at(i));
     for(const char *n : {"f1", "f2", "f3"})
         EXPECT_EQ(coretest::contentOf(QDir(destDir).filePath(QString(n) + ".txt")), QByteArray(n));
 }
@@ -480,10 +468,8 @@ TEST_F(TestCoreFileOps, interactiveMoveYesToAllSticksAcrossTheBatch) {
     }
 }
 
-// upstream issue #612: dragging a directory onto another one corrupted
-// every dotted directory name ("1. What" -> "1") — the dir move built
-// its destination from baseName() — and let a directory be dropped into
-// its own subtree, recursing until the reporter's 5000 entries shredded.
+// The interactive move preserves dotted names at every depth and refuses
+// destinations inside the source tree before changing its contents.
 TEST_F(TestCoreFileOps, directoryMoveKeepsDottedNamesAndRefusesSelfMoves) {
     QString root = QDir(m_home.path()).filePath("issue612");
     QDir().mkpath(root + "/thetop/1. What/3. This is weird/X. Okay whatever");
@@ -512,9 +498,6 @@ TEST_F(TestCoreFileOps, directoryMoveKeepsDottedNamesAndRefusesSelfMoves) {
     EXPECT_TRUE(!QDir(root + "/otherdir/thetop/1. What/1").exists());
 }
 
-// upstream issue #505: a preload failing for a file the user is not
-// viewing used to surface "Load failed" over the image on screen. Only
-// the on-screen file may announce its own failure.
 TEST_F(TestCoreFileOps, removePermanentDeletesAfterScriptedConfirmation) {
     EXPECT_TRUE(core().loadPath(QDir(m_alpha).filePath("a.png")));
     EXPECT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);

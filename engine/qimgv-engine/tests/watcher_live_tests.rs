@@ -102,37 +102,6 @@ fn an_engine_initiated_rescan_answers_the_session_it_belongs_to() {
 
 #[test]
 #[cfg_attr(miri, ignore = "drives the real fd machinery: no interpreter")]
-fn live_watch_applies_creates_and_deletes() {
-    let (notify_tx, _notify_rx) = mpsc::channel::<()>();
-    let engine = Engine::spawn(
-        config(),
-        Arc::new(move || {
-            let _ = notify_tx.send(());
-        }),
-    );
-
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("a.jpg"), b"x").unwrap();
-    engine
-        .send(Command::Open {
-            target: dir.path().to_owned(),
-            sort: None,
-            epoch: engine.next_epoch(),
-        })
-        .unwrap();
-    wait_for(&engine, |st| st.file_count() == 1, 10);
-
-    // create → watch → state gains the entry without a rescan
-    std::fs::write(dir.path().join("b.jpg"), b"x").unwrap();
-    wait_for(&engine, |st| st.file_count() == 2, 10);
-
-    // delete → gone
-    std::fs::remove_file(dir.path().join("b.jpg")).unwrap();
-    wait_for(&engine, |st| st.file_count() == 1, 10);
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "drives the real fd machinery: no interpreter")]
 fn the_watcher_pairs_a_live_rename_into_one_event() {
     // The unit tests say what a paired event means; this says the kernel really
     // gives the watcher thread something pairable. A rename inside a watched

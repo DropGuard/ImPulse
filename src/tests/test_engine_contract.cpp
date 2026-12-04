@@ -261,38 +261,10 @@ int main() {
     qimgv_engine_free(engine);
 
     // --- pure name comparator ----------------------------------------------
-    // qimgv_engine_compare_names is the engine's own order exposed to a caller
-    // that sorts outside the mirror (sibling navigation). It is pure, so it is
-    // checked here without an engine instance — and it has to agree with the
-    // listing's order, or the two disagree on names that differ only in case.
-    {
-        // digits sort by numeric value: "img2" before "img10"
-        CHECK(qimgv_engine_compare_names("img2.jpg", "img10.jpg", QIMGV_SORT_NAME) < 0);
-        // case is a tiebreak, not the primary key: the ascending and descending
-        // modes are exact mirror images of each other
-        const int ab = qimgv_engine_compare_names("abc", "abc", QIMGV_SORT_NAME);
-        CHECK(ab == 0);
-        const int lt = qimgv_engine_compare_names("a", "b", QIMGV_SORT_NAME);
-        CHECK(lt < 0);
-        const int gt = qimgv_engine_compare_names("b", "a", QIMGV_SORT_NAME);
-        CHECK(gt > 0);
-        CHECK(qimgv_engine_compare_names("a", "b", QIMGV_SORT_NAME_DESC) > 0);
-        // the comparator must be a strict weak order, not merely antisymmetric:
-        // sorting a shuffled batch with it produces the engine's order
-        std::vector<std::string> names = {"img10.jpg", "img2.jpg", "img1.jpg", "IMG2.jpg"};
-        std::sort(names.begin(), names.end(), [](const std::string &x, const std::string &y) {
-            return qimgv_engine_compare_names(x.c_str(), y.c_str(), QIMGV_SORT_NAME) < 0;
-        });
-        // the engine's tiebreak puts the uppercase variant first within a
-        // case-insensitive tie (natural() falls through to a byte compare) —
-        // this is the exact pair a QCollator orders the other way round, which
-        // is why sibling navigation asks the engine instead of a collator
-        CHECK(qimgv_engine_compare_names("IMG2.jpg", "img2.jpg", QIMGV_SORT_NAME) < 0);
-        CHECK(names.front() == "img1.jpg");
-        CHECK(names.back() == "img10.jpg");
-        // invalid (null) inputs answer 0 rather than crashing across the ABI
-        CHECK(qimgv_engine_compare_names(nullptr, "x", QIMGV_SORT_NAME) == 0);
-    }
+    // The Rust order/property suites own the ordering matrix. This C++ caller
+    // keeps the exported symbol, C-string argument and signed/null ABI checks.
+    CHECK(qimgv_engine_compare_names("img2.jpg", "img10.jpg", QIMGV_SORT_NAME) < 0);
+    CHECK(qimgv_engine_compare_names(nullptr, "x", QIMGV_SORT_NAME) == 0);
 
     // --- probe: pure function, no engine instance needed -------------------
     qimgv_probe_result pr{};

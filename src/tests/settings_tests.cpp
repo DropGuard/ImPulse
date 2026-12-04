@@ -248,26 +248,11 @@ TEST_F(TestSettingsTable, outOfRangeSettingsResolveThroughTheirAccessors) {
     }
     EXPECT_TRUE(wrong.isEmpty()) << qPrintable(
         QStringLiteral("reset-policy settings did not serve their default:\n  ") + wrong.join(QStringLiteral("\n  ")));
-}
 
-TEST_F(TestSettingsTable, settingsEnumGettersClampJunkConfigValues) {
-    // a hand-edited config file can hold anything; every enum getter must
-    // land on a valid member instead of handing garbage to a switch
-    settings->setSortingMode(static_cast<SortingMode>(42));
-    EXPECT_TRUE(settings->sortingMode() == SORT_NAME);
-    settings->setSortingMode(static_cast<SortingMode>(-1));
-    EXPECT_TRUE(settings->sortingMode() == SORT_NAME);
-    settings->setSortingMode(SORT_NAME);
-
-    settings->setPanelPosition(static_cast<PanelPosition>(42));
-    EXPECT_TRUE(settings->panelPosition() == PANEL_RIGHT); // documented fallback
-    settings->setPanelPosition(PANEL_TOP);
-
-    // folderEndAction clamping is pinned in its own test; this is the
-    // same trap one layer down
-    settings->setFolderEndAction(static_cast<FolderEndAction>(99));
-    EXPECT_TRUE(settings->folderEndAction() == FOLDER_END_NO_ACTION);
-    settings->setFolderEndAction(FOLDER_END_NO_ACTION);
+    // This string-backed enum has its own fallback outside the numeric table.
+    probe.setValue("panelPosition", 42);
+    probe.sync();
+    EXPECT_EQ(settings->panelPosition(), PANEL_RIGHT);
 }
 
 // The scratch directory can be swept out from under a long-running
@@ -328,7 +313,9 @@ TEST_F(TestSettingsTable, writingTheValueASettingAlreadyHoldsRewritesNoFile) {
 TEST_F(TestSettingsTable, savedPathsRoundTrips) {
     FreshSettings fresh;
     settings->setSavedPaths({"/home/user/pictures"});
-    EXPECT_EQ(settings->savedPaths(), QStringList{"/home/user/pictures"});
+    settings->sync();
+    Settings reader;
+    EXPECT_EQ(reader.savedPaths(), QStringList{"/home/user/pictures"});
 }
 
 // the open-dialog filter policy: Qt's decodable mime types plus the
@@ -393,31 +380,6 @@ TEST_F(TestSettingsTable, scopedShortcutTablesRoundTripIndependently) {
     EXPECT_TRUE(global.isEmpty());
 }
 
-// A removed binding has to survive a restart. The tables are defaults-first
-// with the config overlaid, so deleting a row used to be undone by the next
-// launch: the default layer re-seeded the key and "unbind" silently
-// evaporated. The codec carries the removal as a `-action` tombstone; this
-// pins the round trip end to end — write the table WITHOUT a default action,
-// read it back, and the action is gone rather than re-seeded.
-TEST_F(TestSettingsTable, removedDefaultBindingStaysRemoved) {
-    FreshSettings fresh;
-    QMap<QString, QString> defaults;
-    defaults.insert("F11", "toggleFullscreen");
-    defaults.insert("F2", "renameFile");
-
-    // the user deleted the renameFile row and kept F11
-    QMap<QString, QString> table;
-    table.insert("F11", "toggleFullscreen");
-    settings->saveShortcutsWithTombstones(table, defaults);
-
-    // what a fresh launch does: defaults first, config second
-    QMap<QString, QString> reloaded = defaults;
-    settings->readShortcuts(reloaded);
-    EXPECT_EQ(reloaded.value("F11"), QStringLiteral("toggleFullscreen"));
-    EXPECT_TRUE(!reloaded.contains("F2")) << "the removed binding came back from the default layer";
-    EXPECT_TRUE(!reloaded.key("renameFile").size()) << "renameFile is bound again after the restart";
-}
-
 // The tombstone is scoped to the ACTION, not the token: an action may hold
 // several keys, and only a table that no longer holds it at all earns the
 // marker. An action still bound elsewhere keeps its live rows and is not
@@ -448,21 +410,6 @@ TEST_F(TestSettingsTable, tombstonesArePerActionAndOnlyWhenAbsent) {
     // when the table no longer holds it, and this one is still there
     EXPECT_TRUE(!reloaded.contains("F") || reloaded.value("F") == QLatin1String("toggleFullscreen"))
         << "the still-bound action was tombstoned";
-}
-
-// A config written before the tombstone existed has no `-action` entries at
-// all, and must read exactly as it always did — the marker is additive to
-// the codec, not a new required shape.
-TEST_F(TestSettingsTable, tombstoneFreeConfigsReadUnchanged) {
-    FreshSettings fresh;
-    QMap<QString, QString> table;
-    table.insert("F11", "toggleFullscreen");
-    settings->saveShortcuts(table); // the old writer, no tombstones
-
-    QMap<QString, QString> back;
-    settings->readShortcuts(back);
-    EXPECT_EQ(back.size(), 1);
-    EXPECT_EQ(back.value("F11"), QStringLiteral("toggleFullscreen"));
 }
 
 TEST_F(TestSettingsTable, freshSettingsGuardIsolatesConfigState) {

@@ -1085,22 +1085,21 @@ TEST_F(TestFileOps, recursiveRemoveTakesADirectorySymlinkInsideTheTreeAndNeverIt
 }
 
 TEST_F(TestFileOps, moveToTrashRemovesTheFileFromItsPlace) {
-    // QFile::moveToTrash selects the trash on the SOURCE's filesystem
-    // (top-level .Trash-<uid>, freedesktop spec): whether the success path
-    // is runnable depends on the mount topology, so the probe is empirical
-    // (trashOnThisMount) and skips with its reason when the topology
-    // refuses. The refusal contract below is unconditional: it is the part
-    // FileOperations itself owns.
     resetFixture();
+    FileOpResult result = FileOpResult::OTHER_ERROR;
+    FileOperations::moveToTrash(m_fixtureDir + "/missing.txt", result);
+    EXPECT_EQ(result, FileOpResult::SOURCE_DOES_NOT_EXIST);
+
+    // Probe this mount before exercising the production wrapper's success path.
     const coretest::Capability trash = coretest::trashOnThisMount(m_fixtureDir);
     if(!trash.ok)
         GTEST_SKIP() << qPrintable(trash.reason);
 
-    EXPECT_TRUE(!QFileInfo::exists(m_fixtureDir + "/trash-capability-probe.txt")); // the probe proved the happy path
-
-    FileOpResult result = FileOpResult::OTHER_ERROR;
-    FileOperations::moveToTrash(m_fixtureDir + "/missing.txt", result);
-    EXPECT_EQ(result, FileOpResult::SOURCE_DOES_NOT_EXIST);
+    const QString source = m_fixtureDir + "/trash-wrapper.txt";
+    makeFile(source, "trash me");
+    FileOperations::moveToTrash(source, result);
+    EXPECT_EQ(result, FileOpResult::SUCCESS);
+    EXPECT_FALSE(QFileInfo::exists(source));
 }
 
 TEST_F(TestFileOps, decodeResultNamesEveryOutcome) {

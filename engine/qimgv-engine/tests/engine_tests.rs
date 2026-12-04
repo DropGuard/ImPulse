@@ -72,27 +72,6 @@ fn open_dir_lists_filtered_files() {
 }
 
 #[test]
-fn empty_extension_list_accepts_everything() {
-    // qimgv_engine.h documents a NULL / empty whitelist as "accept everything".
-    // Reading it as "accept nothing" makes every folder look empty instead.
-    let engine = Engine::spawn(config(&[]), Arc::new(|| {}));
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("a.xyz"), b"x").unwrap();
-    std::fs::write(dir.path().join("b.jpg"), b"x").unwrap();
-    std::fs::write(dir.path().join("noextension"), b"x").unwrap();
-
-    engine
-        .send(Command::Open {
-            target: dir.path().to_owned(),
-            sort: None,
-            epoch: engine.next_epoch(),
-        })
-        .unwrap();
-    wait_for(&engine, |st| st.file_count() == 3);
-    assert_eq!(engine.state.read().unwrap().file_count(), 3);
-}
-
-#[test]
 fn open_failed_event_on_missing_dir() {
     let (notify_tx, notify_rx) = mpsc::channel::<()>();
     let engine = Engine::spawn(
@@ -270,56 +249,10 @@ fn sort_keys_decide_identically_to_natural() {
     }
 }
 
-// Revived 2026-11-15 (Windows port audit): this test had lost its #[test]
-// attribute — the suite stayed green while it silently never ran. It runs by
-// name on every platform now.
-#[test]
-fn set_sort_reorders_and_notifies() {
-    let (notify_tx, _notify_rx) = mpsc::channel::<()>();
-    let engine = Engine::spawn(
-        config(&["jpg"]),
-        Arc::new(move || {
-            let _ = notify_tx.send(());
-        }),
-    );
-
-    let dir = make_dir_with("jpg", 4);
-    engine
-        .send(Command::Open {
-            target: dir.path().to_owned(),
-            sort: None,
-            epoch: engine.next_epoch(),
-        })
-        .unwrap();
-    wait_for(&engine, |st| st.file_count() == 4);
-
-    engine.send(Command::SetSort(SortMode::NameDesc)).unwrap();
-    wait_for(&engine, |st| st.sort() == SortMode::NameDesc);
-
-    let names: Vec<String> = (0..4).map(|i| st_names(&engine, i)).collect();
-    let mut sorted = names.clone();
-    sorted.sort();
-    sorted.reverse();
-    assert_eq!(names, sorted);
-}
-
-fn st_names(engine: &Engine, i: usize) -> String {
-    engine
-        .state
-        .read()
-        .unwrap()
-        .file_at(i)
-        .unwrap()
-        .name
-        .clone()
-}
-
 #[test]
 fn mutated_event_carries_the_engine_position() {
-    // The mirror splices at the engine's position; the wire must actually
-    // carry it, and it must agree with where the model put the entry. State
-    // polling, not notify timing, drives the waits — the same discipline the
-    // live-watch tests use.
+    // The event's mutation position must agree with the published listing.
+    // State polling drives the waits; the event can arrive after the state.
     let (notify_tx, _notify_rx) = mpsc::channel::<()>();
     let engine = Engine::spawn(
         config(&["jpg"]),

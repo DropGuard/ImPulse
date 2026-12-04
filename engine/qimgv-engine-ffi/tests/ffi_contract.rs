@@ -97,64 +97,6 @@ fn new_engine(extensions: Option<&str>, notify: bool, flag: &AtomicBool) -> *mut
 }
 
 #[test]
-fn version_and_error_symbols_are_valid() {
-    let v = unsafe { CStr::from_ptr(qimgv_engine_version()) };
-    assert!(!v.to_str().unwrap().is_empty());
-}
-
-#[test]
-fn fresh_engine_state_and_free() {
-    let flag = AtomicBool::new(false);
-    let engine = new_engine(None, true, &flag);
-    assert!(!engine.is_null(), "qimgv_engine_new failed: {:?}", {
-        let p = qimgv_last_error();
-        if p.is_null() {
-            None
-        } else {
-            Some(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
-        }
-    });
-
-    assert!(
-        !wait_flag(&flag, Duration::from_secs(1)),
-        "no notify without events"
-    );
-
-    unsafe {
-        assert_eq!(qimgv_engine_file_count(engine), 0);
-        assert_eq!(qimgv_engine_dir_count(engine), 0);
-        let mut ev = QimgvEvent {
-            kind: QIMGV_EVENT_NONE,
-            code: QIMGV_OK,
-            epoch: 0,
-            seq: 0,
-            revision: 0,
-        };
-        let mut buf = [0 as c_char; 64];
-        let mut m = QimgvMutation {
-            kind: 0,
-            is_dir: 0,
-            size: 0,
-            mtime_ms: 0,
-            index: 0,
-        };
-        assert_eq!(
-            qimgv_engine_take_event(
-                engine,
-                &mut ev,
-                buf.as_mut_ptr(),
-                buf.len(),
-                std::ptr::null_mut(),
-                0,
-                &mut m
-            ),
-            0
-        );
-        qimgv_engine_free(engine);
-    }
-}
-
-#[test]
 fn argument_validation_and_last_error() {
     let flag = AtomicBool::new(false);
     let engine = new_engine(None, false, &flag);

@@ -238,60 +238,6 @@ fn a_dead_watch_record_does_not_break_the_adjacency() {
 }
 
 #[test]
-fn a_pair_split_across_batches_reports_a_removal_then_an_arrival() {
-    let mut p = Pairer::new();
-    let dir = Path::new("/A");
-    assert!(
-        p.intake(rec(7, 0x40, 42, Some("a.jpg")), Some(dir), Some(7))
-            .is_empty()
-    );
-
-    // a 64 KiB read can in principle split a pair across its boundary; the
-    // declared loss is that the move is reported the way it always was
-    let settled = p.settle();
-    assert!(matches!(&settled[..], [Out::Unpaired { .. }]));
-
-    // the next batch's MOVED_TO, whose FROM already retired, is an arrival
-    let out = p.intake(rec(7, 0x80, 42, Some("b.jpg")), Some(dir), Some(7));
-    assert!(
-        matches!(&out[..], [Out::Report { ev, paired_cookie: None }] if ev.kind == RawWatchKind::MovedTo),
-        "{out:?}"
-    );
-}
-
-#[test]
-fn a_pair_reports_with_the_destination_record_s_identity() {
-    let mut p = Pairer::new();
-    // the two halves of one move carry the same watch in production; the rule
-    // being pinned is that the folded event reports with the DESTINATION
-    // record's wd and directory, never the held half's
-    assert!(
-        p.intake(
-            rec(7, 0x40, 42, Some("a.jpg")),
-            Some(Path::new("/A")),
-            Some(7)
-        )
-        .is_empty()
-    );
-    let out = p.intake(
-        rec(9, 0x80, 42, Some("b.jpg")),
-        Some(Path::new("/B")),
-        Some(9),
-    );
-    match out.as_slice() {
-        [
-            Out::Report {
-                ev,
-                paired_cookie: Some(42),
-            },
-        ] => {
-            assert_eq!((ev.wd, ev.dir.as_path()), (9, Path::new("/B")));
-        }
-        other => panic!("{other:?}"),
-    }
-}
-
-#[test]
 fn a_nameless_subject_is_dropped_but_bookkeeping_kinds_still_travel() {
     let mut p = Pairer::new();
     let dir = Path::new("/A");

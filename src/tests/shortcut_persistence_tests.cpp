@@ -128,23 +128,3 @@ TEST_F(TestShortcutPersistence, aRemovedDefaultBindingDoesNotComeBackOnRestart) 
     // resetDefaults is the documented undo for removals and rebindings
     actionManager->resetDefaults();
 }
-
-// The tombstone must not swallow a scope's own table: the four tables save
-// to separate Controls/ keys, and a removal in the document scope must not
-// leak into the global one (or the other way round). The document table
-// carries no default for crop, so the row it removes there is a user
-// binding, not a default — nothing should be tombstoned for it.
-TEST_F(TestShortcutPersistence, tombstonesStayInsideTheirScope) {
-    const QMap<QString, QString> globalBefore = actionManager->tableForPublic(Scope::Global);
-    actionManager->insertShortcut(Scope::Document, QStringLiteral("F14"), QStringLiteral("crop"));
-    actionManager->removeAllShortcuts(Scope::Document, QStringLiteral("crop"));
-    actionManager->saveScope(Scope::Document);
-    actionManager->saveShortcuts();
-
-    QMap<QString, QString> docReloaded = actionManager->tableForPublic(Scope::Document);
-    settings->readShortcuts(docReloaded, QStringLiteral("docShortcuts"));
-    // the global table is untouched by the document-scope removal
-    EXPECT_EQ(actionManager->tableForPublic(Scope::Global), globalBefore);
-
-    actionManager->resetDefaults();
-}

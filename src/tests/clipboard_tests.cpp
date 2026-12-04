@@ -469,35 +469,6 @@ TEST_F(TestClipboard, aCopyQueuedBehindAnEditUsesTheDraftWithoutWaitingOnTheUi) 
     EXPECT_FALSE(QFileInfo::exists(exported));
 }
 
-TEST_F(TestClipboard, aCopyQueuedBehindSaveUsesTheCommittedPixelsAndOriginalUrl) {
-    WorkerPool pool(1);
-    Core core(headlessDeps(pool));
-    const QString file = QDir(m_alpha).filePath("a.png");
-    ASSERT_TRUE(core.loadPath(file));
-    ASSERT_TRUE(waitLoaded(core));
-    core.editing().flipH();
-    ASSERT_TRUE(waitLoaded(core));
-    ASSERT_TRUE(core.directoryModel()->hasEdit(file));
-    testpool::PoolHold hold(pool);
-    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
-    QApplication::clipboard()->setText("unchanged");
-    bool saved = false;
-    core.directoryModel()->saveFile(file, file, [&](DirectoryModel::SaveResult result) {
-        EXPECT_EQ(result, DirectoryModel::SaveResult::Saved);
-        saved = true;
-    });
-    core.transfer().copyFileClipboard();
-    QCoreApplication::processEvents();
-    EXPECT_FALSE(saved);
-    EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
-    hold.release();
-    ASSERT_TRUE(waitLoaded(core));
-    EXPECT_TRUE(saved);
-    EXPECT_FALSE(core.directoryModel()->hasEdit(file));
-    EXPECT_EQ(QApplication::clipboard()->mimeData()->urls().value(0), QUrl::fromLocalFile(file));
-    EXPECT_EQ(QApplication::clipboard()->image().size(), QSize(8, 8));
-}
-
 TEST_F(TestClipboard, multipleEditsSavedBeforeCopyKeepOrderedPixelsAndOriginalUrl) {
     WorkerPool pool(1);
     Core core(headlessDeps(pool));
@@ -764,31 +735,6 @@ TEST_F(TestClipboard, draggingAnUndecodedEntryStillOffersTheFile) {
     EXPECT_EQ(mime->urls().constFirst(), QUrl::fromLocalFile(farPath));
 }
 
-// An image whose decoded size exceeds the allocation limit: the Image
-// object EXISTS (the entry is listed) but its QImage was refused by
-// QImageReader's allocation limit — and the drag must STILL offer the FILE
-// on disk. Measured: the mime carries the file path regardless of the
-// decode refusal (the refusal lives at the decode layer, the mime at the
-// path layer — two different floors of the same building).
-TEST_F(TestClipboard, draggingAnOverLimitImageStillOffersTheFile) {
-    Core core;
-    EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
-    EXPECT_TRUE(waitLoaded(core));
-    // the user-side limit knob, tightened for the test: 8MB refuses the
-    // ~70MB decode deterministically, whatever Qt 6.10's own default is
-    settings->setMemoryAllocationLimit(8);
-    const QString huge = QDir(m_alpha).filePath("huge.png");
-    QImage big(4200, 4200, QImage::Format_ARGB32); // ~70MB decoded, over the limit
-    big.fill(Qt::red);
-    EXPECT_TRUE(big.save(huge, "png"));
-
-    std::unique_ptr<QMimeData> mime(core.transfer().mimeDataForPaths({huge}));
-
-    EXPECT_TRUE(mime->hasUrls()) << "an over-limit entry produced a mime without urls";
-    EXPECT_EQ(mime->urls().constFirst(), QUrl::fromLocalFile(huge));
-    EXPECT_TRUE(QFileInfo::exists(huge)); // the offered payload is the real file
-}
-
 // A drag is an OPERATION, not a session object: QDrag::exec() blocks until
 // the gesture ends, so nothing it carries may outlive the call that started
 // it. The old shape (m_drag = new QDrag(this)) overwrote the member on every
@@ -850,6 +796,12 @@ TEST_F(TestClipboard, pastingFileUrlsPlacesThemInTheBrowsingDirectory) {
         },
         10000));
     EXPECT_TRUE(QFileInfo::exists(srcFile)) << "paste removed the source — that is a move";
+    auto *remote = new QMimeData();
+    remote->setUrls({QUrl(QStringLiteral("https://example.com/nope.png"))});
+    QApplication::clipboard()->setMimeData(remote);
+    core.transfer().pasteFilesToCurrentDirectory();
+    QCoreApplication::processEvents();
+    EXPECT_EQ(QDir(dest).entryList(QDir::Files), QStringList{QStringLiteral("copied.png")});
 }
 
 // A file already in the destination is skipped BEFORE interactiveCopy
@@ -883,24 +835,6 @@ TEST_F(TestClipboard, pastingAFileAlreadyInTheDirectoryIsSilent) {
     EXPECT_TRUE(QFileInfo::exists(file));
     EXPECT_TRUE(!QFileInfo::exists(dest + QStringLiteral("/here (1).png")))
         << "pasting a file into its own directory created a copy";
-}
-
-// A remote url has no local path and is refused the same way
-// openFromClipboard refuses it.
-TEST_F(TestClipboard, pastingARemoteUrlDoesNothing) {
-    const QString dest = uniqueDir("paste-remote");
-    Core core;
-    EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
-    EXPECT_TRUE(waitLoaded(core));
-    EXPECT_TRUE(core.loadPath(dest));
-
-    QMimeData *mime = new QMimeData();
-    mime->setUrls({QUrl(QStringLiteral("https://example.com/x.png"))});
-    QApplication::clipboard()->setMimeData(mime);
-
-    core.transfer().pasteFilesToCurrentDirectory();
-    coretest::drainEvents();
-    EXPECT_TRUE(QDir(dest).entryList(QDir::Files | QDir::NoDotAndDotDot).isEmpty());
 }
 
 #include "clipboard_tests.moc"

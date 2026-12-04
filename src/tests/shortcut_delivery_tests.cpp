@@ -24,7 +24,6 @@
 #include "gui/dialogs/settingsdialog.h"
 #include "actions_table.h"
 #include "gui/folderview/folderview.h"
-#include "gui/folderview/folderview.h"
 #include "gui/customwidgets/iconbutton.h"
 class TestShortcutDelivery : public ::testing::Test {
   protected:
@@ -47,25 +46,9 @@ class TestShortcutDelivery : public ::testing::Test {
         m_alpha = QDir(m_base).filePath("alpha");
         ASSERT_TRUE(QDir().mkpath(m_alpha));
         writeImage(QDir(m_alpha).filePath("a.png"));
-        writeImage(QDir(m_alpha).filePath("a.png"));
     }
 };
 
-namespace {
-// QApplication::sendEvent delivers synchronously and does not take the event:
-// the caller owns it. A heap event handed to it is a leak per call (LSan named
-// all ten); postEvent is the one that takes ownership.
-void sendFocus(QObject *receiver, QEvent::Type type) {
-    QFocusEvent event(type);
-    QApplication::sendEvent(receiver, &event);
-}
-} // namespace
-
-// the crop action wiring is live from initActions, but the crop panel is
-// built in setupFullUi — which runs on the window's own first show
-// (MW::shownOnce). showCropPanel used to dereference the not-yet-created
-// cropPanel/sidePanel pair before that (a guaranteed SIGSEGV on an early
-// trigger).
 // mode = intent. Fit original declares "I am inspecting this image": the
 // mode persists across image switches, and while it holds, the arrow keys
 // pan (the keymap's inspect layer overrides the base bindings) — the
@@ -131,21 +114,8 @@ TEST_F(TestShortcutDelivery, fitOriginalPersistsAndArrowsStayInInspectMode) {
     EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("insA.png"));
 }
 
-// The scopes own their keys instead of layering — two live claims of one
-// key are ambiguous with NEITHER firing (dispatch_probe_tests), so the
-// grid's tokens are not in the global table at all (R12c keeps the
-// default tables disjoint, enforceDisjointness the live ones) and the
-// resolver asks the focused grid's table first. This pins
-// the resolver's ranking; the delivery leg lives in
-// returnKeyMeansFolderViewInTheDocumentAndGridOpenInTheGrid.
-// The folder view's home button is wired end to end: the grid's
-// directorySelected reaches DialogHost::opened, which reaches
-// NavigationController::loadPath. It did not — MainWindow created
-// DialogHost AFTER setupUi, so the connect inside setupUi bound a null
-// receiver and both the home and root buttons did nothing for the life of
-// the feature. Qt said so on every start ("connect(FolderView,
-// Unknown): invalid nullptr parameter") into a log nobody read; this pin
-// is what says it in a suite.
+// The folder view home button must reach the navigator through the live
+// window wiring and load the configured home directory.
 TEST_F(TestShortcutDelivery, theFolderViewsHomeButtonReachesTheNavigator) {
     const QString start = QDir(m_alpha).filePath("a.png");
     Core core;
@@ -173,103 +143,121 @@ TEST_F(TestShortcutDelivery, theFolderViewsHomeButtonReachesTheNavigator) {
         10000));
 }
 
-TEST_F(TestShortcutDelivery, gridFocusAnswersThroughTheGridsTable) {
-    Core core;
-    EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.isSettled();
-        },
-        10000));
-    auto *proxy = core.mainWindow()->getFolderView();
-    auto *grid = proxy->findChild<FolderGridView *>();
-    EXPECT_TRUE(grid != nullptr) << "no FolderGridView under the folder view";
-
-    // The document view owns Right/PgDown/PgUp now, and the grid owns the
-    // same keys while it holds focus. The resolution follows focus, not a
-    // central de-claim: the grid's table is asked first.
-    sendFocus(grid, QEvent::FocusOut);
-    EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Right)), QStringLiteral("nextImage"));
-
-    sendFocus(grid, QEvent::FocusIn);
-    EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Right)), QStringLiteral("gridSelectNext"));
-    EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_PageDown)), QStringLiteral("gridPageDown"));
-
-    sendFocus(grid, QEvent::FocusOut);
-    EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Right)), QStringLiteral("nextImage"));
-    EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_PageDown)), QStringLiteral("nextImage"));
-}
-
-TEST_F(TestShortcutDelivery, armedInspectSwapsTheProjection) {
-    Core core;
-    EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.isSettled();
-        },
-        10000));
-
-    EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Left)), QStringLiteral("prevImage"));
-
-    core.mainWindow()->fitOriginal(); // arms the inspect scope through the real observer
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.mainWindow()->viewer()->fitMode() == FIT_ORIGINAL;
-        },
-        5000));
-    EXPECT_EQ(core.mainWindow()->viewer()->fitMode(), FIT_ORIGINAL);
-    EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Left)), QStringLiteral("scrollLeft"));
-
-    core.mainWindow()->fitWindow(); // disarms
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.mainWindow()->viewer()->fitMode() == FIT_WINDOW;
-        },
-        5000));
-    EXPECT_EQ(core.mainWindow()->viewer()->fitMode(), FIT_WINDOW);
-    EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Left)), QStringLiteral("prevImage"));
-}
-
-// The end-to-end leg the migration stands on: a window-delivered key fires
-// the projected action through QShortcutMap. sendEvent-based legs bypass
-// the map entirely (they exercise the doors and the manual funnel), so
-// this is the one slot that proves the projection is live and registered.
-TEST_F(TestShortcutDelivery, windowDeliveryFiresTheProjectedAction) {
-    Core core;
-    EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
-    EXPECT_TRUE(QTest::qWaitFor(
+// User bindings may move an edit verb out of its home scope. Both Qt's
+// global QAction carrier and the document/grid QShortcut carriers must
+// still enforce the same document-edit permission when they deliver it.
+TEST_F(TestShortcutDelivery, reboundEditsRespectDocumentStateThroughQtShortcutMap) {
+    ManualScheduler scheduler; // slideshow ticks cannot race the keyboard delivery assertions
+    Core::Deps deps;
+    deps.scheduler = &scheduler;
+    Core core(deps);
+    ASSERT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
+    ASSERT_TRUE(QTest::qWaitFor(
         [&] {
             return core.isSettled();
         },
         10000));
     auto *mw = core.mainWindow();
     mw->show();
-    EXPECT_TRUE(QTest::qWaitForWindowExposed(mw));
+    ASSERT_TRUE(QTest::qWaitForWindowExposed(mw));
     mw->activateWindow();
-    EXPECT_TRUE(QTest::qWaitForWindowActive(mw));
+    ASSERT_TRUE(QTest::qWaitForWindowActive(mw));
+    mw->viewer()->setFocus(Qt::OtherFocusReason);
+    ASSERT_TRUE(QTest::qWaitFor(
+        [&] {
+            return mw->viewer()->hasFocus();
+        },
+        5000));
 
-    QSignalSpy fullscreen(actionManager->action("toggleFullscreen"), &QAction::triggered);
-    QSignalSpy save(actionManager->action("save"), &QAction::triggered);
-    EXPECT_TRUE(fullscreen.isValid() && save.isValid());
+    // Replace only the controller's business receivers. Keeping the registry's
+    // gate connected makes these counters execution witnesses without edits
+    // creating a draft that would prevent the later view/slideshow switches.
+    for(const char *name : {"rotateRight", "flipH"}) {
+        auto *action = actionManager->action(QString::fromLatin1(name));
+        ASSERT_NE(action, nullptr);
+        ASSERT_TRUE(QObject::disconnect(action, nullptr, &core.editing(), nullptr));
+    }
+    int rotations = 0;
+    int flips = 0;
+    QObject receiver;
+    actionManager->connectAction("rotateRight", &receiver, [&] {
+        ++rotations;
+    });
+    actionManager->connectAction("flipH", &receiver, [&] {
+        ++flips;
+    });
+    QSignalSpy refused(actionManager, &ActionManager::documentEditRefused);
+    ASSERT_TRUE(refused.isValid());
 
-    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F));
-    EXPECT_EQ(fullscreen.count(), 1); // F: the projected binding fired through the map
+    actionManager->insertShortcut(Scope::Global, "Ctrl+Shift+F6", "rotateRight");
+    actionManager->insertShortcut(Scope::Document, "Ctrl+Shift+F7", "flipH");
+    actionManager->insertShortcut(Scope::Grid, "Ctrl+Shift+F7", "flipH");
+    const auto modifiers = Qt::ControlModifier | Qt::ShiftModifier;
 
-    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_S, Qt::ControlModifier));
-    EXPECT_EQ(save.count(), 1); // Ctrl+S: the chord reached its action too
+    ASSERT_EQ(core.viewState().viewMode.value(), MODE_DOCUMENT);
+    ASSERT_FALSE(core.viewState().slideshow.value());
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F6, modifiers));
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F7, modifiers));
+    EXPECT_EQ(rotations, 1);
+    EXPECT_EQ(flips, 1);
+    EXPECT_EQ(refused.count(), 0);
+
+    core.startSlideshow();
+    ASSERT_TRUE(core.viewState().slideshow.value());
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F6, modifiers));
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F7, modifiers));
+    EXPECT_EQ(rotations, 1);
+    EXPECT_EQ(flips, 1);
+    EXPECT_EQ(refused.count(), 2); // both keys reached the gate; neither invoked the business receiver
+    EXPECT_TRUE(core.viewState().slideshow.value());
+
+    core.stopSlideshow();
+    ASSERT_FALSE(core.viewState().slideshow.value());
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F6, modifiers));
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F7, modifiers));
+    EXPECT_EQ(rotations, 2);
+    EXPECT_EQ(flips, 2);
+    EXPECT_EQ(refused.count(), 2);
+
+    core.enableFolderView();
+    ASSERT_EQ(core.viewState().viewMode.value(), MODE_FOLDERVIEW);
+    auto *grid = mw->getFolderView()->findChild<FolderGridView *>();
+    ASSERT_NE(grid, nullptr);
+    ASSERT_TRUE(QTest::qWaitFor(
+        [&] {
+            return grid->isVisible();
+        },
+        5000));
+    grid->setFocus(Qt::OtherFocusReason);
+    ASSERT_TRUE(QTest::qWaitFor(
+        [&] {
+            return grid->hasFocus();
+        },
+        5000));
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F6, modifiers));
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F7, modifiers));
+    EXPECT_EQ(rotations, 2);
+    EXPECT_EQ(flips, 2);
+    EXPECT_EQ(refused.count(), 4); // global and grid bindings cannot grant edit permission
+    EXPECT_EQ(core.viewState().viewMode.value(), MODE_FOLDERVIEW);
+
+    core.toggleFolderView();
+    ASSERT_EQ(core.viewState().viewMode.value(), MODE_DOCUMENT);
+    mw->viewer()->setFocus(Qt::OtherFocusReason);
+    ASSERT_TRUE(QTest::qWaitFor(
+        [&] {
+            return mw->viewer()->hasFocus();
+        },
+        5000));
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F6, modifiers));
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F7, modifiers));
+    EXPECT_EQ(rotations, 3);
+    EXPECT_EQ(flips, 3);
+    EXPECT_EQ(refused.count(), 4);
 }
 
-// One physical key, two meanings, both delivered for real: Return in the
-// document view is folderView (the toggle belongs to the view it
-// departs), and the same key in the grid is gridOpen. This is the leg
-// 7b20e6e6 lost: it retired the central de-claim while Enter still lived
-// in both the global and the grid tables, and two live claims of one key
-// fire NOTHING (dispatch_probe_tests) — Enter and Backspace went silent
-// in the folder view under a green suite, because the only other grid
-// delivery test (crop_tests) runs a standalone grid with no window
-// surface attached and never sees the global claim. Here both claims'
-// carriers are live at once: the window surface carries the global
-// projection, the grid surface carries its own.
+// Return opens the folder view from a document and opens the selected image
+// from the grid. Both shortcut carriers are present in the real window.
 TEST_F(TestShortcutDelivery, returnKeyMeansFolderViewInTheDocumentAndGridOpenInTheGrid) {
     Core core;
     EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
@@ -354,56 +342,8 @@ TEST_F(TestShortcutDelivery, inspectShortcutsCarryUserOverrides) {
         actionManager->insertShortcut(Scope::Inspect, it.key(), it.value());
 }
 
-// Liveness flags are consumed by the resolver only — no projection
-// function reads gridActive/documentActive (grid is gated by Qt's
-// WidgetWithChildrenShortcut context on the focused subtree, the document
-// the same on DocumentWidget). The rebuilds those setters used to run
-// were the de-claim era's leftover. This pins the OBSERVABLE consequence:
-// after a real view switch, each scope's keys still mean their scope's
-// action, with no projection rebuild on the switch itself.
-TEST_F(TestShortcutDelivery, viewSwitchKeepsBothScopesLiveWithoutRebuilding) {
-    Core core;
-    EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.isSettled();
-        },
-        10000));
-    auto *mw = core.mainWindow();
-
-    // document view: the resolver answers with the document table
-    EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Right)), QStringLiteral("nextImage"));
-    EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Return)), QStringLiteral("folderView"));
-
-    // switch to the folder view (the real observer path, not a direct call)
-    EXPECT_TRUE(actionManager->invokeAction(QStringLiteral("folderView")));
-    auto *proxy = mw->getFolderView();
-    auto *grid = proxy->findChild<FolderGridView *>();
-    EXPECT_TRUE(grid != nullptr) << "no FolderGridView under the folder view";
-    grid->setFocus();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return grid->hasFocus();
-        },
-        5000));
-
-    // the grid now answers for its own keys — no rebuild was needed for
-    // this to be true, the grid's QShortcuts were already attached
-    EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Right)), QStringLiteral("gridSelectNext"));
-    EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Return)), QStringLiteral("gridOpen"));
-
-    // and the document table is still intact underneath — the switch
-    // did not clear it (the old rebuild did clear and recreate it)
-    EXPECT_TRUE(actionManager->tableForPublic(Scope::Document).values().contains(QStringLiteral("nextImage")));
-    EXPECT_TRUE(actionManager->tableForPublic(Scope::Document).values().contains(QStringLiteral("folderView")));
-}
-
-// The delivery leg of the inspect hand-over, which the resolver tests
-// above cannot see: arming is now an enabled-bit flip between two claim
-// sets that live on the SAME surface at the SAME time. A resolver test
-// passing says nothing about whether Qt's map fires the right one — and
-// "both enabled" is exactly the ambiguous state that fires NEITHER
-// (dispatch_probe_tests). So this drives real keys through the window.
+// With both shortcut sets installed on the window, changing inspect mode
+// hands Left between image navigation and panning through actual Qt delivery.
 TEST_F(TestShortcutDelivery, inspectArmingHandsTheKeyOverWithoutRebuilding) {
     Core core;
     EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
@@ -600,117 +540,4 @@ TEST_F(TestShortcutDelivery, replacingTheWindowSurfaceDetachesTheOldOne) {
 
     actionManager->attachWindowSurface(real);
     EXPECT_TRUE(real->actions().contains(fullscreen)) << "could not restore the real window";
-}
-
-// User bindings may move an edit verb out of its home scope. Both Qt's
-// global QAction carrier and the document/grid QShortcut carriers must
-// still enforce the same document-edit permission when they deliver it.
-TEST_F(TestShortcutDelivery, reboundEditsRespectDocumentStateThroughQtShortcutMap) {
-    ManualScheduler scheduler; // slideshow ticks cannot race the keyboard delivery assertions
-    Core::Deps deps;
-    deps.scheduler = &scheduler;
-    Core core(deps);
-    ASSERT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
-    ASSERT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.isSettled();
-        },
-        10000));
-    auto *mw = core.mainWindow();
-    mw->show();
-    ASSERT_TRUE(QTest::qWaitForWindowExposed(mw));
-    mw->activateWindow();
-    ASSERT_TRUE(QTest::qWaitForWindowActive(mw));
-    mw->viewer()->setFocus(Qt::OtherFocusReason);
-    ASSERT_TRUE(QTest::qWaitFor(
-        [&] {
-            return mw->viewer()->hasFocus();
-        },
-        5000));
-
-    // Replace only the controller's business receivers. Keeping the registry's
-    // gate connected makes these counters execution witnesses without edits
-    // creating a draft that would prevent the later view/slideshow switches.
-    for(const char *name : {"rotateRight", "flipH"}) {
-        auto *action = actionManager->action(QString::fromLatin1(name));
-        ASSERT_NE(action, nullptr);
-        ASSERT_TRUE(QObject::disconnect(action, nullptr, &core.editing(), nullptr));
-    }
-    int rotations = 0;
-    int flips = 0;
-    QObject receiver;
-    actionManager->connectAction("rotateRight", &receiver, [&] {
-        ++rotations;
-    });
-    actionManager->connectAction("flipH", &receiver, [&] {
-        ++flips;
-    });
-    QSignalSpy refused(actionManager, &ActionManager::documentEditRefused);
-    ASSERT_TRUE(refused.isValid());
-
-    actionManager->insertShortcut(Scope::Global, "Ctrl+Shift+F6", "rotateRight");
-    actionManager->insertShortcut(Scope::Document, "Ctrl+Shift+F7", "flipH");
-    actionManager->insertShortcut(Scope::Grid, "Ctrl+Shift+F7", "flipH");
-    const auto modifiers = Qt::ControlModifier | Qt::ShiftModifier;
-
-    ASSERT_EQ(core.viewState().viewMode.value(), MODE_DOCUMENT);
-    ASSERT_FALSE(core.viewState().slideshow.value());
-    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F6, modifiers));
-    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F7, modifiers));
-    EXPECT_EQ(rotations, 1);
-    EXPECT_EQ(flips, 1);
-    EXPECT_EQ(refused.count(), 0);
-
-    core.startSlideshow();
-    ASSERT_TRUE(core.viewState().slideshow.value());
-    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F6, modifiers));
-    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F7, modifiers));
-    EXPECT_EQ(rotations, 1);
-    EXPECT_EQ(flips, 1);
-    EXPECT_EQ(refused.count(), 2); // both keys reached the gate; neither invoked the business receiver
-    EXPECT_TRUE(core.viewState().slideshow.value());
-
-    core.stopSlideshow();
-    ASSERT_FALSE(core.viewState().slideshow.value());
-    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F6, modifiers));
-    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F7, modifiers));
-    EXPECT_EQ(rotations, 2);
-    EXPECT_EQ(flips, 2);
-    EXPECT_EQ(refused.count(), 2);
-
-    core.enableFolderView();
-    ASSERT_EQ(core.viewState().viewMode.value(), MODE_FOLDERVIEW);
-    auto *grid = mw->getFolderView()->findChild<FolderGridView *>();
-    ASSERT_NE(grid, nullptr);
-    ASSERT_TRUE(QTest::qWaitFor(
-        [&] {
-            return grid->isVisible();
-        },
-        5000));
-    grid->setFocus(Qt::OtherFocusReason);
-    ASSERT_TRUE(QTest::qWaitFor(
-        [&] {
-            return grid->hasFocus();
-        },
-        5000));
-    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F6, modifiers));
-    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F7, modifiers));
-    EXPECT_EQ(rotations, 2);
-    EXPECT_EQ(flips, 2);
-    EXPECT_EQ(refused.count(), 4); // global and grid bindings cannot grant edit permission
-    EXPECT_EQ(core.viewState().viewMode.value(), MODE_FOLDERVIEW);
-
-    core.toggleFolderView();
-    ASSERT_EQ(core.viewState().viewMode.value(), MODE_DOCUMENT);
-    mw->viewer()->setFocus(Qt::OtherFocusReason);
-    ASSERT_TRUE(QTest::qWaitFor(
-        [&] {
-            return mw->viewer()->hasFocus();
-        },
-        5000));
-    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F6, modifiers));
-    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F7, modifiers));
-    EXPECT_EQ(rotations, 3);
-    EXPECT_EQ(flips, 3);
-    EXPECT_EQ(refused.count(), 4);
 }

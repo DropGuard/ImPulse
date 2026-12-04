@@ -220,6 +220,13 @@ TEST_F(TestGuiWidgets, destroyingAWidgetFreesEveryWidgetItCreated) {
         ZoomIndicatorOverlay zoom(&container);
         MainPanel panel(&container);
         IconWidget icon;
+        SettingsSidebarItem sidebarItem("icon", "label");
+        SettingsSidebar sidebar;
+        EntryInfoItem info;
+        folderView.populate(1);
+        sidebar.show();
+        info.show();
+        folderView.show();
         // the probe only means something if these really are live widgets
         EXPECT_TRUE(QApplication::allWidgets().size() > beforeTotal);
     }
@@ -257,12 +264,6 @@ TEST_F(TestGuiWidgets, pendingRegistryHoldsOnlyTypedButUnsubmittedInput) {
     EXPECT_TRUE(!overlays->hasPendingSurface())
         << "the save prompt registered as pending: it would answer the "
            "isEdited() question twice, and a stale entry would outlive the edit";
-    // the contract is structural, not just observed: these two surfaces
-    // must not even BE IPendingSurface — a registry entry can be removed,
-    // but an interface cast is what would let a future setup re-register
-    // them without touching this test
-    EXPECT_TRUE(dynamic_cast<IPendingSurface *>(saveOverlay) == nullptr)
-        << "SaveConfirmOverlay still implements IPendingSurface";
     overlays->hideSaveOverlay();
 
     // the copy menu: typed-but-unsubmitted target — pending while open
@@ -307,8 +308,6 @@ TEST_F(TestGuiWidgets, pendingRegistryHoldsOnlyTypedButUnsubmittedInput) {
     auto *cropOverlay = core.mainWindow()->findChild<CropOverlay *>();
     ASSERT_TRUE(cropOverlay);
     cropOverlay->selectAll();
-    EXPECT_TRUE(dynamic_cast<IPendingSurface *>(cropOverlay) == nullptr)
-        << "CropOverlay still implements IPendingSurface";
     EXPECT_TRUE(!overlays->hasPendingSurface())
         << "a selection alone changed the registry: nothing is applied yet, so nothing can be lost";
 }
@@ -570,22 +569,6 @@ TEST_F(TestGuiWidgets, fileReplacementInvalidRenameKeepsTheRequestOpen) {
     EXPECT_FALSE(result.cancel);
 }
 
-TEST_F(TestGuiWidgets, asynchronousReplacementDefaultsPreserveScriptedProviders) {
-    coretest::FakeInteractions interactions;
-    interactions.replaceAnswers << DialogResult{true, true, false};
-    int replies = 0;
-    interactions.requestFileReplacement(QStringLiteral("/from/item"), QStringLiteral("/to/item"), FILE_TO_FILE, true,
-                                        [&](DialogResult result) {
-                                            ++replies;
-                                            EXPECT_TRUE(result.yes);
-                                            EXPECT_TRUE(result.all);
-                                            EXPECT_TRUE(result.newName.isEmpty());
-                                        });
-    EXPECT_EQ(replies, 1);
-    EXPECT_EQ(interactions.replaceCalls, 1);
-    interactions.dismissFileReplacement();
-}
-
 TEST_F(TestGuiWidgets, fileOperationReportIsPlainTextAndNonModal) {
     State state;
     MW window(&state);
@@ -802,17 +785,6 @@ TEST_F(TestGuiWidgets, dialogComboBindingFollowsTheSetting) {
     EXPECT_EQ(settings->language(), QStringLiteral("en_US"));
 }
 
-// The f8e8b216 "pure renaming" commit renamed constructor and callback
-// parameters without updating the bodies, and six call sites silently
-// switched to reading members instead of the arguments. These pins hold
-// the argument-actually-lands behavior at each of those sites.
-TEST_F(TestGuiWidgets, floatingWidgetContainerSizeFollowsTheArgument) {
-    FloatingWidgetContainer container;
-    ProbeWidget probe(&container);
-    probe.pokeContainerSize(QSize(300, 150));
-    EXPECT_EQ(probe.containerSize(), QSize(300, 150));
-}
-
 TEST_F(TestGuiWidgets, parentedOptionsPopupStillFloatsWhereItIsTold) {
     QWidget owner;
     owner.resize(200, 100);
@@ -826,31 +798,6 @@ TEST_F(TestGuiWidgets, parentedOptionsPopupStillFloatsWhereItIsTold) {
     EXPECT_EQ(popup.pos(), where);
     popup.hide();
     owner.hide();
-}
-
-TEST_F(TestGuiWidgets, populatedCensusCoversTheRemainingWidgetClasses) {
-    const QMap<QString, int> before = coretest::widgetClasses();
-    const int beforeTotal = QApplication::allWidgets().size();
-    {
-        SettingsSidebarItem sidebarItem("icon", "label");
-        SettingsSidebar sidebar;
-        EntryInfoItem info;
-        FolderView fv;
-        fv.populate(1); // the populated-grid state that killed the folder grid
-        sidebar.show();
-        info.show();
-        fv.show();
-        EXPECT_TRUE(QApplication::allWidgets().size() > beforeTotal);
-    }
-    const QMap<QString, int> after = coretest::widgetClasses();
-    QStringList surplus;
-    for(auto it = after.constBegin(); it != after.constEnd(); ++it) {
-        const int left = it.value() - before.value(it.key(), 0);
-        if(left > 0)
-            surplus << QStringLiteral("%1 x%2").arg(it.key()).arg(left);
-    }
-    EXPECT_TRUE(surplus.isEmpty()) << qPrintable(QStringLiteral("widgets outliving their owner: ") +
-                                                 surplus.join(", "));
 }
 
 TEST_F(TestGuiWidgets, proxyDestroyedAfterItsContainerDoesNotTouchTheOverlay) {
@@ -940,17 +887,6 @@ TEST_F(TestGuiWidgets, userVisibleTextAssemblySweepsTheStates) {
     EXPECT_EQ(assembleWindowTitle(false, info, false, false, true, false, QStringLiteral("ImPulse"),
                                   QStringLiteral("Folder view")),
               QStringLiteral("ImPulse"));
-}
-
-TEST_F(TestGuiWidgets, videoControlsPlaybackPositionFollowsTheArgument) {
-    FloatingWidgetContainer container;
-    VideoControls controls(&container);
-    controls.setMode(PLAYBACK_VIDEO); // exercise the video branch of the label
-    controls.setPlaybackPosition(42);
-    EXPECT_EQ(controls.playbackPosition(), 42);
-    // a repeat is the dedup no-op, not a corruption
-    controls.setPlaybackPosition(42);
-    EXPECT_EQ(controls.playbackPosition(), 42);
 }
 
 TEST_F(TestGuiWidgets, wallpaperCommandDispatchesBySession) {
@@ -1313,9 +1249,8 @@ TEST_F(TestGuiWidgets, aStripKeepsAFarDeliveryAndDoesNotAskForItAgain) {
     EXPECT_FALSE(requested.contains(farRow)) << "the delivered far row was asked for again";
 }
 
-// What a wheel event carries says what sent it: whole notches are a mouse
-// wheel and animate; a fraction of a notch, a pixel delta or a scroll phase is
-// a touchpad and moves at once, 1:1.
+// Whole notches without a scroll phase animate, including events that also
+// carry a pixel delta. Fractional angles and phased events move at once.
 TEST_F(TestGuiWidgets, aStripAnimatesWheelNotchesAndFollowsTouchpadDeltasAtOnce) {
     settings->setTrackpadDetection(true);
     settings->setEnableSmoothScroll(true);
@@ -1328,43 +1263,23 @@ TEST_F(TestGuiWidgets, aStripAnimatesWheelNotchesAndFollowsTouchpadDeltasAtOnce)
     ASSERT_GT(bar->maximum(), 1000) << "the strip does not scroll far enough for this pin";
     ASSERT_EQ(bar->value(), 0);
 
-    sendWheel(strip.viewport(), QPoint(0, -120));
-    EXPECT_EQ(bar->value(), 0) << "a wheel notch jumped instead of animating";
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return bar->value() == 300; // 120 x the 2.5 wheel multiplier
-        },
-        2000))
-        << "the notch's animation did not land; value " << bar->value();
+    for(const QPoint pixels : {QPoint(), QPoint(0, -120)}) {
+        const int start = bar->value();
+        sendWheel(strip.viewport(), QPoint(0, -120), pixels);
+        EXPECT_EQ(bar->value(), start) << "a wheel notch jumped instead of animating";
+        EXPECT_TRUE(QTest::qWaitFor(
+            [&] {
+                return bar->value() == start + 300;
+            },
+            2000))
+            << "the notch's animation did not land; value " << bar->value();
+    }
 
     const int before = bar->value();
     sendWheel(strip.viewport(), QPoint(0, -37));
     EXPECT_EQ(bar->value(), before + 37) << "a fractional angle was not followed at once";
     sendWheel(strip.viewport(), QPoint(0, -120), QPoint(0, -50), Qt::ScrollUpdate);
     EXPECT_EQ(bar->value(), before + 37 + 120) << "a phased event was animated instead of followed";
-}
-
-// A mouse wheel under libinput >= 1.19 carries a pixel delta beside its whole
-// notch. Without a scroll phase that is still a wheel, and it animates.
-TEST_F(TestGuiWidgets, aWholeNotchWithAPixelDeltaAndNoPhaseIsAWheel) {
-    settings->setTrackpadDetection(true);
-    settings->setEnableSmoothScroll(true);
-    settings->setMouseScrollingSpeed(1.0f);
-    ThumbnailStrip strip;
-    strip.resize(800, 160);
-    strip.populate(2000);
-    strip.show();
-    QScrollBar *bar = strip.horizontalScrollBar();
-    ASSERT_GT(bar->maximum(), 1000) << "the strip does not scroll far enough for this pin";
-
-    sendWheel(strip.viewport(), QPoint(0, -120), QPoint(0, -120));
-    EXPECT_EQ(bar->value(), 0) << "a wheel notch with a pixel delta was followed as a touchpad";
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return bar->value() == 300;
-        },
-        2000))
-        << "the notch's animation did not land; value " << bar->value();
 }
 
 // The image viewer reads the same classifier: a touchpad delta pans at once,

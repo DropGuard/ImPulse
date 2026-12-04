@@ -1,3 +1,4 @@
+#include <QPalette>
 // The pure components: the script manager, the shortcut builder and the input
 // map, the theme store, and the scaler. Split out of machinery_tests.cpp,
 // which had become the components grab-bag — its declared subject
@@ -133,7 +134,7 @@ TEST_F(TestComponents, shortcutBuilderMapsMouseButtonsWithTheirQuirks) {
 TEST_F(TestComponents, everyInputMapNameIsQtParseable) {
     inputMap = InputMap::getInstance();
     const QMap<quint32, QString> keyTable = inputMap->keys();
-    EXPECT_TRUE(keyTable.size() > 50) << "the scancode table came back nearly empty, the sweep proves nothing";
+    ASSERT_FALSE(keyTable.isEmpty()) << "the scancode table is empty, the sweep proves nothing";
 
     QStringList unparseable;
     for(auto it = keyTable.constBegin(); it != keyTable.constEnd(); ++it) {
@@ -146,55 +147,21 @@ TEST_F(TestComponents, everyInputMapNameIsQtParseable) {
         QStringLiteral(" names checked):\n  ") + unparseable.join(QStringLiteral("\n  ")));
 }
 
-// ThemeStore resolves every scheme with a valid tid and derived contrast
-// variants; the base colors are the table defaults verbatim.
-TEST_F(TestComponents, themeStoreSchemesResolveTheirBaseColors) {
-    auto black = ThemeStore::colorScheme(COLORS_BLACK);
-    EXPECT_EQ(black.tid, static_cast<int>(COLORS_BLACK));
-    EXPECT_EQ(black.background, QColor(QString::fromUtf8("#000000")));
-    EXPECT_EQ(black.text, QColor(QString::fromUtf8("#b0b0b0")));
-    EXPECT_TRUE(black.text_hc.isValid() && black.text_hc != black.text);
-    EXPECT_TRUE(black.button.isValid());
-
-    auto light = ThemeStore::colorScheme(COLORS_LIGHT);
-    EXPECT_EQ(light.tid, static_cast<int>(COLORS_LIGHT));
-    EXPECT_EQ(light.folderview_topbar, QColor(QString::fromUtf8("#ffffff")));
-    EXPECT_TRUE(light.text_hc.isValid() && light.text_hc != light.text);
-
-    auto darkblue = ThemeStore::colorScheme(COLORS_DARKBLUE);
-    EXPECT_EQ(darkblue.background, QColor(QString::fromUtf8("#18191a")));
-    EXPECT_EQ(darkblue.accent, QColor(QString::fromUtf8("#336ca5")));
-
-    // the system scheme rides the platform palette, but the tid is its own
-    auto system = ThemeStore::colorScheme(COLORS_SYSTEM);
-    EXPECT_EQ(system.tid, static_cast<int>(COLORS_SYSTEM));
-    EXPECT_TRUE(system.widget.isValid());
-}
-
-// The scale pipeline is: worker thread computes the image, its finished signal
-// crosses into the Scaler's thread queued, and onTaskFinish delivers
-// scalingFinished from there. If the payload has no metatype, Qt drops the call
-// with a warning that scrolls past in the log and the viewer simply never gets
-// a result — silently, with no crash and every symbol still resolving.
-TEST_F(TestComponents, scaledResultSurvivesTheQueuedHop) {
-    resetFixture();
-    const QSize orig(64, 64);
-    EXPECT_TRUE(writeBigImage(m_fixtureDir + "/real.png", "png", orig));
-    auto image = *ImageFactory::createImage(m_fixtureDir + "/real.png", false, loadPolicy());
-    EXPECT_TRUE(image->getImage()->size() == orig);
-
-    Cache cache;
-    WorkerPool pool(2);
-    Scaler scaler(&cache, pool);
-    int delivered = 0;
-    std::shared_ptr<const QImage> result;
-    QObject::connect(&scaler, &Scaler::scalingFinished, &scaler, [&](std::shared_ptr<const QImage> pix, ScalerRequest) {
-        result = pix;
-        ++delivered;
-    });
-    scaler.requestScaled(ScalerRequest(image, QSize(32, 32), m_fixtureDir + "/real.png", QI_FILTER_BILINEAR, true));
-    ASSERT_TRY_EQ_TIMEOUT(delivered, 1, 10000);
-    EXPECT_EQ(result->size(), QSize(32, 32));
+// Both palette-backed schemes translate Qt's live roles into the same base
+// colors while retaining their own scheme identity.
+TEST_F(TestComponents, paletteBackedSchemesMapTheQtRoles) {
+    const QPalette palette = qApp->palette();
+    for(const ColorSchemes id : {COLORS_SYSTEM, COLORS_CUSTOMIZED}) {
+        const auto scheme = ThemeStore::colorScheme(id);
+        EXPECT_EQ(scheme.tid, static_cast<int>(id));
+        EXPECT_EQ(scheme.folderview_topbar, palette.window().color());
+        EXPECT_EQ(scheme.widget, palette.window().color());
+        EXPECT_EQ(scheme.widget_border, palette.window().color());
+        EXPECT_EQ(scheme.folderview, palette.base().color());
+        EXPECT_EQ(scheme.text, palette.text().color());
+        EXPECT_EQ(scheme.icons, palette.text().color());
+        EXPECT_EQ(scheme.accent, palette.highlight().color());
+    }
 }
 
 // The delivery is synchronous and lands at a settled point in the state

@@ -123,8 +123,9 @@ TEST_F(TestSlideshow, slideshowLifecycleRequestsLoopPlaybackOffThenOn) {
     EXPECT_TRUE(waitSettled(core()));
     // the loop request lands on the view seam; RecordingView keeps every value
 
-    core().startSlideshow();
+    core().toggleSlideshow();
     EXPECT_TRUE(core().viewState().slideshow);
+    EXPECT_TRUE(core().slideshowTickArmed());
     EXPECT_EQ(m_view.loopPlaybackRequests, 1);
     EXPECT_EQ(m_view.loopPlaybackValues.at(0), false);
 
@@ -133,8 +134,9 @@ TEST_F(TestSlideshow, slideshowLifecycleRequestsLoopPlaybackOffThenOn) {
     core().startSlideshow();
     EXPECT_EQ(m_view.loopPlaybackRequests, 1);
 
-    core().stopSlideshow();
+    core().toggleSlideshow();
     EXPECT_TRUE(!core().viewState().slideshow);
+    EXPECT_FALSE(core().slideshowTickArmed());
     EXPECT_EQ(m_view.loopPlaybackRequests, 2);
     EXPECT_EQ(m_view.loopPlaybackValues.at(1), true);
 
@@ -422,21 +424,6 @@ TEST_F(TestSlideshow, shuffleKeepsTheSlideshowCyclingPastTheEnd) {
     core().nextImageSlideshow();
     EXPECT_TRUE(core().viewState().slideshow) << "shuffle mode stopped at the end of the listing";
     EXPECT_TRUE(files.contains(core().currentFilePath()));
-}
-
-TEST_F(TestSlideshow, toggleSlideshowStartsThenStops) {
-    const QStringList files = slideshowFiles("show5");
-    EXPECT_TRUE(core().loadPath(files.at(0)));
-    EXPECT_TRUE(waitSettled(core()));
-    EXPECT_TRUE(!core().viewState().slideshow);
-
-    core().toggleSlideshow();
-    EXPECT_TRUE(core().viewState().slideshow);
-    EXPECT_TRUE(core().slideshowTickArmed());
-
-    core().toggleSlideshow();
-    EXPECT_TRUE(!core().viewState().slideshow) << "the second toggle did not stop the slideshow";
-    EXPECT_TRUE(!core().slideshowTickArmed());
 }
 
 // The slideshow and editing are mutually exclusive states. startSlideshow

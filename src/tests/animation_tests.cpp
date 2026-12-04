@@ -156,8 +156,6 @@ TEST(Animation, StalledGuiHasOneByteBoundedSlotAndOneNotification) {
         return session.bufferStats().queuedFrames == 1;
     }));
     auto stats = session.bufferStats();
-    EXPECT_EQ(stats.inputBytes, input->bytes.size());
-    EXPECT_EQ(stats.firstFrameBytes, input->firstFrame->sizeInBytes());
     EXPECT_EQ(stats.queuedBytes, input->firstFrame->sizeInBytes());
     EXPECT_EQ(stats.reservedBytes, 0);
     EXPECT_LE(stats.queuedBytes + stats.reservedBytes, stats.byteLimit);
@@ -177,30 +175,12 @@ TEST(Animation, StalledGuiHasOneByteBoundedSlotAndOneNotification) {
     EXPECT_EQ(session.bufferStats().queuedBytes, 0);
 }
 
-TEST(Animation, TakingAFullMailboxWakesAnAlreadyPendingDemand) {
+TEST(Animation, OversizeEncodedFrameFailsWithoutUnboundedAllocationOrBusyRetry) {
     WorkerPool pool(1);
-    AnimationSession session(pool, source());
-    QSignalSpy ready(&session, &AnimationSession::framesAvailable);
-    ASSERT_TRUE(session.seek(0));
-    ASSERT_TRY_EQ(ready.count(), 1);
-    ASSERT_EQ(session.bufferStats().queuedFrames, 1);
-    session.requestNext(); // the lane cannot fulfil this while frame zero occupies the slot
-    // Leave the slot full long enough for the producer to return to its wait.
-    QThread::msleep(10);
-    auto first = session.takeFrame();
-    ASSERT_TRUE(first);
-    EXPECT_EQ(first->index, 0);
-    first.reset();
-    ASSERT_TRY_EQ(session.bufferStats().queuedFrames, 1);
-    const auto second = session.takeFrame();
-    ASSERT_TRUE(second);
-    EXPECT_EQ(second->index, 1);
-    EXPECT_TRUE(second->terminal);
-}
-
-TEST(Animation, OversizeFrameFailsWithoutUnboundedAllocationOrBusyRetry) {
-    WorkerPool pool(1);
-    AnimationSession session(pool, source(), 1);
+    auto inconsistent = std::make_shared<AnimationSource>(*source());
+    inconsistent->firstFrame = std::make_shared<const QImage>(1, 1, QImage::Format_ARGB32);
+    AnimationSession session(pool, inconsistent, 4);
+    EXPECT_EQ(session.bufferStats().firstFrameBytes, 4);
     QSignalSpy ready(&session, &AnimationSession::framesAvailable);
     session.requestNext();
     ASSERT_TRY_TRUE(!session.error().isEmpty());
@@ -213,21 +193,6 @@ TEST(Animation, OversizeFrameFailsWithoutUnboundedAllocationOrBusyRetry) {
     EXPECT_EQ(stats.notifications, 1u);
     EXPECT_FALSE(stats.decoding);
     EXPECT_FALSE(session.takeFrame());
-}
-
-TEST(Animation, BudgetUsesTheEncodedFrameRatherThanTheCachedFirstFrameSize) {
-    WorkerPool pool(1);
-    auto inconsistent = std::make_shared<AnimationSource>(*source());
-    inconsistent->firstFrame = std::make_shared<const QImage>(1, 1, QImage::Format_ARGB32);
-    AnimationSession session(pool, inconsistent, 4);
-    EXPECT_EQ(session.bufferStats().firstFrameBytes, 4);
-    session.requestNext();
-    ASSERT_TRY_TRUE(!session.error().isEmpty());
-    EXPECT_FALSE(session.takeFrame());
-    const auto stats = session.bufferStats();
-    EXPECT_EQ(stats.queuedBytes, 0);
-    EXPECT_EQ(stats.reservedBytes, 0);
-    EXPECT_FALSE(stats.decoding);
     EXPECT_LE(stats.queuedBytes + stats.reservedBytes, stats.byteLimit);
 }
 

@@ -80,26 +80,6 @@ inline QDragEnterEvent dragEnterEventAt(const QPoint &pos, Qt::DropActions actio
 
 } // namespace coretest
 
-TEST_F(TestGrid, navigationMovesByColumnsAndBack) {
-    FolderGridView grid;
-    grid.resize(500, 600);
-    grid.populate(25);
-    grid.show();
-    grid.select(0);
-
-    grid.selectBelow();
-    const int rowJump = grid.currentRow(); // = the column count
-    EXPECT_TRUE(rowJump >= 1) << "selectBelow must leave the first row";
-    grid.selectBelow();
-    EXPECT_EQ(grid.currentRow(), rowJump * 2); // column-preserving on a regular row
-    grid.selectAbove();
-    EXPECT_EQ(grid.currentRow(), rowJump);
-    grid.selectAbove();
-    EXPECT_EQ(grid.currentRow(), 0);
-    grid.selectAbove(); // first row: already at the top, stays
-    EXPECT_EQ(grid.currentRow(), 0);
-}
-
 TEST_F(TestGrid, navigationRefusesToLeaveTheGridEdges) {
     FolderGridView grid;
     grid.resize(500, 600);
@@ -187,46 +167,15 @@ TEST_F(TestGrid, dragMoveReportsTheHoveredThumbnailIndex) {
         coretest::dragMoveEventAt(emptySpot(grid), Qt::CopyAction, nullptr, Qt::LeftButton, Qt::NoModifier);
     grid.dragMoveEvent(&moveEmpty);
     EXPECT_EQ(spy.last().at(0).toInt(), -1); // off-grid: the consumer learns "no target"
-}
-
-TEST_F(TestGrid, dragReportingSurvivesALeave) {
-    coretest::TestableFolderGridView grid;
-    grid.resize(300, 300);
-    grid.populate(2);
-    grid.show();
-    QSignalSpy spy(&grid, &FolderGridView::draggedOver);
-    ASSERT_TRUE(spy.isValid()); // the spy is read below; a bad signal would crash it
-
-    const QPoint pos0 = coretest::dropPosOverThumbnail(grid, 0);
-    auto move0 = coretest::dragMoveEventAt(pos0, Qt::CopyAction, nullptr, Qt::LeftButton, Qt::NoModifier);
-    grid.dragMoveEvent(&move0);
-    EXPECT_EQ(spy.last().at(0).toInt(), 0);
+    ASSERT_EQ(spy.count(), 3);
 
     QDragLeaveEvent leave;
     grid.dragLeaveEvent(&leave);
     EXPECT_TRUE(leave.isAccepted());
-
-    // a new drag sequence after the leave reports from a clean slate
-    auto move0again = coretest::dragMoveEventAt(pos0, Qt::CopyAction, nullptr, Qt::LeftButton, Qt::NoModifier);
-    grid.dragMoveEvent(&move0again);
+    auto afterLeave = coretest::dragMoveEventAt(pos0, Qt::CopyAction, nullptr, Qt::LeftButton, Qt::NoModifier);
+    grid.dragMoveEvent(&afterLeave);
+    ASSERT_EQ(spy.count(), 4);
     EXPECT_EQ(spy.last().at(0).toInt(), 0);
-}
-
-TEST_F(TestGrid, dropOutsideAnyThumbnailReportsMinusOne) {
-    coretest::TestableFolderGridView grid;
-    grid.resize(300, 300);
-    grid.populate(2);
-    grid.show();
-    QSignalSpy spy(&grid, &FolderGridView::droppedInto);
-    ASSERT_TRUE(spy.isValid()); // the spy is read below; a bad signal would crash it
-
-    auto mime = std::make_unique<QMimeData>();
-    mime->setUrls({QUrl::fromLocalFile("/tmp/x.png")});
-    QDropEvent drop(QPointF(emptySpot(grid)), Qt::CopyAction, mime.get(), Qt::LeftButton, Qt::NoModifier);
-    grid.dropEvent(&drop);
-
-    EXPECT_EQ(spy.count(), 1);
-    EXPECT_EQ(spy.at(0).at(2).toInt(), -1); // the consumer decides: nothing to highlight
 }
 
 TEST_F(TestGrid, dropReportsMimeSourceAndLandingIndex) {
@@ -250,6 +199,13 @@ TEST_F(TestGrid, dropReportsMimeSourceAndLandingIndex) {
     EXPECT_EQ(spy.at(0).at(1).value<QObject *>(), nullptr);            // no source (external drop)
     EXPECT_EQ(spy.at(0).at(2).toInt(), 1);                             // landed on thumbnail #1
     EXPECT_EQ(spy.at(0).at(0).value<const QMimeData *>()->urls(), urls);
+
+    QDropEvent outside(QPointF(emptySpot(grid)), Qt::CopyAction, mime.get(), Qt::LeftButton, Qt::NoModifier);
+    grid.dropEvent(&outside);
+    EXPECT_TRUE(outside.isAccepted());
+    ASSERT_EQ(spy.count(), 2);
+    EXPECT_EQ(spy.at(1).at(0).value<const QMimeData *>(), mime.get());
+    EXPECT_EQ(spy.at(1).at(2).toInt(), -1);
 }
 
 namespace {

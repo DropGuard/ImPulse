@@ -287,10 +287,9 @@ fn read_arena(buf: &[u8]) -> (Vec<Rec>, Vec<Rec>) {
 
 // --- the self-consistency contract -------------------------------------------
 //
-// After ANY mutation sequence in ANY sort mode, the order vectors must be
-// sorted by the comparator. update_entry_meta used to skip the re-seating, so
-// a size change under SIZE sort silently unsorted the model — and every export
-// after it.
+// After any mutation sequence in any sort mode, the returned position names
+// the changed row, metadata updates reach that row, and the order vectors
+// remain sorted by the comparator.
 
 #[derive(Debug, Clone)]
 enum Op {
@@ -353,27 +352,39 @@ proptest! {
                     if alive.iter().any(|(s, _)| s.name == spec.name) {
                         continue;
                     }
-                    let inserted = st.insert_entry(spec.entry_in("/root", is_dir));
-                    prop_assert!(inserted.is_some(), "insert of a fresh path must succeed");
+                    let inserted = st.insert_entry(spec.entry_in("/root", is_dir)).unwrap();
+                    let inserted = usize::try_from(inserted).unwrap();
+                    let row = if is_dir { st.dir_at(inserted) } else { st.file_at(inserted) }.unwrap();
+                    prop_assert_eq!(&row.path, &format!("/root/{}", spec.name));
                     alive.push((spec, is_dir));
                 }
                 Op::Remove(i) => {
                     if alive.is_empty() {
                         continue;
                     }
-                    let (spec, _) = alive.remove(i % alive.len());
-                    let removed = st.remove_entry_by_path(&format!("/root/{}", spec.name));
-                    prop_assert!(removed.is_some(), "removing a listed path must succeed");
+                    let (spec, is_dir) = alive.remove(i % alive.len());
+                    let path = format!("/root/{}", spec.name);
+                    let expected = if is_dir {
+                        (0..st.dir_count()).position(|j| st.dir_at(j).unwrap().path == path)
+                    } else {
+                        (0..st.file_count()).position(|j| st.file_at(j).unwrap().path == path)
+                    }.unwrap();
+                    prop_assert_eq!(st.remove_entry_by_path(&path), Some(u32::try_from(expected).unwrap()));
+                    prop_assert!(!st.contains_path(&path));
                 }
                 Op::Update(i, size, secs) => {
                     if alive.is_empty() {
                         continue;
                     }
-                    let (spec, _) = &alive[i % alive.len()];
+                    let (spec, is_dir) = &alive[i % alive.len()];
                     let path = format!("/root/{}", spec.name);
                     let mtime = UNIX_EPOCH + Duration::from_secs(secs as u64);
-                    let updated = st.update_entry_meta(&path, size, mtime);
-                    prop_assert!(updated.is_some(), "updating a listed path must succeed");
+                    let updated = st.update_entry_meta(&path, size, mtime).unwrap();
+                    let updated = usize::try_from(updated).unwrap();
+                    let row = if *is_dir { st.dir_at(updated) } else { st.file_at(updated) }.unwrap();
+                    prop_assert_eq!(&row.path, &path);
+                    prop_assert_eq!(row.size, size);
+                    prop_assert_eq!(row.mtime, mtime);
                 }
             }
             assert_well_ordered(&st);

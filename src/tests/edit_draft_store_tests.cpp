@@ -101,7 +101,7 @@ TEST_F(TestEditDraftStore, rewritingTheSameIdReplacesTheDraft) {
     EXPECT_EQ(store.recoverable().size(), 1);
     const QImage back = store.read(id);
     ASSERT_FALSE(back.isNull());
-    EXPECT_EQ(back.pixel(0, 0), sample(4).pixel(0, 0)) << "the older pixels survived the rewrite";
+    EXPECT_EQ(back, sample(4)) << "the older pixels survived the rewrite";
 }
 
 // The store is keyed by id, and ids are per-edit rather than per-path: two

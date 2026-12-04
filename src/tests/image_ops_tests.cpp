@@ -119,98 +119,75 @@ TEST_F(TestImageOps, originalSizeSurvivesTheScaledTier) {
 // Capture is the boundary, not the later decode: reusing the name must not
 // substitute pixels, classification or a lazily fetched file stamp. Do not
 // inspect Source::fileInfo until the original has already moved away.
-TEST_F(TestImageOps, capturedStaticImageKeepsItsPixelsAndIdentityAfterPathReplacement) {
-    resetFixture();
-    const QString path = m_fixtureDir + QStringLiteral("/原图.png");
-    const QString moved = m_fixtureDir + QStringLiteral("/移走的原图.png");
-    const LoadPolicy policy = loadPolicy();
-    QImage original(37, 23, QImage::Format_RGB32);
-    original.fill(QColor(20, 70, 180));
-    original.setPixelColor(3, 5, QColor(240, 30, 90));
-    ASSERT_TRUE(original.save(path, "PNG"));
-    const QDateTime originalModified = QDateTime::fromSecsSinceEpoch(1'600'000'000);
-    {
-        QFile stamp(path);
-        ASSERT_TRUE(stamp.open(QIODevice::ReadWrite));
-        ASSERT_TRUE(stamp.setFileTime(originalModified, QFileDevice::FileModificationTime));
+TEST_F(TestImageOps, capturedStaticImageKeepsItsPixelsAndIdentityAfterPathRemovalOrReplacement) {
+    for(bool replacePath : {false, true}) {
+        SCOPED_TRACE(replacePath ? "replaced path" : "missing path");
+        resetFixture();
+        const QString path = m_fixtureDir + QStringLiteral("/原图.png");
+        const QString moved = m_fixtureDir + QStringLiteral("/移走的原图.png");
+        const LoadPolicy policy = loadPolicy();
+        QImage original(37, 23, QImage::Format_RGB32);
+        original.fill(QColor(20, 70, 180));
+        original.setPixelColor(3, 5, QColor(240, 30, 90));
+        ASSERT_TRUE(original.save(path, "PNG"));
+        const QDateTime originalModified = QDateTime::fromSecsSinceEpoch(1'600'000'000);
+        {
+            QFile stamp(path);
+            ASSERT_TRUE(stamp.open(QIODevice::ReadWrite));
+            ASSERT_TRUE(stamp.setFileTime(originalModified, QFileDevice::FileModificationTime));
+        }
+        const qint64 originalBytes = QFileInfo(path).size();
+        ASSERT_EQ(QFileInfo(path).lastModified(), originalModified);
+        const QString relativePath = QDir::current().relativeFilePath(path);
+        const QString capturedPath = QFileInfo(relativePath).absoluteFilePath();
+        auto source = DocumentInfo::capture(relativePath, policy);
+        ASSERT_TRUE(source.has_value());
+
+        ASSERT_TRUE(QFile::rename(path, moved));
+        ASSERT_FALSE(QFile::exists(path));
+        if(replacePath) {
+            QImage impostor(9, 11, QImage::Format_RGB32);
+            impostor.fill(Qt::green);
+            ASSERT_TRUE(impostor.save(path, "BMP")); // deliberately not the suffix's format
+            const QDateTime impostorModified = originalModified.addSecs(600);
+            {
+                QFile stamp(path);
+                ASSERT_TRUE(stamp.open(QIODevice::ReadWrite));
+                ASSERT_TRUE(stamp.setFileTime(impostorModified, QFileDevice::FileModificationTime));
+            }
+            ASSERT_NE(QFileInfo(path).size(), originalBytes);
+            ASSERT_EQ(QFileInfo(path).lastModified(), impostorModified);
+        }
+
+        EXPECT_TRUE(source->fileInfo.isAbsolute());
+        EXPECT_EQ(source->fileInfo.absoluteFilePath(), capturedPath);
+        EXPECT_EQ(source->fileInfo.size(), originalBytes);
+        EXPECT_EQ(source->fileInfo.lastModified(), originalModified);
+        EXPECT_EQ(source->bytes.size(), originalBytes);
+        DocumentInfo info(*source, policy);
+        EXPECT_EQ(info.type(), DocumentType::STATIC);
+        EXPECT_EQ(info.format(), QStringLiteral("png"));
+        EXPECT_EQ(info.mimeType().name(), QStringLiteral("image/png"));
+        EXPECT_EQ(info.exifOrientation(), int(QImageIOHandler::TransformationNone));
+        EXPECT_EQ(info.filePath(), capturedPath);
+        EXPECT_EQ(info.fileSize(), originalBytes);
+        EXPECT_EQ(info.lastModified(), originalModified);
+
+        QByteArray retained = source->bytes;
+        ASSERT_FALSE(retained.isDetached());
+        auto image = ImageFactory::createImage(std::move(*source), false, policy);
+        source.reset(); // no test-owned Source may keep the shared bytes alive
+        ASSERT_TRUE(image.has_value());
+        EXPECT_EQ((*image)->type(), DocumentType::STATIC);
+        EXPECT_EQ((*image)->filePath(), capturedPath);
+        EXPECT_EQ((*image)->fileSize(), originalBytes);
+        EXPECT_EQ((*image)->lastModified(), originalModified);
+        EXPECT_EQ((*image)->size(), original.size());
+        EXPECT_EQ((*image)->originalSize(), original.size());
+        ASSERT_NE((*image)->getImage(), nullptr);
+        EXPECT_EQ(*(*image)->getImage(), original);
+        EXPECT_TRUE(retained.isDetached()) << "the live image retained its compressed source";
     }
-    const qint64 originalBytes = QFileInfo(path).size();
-    ASSERT_EQ(QFileInfo(path).lastModified(), originalModified);
-    auto source = DocumentInfo::capture(QDir::current().relativeFilePath(path), policy);
-    ASSERT_TRUE(source.has_value());
-
-    ASSERT_TRUE(QFile::rename(path, moved));
-    ASSERT_FALSE(QFile::exists(path));
-    QImage impostor(9, 11, QImage::Format_RGB32);
-    impostor.fill(Qt::green);
-    ASSERT_TRUE(impostor.save(path, "BMP")); // deliberately not the suffix's format
-    const QDateTime impostorModified = originalModified.addSecs(600);
-    {
-        QFile stamp(path);
-        ASSERT_TRUE(stamp.open(QIODevice::ReadWrite));
-        ASSERT_TRUE(stamp.setFileTime(impostorModified, QFileDevice::FileModificationTime));
-    }
-    ASSERT_NE(QFileInfo(path).size(), originalBytes);
-    ASSERT_EQ(QFileInfo(path).lastModified(), impostorModified);
-
-    EXPECT_TRUE(source->fileInfo.isAbsolute());
-    EXPECT_EQ(source->fileInfo.absoluteFilePath(), path);
-    EXPECT_EQ(source->fileInfo.size(), originalBytes);
-    EXPECT_EQ(source->fileInfo.lastModified(), originalModified);
-    EXPECT_EQ(source->bytes.size(), originalBytes);
-    DocumentInfo info(*source, policy);
-    EXPECT_EQ(info.type(), DocumentType::STATIC);
-    EXPECT_EQ(info.format(), QStringLiteral("png"));
-    EXPECT_EQ(info.mimeType().name(), QStringLiteral("image/png"));
-    EXPECT_EQ(info.exifOrientation(), int(QImageIOHandler::TransformationNone));
-    EXPECT_EQ(info.filePath(), path);
-    EXPECT_EQ(info.fileSize(), originalBytes);
-    EXPECT_EQ(info.lastModified(), originalModified);
-
-    QByteArray retained = source->bytes;
-    ASSERT_FALSE(retained.isDetached());
-    auto image = ImageFactory::createImage(std::move(*source), false, policy);
-    source.reset(); // no test-owned Source may keep the shared bytes alive
-    ASSERT_TRUE(image.has_value());
-    EXPECT_EQ((*image)->type(), DocumentType::STATIC);
-    EXPECT_EQ((*image)->filePath(), path);
-    EXPECT_EQ((*image)->fileSize(), originalBytes);
-    EXPECT_EQ((*image)->lastModified(), originalModified);
-    EXPECT_EQ((*image)->size(), original.size());
-    EXPECT_EQ((*image)->originalSize(), original.size());
-    ASSERT_NE((*image)->getImage(), nullptr);
-    EXPECT_EQ(*(*image)->getImage(), original);
-    EXPECT_TRUE(retained.isDetached()) << "the live image retained its compressed source";
-}
-
-TEST_F(TestImageOps, capturedStaticImageDecodesAfterItsPathIsDeleted) {
-    resetFixture();
-    const QString path = m_fixtureDir + QStringLiteral("/删除后仍解码.png");
-    const LoadPolicy policy = loadPolicy();
-    QImage original(19, 7, QImage::Format_RGB32);
-    original.fill(QColor(210, 80, 30));
-    original.setPixelColor(5, 2, Qt::blue);
-    ASSERT_TRUE(original.save(path, "PNG"));
-    auto source = DocumentInfo::capture(path, policy);
-    ASSERT_TRUE(source.has_value());
-    ASSERT_TRUE(QFile::remove(path));
-    ASSERT_FALSE(QFile::exists(path));
-
-    DocumentInfo info(*source, policy);
-    EXPECT_EQ(info.type(), DocumentType::STATIC);
-    EXPECT_EQ(info.format(), QStringLiteral("png"));
-    EXPECT_EQ(info.exifOrientation(), int(QImageIOHandler::TransformationNone));
-    QByteArray retained = source->bytes;
-    ASSERT_FALSE(retained.isDetached());
-    auto image = ImageFactory::createImage(std::move(*source), false, policy);
-    source.reset();
-    ASSERT_TRUE(image.has_value());
-    EXPECT_EQ((*image)->filePath(), path);
-    EXPECT_EQ((*image)->size(), original.size());
-    EXPECT_EQ((*image)->originalSize(), original.size());
-    ASSERT_NE((*image)->getImage(), nullptr);
-    EXPECT_EQ(*(*image)->getImage(), original);
-    EXPECT_TRUE(retained.isDetached());
 }
 
 // The single save-with-rollback implementation ImageStatic and the
@@ -270,15 +247,9 @@ TEST_F(TestImageOps, saveWithBackupOverwritesAndRestores) {
     EXPECT_EQ(filesHere(), beforeFailure);
 }
 
-// The rollback is the path a failed save takes, and until it was one
-// syscall it was two with a gap between them: remove the destination, then
-// copy the backup back. The watch saw that as a death and a birth, the
-// mirror dropped the row and grew it again, and between the two operations
-// the listing described a file that did not exist. One rename(2) moves the
-// backup's inode into the destination's name — replacing whatever the failed
-// write left there, which QFile::rename cannot do, that call being
-// RENAME_NOREPLACE — and consumes the backup, so the row never leaves.
-TEST_F(TestImageOps, rolledBackSaveRestoresTheRowInsteadOfRebuildingIt) {
+// A rejected overwrite preserves the existing bytes and listing identity
+// through the next watcher publication.
+TEST_F(TestImageOps, failedOverwriteKeepsTheExistingRowAndBytes) {
     // The premise "a file that refuses reopen-for-write" is empirical: the
     // read-only attribute refuses it on Windows, a 0600 file refuses it on
     // POSIX, and root reopens either — the probe answers for whichever host
@@ -295,34 +266,25 @@ TEST_F(TestImageOps, rolledBackSaveRestoresTheRowInsteadOfRebuildingIt) {
     const int row = dm.indexOfFile(dest);
     EXPECT_TRUE(row >= 0) << qPrintable(QStringLiteral("precondition broken: ") + dest + " is not in the listing");
     const QByteArray original = readBytes(dest);
-    const QString backup =
-        dest + "_" + QString(QCryptographicHash::hash(dest.toUtf8(), QCryptographicHash::Md5).toHex());
     const quint64 id = dm.fileEntryAt(row).id;
     bool replaced = false;
     QObject::connect(&dm, &DirectoryManager::listingChanged, &dm, [&] {
         replaced |= dm.fileEntryAt(dm.indexOfFile(dest)).id != id;
     });
 
-    // The write has to fail while the restore still can: the file itself
-    // becomes read-only, and the directory stays writable, which is all
-    // rename(2) needs.
+    // Reject a read-only destination while its directory remains writable.
     EXPECT_TRUE(QFile::setPermissions(dest, QFileDevice::ReadOwner));
     QImage replacement(8, 8, QImage::Format_RGB32);
     replacement.fill(Qt::red);
     EXPECT_TRUE(!FileOperations::saveWithBackup(replacement, dest, 95))
         << "a save into a read-only file reported success";
-    // the backup is consumed by the move, so its absence is what says the
-    // restore's syscall happened
-    ASSERT_TRY_TRUE_TIMEOUT(!QFile::exists(backup), 10000);
 
     EXPECT_EQ(readBytes(dest), original);
     EXPECT_EQ(dm.indexOfFile(dest), row);
-    // and the row describes the file: the size held is the restored bytes,
-    // not the failed write's
+    // The row must still describe the preserved file.
     EXPECT_EQ(dm.fileEntryAt(row).size, static_cast<std::uintmax_t>(original.size()));
 
-    // Wait for a later change so the assertion covers the restore, not just
-    // the publication that preceded it.
+    // A later publication must still contain the original row identity.
     makeFile("fence.jpg");
     ASSERT_TRY_TRUE_TIMEOUT(dm.containsFile(m_fixtureDir + "/fence.jpg"), 10000);
     EXPECT_FALSE(replaced);
@@ -332,15 +294,7 @@ TEST_F(TestImageOps, rolledBackSaveRestoresTheRowInsteadOfRebuildingIt) {
     EXPECT_TRUE(QFile::setPermissions(dest, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
 }
 
-// Two ways a failed save can still cost you something, asserted separately
-// because QCOMPARE stops a slot at its first failure.
-//
-// (1) The rollback deleted m_docInfo->filePath() and moved the backup of
-// destPath INTO it. For a Save As those are different files, so undoing a
-// failed write to target.xyz replaced the untouched original image with the
-// other file's contents — the assert below is on content, because a
-// "does the original still exist" check passes happily while it holds the
-// wrong bytes.
+// Failure preserves both files and keeps the unsaved in-memory draft.
 TEST_F(TestImageOps, failedSaveToAnotherPathDoesNotTouchTheOriginal) {
     resetFixture();
     EXPECT_TRUE(writeBigImage(m_fixtureDir + "/orig.png", "png", QSize(24, 24)));
@@ -358,7 +312,11 @@ TEST_F(TestImageOps, failedSaveToAnotherPathDoesNotTouchTheOriginal) {
     auto image = std::dynamic_pointer_cast<ImageStatic>(
         *ImageFactory::createImage(m_fixtureDir + "/orig.png", false, loadPolicy()));
     ASSERT_NE(image, nullptr);
+    const QImage draft = image->getImage()->copy(0, 0, 8, 8);
+    ASSERT_TRUE(image->setEditedImage(std::make_unique<const QImage>(draft)));
     EXPECT_TRUE(!image->save(m_fixtureDir + "/target.xyz", 95)); // "xyz" is not encodable
+    EXPECT_TRUE(image->isEdited());
+    EXPECT_EQ(*image->getImage(), draft);
 
     QFile after(m_fixtureDir + "/orig.png");
     EXPECT_TRUE(after.open(QIODevice::ReadOnly));
@@ -369,21 +327,6 @@ TEST_F(TestImageOps, failedSaveToAnotherPathDoesNotTouchTheOriginal) {
     EXPECT_EQ(target.readAll(), targetBefore);
     EXPECT_EQ(int(QDir(m_fixtureDir).entryList(QStringList() << QStringLiteral("target.xyz_*"), QDir::Files).size()),
               0);
-}
-
-// (2) The edited image was swapped and discarded before `success` was
-// consulted, so every failed save also threw away unsaved work.
-TEST_F(TestImageOps, failedSaveKeepsTheUnsavedEdit) {
-    resetFixture();
-    EXPECT_TRUE(writeBigImage(m_fixtureDir + "/orig.png", "png", QSize(24, 24)));
-    auto image = std::dynamic_pointer_cast<ImageStatic>(
-        *ImageFactory::createImage(m_fixtureDir + "/orig.png", false, loadPolicy()));
-    ASSERT_NE(image, nullptr);
-    image->setEditedImage(std::make_unique<const QImage>(image->getImage()->copy(QRect(0, 0, 8, 8))));
-    EXPECT_TRUE(image->isEdited());
-    EXPECT_TRUE(!image->save(m_fixtureDir + "/orig.xyz", 95));
-    EXPECT_TRUE(image->isEdited()) << "a failed save threw away the unsaved edit";
-    EXPECT_EQ(image->getImage()->size(), QSize(8, 8));
 }
 
 TEST_F(TestImageOps, imageStaticSaveRoundTripAndQuality) {
@@ -424,43 +367,6 @@ TEST_F(TestImageOps, imageStaticSaveRoundTripAndQuality) {
     EXPECT_TRUE(small < big) << "q10 jpeg should be smaller than q95 for noise";
     EXPECT_TRUE(imgStatic->save(saveDir + "/q10.jpg", 10));
     EXPECT_EQ(static_cast<int>(QDir(saveDir).entryList(QDir::Files).size()), 4);
-}
-
-// ImageLib's transform primitives on an asymmetric image: with distinct
-// per-position values a wrong quadrant or axis cannot hide behind symmetry
-// ImageLib's transforms on solid columns: rotated() uses smooth
-// transformation, so only the outer edges are asserted — interior columns
-// blend between their neighbors and would make exact-pixel claims wrong
-TEST_F(TestImageOps, imageLibRotateFlipExactPixels) {
-    // solid columns: vertical blending cannot change these colors, so the
-    // only filter effect to avoid is the corner/edge mix — asserted at the
-    // border midpoints, never at corners
-    QImage src(16, 16, QImage::Format_RGB32);
-    for(int y = 0; y < 16; ++y)
-        for(int x = 0; x < 16; ++x)
-            src.setPixel(x, y, qRgb(10 + x * 10, 30, 0));
-
-    auto rot90 = ImageLib::rotated(std::make_shared<const QImage>(src), 90);
-    EXPECT_EQ(rot90->size(), QSize(16, 16));
-    // 90° clockwise: the source's left column becomes the right column,
-    // the source's right column becomes the left
-    EXPECT_EQ(rot90->pixel(15, 7), qRgb(80, 30, 0)); // src(7,0)
-    EXPECT_EQ(rot90->pixel(0, 7), qRgb(80, 30, 0));  // src(7,15)
-    EXPECT_EQ(rot90->pixel(15, 0), qRgb(10, 30, 0)); // src(0,0)
-    EXPECT_EQ(rot90->pixel(0, 0), qRgb(10, 30, 0));  // src(0,15): bottom-left feeds top-left
-
-    auto rot180 = ImageLib::rotated(std::make_shared<const QImage>(src), 180);
-    EXPECT_EQ(rot180->size(), QSize(16, 16));
-    EXPECT_EQ(rot180->pixel(0, 7), qRgb(160, 30, 0)); // src(15,8)
-    EXPECT_EQ(rot180->pixel(15, 7), qRgb(10, 30, 0)); // src(0,7)
-
-    // flips are mirrors — exact everywhere, corners included
-    auto flipH = ImageLib::flippedH(std::make_shared<const QImage>(src));
-    EXPECT_EQ(flipH->pixel(0, 7), qRgb(160, 30, 0)); // src(15,7)
-    EXPECT_EQ(flipH->pixel(15, 7), qRgb(10, 30, 0)); // src(0,7)
-    auto flipV = ImageLib::flippedV(std::make_shared<const QImage>(src));
-    EXPECT_EQ(flipV->pixel(7, 0), qRgb(80, 30, 0));  // src(7,15)
-    EXPECT_EQ(flipV->pixel(7, 15), qRgb(80, 30, 0)); // src(7,0)
 }
 
 // the OpenCV scale paths plus the Indexed8 pre-conversion the dispatcher

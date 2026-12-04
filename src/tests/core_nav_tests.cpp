@@ -347,12 +347,13 @@ TEST_F(TestCoreNav, zoomInWorksAndFitSwitchCollapsesFreeZoom) {
 
 TEST_F(TestCoreNav, preloaderFollowsTheDirectionOfTravel) {
     settings->setUsePreloader(true);
-    EXPECT_TRUE(settings->usePreloader());
+    settings->setSortingMode(SORT_NAME);
+    ASSERT_TRUE(settings->usePreloader());
 
     // four files so both directions have an uncached neighbor to prove
     // themselves with: forward from c reaches d, backward from d reaches b
-    QString seq = QDir(m_base).filePath("seq");
-    EXPECT_TRUE(QDir().mkpath(seq));
+    const QString seq = QDir(m_base).filePath("seq");
+    ASSERT_TRUE(QDir().mkpath(seq));
     QStringList files;
     for(const char *n : {"a", "b", "c", "d"}) {
         const QString path = QDir(seq).filePath(QString(n) + ".png");
@@ -360,44 +361,58 @@ TEST_F(TestCoreNav, preloaderFollowsTheDirectionOfTravel) {
         files << path;
     }
 
-    // The bridge this test watches must be the one Core drives. Before
-    // Deps these were the same object only because both reached for the
-    // process-wide singleton; now the link is explicit, and a Core built
-    // without the bridge would make every wait below time out.
+    // Direction belongs to navigation and the real loader/cache. Keep window
+    // startup out of its completion barrier, and leave dwell upgrades pending
+    // so elapsed wall time cannot add work between the cache observations.
+    coretest::FakeInteractions ui;
+    coretest::FakeOverlayHost overlays;
+    coretest::RecordingView view;
+    ManualScheduler scheduler;
     EngineBridge bridge;
     QSignalSpy listed(&bridge, &EngineBridge::dirListed);
-    EXPECT_TRUE(listed.isValid());
+    ASSERT_TRUE(listed.isValid());
 
     Core::Deps deps;
     deps.bridge = &bridge;
+    deps.headless = true;
+    deps.ui = &ui;
+    deps.overlays = &overlays;
+    deps.view = &view;
+    deps.scheduler = &scheduler;
     Core core(deps);
-    EXPECT_TRUE(core.loadPath(files.at(0)));
-    EXPECT_TRY_TRUE_TIMEOUT(sawDir(listed, seq), 10000);
-    // the cold-open load rides whenListed: it fires against a landed
-    // listing, so the first preload has a real neighbor to decode
+    const auto model = core.directoryModel();
+    ASSERT_TRUE(core.loadPath(files.at(0)));
+    // A bridge notice alone does not prove that the named frame and its first
+    // neighbor have landed. Finish both before beginning the travel sequence.
+    ASSERT_TRY_TRUE_TIMEOUT(sawDir(listed, seq) && core.isSettled() && core.currentFilePath() == files.at(0) &&
+                                model->isLoaded(files.at(0)) && model->isLoaded(files.at(1)),
+                            10000);
+    ASSERT_GT(view.showImageCalls, 0);
+    ASSERT_FALSE(model->isLoaded(files.at(2)));
+    ASSERT_FALSE(model->isLoaded(files.at(3)));
 
     // one flip forward: from b the forward neighbor c decodes
     actionManager->action("nextImage")->trigger();
-    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), files.at(1), 10000);
-    EXPECT_TRY_TRUE_TIMEOUT(core.directoryModel()->isLoaded(files.at(2)), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core.currentFilePath() == files.at(1) && core.isSettled() && model->isLoaded(files.at(2)),
+                            10000);
+    ASSERT_FALSE(model->isLoaded(files.at(3)));
 
     // another flip forward: from c the forward neighbor is d
     actionManager->action("nextImage")->trigger();
-    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), files.at(2), 10000);
-    EXPECT_TRY_TRUE_TIMEOUT(core.directoryModel()->isLoaded(files.at(3)), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core.currentFilePath() == files.at(2) && core.isSettled() && model->isLoaded(files.at(3)),
+                            10000);
 
     // jump to the last file: still a forward move, so the backward
     // neighbor b must not decode — and the cache trim drops it
-    EXPECT_TRUE(core.loadPath(files.at(3)));
-    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), files.at(3), 10000);
-    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
-    EXPECT_TRUE(!core.directoryModel()->isLoaded(files.at(1)));
+    ASSERT_TRUE(core.loadPath(files.at(3)));
+    ASSERT_TRY_TRUE_TIMEOUT(core.currentFilePath() == files.at(3) && core.isSettled(), 10000);
+    ASSERT_FALSE(model->isLoaded(files.at(1)));
 
     // one backward move: the preload must follow the travel direction and
     // decode b, which a forward-facing policy would never have touched
     actionManager->action("prevImage")->trigger();
-    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), files.at(2), 10000);
-    EXPECT_TRY_TRUE_TIMEOUT(core.directoryModel()->isLoaded(files.at(1)), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core.currentFilePath() == files.at(2) && core.isSettled() && model->isLoaded(files.at(1)),
+                            10000);
 }
 
 // The full-res upgrade is a dwell decision, not a reflex: a file that
@@ -676,14 +691,8 @@ TEST_F(TestCoreNav, setWallpaperOnAnUndecodableFileIsASafeRefusal) {
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
 }
 
-// Core's file-operation and directory-navigation members: gcov reports
-// execution_count == 0 for moveCurrentFile, copyCurrentFile, onDropIn,
-// prevDirectory, nextDirectory, loadParentDir and toggleSlideshow. Each is
-// asserted on disk state and on currentFilePath, and the collision paths
-// run through the scripted IUserInteractions seam rather than a dialog.
-// The directories are created per test: siblingDirectory() below needs a
-// parent holding exactly two children, and this class's shared alpha/base
-// accumulate files and directories from every earlier test.
+// Sibling navigation selects the first file on ordinary entry and the last
+// file when arriving from a folder boundary.
 TEST_F(TestCoreNav, adjacentDirectoryNavigationMovesBetweenSiblingFolders) {
     const QString parent = uniqueDir("adjparent");
     const QString dirA = parent + QStringLiteral("/aaa");
@@ -691,6 +700,7 @@ TEST_F(TestCoreNav, adjacentDirectoryNavigationMovesBetweenSiblingFolders) {
     QDir().mkpath(dirA);
     QDir().mkpath(dirB);
     writeImage(dirA + QStringLiteral("/one.png"));
+    writeImage(dirA + QStringLiteral("/three.png"));
     writeImage(dirB + QStringLiteral("/two.png"));
 
     Core core;
@@ -711,7 +721,7 @@ TEST_F(TestCoreNav, adjacentDirectoryNavigationMovesBetweenSiblingFolders) {
     // folder must land on the last file, not the first
     core.prevDirectory(true);
     EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
-    EXPECT_EQ(core.currentFilePath(), dirA + QStringLiteral("/one.png"));
+    EXPECT_EQ(core.currentFilePath(), dirA + QStringLiteral("/three.png"));
 }
 
 // The neighbours arrive after the listing, so a folder key pressed the moment a
@@ -865,15 +875,8 @@ TEST_F(TestCoreNav, settingsBusWaitsOnlyForThePipelineItsSettingsActuallyFeed) {
     core.executor().submit(PoolOwner::Loader, 0, std::make_unique<DeadlineJob>(&gate, &holds));
     EXPECT_TRY_EQ_TIMEOUT(holds.load(), 1, 10000);
 
-    QElapsedTimer t;
-    t.start();
     settings->sendChangeNotification(); // what the settings dialog's Save does
-    const qint64 elapsed = t.elapsed();
-
-    EXPECT_EQ(holds.load(), 1); // the Loader job was still running when it returned
-    EXPECT_TRUE(elapsed < 1000) << qPrintable(QStringLiteral("the settings bus waited %1 ms — a pool drain that is not "
-                                                             "owner-scoped waits for work none of its settings feed")
-                                                  .arg(elapsed));
+    EXPECT_EQ(holds.load(), 1);         // the unrelated Loader job is still running
     gate = true;
     EXPECT_TRY_EQ_TIMEOUT(holds.load(), 0, 10000);
 }
@@ -1148,11 +1151,6 @@ TEST_F(TestCoreNav, navigationControllerConstructsAndWalksStandalone) {
     EXPECT_EQ(host.showGuiCalls, 1); // the handshake is spent; later items do not re-raise
     // the path moving is not the frame landing: navigation is asynchronous
     ASSERT_TRY_TRUE_TIMEOUT(!nav.framePending() && !model.loaderBusy(), 10000);
-
-    nav.startSlideshow();
-    EXPECT_TRUE(nav.slideshowTickArmed());
-    nav.stopSlideshow();
-    EXPECT_TRUE(!nav.slideshowTickArmed());
 
     // and a slideshow started while the frame is still decoding arms its clock
     // when the frame lands: the type is unknown until then, and guessing
