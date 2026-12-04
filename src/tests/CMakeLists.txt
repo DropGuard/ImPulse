@@ -298,6 +298,12 @@ qimgv_gtest_discover(gui_widget_tests)
 # ENCODING_RULES below is the static half, for branches that never run here.
 set(PY_TEST_ENV "PYTHONPATH=;PYTHONWARNDEFAULTENCODING=1;PYTHONWARNINGS=error::EncodingWarning;${TEST_ENV}")
 
+# Run the actual application: Qt's help/version/error exits bypass stack
+# destructors, so in-process parser tests cannot catch startup cleanup warnings.
+add_test(NAME CLI_STARTUP
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/cli_startup_tests.py $<TARGET_FILE:qimgv>)
+set_tests_properties(CLI_STARTUP PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 90)
+
 # executable architecture rules (ArchUnit-style) that are about text: the FFI
 # vocabulary, settings derefs off the UI thread, key doors, owners
 add_test(NAME ARCH_RULES

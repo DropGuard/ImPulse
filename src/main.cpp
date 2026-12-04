@@ -57,19 +57,34 @@ int main(int argc, char *argv[]) {
     // ImpulseApplication is QApplication plus the dev stall watchdog
     // (utils/stallwatch.h): off unless QIMGV_STALL_MS or QIMGV_DEBUG arms it
     ImpulseApplication a(argc, argv);
-    // use some style workarounds
-    a.setStyle(new ProxyStyle);
-
     QCoreApplication::setOrganizationName("ImPulse");
     QCoreApplication::setOrganizationDomain("github.com/DropGuard/ImPulse");
     QCoreApplication::setApplicationName("impulse");
     QCoreApplication::setApplicationVersion(appVersion.toString());
-    QApplication::setEffectEnabled(Qt::UI_AnimateCombo, false);
 
     // no ".desktop" suffix — Qt6 rejects it; the name is matched against the
     // icon theme and the session desktop either way
     QGuiApplication::setDesktopFileName(QCoreApplication::applicationName());
     QGuiApplication::setApplicationDisplayName("ImPulse");
+
+    // Qt exits directly for help, version and parser errors. Handle those
+    // before initializing styles, settings and their font caches.
+    QCommandLineParser parser;
+    QString appDescription = qApp->applicationName() + " - Fast and configurable image viewer.";
+    appDescription.append("\nVersion: " + qApp->applicationVersion());
+    appDescription.append("\nLicense: GNU GPLv3");
+    parser.setApplicationDescription(appDescription);
+    parser.addHelpOption();
+    parser.addVersionOption();
+    parser.addPositionalArgument("path", QCoreApplication::translate("main", "File or directory path."));
+    parser.addOptions({
+        {"build-options", QCoreApplication::translate("main", "Show build options.")},
+    });
+    parser.process(a);
+
+    // use some style workarounds
+    a.setStyle(new ProxyStyle);
+    QApplication::setEffectEnabled(Qt::UI_AnimateCombo, false);
 
     // the engine crate's version is frozen Cargo metadata and carries no
     // information; the release version is the app's own
@@ -108,20 +123,6 @@ int main(int argc, char *argv[]) {
 
     atexit(saveSettings);
     qDebug() << "[probe] message right after install";
-
-    // parse args ------------------------------------------------------------------
-    QCommandLineParser parser;
-    QString appDescription = qApp->applicationName() + " - Fast and configurable image viewer.";
-    appDescription.append("\nVersion: " + qApp->applicationVersion());
-    appDescription.append("\nLicense: GNU GPLv3");
-    parser.setApplicationDescription(appDescription);
-    parser.addHelpOption();
-    parser.addVersionOption();
-    parser.addPositionalArgument("path", QCoreApplication::translate("main", "File or directory path."));
-    parser.addOptions({
-        {"build-options", QCoreApplication::translate("main", "Show build options.")},
-    });
-    parser.process(a);
 
     if(parser.isSet("build-options")) {
         CmdOptionsRunner r;
