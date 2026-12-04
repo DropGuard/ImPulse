@@ -28,13 +28,16 @@ opencv) and clazy, so the machine that builds the code can also run the lint
 gate. Configure exactly as on Linux, from an msys2 shell with clang64's bin
 first on PATH.
 
-The Rust side is `x86_64-pc-windows-gnu`. If clang64 also puts a `gnullvm`
-rustc on PATH, point the build at the GNU toolchain's own binaries (not rustup
-proxies) with `-DRust_COMPILER=…/rustc.exe -DRust_CARGO=…/cargo.exe`, adding
-`-U 'Rust_*'` after the toolchain moves.
+The Rust side uses `x86_64-pc-windows-gnullvm`, matching clang64's LLVM runtime
+and the Windows CI configuration. Set
+`-DRust_CARGO_TARGET=x86_64-pc-windows-gnullvm`; when using rustup, point
+`-DRust_COMPILER=…/rustc.exe -DRust_CARGO=…/cargo.exe` at that toolchain's own
+binaries rather than proxies. Clear cached detection with `-U 'Rust_*'` before
+setting the new paths after the toolchain moves. The GNU target requires GCC
+runtime libraries that the supported clang64 environment does not supply.
 
-Run git from the msys2 shell: the pre-commit hook is bash. A tool the machine
-lacks is skipped by the hook by name, never silently.
+Run `windows-clang64` and `check-windows-clang64` from an MSYS2 clang64 shell.
+The shared check target reports optional tools it skips by name.
 
 Windows file-system facts the code is written against, each pinned by a test:
 
@@ -186,48 +189,52 @@ Counts may only shrink, and a reduction ships with the fix that earned it.
 
 ## Building
 
-Requirements: CMake ≥ 3.16, a C++17 compiler, ninja, Qt ≥ 6.9 and a Rust
+Requirements: CMake ≥ 3.24, a C++17 compiler, Ninja, Qt ≥ 6.9 and a Rust
 toolchain. [Corrosion](https://github.com/corrosion-rs/corrosion) is fetched
-by CMake and runs cargo inside the same build.
+by CMake and runs Cargo inside the same build.
 
-If your distro ships Qt ≥ 6.9:
+`CMakePresets.json` declares the supported build configurations. Use `linux`
+on Linux or `windows-clang64` in an MSYS2 clang64 shell on Windows:
+
+```bash
+cmake --preset linux
+cmake --build --preset check-linux --parallel 4
+```
+
+The `check-*` build presets build the application and test binaries, then run
+all registered suites and gates, including Rust and static analysis. The
+binary is `build/linux/src/impulse` (or `build/windows-clang64/src/impulse.exe`).
+`QIMGV_TEST_JOBS` controls parallel test processes; build parallelism is a
+command-line choice for the machine running it.
+
+Install the platform dependencies first. On a distro with Qt ≥ 6.9:
 
 ```bash
 sudo apt install build-essential cmake ninja-build libgl1-mesa-dev libxkbcommon-dev \
                  qt6-base-dev libopencv-dev libexiv2-dev libmpv-dev libgtest-dev libgmock-dev
-cmake -S . -B build -G Ninja
 ```
 
-Otherwise install official Qt binaries with
-[aqtinstall](https://github.com/miurahr/aqtinstall), as CI does (the version
-CI uses is in `.github/workflows/ci.yml`), and point the configure at them:
+For another Qt installation, supply its prefix on the initial configure, for
+example `cmake --preset linux -DCMAKE_PREFIX_PATH=/opt/qt/<version>/gcc_64`.
+Keep machine paths, compiler launchers, install prefixes and local environment
+in an ignored `CMakeUserPresets.json` inheriting a shared preset, or pass them
+on the command line. They do not belong in the shared presets or shell
+wrappers. CMake preserves these cache choices on subsequent builds.
+
+Standard installation also installs the desktop integration. Set the prefix
+at configure time so the application and installed translations agree on
+where the data files live:
 
 ```bash
-pip install aqtinstall
-aqt install-qt linux desktop <version> linux_gcc_64 -O /opt/qt
-cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=/opt/qt/<version>/gcc_64
+cmake --preset linux -DCMAKE_INSTALL_PREFIX="$HOME/.local"
+cmake --build --preset linux --parallel 4
+cmake --install build/linux
 ```
 
-Keep `CMAKE_PREFIX_PATH` on every later re-configure, or CMake falls back to
-the system Qt. Then:
-
-```bash
-cmake --build build -j$(nproc)
-```
-
-The binary is `build/src/impulse`. `scripts/install-user.sh` adds desktop
-integration (menu entry, icons, portal registration) under `$HOME/.local`.
-
-| Option | Default | Effect |
-| --- | --- | --- |
-| `EXIV2` | ON | Read/write EXIF tags (needs Exiv2) |
-| `OPENCV_SUPPORT` | ON | High-quality scaling filters (needs OpenCV core, imgproc) |
-| `VIDEO_SUPPORT` | ON | Video playback plugin (needs libmpv) |
-| `KDE_SUPPORT` | OFF | Blur behind windows on KDE (needs KF6WindowSystem) |
-| `QIMGV_SANITIZERS` | empty | `address,undefined` or `thread`; use a separate build dir |
-| `LINT_TESTS` | OFF | Add the static-analysis sweep to ctest (needs Python 3) |
-| `MIRI_TESTS` | OFF | Add the Rust pure-layer Miri run to ctest (needs nightly + miri) |
-
+Feature defaults and supported cache options are declared in the root
+`CMakeLists.txt`. The release presets enable `LINT_TESTS`; sanitizer presets
+use separate trees and disable that duplicate static-analysis run. `miri`
+adds the pure Rust checks and their race self-check, requiring nightly Miri.
 Warnings are contractual: the build runs `-Wall -Wextra -Wpedantic`, and zero
 is the normal result.
 
@@ -240,15 +247,15 @@ impulse /path/to/image-or-directory
 ## Testing
 
 ```bash
-cd build && ctest -j4                   # every suite, including the architecture rules
-cd engine/qimgv-engine && cargo test    # the engine's own suites
+cmake --build --preset check-linux --parallel 4  # build, then every suite and gate
+ctest --preset linux -R CoreNav                  # rerun selected already-built cases
 ```
 
 Every C++ suite is a GoogleTest binary, and every `TEST_F` is its own ctest
 case in its own process. Run one test with GoogleTest's filter:
 
 ```bash
-build/src/tests/crop_tests --gtest_filter='*cropRatioLocks'
+build/linux/src/tests/crop_tests --gtest_filter='*cropRatioLocks'
 ```
 
 Assertions are `EXPECT_*`/`ASSERT_*`; `gtest_qt.h` poisons the QTest macros,
@@ -288,23 +295,27 @@ retires with the rule, the way the review rules retired to the runtime or
 the compiler and the view tests went with the QGraphicsView; when the guard
 stays live code, the test stays with it.
 
-The pre-commit hook runs the build, ctest and the lint gate. By hand:
+The shared `check-*` presets are the project gate. Git hooks, SSH hosts,
+remote checkout handling, sleep prevention and per-user scheduling are local
+developer choices; configuring this project does not install or change them.
+For separate analysis or coverage work:
 
 ```bash
-python3 scripts/lint.py build --gate    # static analysis against its pinned baseline
-python3 scripts/coverage.py             # line coverage, logic and GUI reported separately
+python3 scripts/lint.py build/linux --gate
+python3 scripts/coverage.py
 ```
 
-Sanitizers live in their own trees:
+Sanitizers have declared configurations:
 
 ```bash
-cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DQIMGV_SANITIZERS=address,undefined
-cmake --build build-asan -j$(nproc) && cd build-asan && ASAN_OPTIONS=detect_leaks=1 ctest
+cmake --preset asan
+cmake --build --preset check-asan --parallel 4
 ```
 
-The thread-sanitizer tree uses `thread`; its third-party noise baseline is
-`src/tests/tsan-noise.supp`, and a report naming one of our frames is still a
-failure. The engine's pure layer is checked with Miri (`scripts/miri.sh`).
+The `tsan` preset uses the third-party suppression baseline in
+`src/tests/tsan-noise.supp`; a report naming one of our frames is still a
+failure. `cmake --preset miri` followed by the `check-miri` build preset runs
+the Rust pure-layer checks through the same CTest graph.
 
 ## AppImage
 

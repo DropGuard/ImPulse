@@ -13,6 +13,7 @@
 *.orig
 build
 /build*/
+/CMakeUserPresets.json
 qrc_resources.cpp
 debug/
 release/

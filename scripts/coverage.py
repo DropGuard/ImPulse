@@ -5,7 +5,8 @@
 #
 #   python3 scripts/coverage.py
 #
-# Covers the two C++ test binaries (engine_stack, core_nav). The Rust side
+# Uses the shared coverage preset and runs the engine_stack, core_nav and
+# cold_open C++ test binaries. The Rust side
 # keeps its own cargo suite and is not part of this number. Line coverage is
 # a priority-sorting tool, not a gate: a percentage never proves anything
 # tested, it ranks where the next test goes.
@@ -19,33 +20,30 @@
 import glob, json, os, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BUILD = os.path.join(ROOT, 'build-cov')
+BUILD = os.path.join(ROOT, 'build', 'coverage')
 
-def sh(cmd, cwd=ROOT):
-    return subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, encoding='utf-8', errors='replace')
+def run(cmd, cwd=ROOT):
+    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding='utf-8', errors='replace')
 
 def main():
-    if not os.path.exists(os.path.join(BUILD, 'CMakeCache.txt')):
-        r = sh(f'cmake -S {ROOT} -B {BUILD} -DCMAKE_CXX_FLAGS=--coverage '
-               f'-DCMAKE_EXE_LINKER_FLAGS=--coverage')
-        if r.returncode:
-            sys.exit(r.stderr[-2000:])
-    r = sh(f'cmake --build {BUILD} --target engine_stack_tests core_nav_tests cold_open_tests '
-           f'-j{os.cpu_count()}')
+    r = run(['cmake', '--preset', 'coverage'])
+    if r.returncode:
+        sys.exit(r.stdout[-2000:] + r.stderr[-2000:])
+    r = run(['cmake', '--build', '--preset', 'coverage'])
     if r.returncode:
         sys.exit(r.stdout[-2000:] + r.stderr[-2000:])
 
-    env = dict(os.environ, QT_QPA_PLATFORM='offscreen')
+    env = dict(os.environ, QT_QPA_PLATFORM='offscreen', QIMGV_TEST_ENV='1')
     for rel in ('src/tests/engine_stack_tests', 'src/tests/core_nav_tests', 'src/tests/cold_open_tests'):
         subprocess.run([os.path.join(BUILD, rel)], cwd=BUILD, env=env,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
     stats = {}
-    das = sorted(sh(f'find {BUILD} -name "*.gcda"').stdout.split())
+    das = sorted(glob.glob(os.path.join(BUILD, '**', '*.gcda'), recursive=True))
     if not das:
         sys.exit('no .gcda files — the coverage build produced no test runs?')
     for gcda in das:
-        r = sh(f'gcov --json-format -t "{gcda}"')
+        r = run(['gcov', '--json-format', '-t', gcda])
         if r.returncode:
             sys.exit(f'gcov failed on {gcda}: {r.stderr[-500:]}')
         # loud structure check: a format this tool does not recognize must
@@ -64,7 +62,7 @@ def main():
             src = os.path.normpath(absolutize(entry['file']))
             if not src.startswith(os.path.join(ROOT, 'src', '')):
                 continue
-            if '/build-cov/' in src or src.endswith('.moc') or '3rdparty' in src:
+            if src.endswith('.moc') or '3rdparty' in src:
                 continue
             rel = src.replace(os.path.join(ROOT, 'src', ''), '')
             slot = stats.setdefault(rel, [0, 0])

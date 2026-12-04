@@ -113,139 +113,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU")
     add_compile_options(-Wuse-after-free -Werror=use-after-free)
 endif()
 
-# Sanitizers: opt-in diagnostics trees, never the default build (2x+ runtime,
-# and LSan sees Qt's exit-time allocations). Use a separate build directory:
-#   cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-#         -DQIMGV_SANITIZERS=address,undefined
-# ASan+UBSan are the workhorses: heap misuse, leaks and UB are the failure
-# classes a Rust-core/C++-shell app actually carries — the Rust side is
-# memory-safe by construction, so what the sanitizers watch is exactly the
-# C++ shell and the FFI boundary. Green here is a decidable property of the
-# exercised paths, not a heuristic. TSan is its own tree — it cannot combine with
-# ASan:
-#   cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DQIMGV_SANITIZERS=thread
-# The engine stays uninstrumented there by measurement, not taste: instrumenting it
-# takes nightly + -Zbuild-std (rustc refuses -Zsanitizer against a prebuilt std),
-# and the mixed binary then reports nothing and dies at the same libtsan check the
-# uninstrumented one dies at — no coverage bought, run lost.
-# What the C++-only tree answers: C++/C++ sharing (Cache, the shared WorkerPool
-# against the UI thread) is clean. What it cannot answer: the Rust side shows up
-# only through memcpy interception, so the arena/listing reports name both
-# accesses and see neither one's ordering — noise, not a queue of bugs; that
-# noise is machine-absorbed by src/tests/tsan-noise.supp, and a NEW report
-# shape (any frame of ours) still fails the run.
-#
-# The registry CHECK that used to kill both long suites
-# (sanitizer_thread_registry.cpp:186, live_.try_emplace duplicate-user_id guard)
-# is fixed in-tree, not waited out. Root cause, pinned 2026-11-06: every join Qt
-# 6.10 performs goes through pthread_clockjoin_np — the one join call TSan does
-# not intercept (join/tryjoin_np/timedjoin_np are intercepted; clockjoin is
-# absent from gcc-15's libtsan and clang-21's compiler-rt alike) — so the
-# registry keeps each clockjoin'd pthread_t in its live_ map, glibc hands the
-# same value back on the next pthread_create, and the CHECK aborts the process.
-# Three churn sources fed it: QThreadPool's waitForDone() (tears the pool down
-# and re-joins it per wave — repro, mechanism, lifecycle log and the erratum
-# that its "40 waves" argument is dead live in ~/tsan-qthreadpool-check/;
-# Qt 6.10's waitForDone ends in reset(), which joins and deletes every pool
-# thread); and two are gone — the components run on the persistent WorkerPool
-# (workers created once, joined once; the waves pin lives in
-# workerpool_tests.cpp), and every suite is a GoogleTest binary whose tests
-# gtest_discover_tests registers one ctest entry each, so every test FUNCTION
-# gets a private process and a private registry. A fourth source is inside
-# QtGui itself: the image paths
-# spawn and clockjoin-join their own 'Thread (pooled)' threads (the same ones
-# behind the QArrayData races below), and no in-tree code can intercept that —
-# CORE_NAV, which decodes images and then creates threads, hit it once after
-# the fixes above were declared final — the per-function process is what
-# answers it, measured 3/3 runs zero CHECKs. The CHECK is therefore not
-# "eliminated" — it is made unreachable by
-# construction wherever we own the process layout, and its one remaining
-# in-process source belongs to QtGui.
-# What still keeps the tree red is enumerated, and the enumeration is what a
-# reader should trust instead of re-deriving it: the QArrayData-region races
-# between QtGui's own 'Thread (pooled)' threads around image save/read —
-# reproduced without any qimgv code in ~/tsan-qthreadpool-check/qtimagepool.cpp
-# — plus stripped libQt6Gui/libtbb offsets that cannot be name-matched, plus
-# the exit-time OpenBLAS teardown race (blas_thread_shutdown_ frees thread
-# buffers while Core::~Core frees the window tree; libopenblas arrives through
-# OpenCV); blanket-called_from_lib would hide every
-# real app race through Qt, so the residue stays visible and the tree stays
-# out of the gate until upstream grows a clockjoin interceptor (filed: LLVM
-# #239326) or Qt's image paths stop racing themselves.
-# Measured 2026-11-07, and verified present at 0a9559ea (the session-start
-# commit, same three suites red — none of it introduced by the cancel /
-# frame-name / shared-thumbnailer arcs): ENGINE_STACK and CORE_NAV stay red on
-# queued-connection argument copies between two of OUR OWN WorkerPool threads
-# (the memmove inside emit finished / taskStart delivery into
-# LoaderRunnable::run and Thumbnailer::onTaskStart) landing on QArrayData
-# blocks, QArrayData::reallocateUnaligned, and cleanOrphanedConnectionsImpl
-# during widget teardown. The racing access is inside Qt's own container and
-# connection machinery; our frames are only the callers.
-# DECIDED 2026-11-07, this is the triage the residue block above awaited: the
-# emit-path class reproduces with zero qimgv code — four std::threads, four
-# sender QObjects, one UI-thread receiver, queued signals carrying a QString
-# and a heap metatype, no event loop (~/tsan-qthreadpool-check/qsignals.cpp).
-# 5/5 runs, same signature, and libQt6Core+0x29c364 — the exact offset the
-# tree's reports name. Same verdict as the qtimagepool shape: Qt 6.10.2's own
-# signal-argument path is a TSan race with no application fault involved. The
-# residue is therefore upstream's, decided rather than deferred — but it is
-# deliberately NOT suppressed: name-matching QArrayData::reallocateUnaligned
-# or the arg-copy memmove would blind every real app race that flows through
-# the same machinery, the exact over-reach the baseline's rules forbid. The
-# tree stays out of the gate with the enumeration as its record, and any NEW
-# report shape (a frame of ours beyond the emit callers, or a fresh third-party
-# offset) still fails the run. The engine-boundary face of the noise is
-# suppressed for real — a set ordering bug left ENGINE_CONTRACT's suppression
-# property expanding to an empty env and 32 reports a run that looked like
-# residue and were just a missing baseline (src/tests/CMakeLists.txt,
-# TEST_ENV, the shared test environment TSAN_ENV feeds).
-# The Rust half is measured by Miri over the semantics layer, on the seam the
-# watcher split made explicit (watcher/apply is libc-free semantics; watcher/fd
-# is real syscalls by design):
-#   cd engine/qimgv-engine
-#   PROPTEST_CASES=8 MIRIFLAGS="-Zmiri-disable-isolation" RUSTUP_TOOLCHAIN=nightly \
-#   cargo +nightly miri test --lib --test watcher_tests --test watcher_apply_tests \
-#     --test model_tests --test property_tests --test meta_tests
-# (prop cases reduced for interpreter overhead — ~6 min total, meta_tests alone
-# ~4; -Zmiri-disable-isolation because the fixtures exercise real fs semantics;
-# miri's own flags go through MIRIFLAGS, not the rustc command line.)
-# Excluded, not skipped quietly: engine_tests and thumb_tests drive the real fd
-# machinery (inotify FFI), which an interpreter refuses by design. The arming
-# test is tests/race_arm.rs, #[ignore]d because its expected result IS the
-# report:
-#   cargo +nightly miri test --test race_arm -- --ignored
-# → "Data race detected" at race_arm.rs:30; the nonzero exit IS the pass.
-# The fd machinery's Rust side has no dynamic instrument of any kind — the
-# standing named gap, accepted by owner's decision 2026-11-06 along with the
-# retirement of the standalone -Zsanitizer=thread run that once covered it
-# (nightly + -Zbuild-std, manual, never a gate; the pure layer's Miri check is
-# wired as the opt-in MIRI ctest entry, -DMIRI_TESTS=ON, scripts/miri.sh).
-# What bounds the gap is
-# construction, not instrumentation: safe Rust cannot data-race, so the surface
-# is the six unsafe syscall wrappers in watcher/fd.rs (none shares a pointer
-# across threads) plus std/crossbeam internals, logic errors are not TSan's
-# target anyway, and the boundary itself is watched by ASan and governed by the
-# sole-writer contract. The re-measured MIXED setup below was the other
-# candidate and is a measured dead end:
-# Re-measured 2026-11-06, after the in-tree CHECK fixes unlocked it: the MIXED
-# setup (this crate built with -Zsanitizer=thread -Zbuild-std via corrosion
-# alongside the C++ tree) builds and RUNS — and it is not a usable instrument,
-# for a sharper reason than the old note recorded. One process gets TWO TSan
-# runtimes: gcc's libtsan.so for the C++ side and rustc's statically linked
-# compiler-rt for the Rust side, each with its own thread registry. Qt threads
-# register in one, Rust threads in the other, each join consumes in whichever
-# registry the joiner resolves to, so live_ entries go permanently stale across
-# the divide and the duplicate-user_id CHECK fires on the next pthread_create —
-# the old "mixed binary reports nothing and dies at the same CHECK" was this
-# split brain, not a coverage measurement. What the mixed run DID establish:
-# with both sides instrumented the engine-side memcpy noise vanishes entirely
-# (consistent shadow), and on every path the suites exercise — real watcher
-# threads, real inotify — the Rust side reports CLEAN. The untested
-# configuration that would make it a real instrument is one SHARED runtime
-# generation for both sides (clang -shared-libsanitizer against a rustc that
-# can link a shared tsan, or pointing the C++ link at rustc's runtime archive);
-# everything else is measured dead ends. A green run in either instrument is
-# partial evidence — judge findings, not the absence of them.
+# Diagnostic configurations are declared in CMakePresets.json. Only the C++
+# targets are instrumented; Rust semantics have a separate Miri check.
 set(QIMGV_SANITIZERS "" CACHE STRING "sanitizer set for a diagnostics tree: address,undefined | thread (empty = the default build)")
 if(QIMGV_SANITIZERS)
     # the two diagnostics trees are mutually exclusive: TSan cannot combine with
@@ -275,22 +144,6 @@ endif()
 
 corrosion_import_crate(MANIFEST_PATH ${CMAKE_CURRENT_SOURCE_DIR}/engine/qimgv-engine-ffi/Cargo.toml)
 
-# The fast gate wires itself in: every configure sets the repo's hooksPath,
-# so clone -> configure -> build is already commit-enforced. The setup step
-# is the configure, not a line of prose — prose setup steps are exactly the
-# implicit context discipline 4 bans (a forgotten `git config` reopens the
-# hole the hook exists to close). Tarball builds (no .git) skip silently:
-# there is nothing to enforce hooks on. Idempotent by nature; undo with
-# `git config --unset core.hooksPath`.
-find_package(Git QUIET)
-if(GIT_FOUND AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/.git)
-    execute_process(
-        COMMAND ${GIT_EXECUTABLE} config core.hooksPath scripts/hooks
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-        OUTPUT_QUIET ERROR_QUIET)
-endif()
-
-
 ##############################################################
 
 # Must be at the top level: enable_testing() only generates a CTestTestfile for
@@ -302,24 +155,13 @@ add_subdirectory(src)
 
 if(VIDEO_SUPPORT)
     add_subdirectory(plugins/player_mpv)
+    add_dependencies(check player_mpv)
 endif()
 
-# Rust-side tests run from cargo, not cmake: corrosion only builds the cdylib/
-# staticlib, so without this the engine's unit/integration tests are invisible
-# to ctest and pass unnoticed when a developer forgets `cargo test`.
-# Runs in the default workspace target dir (gitignored) so it reuses the warm
-# cache an editor's `cargo test` already built — a private target dir would
-# force a cold rebuild on every ctest run.
-#
-# Both Rust tests run on the toolchain Corrosion selected for the build, not on
-# whatever `rustc` the invoking PATH finds first: cargo resolves `rustc` from
-# PATH, and the Windows box's PATH leads with msys2 clang64's own rustc (1.100)
-# while the tree is configured on the pinned GNU 1.99.1. That ENGINE_RUST died
-# with E0514 on the shared target dir — crates built by one compiler read by
-# the other — and RUST_CLIPPY silently linted with the wrong clippy. Same policy
-# as TEST_ENV: a test runs against what the tree was configured with. RUSTC
-# pins cargo's compiler; the toolchain's bin dir leading PATH is what makes
-# clippy.sh's `cargo` and `rustc` (and cargo's own clippy lookup) that toolchain's.
+# Run Rust's workspace checks on the same toolchain selected by Corrosion.
+# RUSTC pins the compiler; leading PATH also selects that toolchain's cargo
+# subcommands. Reuse the workspace target directory and serialize checks that
+# compile into it with cargo_target_dir.
 string(REPLACE ";" "\\;" _rust_configure_path "$ENV{PATH}")
 get_filename_component(_rust_toolchain_bin "${Rust_COMPILER_CACHED}" DIRECTORY)
 if(WIN32)
@@ -333,6 +175,11 @@ add_test(NAME ENGINE_RUST
          COMMAND ${Rust_CARGO_CACHED} test --workspace
          WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(ENGINE_RUST PROPERTIES TIMEOUT 600 ENVIRONMENT "${RUST_TEST_ENV}")
+
+add_test(NAME RUST_FORMAT
+         COMMAND ${Rust_CARGO_CACHED} fmt --all -- --check
+         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(RUST_FORMAT PROPERTIES TIMEOUT 60 ENVIRONMENT "${RUST_TEST_ENV}")
 
 # clippy over the Rust tree, with warnings as errors. A ctest and not only a hook
 # stage, for the reason FORMAT_RULES is one: a hook that skips for a missing tool

@@ -99,7 +99,10 @@ function(qimgv_gtest_discover target)
     if(QIMGV_GTEST_ESCAPE_ENV)
         string(REPLACE ";" "\;" env "${TEST_ENV}")
     endif()
-    gtest_discover_tests(${target} DISCOVERY_TIMEOUT 60 PROPERTIES ENVIRONMENT "${env}" TIMEOUT 300)
+    # Use the suite's own parameter names; raw aggregate pretty values contain
+    # process addresses and differ between CMake versions.
+    gtest_discover_tests(${target} DISCOVERY_TIMEOUT 60 NO_PRETTY_VALUES
+        PROPERTIES ENVIRONMENT "${env}" TIMEOUT 300)
 endfunction()
 
 add_test(NAME ENGINE_CONTRACT COMMAND engine_contract_tests)
@@ -194,8 +197,9 @@ set(CPP_TEST_TARGETS
     shortcut_persistence_tests shortcut_registry_tests shortcut_dialog_tests
     dispatch_probe_tests harness_sanity_tests)
 
+set(QIMGV_TEST_JOBS 4 CACHE STRING "Parallel CTest processes used by the check target")
 add_custom_target(check
-    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure -j4
+    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure -j${QIMGV_TEST_JOBS}
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
     DEPENDS ${CPP_TEST_TARGETS}
     USES_TERMINAL)
@@ -383,13 +387,6 @@ add_test(NAME TEST_ENV_REACHES_EVERY_CASE
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/test_env_rules.py ${CMAKE_CTEST_COMMAND}
          WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
 set_tests_properties(TEST_ENV_REACHES_EVERY_CASE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 60)
-
-# the splitter scripts/verify-windows.sh hands the Windows LastTest.log to:
-# CRLF, codepage bytes, --repeat duplicates, a log cut off mid-test. Pure
-# bytes in, files out: it never skips.
-add_test(NAME CTEST_FAILURES
-         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/ctest_failures_test.py)
-set_tests_properties(CTEST_FAILURES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 60)
 
 # The flip-flight instrument: manual measurement, never a gate. Drives real
 # navigation over a large-image directory at keyboard rate and prints

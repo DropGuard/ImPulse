@@ -1,18 +1,7 @@
 name: ci
-# The supported platforms are Linux (this pipeline — the tree it was written
-# for) and Windows (windows-ci.yml, the ucrt64 recipe mirrored from the dev
-# machine; the old msys2 packaging workflow predates the engine rework and
-# could not build this tree again, which is why Windows CI sat out for a
-# while). What CI can and should carry is the pipeline the repo already
-# trusts locally — the build with its zero-warning contract, the ctest
-# suites, and the Rust suite. The sanitizer tree and Miri stay out of the
-# per-push path — they pay minutes the push does not need to pay — and run
-# nightly and on demand. The lint gate was nightly too, until the rolling
-# toolchains made its per-push run the one instrument that sees what the dev
-# machines cannot: LLVM 23's seven findings (2026-11-22) arrived with a
-# package update rather than a push, and the per-push gate caught them the
-# same hour. Baseline-sensitive counts on a drifting toolchain are the
-# false-alarm class that buys it.
+# Build configurations live in CMakePresets.json. CI owns runners,
+# dependencies, caches and release packaging.
+
 on:
   push:
     branches: [rustcore]
@@ -46,7 +35,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy,rustfmt
       - name: system deps (Qt, OpenCV, Exiv2, mpv, GTest, the lint instruments)
         run: |
           sudo apt-get update
@@ -69,7 +58,7 @@ jobs:
           key: ccache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-${{ github.sha }}
           restore-keys: |
             ccache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-
-      # the lint gate's per-TU verdict cache (build/.lint-cache): the cold scan
+      # the lint gate's per-TU verdict cache (build/linux/.lint-cache): the cold scan
       # is minutes per tool over 155 TUs, and CI was paying it on every push.
       # Same pattern as ccache — the key carries the commit, restore-keys
       # falls back to the newest cache from this workflow, so an unchanged
@@ -79,28 +68,16 @@ jobs:
       - name: lint cache
         uses: actions/cache@v4
         with:
-          path: build/.lint-cache
+          path: build/linux/.lint-cache
           key: lint-cache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-${{ github.sha }}
           restore-keys: |
             lint-cache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-
-      # LINT_TESTS=ON puts the static-analysis gate into ctest, so this job
-      # runs the same four gates the pre-commit hook runs — which is the point
-      # of a clean machine: the hook can be skipped with --no-verify, and it
-      # skips itself when a tool is missing.
       - name: configure
         run: |
           ccache --set-config=max_size=2G
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLINT_TESTS=ON \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-      - name: build (warnings are contractual — the fatal families are -Werror)
-        run: cmake --build build -j$(nproc)
-      - name: the suites (includes FORMAT_RULES, ARCH_RULES, LINT)
-        # -j like the hook runs them: the binaries are independent processes
-        # and safe by construction (pid-scoped fixtures, per-pid settings) —
-        # serial ctest was paying that wall time for nothing.
-        run: cd build && QT_QPA_PLATFORM=offscreen ctest -j$(nproc) --output-on-failure
-      - name: rust suite
-        run: cargo test --manifest-path engine/qimgv-engine/Cargo.toml
+          cmake --preset linux -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: build, suites and gates
+        run: cmake --build --preset check-linux --parallel $(nproc)
 
   deep-checks:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -109,7 +86,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
         with:
-          components: miri
+          components: miri, clippy, rustfmt
       - name: system deps (see the build-test job for why this runner)
         run: |
           sudo apt-get update
@@ -119,19 +96,20 @@ jobs:
             libopencv-dev libexiv2-dev libmpv-dev libgtest-dev libgmock-dev \
             clang-format-21
           sudo ln -sf /usr/bin/clang-format-21 /usr/local/bin/clang-format
-      - name: sanitizer tree (address,undefined — the ASan gate the local tree runs)
+      - name: address and undefined behavior sanitizers
+        env:
+          ASAN_OPTIONS: detect_leaks=1
         run: |
-          cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DQIMGV_SANITIZERS=address,undefined
-          cmake --build build-asan -j$(nproc)
-          cd build-asan && QT_QPA_PLATFORM=offscreen ASAN_OPTIONS=detect_leaks=1 ctest -j$(nproc) --output-on-failure
-      - name: tsan tree (thread sanitizer — the same option with `thread`; the noise
-          baseline is src/tests/tsan-noise.supp and rides the tests via TEST_ENV)
+          cmake --preset asan
+          cmake --build --preset check-asan --parallel $(nproc)
+      - name: thread sanitizer
         run: |
-          cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DQIMGV_SANITIZERS=thread
-          cmake --build build-tsan -j$(nproc)
-          cd build-tsan && QT_QPA_PLATFORM=offscreen ctest -j$(nproc) --output-on-failure
-      - name: miri over the pure layer (the armed race test must fail to pass)
-        run: sh scripts/miri.sh
+          cmake --preset tsan
+          cmake --build --preset check-tsan --parallel $(nproc)
+      - name: Miri pure layer and race self-check
+        run: |
+          cmake --preset miri
+          ctest --preset miri -R '^MIRI$'
 
   appimage:
     # A self-contained Linux bundle: Qt 6.9, OpenCV, exiv2, libmpv and the
@@ -163,16 +141,17 @@ jobs:
       - name: qt 6.10.2 via aqtinstall
         run: |
           python3 -m venv /opt/aqt-venv
-          /opt/aqt-venv/bin/pip install -q aqtinstall
+          /opt/aqt-venv/bin/pip install -q aqtinstall 'cmake>=3.24,<4'
+          echo /opt/aqt-venv/bin >> "$GITHUB_PATH"
           /opt/aqt-venv/bin/aqt install-qt linux desktop 6.10.2 linux_gcc_64 -O /opt/qt
       - name: configure and build
         env:
           CC: gcc-12
           CXX: g++-12
         run: |
-          cmake -S . -B build-appimage -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake --preset appimage \
             -DCMAKE_PREFIX_PATH=/opt/qt/6.10.2/gcc_64
-          cmake --build build-appimage -j$(nproc)
+          cmake --build --preset appimage --parallel "$(nproc)"
       - name: assemble the AppDir
         run: |
           VERSION=$(grep -oP 'appVersion\(\K[0-9,]+' src/base/appversion.cpp | tr ',' '.')
@@ -182,12 +161,12 @@ jobs:
                    "$APPDIR/usr/share/metainfo" \
                    "$APPDIR/usr/share/icons/hicolor/scalable/apps" \
                    "$APPDIR/usr/share/impulse/translations"
-          cp build-appimage/src/impulse "$APPDIR/usr/bin/"
-          cp build-appimage/plugins/player_mpv/player_mpv.so "$APPDIR/usr/bin/plugins/"
+          cp build/appimage/src/impulse "$APPDIR/usr/bin/"
+          cp build/appimage/plugins/player_mpv/player_mpv.so "$APPDIR/usr/bin/plugins/"
           cp src/distrib/impulse.desktop "$APPDIR/usr/share/applications/"
           cp src/distrib/impulse.appdata.xml "$APPDIR/usr/share/metainfo/"
           cp src/distrib/hicolor/scalable/apps/impulse.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/"
-          cp build-appimage/src/translations/*.qm "$APPDIR/usr/share/impulse/translations/"
+          cp build/appimage/src/translations/*.qm "$APPDIR/usr/share/impulse/translations/"
       - name: linuxdeploy with the Qt plugin deployer (one 6.10.2 world inside)
         run: |
           curl -sL --retry 5 --retry-all-errors -o linuxdeploy.AppImage \

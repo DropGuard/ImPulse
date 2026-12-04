@@ -11,9 +11,9 @@ a rule in one of the documents below disagree, fix the discrepancy instead of
 growing this file.
 
 - **[AGENTS.md](AGENTS.md)** — the agent operating manual. Everyday commands
-  (build, full and single-suite tests, lint/clazy/format, sanitizer and
-  profiling runs) and the operating discipline, each rule mapped to the
-  incident that created it. Read it before editing anything.
+  (shared build presets, full and single-suite tests, analysis, formatting,
+  sanitizers and profiling) and the operating discipline. Read it before
+  editing anything.
 - **[DEVELOPING.md](DEVELOPING.md)** — the platform contract (Linux and
   Windows/msys2), the architecture (single-writer listing, snapshots pulled
   not replayed, rows as identities, one owner per kind of file-system
@@ -25,5 +25,5 @@ growing this file.
 Most structural rules are executable rather than prose: the layer include
 checks and `src/tests/architecture_rules.py` run under ctest,
 `actions_table.h` validates itself at compile time, ownership violations are
-`qFatal`, and the pre-commit hook is the gate. The judgment calls the gates
-cannot absorb are the ones AGENTS.md spells out.
+`qFatal`, and the shared `check-*` build presets are the gate. The judgment
+calls the gates cannot absorb are the ones AGENTS.md spells out.

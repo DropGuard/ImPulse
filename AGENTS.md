@@ -1,7 +1,7 @@
 # qimgv fork — agent operating manual
 
-Every rule here maps to a real incident, and memory is the worst place to
-store rules. Read it before editing it.
+Read this before editing. Build configurations live in `CMakePresets.json`;
+behavior contracts and their checks live in the code and test suites.
 
 This file says what to do and why. How a tool is configured lives in the
 header of that tool's script or config; what the code guarantees lives in
@@ -31,42 +31,37 @@ jobs on its worker thread; nothing else creates or joins one).
 ## Everyday commands
 
 ```bash
-cmake --build build -j$(nproc)                    # warnings are contractual: zero is normal
-cmake --build build --target check                # build, then every suite (never a stale binary)
-cmake --build build --target check-crop_tests     # one suite
-scripts/verify-windows.sh                         # the same check on the Windows box, against HEAD
+cmake --preset linux
+cmake --build --preset check-linux --parallel 4   # build, then every suite and gate
+cmake --build build/linux --target check-crop_tests
 
-python3 scripts/lint.py build --gate              # static analysis; counts may only shrink
-scripts/clippy.sh                                 # Rust lints, warnings are errors
-python3 src/tests/format_rules.py                 # .clang-format over the whole tree
+python3 scripts/lint.py build/linux --gate        # static analysis; counts may only shrink
+python3 src/tests/format_rules.py                  # .clang-format over the whole tree
 clang-format -i <files>
-CLAZY_CHECKS="level0,level1" cmake --build build-clazy -j$(nproc)
 python3 scripts/coverage.py                       # ranks test work; not a gate
 
-QT_FATAL_WARNINGS=1 build/src/impulse <path>      # any qWarning aborts with a stack
-QIMGV_STALL_MS=30 build/src/impulse <path>        # names every UI-thread event over 30 ms
+QT_FATAL_WARNINGS=1 build/linux/src/impulse <path> # any qWarning aborts with a stack
+QIMGV_STALL_MS=30 build/linux/src/impulse <path>   # names UI-thread events over 30 ms
 
-cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DQIMGV_SANITIZERS=address,undefined
-cmake --build build-asan -j$(nproc) && cd build-asan && ASAN_OPTIONS=detect_leaks=1 ctest
+cmake --preset asan
+cmake --build --preset check-asan --parallel 4
 ```
+
+Use `windows-clang64` and `check-windows-clang64` in an MSYS2 clang64 shell.
+The shared `check-*` build presets are the project gate. Build configurations,
+including sanitizers and Miri, are declared in `CMakePresets.json`; machine
+paths and preferences belong in ignored `CMakeUserPresets.json` or command-line
+options. Configuring this project does not install Git hooks or modify Git
+settings. SSH, sleep prevention and scheduling are personal workflows.
 
 Under ASan a suite can go red on exit leaks with every assertion passing; the
 evidence is in `Testing/Temporary/LastTest.log`, not the ctest summary. The
-TSan tree and its noise baseline are documented at `QIMGV_SANITIZERS` in
-`CMakeLists.txt`.
-
-**The pre-commit hook is the gate.** Every configure installs it
-(`core.hooksPath` → `scripts/hooks`), on both platforms. It runs the format
-check, `lint --gate`, the incremental build and the full ctest set, plus Miri
-when the engine's pure layer is staged. It runs at `nice -n 19`
-(`QIMGV_HOOK_NICE=0` opts out), and `LINT_JOBS` caps its fan-out on a machine
-that must stay responsive. `--no-verify` exists, but a red gate entering
-history is how one signature sweep shipped six regressions unseen.
+TSan noise baseline is `src/tests/tsan-noise.supp`.
 
 ## Discipline (each maps to an incident)
 
-Whatever a machine can absorb, a machine absorbed (hooks, rules, gates,
-baselines). What remains here needs judgment.
+Build rules and test gates enforce mechanical constraints. The following
+choices still need judgment.
 
 - **State locks never span waits.** Guards live to block end, not to the
   semicolon; sleeping under a read lock starves the engine writer (std

@@ -16,13 +16,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tree_scope  # noqa: E402  (needs the path above first)
 
 def sources():
-    # The roots come from tree_scope, the same module the format rule and the
-    # pre-commit hook ask: each gate used to name the main root itself, and
-    # each therefore missed plugins/ — nine of these rules never saw plugin code.
+    # The roots come from tree_scope, shared with the format rule: naming
+    # only the main root used to miss plugins/.
     # root-relative, which is what every rule below was written against
     # ('widgets/gui/overlays/x.cpp', 'app/core.h', 'tests/...'). The plugin files arrive
     # as 'player_mpv/src/x.cpp' — no rule's prefix matches them, so they are
-    # scanned (R2, R3, R10, R11, R14) without any rule changing meaning.
+    # scanned by the vocabulary rules without changing their meaning.
     for path, rel in tree_scope.sources(repo_relative=False):
         yield path, rel
 
@@ -413,8 +412,8 @@ for path in r17_files:
 # library linked into every gtest binary, so a second main is a duplicate
 # symbol at link time (measured: a main appended to crop_tests.cpp failed the
 # link with "multiple definition of `main'"). A shared main that stops calling
-# RUN_ALL_TESTS registers no case, and TEST_ENV_REACHES_EVERY_CASE fails on its
-# 400-case floor.
+# RUN_ALL_TESTS registers no case, and TEST_ENV_REACHES_EVERY_CASE rejects
+# zero discovery files or zero discovered cases.
 
 # R20 an include names its header from an include root, never around the roots.
 # Include direction is the build's: each layer is a directory and an include

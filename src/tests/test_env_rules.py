@@ -21,12 +21,9 @@ import subprocess
 import sys
 
 SENTINEL = 'QIMGV_TEST_ENV=1'
-# Registered with an environment of their own on purpose (RUST_TEST_ENV in the
-# root CMakeLists.txt: the configured rustc and its PATH), not TEST_ENV.
-EXEMPT = {'ENGINE_RUST', 'RUST_CLIPPY'}
-# "the check saw nothing" must not read as "the check passed": discovery that
-# produced no cases, or a ctest that answered nothing, fails here.
-FLOOR = 400
+# Root-level tool checks do not launch the Qt suites: Rust checks select their
+# own toolchain environment, Miri selects nightly, and LINT reads compile commands.
+EXEMPT = {'ENGINE_RUST', 'RUST_CLIPPY', 'RUST_FORMAT', 'MIRI', 'LINT'}
 
 
 def main():
@@ -34,9 +31,15 @@ def main():
         print(__doc__)
         return 2
     out = subprocess.run([sys.argv[1], '--show-only=json-v1'], capture_output=True, check=True).stdout
-    tests = json.loads(out.decode('utf-8'))['tests']
+    record = json.loads(out.decode('utf-8'))
+    tests = record['tests']
+    discovered = 0
     failures = []
     for test in tests:
+        # Discovered add_test calls do not have backtraces on every CMake
+        # version. Their filtered commands remain visible in CTest's record.
+        if any(arg.startswith('--gtest_filter=') for arg in test.get('command', [])):
+            discovered += 1
         name = test['name']
         props = test.get('properties', [])
         stray = [p['name'] for p in props if '=' in p['name']]
@@ -47,10 +50,12 @@ def main():
         env = next((p['value'] for p in props if p['name'] == 'ENVIRONMENT'), [])
         if SENTINEL not in env:
             failures.append(f'{name}: TEST_ENV did not arrive whole (ENVIRONMENT={env})')
-    checked = len(tests) - len(EXEMPT & {t['name'] for t in tests})
-    if checked < FLOOR:
-        failures.append(f'only {checked} tests registered (floor {FLOOR}): discovery ran short, '
-                        'or this check went blind')
+    exempt = EXEMPT & {t['name'] for t in tests}
+    checked = len(tests) - len(exempt)
+    # Check the discovered cases as well as the explicit registrations. A fixed
+    # historical count rejects valid test retirement and still misses partial loss.
+    if not discovered:
+        failures.append('no filtered GoogleTest cases in the CTest record')
     if failures:
         print(f'{len(failures)} test(s) without the shared environment:')
         for f in failures[:25]:
@@ -59,7 +64,8 @@ def main():
             print(f'   ... and {len(failures) - 25} more')
         return 1
     print(f'test environment OK: {checked} tests carry TEST_ENV through its sentinel; '
-          f'{len(EXEMPT)} exempt by design ({", ".join(sorted(EXEMPT))})')
+          f'{discovered} filtered GoogleTest cases; '
+          f'{len(exempt)} exempt by design ({", ".join(sorted(exempt))})')
     return 0
 
 

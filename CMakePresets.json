@@ -1,0 +1,113 @@
+{
+  "version": 5,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 24,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "project",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "LINT_TESTS": "ON"
+      }
+    },
+    {
+      "name": "linux",
+      "displayName": "Linux release and checks",
+      "inherits": "project",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      }
+    },
+    {
+      "name": "windows-clang64",
+      "displayName": "Windows MSYS2 clang64 release and checks",
+      "inherits": "project",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "Rust_CARGO_TARGET": "x86_64-pc-windows-gnullvm"
+      }
+    },
+    {
+      "name": "asan",
+      "displayName": "Linux address and undefined behavior sanitizers",
+      "inherits": "linux",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "QIMGV_SANITIZERS": "address,undefined",
+        "LINT_TESTS": "OFF"
+      }
+    },
+    {
+      "name": "tsan",
+      "displayName": "Linux thread sanitizer diagnostics",
+      "inherits": "linux",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "QIMGV_SANITIZERS": "thread",
+        "LINT_TESTS": "OFF"
+      }
+    },
+    {
+      "name": "coverage",
+      "displayName": "Linux GCC coverage analysis",
+      "inherits": "linux",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++",
+        "CMAKE_CXX_FLAGS": "--coverage",
+        "CMAKE_EXE_LINKER_FLAGS": "--coverage",
+        "CMAKE_SHARED_LINKER_FLAGS": "--coverage",
+        "LINT_TESTS": "OFF"
+      }
+    },
+    {
+      "name": "appimage",
+      "displayName": "Linux AppImage release build",
+      "inherits": "linux",
+      "cacheVariables": {
+        "LINT_TESTS": "OFF"
+      }
+    },
+    {
+      "name": "miri",
+      "displayName": "Linux checks including Rust pure-layer Miri",
+      "inherits": "linux",
+      "cacheVariables": {
+        "MIRI_TESTS": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "linux", "configurePreset": "linux" },
+    { "name": "coverage", "configurePreset": "coverage", "targets": ["engine_stack_tests", "core_nav_tests", "cold_open_tests"] },
+    { "name": "appimage", "configurePreset": "appimage" },
+    { "name": "windows-clang64", "configurePreset": "windows-clang64" },
+    { "name": "check-linux", "configurePreset": "linux", "targets": ["check"] },
+    { "name": "check-windows-clang64", "configurePreset": "windows-clang64", "targets": ["check"] },
+    { "name": "check-asan", "configurePreset": "asan", "targets": ["check"] },
+    { "name": "check-tsan", "configurePreset": "tsan", "targets": ["check"] },
+    { "name": "check-miri", "configurePreset": "miri", "targets": ["check"] }
+  ],
+  "testPresets": [
+    { "name": "linux", "configurePreset": "linux", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} },
+    { "name": "windows-clang64", "configurePreset": "windows-clang64", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} },
+    { "name": "asan", "configurePreset": "asan", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} },
+    { "name": "tsan", "configurePreset": "tsan", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} },
+    { "name": "miri", "configurePreset": "miri", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} }
+  ]
+}

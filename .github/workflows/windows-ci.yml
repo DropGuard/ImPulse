@@ -16,21 +16,10 @@ name: windows-ci
 # Deliberately NO aqtinstall: Qt 6.12 comes from the msys2 packages, so the
 # job never faces the Qt-download problem the aqt-based Linux job did.
 #
-# Trigger policy: workflow_dispatch, pushes to the integration trunk, and a
-# weekly schedule. The per-push iteration loop is the local pre-commit gate —
-# the machine that owns the code runs the full build and suite set in ~2
-# minutes — so CI here is not the dev loop, it is the fresh-clone
-# confirmation: it catches what a warm local tree cannot see (a configure
-# step that quietly depended on local state). The rolling msys2 repos are a
-# different problem: a per-push run paid the update pass every time and could
-# inherit a drifted package set mid-review, so per-push now runs the frozen
-# cached package set and the drift promise moved to the schedule — the
-# weekly run downloads fresh and updates to the rolling tip, naming a broken
-# package bump within a week instead of on every push. The sentinel runs
-# cache:false so the drifted environment it builds can never flow back into
-# the frozen set the per-push runs restore. The old msys2-test.yml (created
-# 51278bec) predates the engine rework and was a stub; this job is its
-# replacement, written from the measured local recipe.
+# Run the same shared check preset as local development, on a fresh checkout.
+# Pushes and manual runs restore a frozen msys2 package cache; the weekly
+# schedule updates the rolling packages without saving them into that cache.
+# This checks package drift without changing the toolchain during a review.
 on:
   workflow_dispatch:
   push:
@@ -106,7 +95,7 @@ jobs:
       # sentinel run's own log shows its update pass instead)
       - name: record the package set
         run: pacman -Q
-      # the lint gate's per-TU verdict cache (build/.lint-cache): LINT alone
+      # the lint gate's per-TU verdict cache (build/windows-clang64/.lint-cache): LINT alone
       # was 378s of the suites step on this runner. Same pattern as ccache —
       # the key carries the commit, restore-keys falls back to the newest
       # cache from this workflow. lint.py hashes the TU and its depfile
@@ -115,25 +104,13 @@ jobs:
       - name: lint cache
         uses: actions/cache@v4
         with:
-          path: build/.lint-cache
+          path: build/windows-clang64/.lint-cache
           key: lint-cache-${{ runner.os }}-clang64-${{ hashFiles('.github/workflows/windows-ci.yml') }}-${{ github.sha }}
           restore-keys: |
             lint-cache-${{ runner.os }}-clang64-${{ hashFiles('.github/workflows/windows-ci.yml') }}-
       - name: configure
         run: |
           ccache --set-config=max_size=2G
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLINT_TESTS=ON \
-            -DEXIV2=ON -DVIDEO_SUPPORT=ON -DOPENCV_SUPPORT=ON \
-            -DRust_CARGO_TARGET=x86_64-pc-windows-gnullvm \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-      - name: build (warnings are contractual — the fatal families are -Werror)
-        run: cmake --build build -j"$(nproc)"
-      # Everything, including the three gates. This environment carries
-      # clang-format, clang-tidy, cppcheck and clazy, so the tree's checks run
-      # here against the compiler that preprocesses the Windows branches —
-      # which is the one thing Linux cannot do. Nothing is excluded: a gate
-      # that only ever runs where the code already builds is half a gate.
-      - name: the suites and the gates
-        run: |
-          cd build
-          QT_QPA_PLATFORM=offscreen ctest -j"$(nproc)" --output-on-failure
+          cmake --preset windows-clang64 -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: build, suites and gates
+        run: cmake --build --preset check-windows-clang64 --parallel "$(nproc)"

@@ -5,6 +5,7 @@
 # "one cap" was a cap on a third of the scan. Pure arithmetic, no tools: it
 # never skips.
 import os, sys
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'scripts'))
 from lint_jobs import lint_workers  # noqa: E402
@@ -34,7 +35,8 @@ expect(lint_workers(ceiling=8, per_worker_mib=450, env={}, cpus=16, avail=6 * 10
 expect(lint_workers(ceiling=8, per_worker_mib=450, env={}, cpus=16, avail=2048), 4, '2 GiB free fits 4')
 expect(lint_workers(ceiling=8, per_worker_mib=450, env={}, cpus=16, avail=100), 1, 'starved: one, never zero')
 # no meminfo (Windows): the memory limit is unknown, not zero
-expect(lint_workers(ceiling=8, per_worker_mib=450, env={}, cpus=16, avail=None), 8, 'unknown memory')
+with patch('lint_jobs.available_mib', return_value=None):
+    expect(lint_workers(ceiling=8, per_worker_mib=450, env={}, cpus=16), 8, 'unknown memory')
 # every limit together: the smallest wins
 expect(lint_workers(ceiling=8, per_worker_mib=450, env={'LINT_JOBS': '6'}, cpus=16, avail=2048), 4,
        'memory below LINT_JOBS below ceiling')
