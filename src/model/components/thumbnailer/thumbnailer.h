@@ -5,7 +5,8 @@
 #include "components/workerpool/workerpool.h"
 #include "settings.h"
 
-#include <atomic>
+#include <functional>
+#include <memory>
 
 class Thumbnailer : public QObject {
     Q_OBJECT
@@ -13,9 +14,12 @@ class Thumbnailer : public QObject {
     // The pool is required, not defaulted: production names the shared pool at
     // the construction site, tests name their isolated ones. A default lets
     // every call site keep the hidden choice (00cf517e's rule).
-    explicit Thumbnailer(WorkerPool &_pool);
+    explicit Thumbnailer(WorkerPool &_pool, const QString &cacheRoot = ThumbnailCache::rootDir());
     ~Thumbnailer() override;
     void clearTasks();
+    // Optional observation at entry to the real sweep, without sharing ownership
+    // with the observer. Tests can hold that job while checking the store's lifetime.
+    using SweepObserver = std::function<void(std::weak_ptr<const ThumbnailCache>)>;
 
   public slots:
     void getThumbnailAsync(const QString &path, int size, bool crop, bool force);
@@ -23,14 +27,11 @@ class Thumbnailer : public QObject {
     // chunks (to tell ours from another program's), which measured 40x the cost
     // of the bare stat walk it replaced — so it cannot run on the UI thread.
     // Public so a test can run one without waiting out the startup delay.
-    // `ranOn`, when given, receives the QThread identity the sweep ran on: the
-    // only externally visible difference between "on a worker" and "inline",
-    // and therefore the only thing a test can assert about placement.
-    void scheduleSweep(int idleDays, qint64 byteCap, std::atomic<Qt::HANDLE> *ranOn = nullptr);
+    void scheduleSweep(int idleDays, qint64 byteCap, Thumbnailer::SweepObserver beforePurge = {});
 
   private:
     WorkerPool &m_pool;
-    ThumbnailCache *m_cache;
+    std::shared_ptr<ThumbnailCache> m_cache;
     void startThumbnailerThread(QString filePath, int size, bool crop, bool force);
 
   private slots:

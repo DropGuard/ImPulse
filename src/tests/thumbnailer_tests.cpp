@@ -17,9 +17,13 @@
 #include <QProcess>
 #include <QSet>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QThread>
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 
 // Occupies a worker until released, so a test can put the thumbnailer's job in
 // a state the scheduler would otherwise make racy: queued behind a running job.
@@ -170,41 +174,89 @@ TEST_F(TestThumbnailer, videoFrameTempFilesDoNotCollideAcrossDirectories) {
 // not happened yet while the pool is busy" — that reads as plausible and
 // stays green even when the sweep is run inline, because a call cannot
 // observe its own absence. A break-test caught it.
-TEST_F(TestThumbnailer, theStoreSweepRunsOnAWorkerNotOnTheCallingThread) {
+TEST_F(TestThumbnailer, aRunningStoreSweepOwnsItsCachePastThumbnailerTeardown) {
     resetFixture();
+    const QString source = m_fixtureDir + "/gone.png";
+    ASSERT_FALSE(QFile::exists(source));
+    QTemporaryDir cacheDir;
+    ASSERT_TRUE(cacheDir.isValid());
+    const ThumbnailCache seed(cacheDir.path());
+    const QString cached = seed.thumbnailPath(source, 128);
+    ASSERT_TRUE(QDir().mkpath(QFileInfo(cached).absolutePath()));
+    QImage orphan(16, 16, QImage::Format_ARGB32);
+    orphan.fill(Qt::red);
+    orphan.setText(QStringLiteral("Thumb::URI"), ThumbnailCache::uriFor(source));
+    orphan.setText(QStringLiteral("Thumb::MTime"), QStringLiteral("1"));
+    orphan.setText(QStringLiteral("Software"), QStringLiteral("ImPulse"));
+    ASSERT_TRUE(orphan.save(cached, "png"));
+
+    struct Observation {
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool entered = false;
+        bool released = false;
+        bool timedOut = false;
+        Qt::HANDLE ranOn = nullptr;
+        std::weak_ptr<const ThumbnailCache> cache;
+    };
+    const auto observed = std::make_shared<Observation>();
     WorkerPool pool(1);
-    Thumbnailer thumb(pool);
+    auto thumb = std::make_unique<Thumbnailer>(pool, cacheDir.path());
+    // Also releases the job if an entry assertion fails. Its own deadline keeps
+    // a broken inline dispatch from hanging inside scheduleSweep().
+    struct Release {
+        WorkerPool &pool;
+        std::shared_ptr<Observation> observed;
+        ~Release() {
+            pool.cancel(PoolOwner::Maintenance);
+            std::lock_guard<std::mutex> lock(observed->mutex);
+            observed->released = true;
+            observed->changed.notify_all();
+        }
+    } release{pool, observed};
     const Qt::HANDLE caller = QThread::currentThreadId();
-
-    std::atomic<Qt::HANDLE> ranOn{nullptr};
-    thumb.scheduleSweep(15, ThumbnailCache::cacheMaxBytes, &ranOn);
-    // the Maintenance owner, not the Thumbnailer owner the other tests wait on
-    pool.waitForOwner(PoolOwner::Maintenance);
-
-    EXPECT_TRUE(ranOn.load() != nullptr) << "the sweep never ran";
-    EXPECT_TRUE(ranOn.load() != caller) << "the store sweep ran on the calling thread; it must run on a pool worker";
-}
-
-// Teardown half: the Thumbnailer owns the cache, and it must WAIT for a
-// running sweep rather than cancel it. cancel() only marks; a marked sweep
-// would keep walking the store and then touch a destroyed object. Reaching
-// the end of this scope without a crash is the assertion — the repeated
-// rounds are what make it likely to be reached at all.
-
-// Teardown half: the Thumbnailer owns the cache, and it must WAIT for a
-// running sweep rather than cancel it. cancel() only marks; a marked sweep
-// would keep walking the store and then touch a destroyed object. Reaching
-// the end of this scope without a crash is the assertion — the repeated
-// rounds are what make it likely to be reached at all.
-TEST_F(TestThumbnailer, tearingDownAThumbnailerWaitsForARunningSweep) {
-    resetFixture();
-    for(int i = 0; i < 3; ++i) {
-        WorkerPool pool(2);
-        Thumbnailer thumb(pool);
-        thumb.scheduleSweep(15, ThumbnailCache::cacheMaxBytes);
-        // no wait here: the destructor has to do it
+    thumb->scheduleSweep(15, ThumbnailCache::cacheMaxBytes, [observed](std::weak_ptr<const ThumbnailCache> cache) {
+        std::unique_lock<std::mutex> lock(observed->mutex);
+        observed->cache = std::move(cache);
+        observed->ranOn = QThread::currentThreadId();
+        observed->entered = true;
+        observed->changed.notify_all();
+        observed->timedOut = !observed->changed.wait_for(lock, std::chrono::seconds(10), [&observed]() {
+            return observed->released;
+        });
+    });
+    std::weak_ptr<const ThumbnailCache> cache;
+    {
+        std::unique_lock<std::mutex> lock(observed->mutex);
+        ASSERT_TRUE(observed->changed.wait_for(lock, std::chrono::seconds(10), [&observed]() {
+            return observed->entered;
+        })) << "the actual sweep never entered run()";
+        EXPECT_NE(observed->ranOn, caller) << "the store sweep must run on a pool worker";
+        ASSERT_FALSE(observed->timedOut);
+        cache = observed->cache;
     }
-    EXPECT_TRUE(true);
+    ASSERT_FALSE(cache.expired());
+    EXPECT_TRUE(QFile::exists(cached));
+
+    thumb.reset();
+    const bool retained = !cache.expired();
+    EXPECT_TRUE(retained) << "a running sweep lost its cache when Thumbnailer was destroyed";
+    // A deliberately broken lease must fail without dereferencing freed memory.
+    if(!retained)
+        pool.cancel(PoolOwner::Maintenance);
+    {
+        std::lock_guard<std::mutex> lock(observed->mutex);
+        observed->released = true;
+        observed->changed.notify_all();
+    }
+    pool.waitForOwner(PoolOwner::Maintenance);
+    EXPECT_FALSE(QFile::exists(cached)) << "the real sweep did not finish purging after teardown";
+    // The pool retires run() before destroying the job on its worker.
+    ASSERT_TRY_TRUE_TIMEOUT(cache.expired(), 10000);
+    {
+        std::lock_guard<std::mutex> lock(observed->mutex);
+        EXPECT_FALSE(observed->timedOut) << "the test never released the running sweep";
+    }
 }
 
 TEST_F(TestThumbnailer, thumbnailerAccountingSurvivesAClearMidFlight) {

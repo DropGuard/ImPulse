@@ -1,31 +1,33 @@
 #include "thumbnailer.h"
 
+#include <atomic>
 #include <utility>
 
-#include <QThread>
 #include <QTimer>
 
 namespace {
 
-// The sweep as a pool job. It owns nothing but the arguments: the store object
-// lives on Thumbnailer, which waits for this job before destroying it (see the
-// destructor), so the pointer is valid for the whole of run().
+// Maintenance owns its store until the job is retired. Thumbnailer teardown
+// therefore need not wait for unrelated maintenance or leave this job a dangling
+// pointer. ThumbnailCache is a plain C++ value, so its last owner may be a worker.
 class CacheSweepJob : public PoolJob {
   public:
-    CacheSweepJob(ThumbnailCache *_cache, int _idleDays, qint64 _byteCap, std::atomic<Qt::HANDLE> *_ranOn)
-        : m_cache(_cache), m_idleDays(_idleDays), m_byteCap(_byteCap), m_ranOn(_ranOn) {
+    CacheSweepJob(std::shared_ptr<ThumbnailCache> cache, int idleDays, qint64 byteCap,
+                  Thumbnailer::SweepObserver beforePurge)
+        : m_cache(std::move(cache)), m_idleDays(idleDays), m_byteCap(byteCap), m_beforePurge(std::move(beforePurge)) {
     }
     void run() override {
-        if(m_ranOn)
-            m_ranOn->store(QThread::currentThreadId(), std::memory_order_release);
-        m_cache->purgeOlderThan(m_idleDays, m_byteCap);
+        if(m_beforePurge)
+            m_beforePurge(m_cache);
+        if(!cancelRequested())
+            m_cache->purgeOlderThan(m_idleDays, m_byteCap);
     }
 
   private:
-    ThumbnailCache *m_cache;
+    std::shared_ptr<ThumbnailCache> m_cache;
     int m_idleDays;
     qint64 m_byteCap;
-    std::atomic<Qt::HANDLE> *m_ranOn;
+    Thumbnailer::SweepObserver m_beforePurge;
 };
 
 } // namespace
@@ -39,13 +41,13 @@ class CacheSweepJob : public PoolJob {
 // suites run each case in its own process, and none builds two.
 static std::atomic<int> s_liveThumbnailers{0};
 
-Thumbnailer::Thumbnailer(WorkerPool &_pool) : m_pool(_pool) {
+Thumbnailer::Thumbnailer(WorkerPool &_pool, const QString &cacheRoot) : m_pool(_pool) {
     if(s_liveThumbnailers.fetch_add(1) != 0)
         qFatal("Thumbnailer: a second instance while one is alive; the process has one, "
                "Core's, and everything else takes it by reference");
     // the shared freedesktop store, not an app-private directory: this is the
     // whole point of the format — a thumbnail Dolphin already made is a hit
-    m_cache = new ThumbnailCache(ThumbnailCache::rootDir());
+    m_cache = std::make_shared<ThumbnailCache>(cacheRoot);
     // startup sweep, after the first frames have settled. On a pool worker, not
     // the UI thread: telling our entries from another program's means reading
     // each PNG's text chunks, measured at ~40x the cost of the stat walk.
@@ -54,8 +56,9 @@ Thumbnailer::Thumbnailer(WorkerPool &_pool) : m_pool(_pool) {
     });
 }
 
-void Thumbnailer::scheduleSweep(int idleDays, qint64 byteCap, std::atomic<Qt::HANDLE> *ranOn) {
-    m_pool.submit(PoolOwner::Maintenance, 0, std::make_unique<CacheSweepJob>(m_cache, idleDays, byteCap, ranOn));
+void Thumbnailer::scheduleSweep(int idleDays, qint64 byteCap, SweepObserver beforePurge) {
+    m_pool.submit(PoolOwner::Maintenance, 0,
+                  std::make_unique<CacheSweepJob>(m_cache, idleDays, byteCap, std::move(beforePurge)));
 }
 
 Thumbnailer::~Thumbnailer() {
@@ -68,16 +71,9 @@ Thumbnailer::~Thumbnailer() {
     // queued/running record is the only accounting.
     m_pool.cancel(PoolOwner::Thumbnailer);
     m_pool.waitForOwner(PoolOwner::Thumbnailer);
-    // A sweep still running holds `cache`, which is deleted below. It is the one
-    // job here that must be WAITED for rather than cancelled: cancel() only
-    // marks, and a marked sweep would keep walking the store and then touch a
-    // destroyed object. Draining first is not enough either — drain() returns
-    // queued jobs, but a running one is already past that point.
-    m_pool.drain(PoolOwner::Maintenance);
-    m_pool.waitForOwner(PoolOwner::Maintenance);
-    // a parentless QObject: nothing else in the graph owns it, and the jobs
-    // that were handed its pointer are gone with the drain and the wait above
-    delete m_cache;
+    // Thumbnail decodes borrow the store, so they must finish above. Each sweep
+    // owns the store independently and may finish after this instance is gone;
+    // neither draining nor waiting for all Maintenance jobs is necessary here.
 }
 
 void Thumbnailer::clearTasks() {
@@ -107,8 +103,8 @@ void Thumbnailer::getThumbnailAsync(const QString &path, int size, bool crop, bo
 
 void Thumbnailer::startThumbnailerThread(QString filePath, int size, bool crop, bool force) {
     auto job =
-        std::make_unique<ThumbnailerRunnable>(settings->useThumbnailCache() ? m_cache : nullptr, std::move(filePath),
-                                              size, crop, force, LoadPolicy::fromSettings());
+        std::make_unique<ThumbnailerRunnable>(settings->useThumbnailCache() ? m_cache.get() : nullptr,
+                                              std::move(filePath), size, crop, force, LoadPolicy::fromSettings());
     connect(job.get(), &ThumbnailerRunnable::taskEnd, this, &Thumbnailer::onTaskEnd);
     m_pool.submit(PoolOwner::Thumbnailer, 0, std::move(job));
 }
