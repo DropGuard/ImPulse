@@ -227,6 +227,35 @@ struct FileOpsService::WorkerState {
             tasks.push_back({*it, false, skip});
     }
 
+    void reportRenamedSubtree(Report &report, int index) {
+        std::vector<std::pair<int, bool>> pending{{index, false}};
+        while(!pending.empty()) {
+            const auto [current, expanded] = pending.back();
+            pending.pop_back();
+            if(expanded) {
+                result(report, current, FileOpResult::SUCCESS, false, true);
+                continue;
+            }
+            pending.push_back({current, true});
+            const auto &entries = nodes[size_t(current)].children;
+            for(auto it = entries.rbegin(); it != entries.rend(); ++it)
+                pending.push_back({*it, false});
+        }
+    }
+
+    bool subtreeReadyForRename(int index) const {
+        std::vector<int> pending{index};
+        while(!pending.empty()) {
+            const int current = pending.back();
+            pending.pop_back();
+            const Node &node = nodes[size_t(current)];
+            if(node.preflight != FileOpResult::SUCCESS || node.skipped)
+                return false;
+            pending.insert(pending.end(), node.children.cbegin(), node.children.cend());
+        }
+        return true;
+    }
+
     void stop(Report &report) {
         // Directory enumeration handles must also close on a pool thread.
         iterator.reset();
@@ -407,6 +436,20 @@ struct FileOpsService::WorkerState {
         return checked;
     }
 
+    FileOpResult validateRenameSubtree(int index) const {
+        std::vector<int> pending{index};
+        while(!pending.empty()) {
+            const int current = pending.back();
+            pending.pop_back();
+            const FileOpResult checked = validate(nodes[size_t(current)]);
+            if(checked != FileOpResult::SUCCESS)
+                return checked;
+            const auto &entries = nodes[size_t(current)].children;
+            pending.insert(pending.end(), entries.cbegin(), entries.cend());
+        }
+        return FileOpResult::SUCCESS;
+    }
+
     void renameDestination(const QString &name) {
         if(confirmedNode < 0 || tasks.empty() || tasks.back().node != confirmedNode)
             return;
@@ -467,7 +510,7 @@ struct FileOpsService::WorkerState {
         result(report, index, outcome, false, sourceRemoved);
     }
 
-    void execute(Report &report) {
+    void execute(Report &report, const CancelToken &cancel) {
         const Task task = tasks.back();
         Node &node = nodes[size_t(task.node)];
         report.currentPath = node.source;
@@ -543,6 +586,42 @@ struct FileOpsService::WorkerState {
                 confirmedKind = int(destinationKind);
                 resolution.reset();
                 report.conflict = std::move(conflict);
+                return;
+            }
+        }
+        if(mode == Mode::Move && node.kind == Directory && destinationKind == Missing &&
+           subtreeReadyForRename(task.node)) {
+            if(cancel.requested()) {
+                stop(report);
+                return;
+            }
+            const FileOpResult subtreeValidation = validateRenameSubtree(task.node);
+            if(subtreeValidation != FileOpResult::SUCCESS) {
+                confirmedNode = -1;
+                resolution.reset();
+                tasks.pop_back();
+                result(report, task.node, subtreeValidation);
+                children(task.node, true);
+                return;
+            }
+            if(cancel.requested()) {
+                stop(report);
+                return;
+            }
+            const FileOpResult renamed = FileOperations::renameDirectoryToPath(node.source, node.destination);
+            if(renamed == FileOpResult::SUCCESS) {
+                confirmedNode = -1;
+                resolution.reset();
+                tasks.pop_back();
+                reportRenamedSubtree(report, task.node);
+                return;
+            }
+            if(!FileOperations::isCrossDeviceError(renamed)) {
+                confirmedNode = -1;
+                resolution.reset();
+                tasks.pop_back();
+                result(report, task.node, renamed);
+                children(task.node, true);
                 return;
             }
         }
@@ -672,7 +751,7 @@ struct FileOpsService::WorkerState {
             if(removalMode)
                 executeRemoval(report);
             else
-                execute(report);
+                execute(report, cancel);
         }
         report.done = tasks.empty();
     }
@@ -818,6 +897,12 @@ void FileOpsService::cancel(OperationId operationId) {
         return;
     m_operation->cancelled = true;
     m_operation->waiting.reset();
+    // A report may contain several already-committed entries (the native
+    // directory rename reports its whole subtree atomically). Do not queue a
+    // cancellation finalizer from an item callback: a nested event loop could
+    // deliver it and retire the operation before this report is fully counted.
+    if(m_operation->deliveringReport)
+        return;
     auto drained = m_pool.drain(PoolOwner::FileOps);
     m_pool.cancel(PoolOwner::FileOps);
     if(!drained.empty()) {

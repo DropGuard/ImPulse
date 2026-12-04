@@ -596,6 +596,31 @@ FileOpResult FileOperations::removeEntry(const QString &path, bool retryReadOnly
     return result;
 }
 
+FileOpResult FileOperations::renameDirectoryToPath(const QString &sourcePath, const QString &destinationPath) {
+    const QFileInfo source(sourcePath);
+    if(source.isSymLink() || !source.exists())
+        return FileOpResult::SOURCE_DOES_NOT_EXIST;
+    if(!source.isDir()) {
+        FileOpResult result;
+        result.detail = QStringLiteral("A directory rename requires a real directory: ") + sourcePath;
+        return result;
+    }
+    const QFileInfo parent(QFileInfo(destinationPath).absolutePath());
+    if(!parent.exists() || !parent.isDir())
+        return FileOpResult::DESTINATION_DOES_NOT_EXIST;
+    if(!parent.isWritable())
+        return FileOpResult::DESTINATION_NOT_WRITABLE;
+    return renameNoReplace(sourcePath, destinationPath);
+}
+
+bool FileOperations::isCrossDeviceError(const FileOpResult &result) {
+#ifdef Q_OS_WIN
+    return result.nativeError == ERROR_NOT_SAME_DEVICE;
+#else
+    return result.nativeError == EXDEV;
+#endif
+}
+
 FileOpResult FileOperations::transferEntryToPath(const QString &sourcePath, const QString &destinationPath, bool move,
                                                  bool overwrite, bool *sourceRemoved) {
     if(sourceRemoved)
@@ -652,11 +677,7 @@ FileOpResult FileOperations::transferEntryToPath(const QString &sourcePath, cons
     const bool renamed = move && transferred == FileOpResult::SUCCESS;
     if(renamed && sourceRemoved)
         *sourceRemoved = true;
-#ifdef Q_OS_WIN
-    const bool crossDevice = transferred.nativeError == ERROR_NOT_SAME_DEVICE;
-#else
-    const bool crossDevice = transferred.nativeError == EXDEV;
-#endif
+    const bool crossDevice = isCrossDeviceError(transferred);
     QDateTime modified, accessed;
     // A denied or unsupported rename is final. In particular, copying after a
     // sharing/permission failure could leave a second copy the user never asked

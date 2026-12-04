@@ -57,6 +57,21 @@ class TestFileOps : public ::testing::Test, protected EngineStackFixture {
         }
         return f.readAll();
     }
+    static bool directoryRenameUnsupported(const FileOpResult &result) {
+        if(result != FileOpResult::OTHER_ERROR)
+            return false;
+        if(result.nativeError == 0 &&
+           result.detail == QStringLiteral("No-replace rename is unsupported on this platform."))
+            return true;
+#ifdef Q_OS_WIN
+        return result.nativeError == ERROR_CALL_NOT_IMPLEMENTED || result.nativeError == ERROR_NOT_SUPPORTED;
+#elif defined(Q_OS_LINUX)
+        // With existing sibling paths, EINVAL means the filesystem lacks RENAME_NOREPLACE.
+        return result.nativeError == ENOSYS || result.nativeError == EINVAL || result.nativeError == EOPNOTSUPP;
+#else
+        return false;
+#endif
+    }
     void stampMTime(const QString &path) {
         // a timestamp no fixture step could produce by accident
         QFile f(path);
@@ -477,6 +492,129 @@ TEST_F(TestFileOps, restoreEntryTimestampsWorksOnReadOnlyFilesAndReportsInvalidT
     EXPECT_NE(invalid, FileOpResult::SUCCESS);
     EXPECT_FALSE(invalid.detail.isEmpty());
     EXPECT_EQ(contentOf(path), QByteArray("unchanged"));
+}
+
+TEST_F(TestFileOps, renameDirectoryToPathPreservesRootIdentityAndNestedContents) {
+    resetFixture();
+    const QString source = m_fixtureDir + QStringLiteral("/中文-source");
+    const QString destination = m_fixtureDir + QStringLiteral("/中文-destination");
+    ASSERT_TRUE(QDir().mkpath(source + QStringLiteral("/nested/deeper")));
+    ASSERT_TRUE(QDir().mkpath(source + QStringLiteral("/empty")));
+    makeFile(source + QStringLiteral("/root.txt"), "root bytes");
+    makeFile(source + QStringLiteral("/nested/deeper/child.bin"), QByteArray::fromHex("000a80ff"));
+    const auto sourceIdentity = coretest::entryIdentity(source);
+    ASSERT_TRUE(sourceIdentity.has_value());
+
+    const FileOpResult renamed = FileOperations::renameDirectoryToPath(source, destination);
+    if(directoryRenameUnsupported(renamed))
+        GTEST_SKIP() << qPrintable(renamed.detail);
+    ASSERT_EQ(renamed, FileOpResult::SUCCESS) << qPrintable(renamed.detail);
+    EXPECT_FALSE(QFileInfo::exists(source));
+    ASSERT_TRUE(QFileInfo(destination).isDir());
+    EXPECT_EQ(coretest::entryIdentity(destination), sourceIdentity);
+    EXPECT_TRUE(QFileInfo(destination + QStringLiteral("/empty")).isDir());
+    EXPECT_TRUE(QDir(destination + QStringLiteral("/empty")).isEmpty());
+    ASSERT_TRUE(QFileInfo::exists(destination + QStringLiteral("/root.txt")));
+    ASSERT_TRUE(QFileInfo::exists(destination + QStringLiteral("/nested/deeper/child.bin")));
+    EXPECT_EQ(contentOf(destination + QStringLiteral("/root.txt")), QByteArray("root bytes"));
+    EXPECT_EQ(contentOf(destination + QStringLiteral("/nested/deeper/child.bin")), QByteArray::fromHex("000a80ff"));
+}
+
+TEST_F(TestFileOps, renameDirectoryToPathRejectsMissingAndRegularFileSources) {
+    resetFixture();
+    const QString destination = m_fixtureDir + QStringLiteral("/destination");
+    const FileOpResult missing =
+        FileOperations::renameDirectoryToPath(m_fixtureDir + QStringLiteral("/missing"), destination);
+    EXPECT_EQ(missing, FileOpResult::SOURCE_DOES_NOT_EXIST);
+    EXPECT_FALSE(QFileInfo::exists(destination));
+
+    const QString source = makeFile(m_fixtureDir + QStringLiteral("/file.txt"), "keep file bytes");
+    const FileOpResult regularFile = FileOperations::renameDirectoryToPath(source, destination);
+    EXPECT_EQ(regularFile, FileOpResult::OTHER_ERROR);
+    EXPECT_FALSE(regularFile.detail.isEmpty());
+    EXPECT_FALSE(QFileInfo::exists(destination));
+    ASSERT_TRUE(QFileInfo(source).isFile());
+    EXPECT_EQ(contentOf(source), QByteArray("keep file bytes"));
+}
+
+TEST_F(TestFileOps, renameDirectoryToPathRefusesDirectorySymlinksWithoutMovingTheirTarget) {
+    resetFixture();
+    const QString target = m_fixtureDir + QStringLiteral("/target");
+    const QString link = m_fixtureDir + QStringLiteral("/directory-link");
+    const QString destination = m_fixtureDir + QStringLiteral("/destination");
+    ASSERT_TRUE(QDir().mkpath(target + QStringLiteral("/nested")));
+    makeFile(target + QStringLiteral("/nested/keep.txt"), "keep target bytes");
+    std::error_code error;
+    std::filesystem::create_directory_symlink(coretest::nativePath(target), coretest::nativePath(link), error);
+#ifdef Q_OS_WIN
+    if(error.value() == ERROR_PRIVILEGE_NOT_HELD)
+        GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
+#endif
+    if(error == std::errc::operation_not_supported)
+        GTEST_SKIP() << "directory symlinks are unsupported: " << error.message();
+    ASSERT_FALSE(error) << error.message();
+    ASSERT_TRUE(QFileInfo(link).isSymLink());
+    const auto targetIdentity = coretest::entryIdentity(target);
+    const auto linkIdentity = coretest::entryIdentity(link);
+    ASSERT_TRUE(targetIdentity.has_value());
+    ASSERT_TRUE(linkIdentity.has_value());
+
+    const FileOpResult refused = FileOperations::renameDirectoryToPath(link, destination);
+    EXPECT_EQ(refused, FileOpResult::SOURCE_DOES_NOT_EXIST);
+    EXPECT_FALSE(QFileInfo::exists(destination));
+    EXPECT_TRUE(QFileInfo(link).isSymLink());
+    EXPECT_EQ(coretest::entryIdentity(link), linkIdentity);
+    EXPECT_EQ(coretest::entryIdentity(target), targetIdentity);
+    ASSERT_TRUE(QFileInfo::exists(target + QStringLiteral("/nested/keep.txt")));
+    EXPECT_EQ(contentOf(target + QStringLiteral("/nested/keep.txt")), QByteArray("keep target bytes"));
+}
+
+TEST_F(TestFileOps, renameDirectoryToPathNeverReplacesAnExistingDirectory) {
+    resetFixture();
+    const QString probe = m_fixtureDir + QStringLiteral("/probe");
+    ASSERT_TRUE(QDir().mkpath(probe));
+    const FileOpResult supported =
+        FileOperations::renameDirectoryToPath(probe, m_fixtureDir + QStringLiteral("/renamed-probe"));
+    if(directoryRenameUnsupported(supported))
+        GTEST_SKIP() << qPrintable(supported.detail);
+    ASSERT_EQ(supported, FileOpResult::SUCCESS) << qPrintable(supported.detail);
+
+    for(const bool populated : {false, true}) {
+        SCOPED_TRACE(populated ? "populated destination" : "empty destination");
+        const QString suffix = populated ? QStringLiteral("-populated") : QStringLiteral("-empty");
+        const QString source = m_fixtureDir + QStringLiteral("/source") + suffix;
+        const QString destination = m_fixtureDir + QStringLiteral("/destination") + suffix;
+        ASSERT_TRUE(QDir().mkpath(source + QStringLiteral("/nested")));
+        ASSERT_TRUE(QDir().mkpath(destination));
+        makeFile(source + QStringLiteral("/nested/source.txt"), "source tree bytes");
+        if(populated) {
+            ASSERT_TRUE(QDir().mkpath(destination + QStringLiteral("/nested")));
+            makeFile(destination + QStringLiteral("/nested/destination.txt"), "destination tree bytes");
+        }
+        const auto sourceIdentity = coretest::entryIdentity(source);
+        const auto destinationIdentity = coretest::entryIdentity(destination);
+        ASSERT_TRUE(sourceIdentity.has_value());
+        ASSERT_TRUE(destinationIdentity.has_value());
+
+        const FileOpResult refused = FileOperations::renameDirectoryToPath(source, destination);
+        EXPECT_EQ(refused, FileOpResult::OTHER_ERROR) << qPrintable(refused.detail);
+        EXPECT_NE(refused.nativeError, 0);
+        EXPECT_FALSE(refused.detail.isEmpty());
+        EXPECT_FALSE(FileOperations::isCrossDeviceError(refused));
+        EXPECT_EQ(coretest::entryIdentity(source), sourceIdentity);
+        EXPECT_EQ(coretest::entryIdentity(destination), destinationIdentity);
+        ASSERT_TRUE(QFileInfo::exists(source + QStringLiteral("/nested/source.txt")));
+        EXPECT_EQ(contentOf(source + QStringLiteral("/nested/source.txt")), QByteArray("source tree bytes"));
+        EXPECT_FALSE(QFileInfo::exists(destination + QStringLiteral("/nested/source.txt")));
+        if(populated) {
+            ASSERT_TRUE(QFileInfo::exists(destination + QStringLiteral("/nested/destination.txt")));
+            EXPECT_EQ(contentOf(destination + QStringLiteral("/nested/destination.txt")),
+                      QByteArray("destination tree bytes"));
+            EXPECT_FALSE(QFileInfo::exists(source + QStringLiteral("/nested/destination.txt")));
+        } else {
+            EXPECT_TRUE(QDir(destination).isEmpty());
+        }
+    }
 }
 
 TEST_F(TestFileOps, transferEntryToPathPreservesTimestampsAndNamesRefusals) {

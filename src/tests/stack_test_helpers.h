@@ -20,7 +20,14 @@
 #include <QTemporaryDir>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <utility>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#endif
 
 #include "components/actionmanager/actionmanager.h"
 #include "components/scriptmanager/scriptmanager.h"
@@ -140,6 +147,32 @@ struct CrossDeviceTempDir {
     std::unique_ptr<QTemporaryDir> directory;
     QString reason;
 };
+
+// Observe the entry itself, including directories and links, without following
+// its final symlink. A native rename preserves this identity.
+inline std::optional<std::pair<quint64, quint64>> entryIdentity(const QString &path) {
+#ifdef Q_OS_WIN
+    const std::wstring native = nativePath(path).wstring();
+    const HANDLE handle =
+        CreateFileW(native.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if(handle == INVALID_HANDLE_VALUE)
+        return std::nullopt;
+    BY_HANDLE_FILE_INFORMATION info{};
+    const bool ok = GetFileInformationByHandle(handle, &info) != 0;
+    CloseHandle(handle);
+    if(!ok)
+        return std::nullopt;
+    const quint64 index = (quint64(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+    return std::pair<quint64, quint64>{info.dwVolumeSerialNumber, index};
+#else
+    struct stat info{};
+    const std::filesystem::path native = nativePath(path);
+    if(::lstat(native.c_str(), &info) != 0)
+        return std::nullopt;
+    return std::pair<quint64, quint64>{quint64(info.st_dev), quint64(info.st_ino)};
+#endif
+}
 
 // Find a writable second filesystem, proving EXDEV with a native rename rather
 // than inferring it from a mount name or from Qt's copy-capable rename.

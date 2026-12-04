@@ -92,6 +92,11 @@ class FileOperations {
     // later backup-cleanup errors. It remains false until the source is removed.
     static FileOpResult transferEntryToPath(const QString &sourcePath, const QString &destinationPath, bool move,
                                             bool overwrite, bool *sourceRemoved = nullptr);
+    // Move one real directory without replacing an existing destination. This
+    // is a native-only primitive: callers may fall back to a recursive copy
+    // only when its result carries the platform's cross-device error.
+    static FileOpResult renameDirectoryToPath(const QString &sourcePath, const QString &destinationPath);
+    static bool isCrossDeviceError(const FileOpResult &result);
     // The backup name is claimed by a no-replace rename; failure leaves the
     // entry at its original path. Only files and links may be displaced.
     static FileOpResult backupEntry(const QString &path, QString &backupPath);

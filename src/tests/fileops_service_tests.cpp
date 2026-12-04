@@ -85,6 +85,32 @@ class TestFileOpsService : public ::testing::Test {
         return QDir(base).entryList({QStringLiteral("*.impulse-tmp-*")},
                                     QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
     }
+    void expectMovedSubtree(const QStringList &sources, const QString &destinationDirectory) {
+        ASSERT_FALSE(sources.isEmpty());
+        ASSERT_EQ(m_items.size(), size_t(sources.size()));
+        const QString destinationRoot = QDir(destinationDirectory).filePath(QFileInfo(sources.front()).fileName());
+        QStringList observed;
+        for(const auto &item : m_items) {
+            EXPECT_TRUE(sources.contains(item.sourcePath)) << qPrintable(item.sourcePath);
+            EXPECT_EQ(item.requestedSourcePath, item.sourcePath);
+            const QString suffix = QDir(sources.front()).relativeFilePath(item.sourcePath);
+            EXPECT_EQ(item.destinationPath,
+                      suffix == QStringLiteral(".") ? destinationRoot : QDir(destinationRoot).filePath(suffix));
+            EXPECT_EQ(item.selectedRoot, item.sourcePath == sources.front());
+            EXPECT_EQ(item.result, FileOpResult::SUCCESS) << qPrintable(item.result.detail);
+            EXPECT_FALSE(item.skipped);
+            EXPECT_TRUE(item.sourceRemoved);
+            observed.push_back(item.sourcePath);
+        }
+        for(const QString &source : sources) {
+            EXPECT_EQ(observed.count(source), 1) << qPrintable(source);
+            const QString parent = QFileInfo(source).absolutePath();
+            if(sources.contains(parent)) {
+                EXPECT_LT(observed.indexOf(source), observed.indexOf(parent)) << qPrintable(source);
+            }
+        }
+        EXPECT_EQ(observed.back(), sources.front());
+    }
     void overwrite() {
         QObject::connect(&m_service, &FileOpsService::conflict, &m_service,
                          [this](quint64 id, const FileOpsService::Conflict &conflict) {
@@ -499,6 +525,182 @@ TEST_F(TestFileOpsService, MovesRelativeAndDanglingSymlinksWithoutChangingLinkTe
     EXPECT_TRUE(backups(path("links/destination")).isEmpty());
 }
 
+TEST_F(TestFileOpsService, SameDeviceDirectoryMoveRetainsIdentityAndReportsEveryEntryPostorder) {
+    makeFile("folder/nested/deeper/child.txt", "nested source");
+    makeFile("folder/.hidden", "hidden source");
+    makeFile("external/precious.txt", "outside the moved tree");
+    ASSERT_TRUE(QDir().mkdir(path("folder/empty")));
+    ASSERT_TRUE(QDir().mkdir(path("destination")));
+    const QString source = path("folder");
+    const QString destination = path("destination/folder");
+    const auto identity = coretest::entryIdentity(source);
+    ASSERT_TRUE(identity);
+    QStringList sources{source,
+                        path("folder/nested"),
+                        path("folder/nested/deeper"),
+                        path("folder/nested/deeper/child.txt"),
+                        path("folder/.hidden"),
+                        path("folder/empty")};
+    const QString linkText = QStringLiteral("../../../external");
+    const QString danglingText = QStringLiteral("missing-target");
+    const bool withLinks = FileOperations::createSymlink(linkText, path("folder/nested/deeper/external-link"));
+    if(withLinks) {
+        ASSERT_TRUE(FileOperations::createSymlink(danglingText, path("folder/dangling-link")));
+        sources.push_back(path("folder/nested/deeper/external-link"));
+        sources.push_back(path("folder/dangling-link"));
+    }
+
+    ASSERT_NE(m_service.start({source}, path("destination"), FileOpsService::Mode::Move), 0U);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_EQ(m_summary.completed, quint64(sources.size()));
+    EXPECT_EQ(m_summary.succeeded, quint64(sources.size()));
+    EXPECT_EQ(m_summary.failed, 0U);
+    EXPECT_EQ(m_summary.skipped, 0U);
+    EXPECT_EQ(m_summary.warnings, 0U);
+    EXPECT_FALSE(m_summary.cancelled);
+    EXPECT_TRUE(m_conflicts.empty());
+    EXPECT_FALSE(m_service.busy());
+    expectMovedSubtree(sources, path("destination"));
+    EXPECT_EQ(coretest::entryIdentity(destination), identity);
+    EXPECT_FALSE(QFileInfo::exists(source));
+    EXPECT_EQ(contents(path("destination/folder/nested/deeper/child.txt")), QByteArray("nested source"));
+    EXPECT_EQ(contents(path("destination/folder/.hidden")), QByteArray("hidden source"));
+    EXPECT_TRUE(QFileInfo(path("destination/folder/empty")).isDir());
+    EXPECT_TRUE(QDir(path("destination/folder/empty")).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty());
+    EXPECT_EQ(contents(path("external/precious.txt")), QByteArray("outside the moved tree"));
+    if(withLinks) {
+        std::error_code error;
+        const QString movedLink = path("destination/folder/nested/deeper/external-link");
+        const QString movedDangling = path("destination/folder/dangling-link");
+        EXPECT_TRUE(QFileInfo(movedLink).isSymLink());
+        EXPECT_TRUE(QFileInfo(movedDangling).isSymLink());
+        EXPECT_EQ(std::filesystem::read_symlink(coretest::nativePath(movedLink), error),
+                  coretest::nativePath(linkText));
+        EXPECT_FALSE(error) << error.message();
+        EXPECT_EQ(std::filesystem::read_symlink(coretest::nativePath(movedDangling), error),
+                  coretest::nativePath(danglingText));
+        EXPECT_FALSE(error) << error.message();
+        EXPECT_FALSE(QFileInfo::exists(movedDangling));
+        EXPECT_FALSE(QFileInfo::exists(path("destination/external")));
+    }
+    EXPECT_TRUE(backups().isEmpty());
+}
+
+TEST_F(TestFileOpsService, SameDeviceDirectoryMoveDenialFailsWithoutCopyingChildren) {
+    makeFile("source/folder/nested/child.txt", "kept source");
+    makeFile("source/folder/.hidden", "kept hidden");
+    ASSERT_TRUE(QDir().mkdir(path("source/folder/empty")));
+    ASSERT_TRUE(QDir().mkdir(path("destination")));
+    const QString source = path("source/folder");
+    const auto identity = coretest::entryIdentity(source);
+    ASSERT_TRUE(identity);
+#ifdef Q_OS_WIN
+    const QString native = QDir::toNativeSeparators(source);
+    const HANDLE holder =
+        CreateFileW(reinterpret_cast<LPCWSTR>(native.utf16()), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if(holder == INVALID_HANDLE_VALUE)
+        GTEST_SKIP() << "cannot hold directory without delete sharing: Win32 " << GetLastError();
+    const auto close = qScopeGuard([holder] {
+        CloseHandle(holder);
+    });
+#else
+    const auto capability = coretest::unwritableDirectories();
+    if(!capability.ok)
+        GTEST_SKIP() << qPrintable(capability.reason);
+    ASSERT_TRUE(QFile::setPermissions(path("source"), QFile::ReadOwner | QFile::ExeOwner));
+    const auto restore = qScopeGuard([&] {
+        QFile::setPermissions(path("source"), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    });
+#endif
+    // Verify that this host denies renaming the root while its children remain
+    // readable and writable, so an incorrect copy fallback would be observable.
+    std::error_code error;
+    const QString probe = path("destination/denial-probe");
+    std::filesystem::rename(coretest::nativePath(source), coretest::nativePath(probe), error);
+    if(!error) {
+        std::filesystem::rename(coretest::nativePath(probe), coretest::nativePath(source), error);
+        ASSERT_FALSE(error) << error.message();
+        GTEST_SKIP() << "host did not enforce the staged directory rename denial";
+    }
+    ASSERT_NE(error, std::errc::cross_device_link);
+    const int expectedError = error.value();
+
+    ASSERT_NE(m_service.start({source}, path("destination"), FileOpsService::Mode::Move), 0U);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_EQ(m_summary.completed, 5U);
+    EXPECT_EQ(m_summary.failed, 1U);
+    EXPECT_EQ(m_summary.skipped, 4U);
+    EXPECT_EQ(m_summary.succeeded, 0U);
+    EXPECT_EQ(m_summary.warnings, 0U);
+    EXPECT_FALSE(m_summary.cancelled);
+    EXPECT_TRUE(m_conflicts.empty());
+    ASSERT_EQ(m_items.size(), 5U);
+    EXPECT_EQ(m_items.front().sourcePath, source);
+    EXPECT_EQ(m_items.front().result, FileOpResult::OTHER_ERROR);
+    EXPECT_EQ(m_items.front().result.nativeError, expectedError) << qPrintable(m_items.front().result.detail);
+    EXPECT_TRUE(m_items.front().selectedRoot);
+    EXPECT_FALSE(m_items.front().skipped);
+    for(size_t index = 0; index < m_items.size(); ++index) {
+        EXPECT_FALSE(m_items[index].sourceRemoved);
+        if(index) {
+            EXPECT_TRUE(m_items[index].skipped);
+            EXPECT_EQ(m_items[index].result, FileOpResult::NOTHING_TO_DO);
+        }
+    }
+    EXPECT_EQ(coretest::entryIdentity(source), identity);
+    EXPECT_EQ(contents(path("source/folder/nested/child.txt")), QByteArray("kept source"));
+    EXPECT_EQ(contents(path("source/folder/.hidden")), QByteArray("kept hidden"));
+    EXPECT_TRUE(QFileInfo(path("source/folder/empty")).isDir());
+    EXPECT_FALSE(QFileInfo::exists(path("destination/folder")));
+    EXPECT_TRUE(QDir(path("destination"))
+                    .entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)
+                    .isEmpty());
+}
+
+TEST_F(TestFileOpsService, CrossDeviceDirectoryMoveFallsBackToCopyAndRemovesEntireSource) {
+    auto crossDevice = coretest::crossDeviceTempDir(path(""));
+    if(!crossDevice.directory)
+        GTEST_SKIP() << qPrintable(crossDevice.reason);
+    makeFile("folder/nested/child.txt", "directory across devices");
+    makeFile("folder/.hidden", "hidden across devices");
+    ASSERT_TRUE(QDir().mkdir(path("folder/empty")));
+    const QString source = path("folder");
+    const QString destinationDirectory = crossDevice.directory->path();
+    const QString destination = crossDevice.directory->filePath("folder");
+    const auto identity = coretest::entryIdentity(source);
+    ASSERT_TRUE(identity);
+    // Check an actual directory rename too: no fake error or merge can select
+    // the fallback, and the failed probe leaves the service's destination absent.
+    std::error_code error;
+    std::filesystem::rename(coretest::nativePath(source), coretest::nativePath(destination), error);
+    ASSERT_EQ(error, std::errc::cross_device_link) << error.message();
+    ASSERT_FALSE(QFileInfo::exists(destination));
+    ASSERT_TRUE(QFileInfo(source).isDir());
+    const QStringList sources{source, path("folder/nested"), path("folder/nested/child.txt"), path("folder/.hidden"),
+                              path("folder/empty")};
+
+    ASSERT_NE(m_service.start({source}, destinationDirectory, FileOpsService::Mode::Move), 0U);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_EQ(m_summary.completed, quint64(sources.size()));
+    EXPECT_EQ(m_summary.succeeded, quint64(sources.size()));
+    EXPECT_EQ(m_summary.failed, 0U);
+    EXPECT_EQ(m_summary.skipped, 0U);
+    EXPECT_EQ(m_summary.warnings, 0U);
+    EXPECT_FALSE(m_summary.cancelled);
+    EXPECT_TRUE(m_conflicts.empty());
+    expectMovedSubtree(sources, destinationDirectory);
+    const auto movedIdentity = coretest::entryIdentity(destination);
+    ASSERT_TRUE(movedIdentity);
+    EXPECT_NE(movedIdentity, identity);
+    EXPECT_FALSE(QFileInfo::exists(source));
+    EXPECT_EQ(contents(QDir(destination).filePath("nested/child.txt")), QByteArray("directory across devices"));
+    EXPECT_EQ(contents(QDir(destination).filePath(".hidden")), QByteArray("hidden across devices"));
+    EXPECT_TRUE(QFileInfo(QDir(destination).filePath("empty")).isDir());
+    EXPECT_TRUE(QDir(QDir(destination).filePath("empty")).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty());
+    EXPECT_TRUE(backups(destinationDirectory).isEmpty());
+}
+
 TEST_F(TestFileOpsService, CrossDeviceMoveFallsBackToCopyAndRemovesSource) {
     auto crossDevice = coretest::crossDeviceTempDir(path(""));
     if(!crossDevice.directory)
@@ -772,10 +974,126 @@ TEST_F(TestFileOpsService, CancellationAfterAnItemKeepsTheFixedProgressTotal) {
     EXPECT_EQ(QDir(path("destination/folder")).entryList(QDir::Files).size(), 1);
 }
 
+TEST_F(TestFileOpsService, CancelBeforeDirectoryCommitLeavesTheScannedTreeUntouched) {
+    makeFile("folder/nested/child.txt", "kept source");
+    makeFile("folder/.hidden", "kept hidden");
+    ASSERT_TRUE(QDir().mkdir(path("folder/empty")));
+    ASSERT_TRUE(QDir().mkdir(path("destination")));
+    const QString source = path("folder");
+    const auto identity = coretest::entryIdentity(source);
+    ASSERT_TRUE(identity);
+    QSemaphore entered, release;
+    const auto unblock = qScopeGuard([&] {
+        release.release();
+        m_pool.waitForOwner(PoolOwner::Maintenance);
+    });
+    bool cancelled = false;
+    quint64 lastTotal = 0;
+    QObject context;
+    QObject::connect(&m_service, &FileOpsService::progress, &context,
+                     [&](quint64 id, quint64 completed, quint64 total, const QString &) {
+                         if(!total)
+                             return;
+                         EXPECT_EQ(total, 5U);
+                         lastTotal = total;
+                         if(cancelled)
+                             return;
+                         EXPECT_EQ(completed, 0U);
+                         m_pool.submit(PoolOwner::Maintenance, 2, std::make_unique<FunctionJob>([&] {
+                                           entered.release();
+                                           release.acquire();
+                                       }));
+                         ASSERT_TRUE(entered.tryAcquire(1, 5000));
+                         m_service.cancel(id);
+                         cancelled = true;
+                     });
+
+    ASSERT_NE(m_service.start({source}, path("destination"), FileOpsService::Mode::Move), 0U);
+    ASSERT_TRY_TRUE_TIMEOUT(cancelled, 5000);
+    EXPECT_TRUE(m_finished.empty());
+    EXPECT_TRUE(m_items.empty());
+    EXPECT_FALSE(QFileInfo::exists(path("destination/folder")));
+    EXPECT_EQ(coretest::entryIdentity(source), identity);
+    release.release();
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_TRUE(m_summary.cancelled);
+    EXPECT_EQ(m_summary.completed, 0U);
+    EXPECT_EQ(m_summary.succeeded, 0U);
+    EXPECT_EQ(m_summary.failed, 0U);
+    EXPECT_EQ(lastTotal, 5U);
+    EXPECT_TRUE(m_items.empty());
+    EXPECT_EQ(contents(path("folder/nested/child.txt")), QByteArray("kept source"));
+    EXPECT_EQ(contents(path("folder/.hidden")), QByteArray("kept hidden"));
+    EXPECT_TRUE(QFileInfo(path("folder/empty")).isDir());
+    EXPECT_FALSE(QFileInfo::exists(path("destination/folder")));
+}
+
+TEST_F(TestFileOpsService, CancelAfterDirectoryCommitReportsWholeBatchWithoutFinalizingRecreatedSource) {
+    makeFile("folder/nested/child.txt", "committed source");
+    makeFile("folder/.hidden", "committed hidden");
+    makeFile("pending/kept.txt", "pending source");
+    ASSERT_TRUE(QDir().mkdir(path("folder/empty")));
+    ASSERT_TRUE(QDir().mkdir(path("destination")));
+    const QString source = path("folder");
+    const auto identity = coretest::entryIdentity(source);
+    ASSERT_TRUE(identity);
+    const QStringList sources{source, path("folder/nested"), path("folder/nested/child.txt"), path("folder/.hidden"),
+                              path("folder/empty")};
+    bool cancelled = false;
+    quint64 lastTotal = 0;
+    QObject context;
+    QObject::connect(&m_service, &FileOpsService::progress, &context,
+                     [&](quint64, quint64 completed, quint64 total, const QString &) {
+                         if(total) {
+                             EXPECT_EQ(total, 7U);
+                             EXPECT_LE(completed, quint64(sources.size()));
+                             lastTotal = total;
+                         }
+                     });
+    QObject::connect(&m_service, &FileOpsService::itemFinished, &context,
+                     [&](quint64 id, const FileOpsService::ItemResult &item) {
+                         if(cancelled)
+                             return;
+                         cancelled = true;
+                         EXPECT_EQ(item.result, FileOpResult::SUCCESS);
+                         EXPECT_TRUE(item.sourceRemoved);
+                         EXPECT_FALSE(QFileInfo::exists(source));
+                         EXPECT_EQ(coretest::entryIdentity(path("destination/folder")), identity);
+                         makeFile("folder/after-commit.txt", "new source must survive");
+                         m_service.cancel(id);
+                         // A cancellation finalizer must not retire an operation
+                         // halfway through delivering its committed native batch.
+                         m_pool.waitForOwner(PoolOwner::FileOps);
+                         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+                         EXPECT_TRUE(m_finished.empty());
+                     });
+
+    ASSERT_NE(m_service.start({source, path("pending")}, path("destination"), FileOpsService::Mode::Move), 0U);
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_TRUE(cancelled);
+    EXPECT_TRUE(m_summary.cancelled);
+    EXPECT_EQ(m_summary.completed, quint64(sources.size()));
+    EXPECT_EQ(m_summary.succeeded, quint64(sources.size()));
+    EXPECT_EQ(m_summary.failed, 0U);
+    EXPECT_EQ(m_summary.skipped, 0U);
+    EXPECT_EQ(m_summary.warnings, 0U);
+    EXPECT_EQ(lastTotal, 7U);
+    EXPECT_TRUE(m_conflicts.empty());
+    expectMovedSubtree(sources, path("destination"));
+    EXPECT_EQ(coretest::entryIdentity(path("destination/folder")), identity);
+    EXPECT_EQ(contents(path("destination/folder/nested/child.txt")), QByteArray("committed source"));
+    EXPECT_EQ(contents(path("destination/folder/.hidden")), QByteArray("committed hidden"));
+    EXPECT_EQ(contents(path("folder/after-commit.txt")), QByteArray("new source must survive"));
+    EXPECT_FALSE(QFileInfo::exists(path("folder/nested")));
+    EXPECT_EQ(contents(path("pending/kept.txt")), QByteArray("pending source"));
+    EXPECT_FALSE(QFileInfo::exists(path("destination/pending")));
+    EXPECT_FALSE(m_service.busy());
+}
+
 TEST_F(TestFileOpsService, SourceAncestorSwappedToSymlinkNeverMovesExternalChildren) {
     makeFile("folder/child.txt", "planned source");
     makeFile("external/child.txt", "precious");
-    ASSERT_TRUE(QDir().mkdir(path("destination")));
+    makeFile("destination/folder/existing.txt", "existing destination merge");
     if(!FileOperations::createSymlink(path("external"), path("probe-link")))
         GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
     bool swapped = false;
@@ -801,7 +1119,7 @@ TEST_F(TestFileOpsService, SourceAncestorSwappedToSymlinkNeverMovesExternalChild
 TEST_F(TestFileOpsService, DestinationAncestorSwappedToSymlinkNeverWritesExternalChildren) {
     makeFile("folder/child.txt", "planned source");
     makeFile("external/child.txt", "precious");
-    ASSERT_TRUE(QDir().mkdir(path("destination")));
+    makeFile("destination/folder/existing.txt", "existing destination merge");
     if(!FileOperations::createSymlink(path("external"), path("probe-link")))
         GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
     bool swapped = false;
