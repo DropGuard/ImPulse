@@ -35,7 +35,7 @@
 # instead of flags guessed at here — a hand-rolled cppcheck invocation once
 # reported this tree as unanalyzable, which is how a tool that scans nothing
 # looks identical to one that works.
-import collections, concurrent.futures, hashlib, json, os, re, shutil, subprocess, sys
+import collections, concurrent.futures, contextlib, hashlib, json, os, re, shutil, subprocess, sys, time
 
 # scripts/ is sys.path[0] when this runs as a script; the worker count is
 # its own pure module so the test can import it without running a scan
@@ -160,7 +160,12 @@ def instrument_versions(srcs):
     # version first and its own ("clazy version 1.17") on the third line, so a
     # first-line slice would miss exactly the tool whose counts proved unstable.
     tools = sorted({e['command'].split()[0] for e in srcs}) + ['clazy-standalone', 'clang-tidy', 'cppcheck']
-    return [[t, run_status([resolve(t), '--version'], ROOT)[0].strip()] for t in tools]
+    versions = []
+    for tool in tools:
+        out, status = run_status([resolve(tool), '--version'], ROOT)
+        report_status(tool, '--version', status, out)
+        versions.append([tool, out.strip()])
+    return versions
 
 def fingerprint(srcs):
     # The baseline counts are only meaningful for the instrument state that
@@ -249,10 +254,10 @@ def run_status(cmd, cwd, timeout=1800):
             blob = blob.decode('utf-8', 'replace')
         return blob, TIMEOUT_STATUS
 
-# A status no compiler or checker uses for "I ran and finished". 0 is success,
-# 1 is "ran, reported problems", and 2 is gcc's "ran, bad invocation" — all
-# three mean the tool got to the end of its work.
-FINISHED_STATUSES = {0, 1, 2}
+# These invocations report ordinary warnings with status 0. Compiler errors,
+# bad invocations and every other nonzero exit do not provide a valid verdict,
+# even if some diagnostics were emitted before the failure.
+FINISHED_STATUSES = {0}
 # The status rides in the cached text on this line so a warm run keeps the
 # verdict "this TU never finished". Annotating the cache rather than widening
 # its format keeps every existing .out file readable.
@@ -270,7 +275,7 @@ def status_of(out):
 TIMEOUT_STATUS = 124  # coreutils timeout(1)'s convention, so logs read familiarly
 
 def unfinished(status):
-    """True when the tool did not finish, i.e. its output is not a verdict."""
+    """True when the tool did not produce a successful, usable verdict."""
     return status not in FINISHED_STATUSES
 
 # The one line that explains an unfinished run, for the report. Purely
@@ -284,6 +289,29 @@ def summarize(out):
         if line.strip() and not line.startswith(STATUS_PREFIX):
             return line.strip()
     return 'no output'
+
+@contextlib.contextmanager
+def phase(name, **details):
+    # stdout is the verdict table. Progress must survive its pipe buffering and
+    # an outer CTest timeout, including a stall before the first table line.
+    info = ''.join(f' {key}={value}' for key, value in details.items())
+    started = time.monotonic()
+    print(f'lint: {name} start{info}', file=sys.stderr, flush=True)
+    try:
+        yield
+    finally:
+        print(f'lint: {name} end elapsed={time.monotonic() - started:.2f}s',
+              file=sys.stderr, flush=True)
+
+
+def report_status(tool, subject, status, out, cached=False):
+    # Report failures before later phases, cache writes or depfile handling can
+    # hide their actual status. Exemptions remain a separate gate decision.
+    if status:
+        source = ' (cached)' if cached else ''
+        print(f'lint: {tool}: {subject} exited {status}{source} — {summarize(out)}',
+              file=sys.stderr, flush=True)
+
 
 def sha(text):
     return hashlib.sha256(text.encode()).hexdigest()[:16]
@@ -396,20 +424,24 @@ def gcc_counts(srcs, versions, memo):
                 # output must never be replayed as a verdict.
                 tmp = depfile_path(e) + '.tmp'
                 out, status = run_status(cmd + f' -MD -MF {tmp}', e['directory'])
-                try:
-                    os.replace(tmp, depfile_path(e))
-                except OSError:
-                    parse_gcc(out, found)
-                    return (False, None)
-                # key from the fresh graph: a content change may have added or
-                # removed includes, so the pre-run key is not the one this
-                # output belongs to
-                key = tu_key(e, 'gcc', cmd, version, read_deps(e), memo)
-                out = f'{STATUS_PREFIX}{status}\n' + out
-                cache_write('gcc', key, out)
+        else:
+            status = status_of(out)
+        report_status('gcc', rel_to_root(e['file']), status, out, cached=hit)
+        if unfinished(status):
+            crashes.append((e['file'], status, summarize(out)))
+        if not hit and not NOCACHE:
+            try:
+                os.replace(tmp, depfile_path(e))
+            except OSError:
+                parse_gcc(out, found)
+                return (False, None)
+            # key from the fresh graph: a content change may have added or
+            # removed includes, so the pre-run key is not the one this
+            # output belongs to
+            key = tu_key(e, 'gcc', cmd, version, read_deps(e), memo)
+            out = f'{STATUS_PREFIX}{status}\n' + out
+            cache_write('gcc', key, out)
         parse_gcc(out, found)
-        if unfinished(status_of(out)):
-            crashes.append((e['file'], status_of(out), summarize(out)))
         return (hit, key)
     def parse_gcc(out, found):
         for line in out.splitlines():
@@ -418,7 +450,8 @@ def gcc_counts(srcs, versions, memo):
                 found[m.group(3)].add((m.group(1), m.group(2)))
     # one gcc process per core by default; LINT_JOBS caps it (scripts/lint_jobs.py).
     # No memory limit: a syntax-only gcc pass is small next to the AST tools.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=lint_workers()) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=lint_workers()) as ex, \
+            phase('gcc', tus=len(srcs), workers=ex._max_workers):
         results = list(ex.map(one, srcs))
     if not NOCACHE:
         cache_gc('gcc', {k for _, k in results if k}, '.out')
@@ -442,6 +475,10 @@ def clazy_counts(srcs, version, memo):
         if not hit:
             out, status = run_status([resolve('clazy-standalone'), '-p', BUILD, '--checks=' + CLAZY_CHECKS, e['file']],
                                      ROOT)
+        else:
+            status = status_of(out)
+        report_status('clazy', rel_to_root(e['file']), status, out, cached=hit)
+        if not hit:
             # The status is cached with the output: a crashed TU stays visible
             # on a warm run instead of becoming a silent zero once cached.
             out = f'{STATUS_PREFIX}{status}\n' + out
@@ -456,15 +493,16 @@ def clazy_counts(srcs, version, memo):
                 if m.group(3) == 'non-pod-global-static' and '/tests/' in m.group(1).replace('\\', '/'):
                     continue
                 found[m.group(3)].add((m.group(1), m.group(2)))
-        if unfinished(status_of(out)):
-            crashes.append((e['file'], status_of(out), summarize(out)))
+        if unfinished(status):
+            crashes.append((e['file'], status, summarize(out)))
         return (hit, key)
     # at most 8, not nproc: clazy is clang-tidy and each TU pays for the AST
     # twice (~411 MiB peak RSS). Measured on 133 TUs: 4 workers 114s, 8 workers
     # 64s, 16 workers 54s — past 8 the returns flatten (memory-bandwidth/
     # header-I/O contention). LINT_JOBS and free memory cap it further
     # (scripts/lint_jobs.py): 450 MiB is the measured peak plus headroom.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=lint_workers(ceiling=8, per_worker_mib=450)) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=lint_workers(ceiling=8, per_worker_mib=450)) as ex, \
+            phase('clazy', tus=len(srcs), workers=ex._max_workers):
         results = list(ex.map(one, srcs))
     if not NOCACHE:
         cache_gc('clazy', {k for _, k in results if k}, '.out')
@@ -488,6 +526,10 @@ def clang_tidy_counts(srcs, version, memo):
             # declaration lives — measured: a probe field in cache.h passed
             # unseen until the filter moved into the project config.
             out, status = run_status([resolve('clang-tidy'), '-p', BUILD, '--checks=' + TIDY_CHECKS, '--quiet', e['file']], ROOT)
+        else:
+            status = status_of(out)
+        report_status('clang-tidy', rel_to_root(e['file']), status, out, cached=hit)
+        if not hit:
             out = f'{STATUS_PREFIX}{status}\n' + out
             cache_write('clang-tidy', key, out)
         for line in out.splitlines():
@@ -509,11 +551,12 @@ def clang_tidy_counts(srcs, version, memo):
                 if any(s in m.group(1) for s in SKIP):
                     continue
                 found[m.group(3)].add((m.group(1), m.group(2)))
-        if unfinished(status_of(out)):
-            crashes.append((e['file'], status_of(out), summarize(out)))
+        if unfinished(status):
+            crashes.append((e['file'], status, summarize(out)))
         return (hit, key)
     # the same AST cost and the same limits as clazy
-    with concurrent.futures.ThreadPoolExecutor(max_workers=lint_workers(ceiling=8, per_worker_mib=450)) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=lint_workers(ceiling=8, per_worker_mib=450)) as ex, \
+            phase('clang-tidy', tus=len(srcs), workers=ex._max_workers):
         results = list(ex.map(one, srcs))
     if not NOCACHE:
         cache_gc('clang-tidy', {k for _, k in results if k}, '.out')
@@ -555,6 +598,7 @@ def cppcheck_counts():
            '--enable=warning,performance,portability', '--inline-suppr']
     cwd = os.path.abspath(BUILD)
     out, status = run_status(cmd, cwd)
+    report_status('cppcheck', f'{len(kept)} TUs', status, out)
     # cppcheck scans the whole tree in one process, so an unfinished run has no
     # per-file attribution; the coverage assertion below is what names the
     # damage. This is the coarser first question: did it get to the end at all?
@@ -608,9 +652,10 @@ def rel_to_root(path):
     return os.path.relpath(path, ROOT)
 
 def main():
-    srcs = entries()
-    versions = dict(instrument_versions(srcs))
-    fp = fingerprint(srcs)
+    with phase('initialization'):
+        srcs = entries()
+        versions = dict(instrument_versions(srcs))
+        fp = fingerprint(srcs)
     print(f'{len(srcs)} translation units, build dir {BUILD}, instrument {fp}')
     memo = {}
     gcc, gcc_crashes = gcc_counts(srcs, versions, memo)
@@ -626,7 +671,9 @@ def main():
     tidy_found, tidy_crashes = clang_tidy_counts(srcs, versions['clang-tidy'], memo)
     now.update({('clazy', k): v for k, v in show('clazy', clazy_found).items()})
     now.update({('clang-tidy', k): v for k, v in show('clang-tidy', tidy_found).items()})
-    now.update({('cppcheck', k): v for k, v in show('cppcheck', cppcheck_counts()).items()})
+    with phase('cppcheck', tus=len(srcs), workers=1):
+        cppcheck_found = cppcheck_counts()
+    now.update({('cppcheck', k): v for k, v in show('cppcheck', cppcheck_found).items()})
     print('\ngcc, families the build fails on:')
     for check in sorted(GATED):
         print(f'  {gated.get(check, 0):6d}  {check}')

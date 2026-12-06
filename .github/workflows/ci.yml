@@ -98,14 +98,15 @@ jobs:
           restore-keys: |
             ccache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml', 'scripts/install-llvm.sh') }}-
       # the lint gate's per-TU verdict cache (build/linux/.lint-cache): the cold scan
-      # is minutes per tool over 155 TUs, and CI was paying it on every push.
+      # is minutes per tool over the tree, and CI was paying it on every push.
       # Same pattern as ccache — the key carries the commit, restore-keys
       # falls back to the newest cache from this workflow, so an unchanged
       # TU's verdict survives and a changed one rescans. lint.py hashes the
       # TU and its depfile headers into the key, so a stale restore can never
       # answer for a file that moved.
-      - name: lint cache
-        uses: actions/cache@v4
+      - name: restore lint cache
+        id: lint-cache
+        uses: actions/cache/restore@v4
         with:
           path: build/linux/.lint-cache
           key: lint-cache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml', 'scripts/install-llvm.sh') }}-${{ github.sha }}
@@ -117,6 +118,13 @@ jobs:
           cmake --preset linux -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: build, suites and gates
         run: cmake --build --preset check-linux --parallel "$(nproc)"
+      # A failed gate must not discard the completed per-TU work.
+      - name: save lint cache
+        if: always() && steps.lint-cache.outcome == 'success' && steps.lint-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/linux/.lint-cache
+          key: ${{ steps.lint-cache.outputs.cache-primary-key }}
 
   deep-checks:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
