@@ -307,7 +307,13 @@ example `cmake --preset linux -DCMAKE_PREFIX_PATH=/opt/qt/<version>/gcc_64`.
 Keep machine paths, compiler launchers, install prefixes and local environment
 in an ignored `CMakeUserPresets.json` inheriting a shared preset, or pass them
 on the command line. They do not belong in the shared presets or shell
-wrappers. CMake preserves these cache choices on subsequent builds. When
+wrappers. `CMakePresets.json` is tracked and is the shared reference. To start
+local overrides, copy `CMakeUserPresets.json.example` to `CMakeUserPresets.json`
+and edit the matching platform's preset. For example, `cmake --preset local-linux`
+followed by `cmake --build --preset check-local-linux --parallel 4` uses a separate
+`build/local-linux` tree; Windows has the corresponding `local-windows-clang64`
+presets. The example only changes the install prefix; add toolchain or Qt paths
+there if needed. CMake preserves these cache choices on subsequent builds. When
 switching an existing build tree to another compiler, use
 `cmake --preset linux --fresh`; an internal compiler-change reconfigure can
 discard preset cache values such as the build type and lint setting.

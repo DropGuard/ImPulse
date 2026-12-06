@@ -1,0 +1,31 @@
+{
+  "version": 5,
+  "configurePresets": [
+    {
+      "name": "local-linux",
+      "displayName": "Local Linux configuration",
+      "inherits": "linux",
+      "cacheVariables": {
+        "CMAKE_INSTALL_PREFIX": "$env{HOME}/.local"
+      }
+    },
+    {
+      "name": "local-windows-clang64",
+      "displayName": "Local Windows MSYS2 CLANG64 configuration",
+      "inherits": "windows-clang64",
+      "cacheVariables": {
+        "CMAKE_INSTALL_PREFIX": "$env{USERPROFILE}/ImPulse"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "local-linux", "configurePreset": "local-linux" },
+    { "name": "check-local-linux", "configurePreset": "local-linux", "targets": ["check"] },
+    { "name": "local-windows-clang64", "configurePreset": "local-windows-clang64" },
+    { "name": "check-local-windows-clang64", "configurePreset": "local-windows-clang64", "targets": ["check"] }
+  ],
+  "testPresets": [
+    { "name": "local-linux", "configurePreset": "local-linux", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} },
+    { "name": "local-windows-clang64", "configurePreset": "local-windows-clang64", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} }
+  ]
+}
