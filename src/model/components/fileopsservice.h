@@ -18,7 +18,8 @@ class FileOpsService : public QObject {
     using OperationId = quint64;
     enum class Mode {
         Copy,
-        Move
+        Move,
+        Rename
     };
     Q_ENUM(Mode)
     enum class RemovalMode {
@@ -85,6 +86,9 @@ class FileOpsService : public QObject {
     // Both share the transfer busy state, progress, cancellation and reporting;
     // removal ItemResults have an empty destinationPath.
     OperationId startRemoval(const QStringList &sources, RemovalMode mode);
+    // Rename a single entry beneath its current parent. Filesystem access is
+    // deferred to the worker; directories are neither scanned nor merged.
+    OperationId startRename(const QString &source, const QString &newName);
     bool busy() const;
     // Zero means the current operation. Cancellation retains completed items.
     void cancel(OperationId operationId = 0);
@@ -108,6 +112,7 @@ class FileOpsService : public QObject {
     struct WorkerState;
     struct Report;
     struct Operation;
+    OperationId beginOperation(std::shared_ptr<WorkerState> state);
     void submitNext();
     void acceptReport(const std::shared_ptr<Report> &report);
     void finish();

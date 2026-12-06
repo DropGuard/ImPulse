@@ -1,9 +1,9 @@
 /*
  * Core's file operations, as an object: delete and trash, rename, reload,
  * copy and move (quick, current-file and interactive, files and directory
- * trees), reveal in the file manager, the open dialog. Owns no state of its
- * own: it reads State and the selection, acts on the model, and asks the
- * user through the dialog and overlay seams. The coordinator's kernel — the
+ * trees), reveal in the file manager, the open dialog. It owns the active
+ * operation's UI context, reads State and the selection, acts on the model,
+ * and asks the user through the dialog and overlay seams. The coordinator's kernel — the
  * display sink and the info projection — is NOT owned: a failed move or
  * remove restores the image through INavigationHost. The listing
  * materializes on first load, so the model arrives via attachModel.
@@ -38,6 +38,7 @@
 #include <QPointer>
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 namespace {
 #ifdef Q_OS_WIN
@@ -136,26 +137,13 @@ void FileOpsController::reloadImage(const QString &filePath) {
 }
 
 void FileOpsController::renameCurrentSelection(const QString &newName) {
-    // Nothing is armed here: the watcher pairs the move into one displacement,
-    // and NavigationController::onFilesReconciled follows it for the file on
-    // screen — an in-app rename and an external one take the same path and get
-    // the same result.
     const QString oldPath = m_selection.selectedPath();
     if(!m_model->listing().fileCount() || newName.isEmpty() || oldPath.isEmpty())
         return;
-    FileOpResult result;
-    m_model->renameEntry(oldPath, newName, false, result);
-    if(result == FileOpResult::DESTINATION_DIR_EXISTS) {
-        m_overlays->toggleRenameOverlay(newName);
-    } else if(result == FileOpResult::DESTINATION_FILE_EXISTS) {
-        if(m_ui->showConfirmation(tr("File exists"), tr("Overwrite file?"))) {
-            m_model->renameEntry(oldPath, newName, true, result);
-        } else {
-            // show rename dialog again
-            m_overlays->toggleRenameOverlay(newName);
-        }
-    }
-    outputError(result);
+    // The watcher follows successful renames just as it follows external moves.
+    const auto image = samePath(oldPath, m_state.currentFilePath) ? m_model->cachedImage(oldPath) : nullptr;
+    const bool releaseCurrent = image && (image->type() == ANIMATED || image->type() == VIDEO);
+    startFileOperation({oldPath}, newName, FileOpsService::Mode::Rename, {}, tr("Rename"), releaseCurrent);
 }
 
 void FileOpsController::startRemoval(const QStringList &paths, FileOpsService::RemovalMode mode) {
@@ -166,46 +154,58 @@ void FileOpsController::startRemoval(const QStringList &paths, FileOpsService::R
         m_overlays->showMessage(tr("Another file operation is already running."));
         return;
     }
-    m_failureReport.clear();
-    m_removalMode = mode;
-    m_removalTotal = quint64(paths.size());
-    m_removalSucceeded = 0;
-    m_quickCopy = false;
-    m_currentImageClosed = false;
-    m_currentSourceRemoved = false;
-    m_activeTitle = mode == FileOpsService::RemovalMode::Permanent ? tr("Delete permanently") : tr("Move to trash");
-    m_activeSource = m_state.currentFilePath;
-    const auto pathContainsCurrent = [this](const QString &path) {
-        return sameOrBelow(m_activeSource, path);
+    const QString source = m_state.currentFilePath;
+    const QString title =
+        mode == FileOpsService::RemovalMode::Permanent ? tr("Delete permanently") : tr("Move to trash");
+    const auto pathContainsCurrent = [&source](const QString &path) {
+        return sameOrBelow(source, path);
     };
+    bool releaseCurrent = false;
     if(m_model && std::any_of(paths.cbegin(), paths.cend(), pathContainsCurrent)) {
-        const auto image = m_model->cachedImage(m_activeSource);
-        m_currentImageClosed = image && (image->type() == ANIMATED || image->type() == VIDEO);
+        const auto image = m_model->cachedImage(source);
+        releaseCurrent = image && (image->type() == ANIMATED || image->type() == VIDEO);
     }
     // The first worker only scans. It cannot reach a mutation until its report
     // is accepted here, after the current decoder has released its file.
     const auto id = m_fileOps.startRemoval(paths, mode);
-    m_activeOperation = id;
-    if(id == 0)
+    if(!prepareOperation(id, Removal{mode, quint64(paths.size())}, source, title, releaseCurrent))
         return;
-    QPointer<FileOpsController> guard(this);
-    if(m_currentImageClosed) {
-        m_view->setUpdatesEnabled(false);
-        if(!guard || guard->m_activeOperation != id)
-            return;
-        m_view->closeImage();
-        if(!guard || guard->m_activeOperation != id)
-            return;
-    }
-    if(guard && guard->m_activeOperation == id)
-        onFileOperationProgress(id, 0, 0, {});
+    onFileOperationProgress(id, 0, 0, {});
 }
 
-void FileOpsController::outputError(const FileOpResult &error) const {
-    if(error == FileOpResult::SUCCESS || error == FileOpResult::NOTHING_TO_DO)
-        return;
-    m_overlays->showError(FileOperations::decodeResult(error));
-    qDebug() << FileOperations::decodeResult(error);
+bool FileOpsController::prepareOperation(FileOpsService::OperationId operationId, OperationKind kind,
+                                         const QString &source, const QString &title, bool releaseCurrent) {
+    if(operationId == 0)
+        return false;
+    m_activeUiOperation.emplace(ActiveUiOperation{operationId, ++m_startedGeneration, std::move(kind), source, title,
+                                                  releaseCurrent ? MediaRelease::Requested : MediaRelease::Unneeded});
+    return releaseCurrentImage(operationId);
+}
+
+bool FileOpsController::hasActiveOperation(FileOpsService::OperationId operationId) const {
+    return m_activeUiOperation && m_activeUiOperation->id == operationId;
+}
+
+bool FileOpsController::releaseCurrentImage(FileOpsService::OperationId operationId) {
+    if(!m_activeUiOperation || m_activeUiOperation->id != operationId)
+        return false;
+    if(m_activeUiOperation->mediaRelease != MediaRelease::Requested)
+        return true;
+    QPointer<FileOpsController> guard(this);
+    m_activeUiOperation->mediaRelease = MediaRelease::UpdatesDisabled;
+    m_view->setUpdatesEnabled(false);
+    if(!guard || !m_activeUiOperation || m_activeUiOperation->id != operationId)
+        return false;
+    if(!samePath(m_state.currentFilePath, m_activeUiOperation->source)) {
+        m_activeUiOperation->mediaRelease = MediaRelease::Unneeded;
+        m_view->setUpdatesEnabled(true);
+        return guard && guard->hasActiveOperation(operationId);
+    }
+    // closeImage tears down before notifying observers. Commit that release
+    // before entering it, so a synchronous cancellation can restore the media.
+    m_activeUiOperation->mediaRelease = MediaRelease::Closed;
+    m_view->closeImage();
+    return guard && guard->hasActiveOperation(operationId);
 }
 
 // A batch reports its failures, not just its successes (#467): a selection
@@ -312,60 +312,43 @@ void FileOpsController::copyCurrentFile(const QString &destDirectory) {
     startFileOperation({source}, destDirectory, FileOpsService::Mode::Copy, {}, tr("Copy"));
 }
 
-FileOpsService::OperationId
-FileOpsController::startFileOperation(const QList<QString> &paths, const QString &destDirectory,
-                                      FileOpsService::Mode mode, const FileOpsService::Options &options,
-                                      const QString &title, bool currentMove, bool quickCopy) {
+FileOpsService::OperationId FileOpsController::startFileOperation(const QList<QString> &paths,
+                                                                  const QString &destination, FileOpsService::Mode mode,
+                                                                  const FileOpsService::Options &options,
+                                                                  const QString &title, bool releaseCurrent,
+                                                                  bool quickCopy) {
     if(paths.isEmpty())
         return 0;
     if(m_fileOps.busy()) {
         m_overlays->showMessage(tr("Another file operation is already running."));
         return 0;
     }
-    m_failureReport.clear();
-    m_removalMode.reset();
-    m_removalTotal = 0;
-    m_removalSucceeded = 0;
-    m_activeMode = mode;
-    m_currentImageClosed = currentMove;
-    m_currentSourceRemoved = false;
-    m_quickCopy = quickCopy;
-    m_activeTitle = title;
-    m_activeSource = paths.constFirst();
-    const auto id = m_fileOps.start(QStringList(paths), destDirectory, mode, options);
-    if(id == 0) {
-        m_activeSource.clear();
-        m_currentImageClosed = false;
-        return 0;
-    }
-    m_activeOperation = id;
-    QPointer<FileOpsController> guard(this);
-    if(currentMove) {
-        m_view->setUpdatesEnabled(false);
-        if(!guard || guard->m_activeOperation != id)
-            return 0;
-        m_view->closeImage();
-        if(!guard || guard->m_activeOperation != id)
-            return 0;
-    }
-    return id;
+    const auto id = mode == FileOpsService::Mode::Rename
+                        ? m_fileOps.startRename(paths.constFirst(), destination)
+                        : m_fileOps.start(QStringList(paths), destination, mode, options);
+    return prepareOperation(id, Transfer{mode, quickCopy}, paths.constFirst(), title,
+                            releaseCurrent && samePath(paths.constFirst(), m_state.currentFilePath))
+               ? id
+               : 0;
 }
 
 void FileOpsController::onFileOperationProgress(FileOpsService::OperationId operationId, quint64 completed,
                                                 quint64 total, const QString &currentPath) {
-    if(operationId != m_activeOperation || !m_ui)
+    if(!m_activeUiOperation || m_activeUiOperation->id != operationId || !m_ui)
         return;
     const int done = int(std::min<quint64>(completed, quint64(std::numeric_limits<int>::max())));
     const int count = int(std::min<quint64>(total, quint64(std::numeric_limits<int>::max())));
-    m_ui->showFileOperationProgress(m_activeTitle, currentPath, done, count, false, [this, operationId] {
-        if(operationId == m_activeOperation)
-            cancelFileOperation();
+    const QString title = m_activeUiOperation->title;
+    QPointer<FileOpsController> guard(this);
+    m_ui->showFileOperationProgress(title, currentPath, done, count, false, [guard, operationId] {
+        if(guard && guard->hasActiveOperation(operationId))
+            guard->cancelFileOperation();
     });
 }
 
 void FileOpsController::onFileOperationConflict(FileOpsService::OperationId operationId,
                                                 const FileOpsService::Conflict &conflict) {
-    if(operationId != m_activeOperation || !m_ui)
+    if(!m_activeUiOperation || m_activeUiOperation->id != operationId || !m_ui)
         return;
     FileReplaceMode mode = FILE_TO_FILE;
     if(conflict.sourceDirectory && conflict.destinationDirectory)
@@ -374,11 +357,13 @@ void FileOpsController::onFileOperationConflict(FileOpsService::OperationId oper
         mode = DIR_TO_FILE;
     else if(conflict.destinationDirectory)
         mode = FILE_TO_DIR;
+    const auto *transfer = std::get_if<Transfer>(&m_activeUiOperation->kind);
+    const bool allowRename = !transfer || transfer->mode != FileOpsService::Mode::Rename;
     QPointer<FileOpsController> guard(this);
     m_ui->requestFileReplacement(
-        conflict.sourcePath, conflict.destinationPath, mode, true,
+        conflict.sourcePath, conflict.destinationPath, mode, allowRename,
         [guard, operationId, conflictId = conflict.id](const DialogResult &answer) {
-            if(!guard || guard->m_activeOperation != operationId)
+            if(!guard || !guard->hasActiveOperation(operationId))
                 return;
             if(answer.cancel) {
                 guard->m_fileOps.cancel(operationId);
@@ -393,65 +378,53 @@ void FileOpsController::onFileOperationConflict(FileOpsService::OperationId oper
 
 void FileOpsController::onFileOperationItem(FileOpsService::OperationId operationId,
                                             const FileOpsService::ItemResult &item) {
-    if(operationId != m_activeOperation)
+    if(!m_activeUiOperation || m_activeUiOperation->id != operationId)
         return;
-    if(!item.skipped && item.result == FileOpResult::SUCCESS && m_removalMode && item.selectedRoot)
-        ++m_removalSucceeded;
-    if(item.sourceRemoved && m_currentImageClosed &&
-       (samePath(item.requestedSourcePath, m_activeSource) ||
-        (m_removalMode == FileOpsService::RemovalMode::Trash && sameOrBelow(m_activeSource, item.requestedSourcePath))))
-        m_currentSourceRemoved = true;
+    auto &operation = *m_activeUiOperation;
+    auto *removal = std::get_if<Removal>(&operation.kind);
+    if(!item.skipped && item.result == FileOpResult::SUCCESS && removal && item.selectedRoot)
+        ++removal->succeeded;
+    if(item.sourceRemoved && operation.mediaRelease == MediaRelease::Closed &&
+       (samePath(item.requestedSourcePath, operation.source) ||
+        (removal && removal->mode == FileOpsService::RemovalMode::Trash &&
+         sameOrBelow(operation.source, item.requestedSourcePath))))
+        operation.sourceRemoved = true;
     const bool warning = item.result == FileOpResult::SOURCE_NOT_REMOVED ||
                          (item.result == FileOpResult::SUCCESS && !item.result.detail.isEmpty());
     if((item.result != FileOpResult::SUCCESS && !item.skipped) || warning) {
         const QString paths =
-            m_removalMode ? item.sourcePath : item.sourcePath + QStringLiteral(" -> ") + item.destinationPath;
-        m_failureReport.append(paths + QStringLiteral(": ") + FileOperations::decodeResult(item.result));
+            removal ? item.sourcePath : item.sourcePath + QStringLiteral(" -> ") + item.destinationPath;
+        operation.failureReport.append(paths + QStringLiteral(": ") + FileOperations::decodeResult(item.result));
     }
 }
 
 void FileOpsController::onFileOperationFinished(FileOpsService::OperationId operationId,
                                                 const FileOpsService::Summary &summary) {
-    if(operationId != m_activeOperation)
+    if(!m_activeUiOperation || m_activeUiOperation->id != operationId)
         return;
 
-    const bool currentImageClosed = m_currentImageClosed;
-    const bool currentSourceRemoved = m_currentSourceRemoved;
-    const auto removalMode = m_removalMode;
-    const quint64 removalTotal = m_removalTotal;
-    const quint64 removalSucceeded = m_removalSucceeded;
-    const bool quickCopy = m_quickCopy;
-    const FileOpsService::Mode mode = m_activeMode;
-    const QString source = m_activeSource;
-    const QStringList failureReport = m_failureReport;
-
-    // UI callbacks can start another operation. Retire this operation first,
-    // and stop touching the UI if a callback replaces it or destroys its owner.
-    m_activeOperation = 0;
-    m_removalMode.reset();
-    m_removalTotal = 0;
-    m_removalSucceeded = 0;
-    m_activeSource.clear();
-    m_failureReport.clear();
-    m_currentImageClosed = false;
-    m_currentSourceRemoved = false;
-    m_quickCopy = false;
+    // Retire every private field before entering UI callbacks. A replacement
+    // operation can also finish inside one callback, so idle alone is not enough.
+    const ActiveUiOperation operation = std::move(*m_activeUiOperation);
+    m_activeUiOperation.reset();
     QPointer<FileOpsController> guard(this);
-    const auto stillIdle = [&guard] {
-        return guard && guard->m_activeOperation == 0;
+    const auto stillIdle = [&guard, generation = operation.generation] {
+        return guard && !guard->m_activeUiOperation && guard->m_startedGeneration == generation;
     };
+    const QStringList &failureReport = operation.failureReport;
 
-    if(currentImageClosed) {
+    if(operation.mediaRelease == MediaRelease::UpdatesDisabled || operation.mediaRelease == MediaRelease::Closed) {
         m_view->setUpdatesEnabled(true);
         if(!stillIdle())
             return;
         // Skip, no-op, cancellation and SOURCE_NOT_REMOVED leave the source
         // available. Restore it only if navigation still points at that file.
-        if(!currentSourceRemoved && samePath(m_state.currentFilePath, source)) {
-            if(auto held = m_model ? m_model->cachedImage(source) : nullptr)
+        if(operation.mediaRelease == MediaRelease::Closed && !operation.sourceRemoved &&
+           samePath(m_state.currentFilePath, operation.source)) {
+            if(auto held = m_model ? m_model->cachedImage(operation.source) : nullptr)
                 m_host->guiSetImage(held);
             else if(m_model)
-                m_model->load(source, true);
+                m_model->load(operation.source, true);
             if(!stillIdle())
                 return;
             m_host->updateInfoString();
@@ -470,20 +443,20 @@ void FileOpsController::onFileOperationFinished(FileOpsService::OperationId oper
         if(!stillIdle())
             return;
     }
-    if(removalMode) {
+    if(const auto *removal = std::get_if<Removal>(&operation.kind)) {
         if(summary.cancelled) {
             m_overlays->showMessage(
-                *removalMode == FileOpsService::RemovalMode::Permanent
+                removal->mode == FileOpsService::RemovalMode::Permanent
                     ? tr("Deletion cancelled. Removed: %1 entries; completed deletions cannot be undone.")
                           .arg(summary.succeeded)
-                    : tr("Move to trash cancelled. Moved to trash: %1 items.").arg(removalSucceeded));
-        } else if(removalTotal > 1) {
-            reportBatchRemoval(*removalMode == FileOpsService::RemovalMode::Permanent ? tr("Removed: ")
-                                                                                      : tr("Moved to trash: "),
-                               removalTotal, removalSucceeded);
-        } else if(removalSucceeded == 1) {
+                    : tr("Move to trash cancelled. Moved to trash: %1 items.").arg(removal->succeeded));
+        } else if(removal->total > 1) {
+            reportBatchRemoval(removal->mode == FileOpsService::RemovalMode::Permanent ? tr("Removed: ")
+                                                                                       : tr("Moved to trash: "),
+                               removal->total, removal->succeeded);
+        } else if(removal->succeeded == 1) {
             m_overlays->showMessageSuccess(
-                *removalMode == FileOpsService::RemovalMode::Permanent ? tr("File removed") : tr("Moved to trash"));
+                removal->mode == FileOpsService::RemovalMode::Permanent ? tr("File removed") : tr("Moved to trash"));
         } else if(!failureReport.isEmpty()) {
             m_overlays->showError(failureReport.constFirst());
         }
@@ -493,23 +466,30 @@ void FileOpsController::onFileOperationFinished(FileOpsService::OperationId oper
                                           failureReport);
         return;
     }
+    const auto &transfer = std::get<Transfer>(operation.kind);
     if(!failureReport.isEmpty()) {
         if(m_ui)
             m_ui->showFileOperationReport(tr("File operation completed with warnings or failures."), failureReport);
-    } else if(quickCopy && summary.skipped > 0 && summary.succeeded == 0) {
+    } else if(transfer.quickCopy && summary.skipped > 0 && summary.succeeded == 0) {
         m_overlays->showMessage(tr("Already in the quick copy folder"));
     } else if(summary.cancelled) {
         m_overlays->showMessage(tr("File operation cancelled."));
     } else if(summary.failed == 0 && summary.skipped > 0 && summary.succeeded == 0) {
         m_overlays->showMessage(tr("File operation skipped."));
     } else if(summary.failed == 0 && summary.succeeded > 0) {
-        m_overlays->showMessageSuccess(mode == FileOpsService::Mode::Move ? tr("File moved.") : tr("File copied."));
+        QString message;
+        switch(transfer.mode) {
+        case FileOpsService::Mode::Copy: message = tr("File copied."); break;
+        case FileOpsService::Mode::Move: message = tr("File moved."); break;
+        case FileOpsService::Mode::Rename: message = tr("File renamed."); break;
+        }
+        m_overlays->showMessageSuccess(message);
     }
 }
 
 void FileOpsController::cancelFileOperation() {
-    if(m_activeOperation != 0)
-        m_fileOps.cancel(m_activeOperation);
+    if(m_activeUiOperation)
+        m_fileOps.cancel(m_activeUiOperation->id);
 }
 
 bool FileOpsController::fileOperationBusy() const {
@@ -517,6 +497,10 @@ bool FileOpsController::fileOperationBusy() const {
 }
 
 void FileOpsController::showRenameDialog() {
+    if(m_fileOps.busy()) {
+        m_overlays->showMessage(tr("Another file operation is already running."));
+        return;
+    }
     if(m_model->listing().isEmpty())
         return;
     QFileInfo fi(m_selection.selectedPath());

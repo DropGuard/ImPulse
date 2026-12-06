@@ -29,6 +29,7 @@
 #include <QTimer>
 #include "components/directorymanager/enginebridge.h"
 #include "components/directorymodel.h"
+#include "components/fileopsservice.h"
 
 class TestPixelHandoff : public ::testing::Test, protected EngineStackFixture {
   protected:
@@ -886,9 +887,18 @@ TEST_F(TestPixelHandoff, aFullPixelsRequestCancelsAfterItsRowIsRenamed) {
     model.requestFullPixels(path, &receiver, [&result](DirectoryModel::PixelResult value) {
         result = std::move(value);
     });
-    FileOpResult renamedResult;
-    model.renameEntry(path, "renamed-pixels.png", false, renamedResult);
-    ASSERT_EQ(renamedResult, FileOpResult::SUCCESS);
+    // Keep the decode queued while the independent file-operation worker commits.
+    WorkerPool renamePool(1);
+    FileOpsService service(renamePool);
+    QSignalSpy finished(&service, &FileOpsService::finished);
+    const auto renameId = service.startRename(path, "renamed-pixels.png");
+    ASSERT_NE(renameId, 0U);
+    ASSERT_TRY_EQ_TIMEOUT(finished.count(), 1, 10000);
+    EXPECT_EQ(finished.at(0).at(0).toULongLong(), renameId);
+    const auto summary = qvariant_cast<FileOpsService::Summary>(finished.at(0).at(1));
+    ASSERT_EQ(summary.succeeded, 1U);
+    EXPECT_EQ(summary.failed, 0U);
+    EXPECT_FALSE(summary.cancelled);
     ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(renamed) && !model.listing().containsFile(path), 10000);
 
     hold.release();

@@ -446,14 +446,14 @@ TEST_F(TestFileOpsService, SameDeviceMoveDenialRestoresDestinationAndDoesNotCopy
 }
 
 TEST_F(TestFileOpsService, SameDeviceOverwriteMovePreservesFileIdentityAtUnicodePaths) {
-    const QString source = makeFile(QStringLiteral("来源/画像-Ж.txt"), "source identity");
-    const QString alias = path(QStringLiteral("别名-Ж.txt"));
+    const QString source = makeFile(QStringLiteral("来源/画像-Ж-\U0001F5BC.txt"), "source identity");
+    const QString alias = path(QStringLiteral("别名-Ж-\U0001F5BC.txt"));
     std::error_code error;
     std::filesystem::create_hard_link(coretest::nativePath(source), coretest::nativePath(alias), error);
     if(error)
         GTEST_SKIP() << "host cannot create a hard-link identity probe: " << error.message();
     const QString destinationDirectory = path(QStringLiteral("移動先"));
-    const QString destination = makeFile(QStringLiteral("移動先/画像-Ж.txt"), "old destination");
+    const QString destination = makeFile(QStringLiteral("移動先/画像-Ж-\U0001F5BC.txt"), "old destination");
     overwrite();
 
     ASSERT_NE(m_service.start({source}, destinationDirectory, FileOpsService::Mode::Move), 0U);
@@ -1823,4 +1823,88 @@ TEST_F(TestFileOpsService, PermanentRemovalDestructionAfterAnItemKeepsRemainingT
     EXPECT_FALSE(QFileInfo::exists(completedPath));
     EXPECT_TRUE(QFileInfo(path("folder")).isDir());
     EXPECT_EQ(QDir(path("folder")).entryList(QDir::Files).size(), 1);
+}
+
+TEST_F(TestFileOpsService, RenameDefersSourceLookupAndSharesTheBusyGate) {
+    QSemaphore entered, release;
+    m_pool.submit(PoolOwner::Maintenance, 2, std::make_unique<FunctionJob>([&] {
+                      entered.release();
+                      release.acquire();
+                  }));
+    const auto unblock = qScopeGuard([&] {
+        release.release();
+        m_pool.waitForOwner(PoolOwner::Maintenance);
+    });
+    ASSERT_TRUE(entered.tryAcquire(1, 5000));
+    const QString source = path("created-after-start.txt");
+    const QString destination = path("renamed.txt");
+    const auto id = m_service.startRename(source, "renamed.txt");
+    ASSERT_NE(id, 0U);
+    EXPECT_TRUE(m_service.busy());
+    EXPECT_EQ(m_service.startRename(source, "other.txt"), 0U);
+    EXPECT_EQ(m_service.startRemoval({source}, FileOpsService::RemovalMode::Permanent), 0U);
+    EXPECT_EQ(m_service.start({source}, path("copy"), FileOpsService::Mode::Copy), 0U);
+    EXPECT_TRUE(m_finished.empty());
+    EXPECT_FALSE(QFileInfo::exists(destination));
+    makeFile("created-after-start.txt", "late source");
+    release.release();
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    ASSERT_EQ(m_items.size(), 1U);
+    EXPECT_EQ(m_finished.front(), id);
+    EXPECT_EQ(m_summary.succeeded, 1U);
+    EXPECT_EQ(m_items.front().requestedSourcePath, source);
+    EXPECT_EQ(m_items.front().destinationPath, destination);
+    EXPECT_TRUE(m_items.front().selectedRoot);
+    EXPECT_TRUE(m_items.front().sourceRemoved);
+    EXPECT_FALSE(QFileInfo::exists(source));
+    EXPECT_EQ(contents(destination), QByteArray("late source"));
+}
+
+TEST_F(TestFileOpsService, RenameRechecksTheConflictKindBeforeAcceptingAnAnswer) {
+    const QString source = makeFile("source.txt", "source bytes");
+    const QString occupied = makeFile("occupied", "old target");
+    const auto id = m_service.startRename(source, "occupied");
+    ASSERT_NE(id, 0U);
+    ASSERT_TRY_EQ_TIMEOUT(m_conflicts.size(), 1U, 5000);
+    EXPECT_FALSE(m_conflicts.front().destinationDirectory);
+    m_service.resolve(id + 1, m_conflicts.front().id, FileOpsService::Resolution::Overwrite);
+    ASSERT_TRUE(QFile::remove(occupied));
+    makeFile("occupied/keep.txt", "keep target");
+    m_service.resolve(id, m_conflicts.front().id, FileOpsService::Resolution::Overwrite);
+    ASSERT_TRY_EQ_TIMEOUT(m_conflicts.size(), 2U, 5000);
+    EXPECT_TRUE(m_conflicts.back().destinationDirectory);
+    EXPECT_TRUE(m_items.empty());
+    m_service.resolve(id, m_conflicts.back().id, FileOpsService::Resolution::Rename, false, "../escape.txt");
+    EXPECT_TRUE(m_service.busy());
+    EXPECT_TRUE(m_finished.empty());
+    m_service.resolve(id, m_conflicts.back().id, FileOpsService::Resolution::Rename, false, "chosen.txt");
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    EXPECT_EQ(m_summary.succeeded, 1U);
+    EXPECT_EQ(contents(path("chosen.txt")), QByteArray("source bytes"));
+    EXPECT_EQ(contents(path("occupied/keep.txt")), QByteArray("keep target"));
+    EXPECT_FALSE(QFileInfo::exists(source));
+    EXPECT_TRUE(backups(m_home.path()).isEmpty());
+}
+
+TEST_F(TestFileOpsService, DirectoryRenameConflictsInsteadOfMergingAndReportsOnlyTheRoot) {
+    makeFile("source/subtree/child.txt", "child bytes");
+    makeFile("occupied/keep.txt", "target bytes");
+    const auto id = m_service.startRename(path("source"), "occupied");
+    ASSERT_NE(id, 0U);
+    ASSERT_TRY_EQ_TIMEOUT(m_conflicts.size(), 1U, 5000);
+    EXPECT_TRUE(m_conflicts.front().sourceDirectory);
+    EXPECT_TRUE(m_conflicts.front().destinationDirectory);
+    EXPECT_TRUE(m_items.empty());
+    m_service.resolve(id, m_conflicts.front().id, FileOpsService::Resolution::Rename, false, "renamed");
+    ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
+    ASSERT_EQ(m_items.size(), 1U);
+    EXPECT_EQ(m_summary.completed, 1U);
+    EXPECT_EQ(m_summary.succeeded, 1U);
+    EXPECT_EQ(m_items.front().sourcePath, path("source"));
+    EXPECT_TRUE(m_items.front().selectedRoot);
+    EXPECT_TRUE(m_items.front().sourceRemoved);
+    EXPECT_EQ(contents(path("renamed/subtree/child.txt")), QByteArray("child bytes"));
+    EXPECT_EQ(contents(path("occupied/keep.txt")), QByteArray("target bytes"));
+    EXPECT_FALSE(QFileInfo::exists(path("source")));
+    EXPECT_FALSE(QFileInfo::exists(path("occupied/subtree")));
 }

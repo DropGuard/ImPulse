@@ -37,7 +37,7 @@ std::filesystem::path nativePath(const QString &path) {
 #ifdef Q_OS_WIN
     return std::filesystem::path(path.toStdWString());
 #else
-    return std::filesystem::u8path(path.toUtf8().constData());
+    return std::filesystem::path(path.toUtf8().constData());
 #endif
 }
 
@@ -190,6 +190,7 @@ struct FileOpsService::WorkerState {
 
     QStringList sources;
     QString destinationDirectory;
+    QString renameName;
     Mode mode = Mode::Copy;
     std::optional<RemovalMode> removalMode;
     Options options;
@@ -283,8 +284,16 @@ struct FileOpsService::WorkerState {
         if(node.preflight != FileOpResult::SUCCESS)
             node.source = path;
         const QFileInfo info(node.source);
-        if(!removalMode)
+        if(mode == Mode::Rename) {
+            destinationDirectory = info.absolutePath();
+            node.destination = QDir(destinationDirectory).filePath(renameName);
+            if(node.preflight == FileOpResult::SUCCESS && !safeBasename(renameName)) {
+                node.preflight = FileOpResult::OTHER_ERROR;
+                node.preflight.detail = QStringLiteral("A rename requires a single nonempty filename.");
+            }
+        } else if(!removalMode) {
             node.destination = destinationDirectory + QLatin1Char('/') + info.fileName();
+        }
         node.kind = entryKind(info);
         node.modified = info.lastModified();
         node.accessed = info.lastRead();
@@ -302,7 +311,7 @@ struct FileOpsService::WorkerState {
         } else if(!removalMode && node.kind == Unsupported) {
             node.preflight = FileOpResult::OTHER_ERROR;
             node.preflight.detail = QStringLiteral("Unsupported source entry type: ") + node.source;
-        } else if(!removalMode && node.kind == Directory) {
+        } else if(!removalMode && mode != Mode::Rename && node.kind == Directory) {
             FileOpResult checked;
             const QString source = resolvedPath(node.source, checked);
             if(checked == FileOpResult::SUCCESS) {
@@ -318,7 +327,7 @@ struct FileOpsService::WorkerState {
         const int index = int(nodes.size());
         nodes.push_back(std::move(node));
         roots.push_back(index);
-        if(removalMode != RemovalMode::Trash && nodes.back().kind == Directory &&
+        if(mode != Mode::Rename && removalMode != RemovalMode::Trash && nodes.back().kind == Directory &&
            nodes.back().preflight == FileOpResult::SUCCESS)
             directories.push_back(index);
     }
@@ -536,7 +545,7 @@ struct FileOpsService::WorkerState {
         const QFileInfo source(node.source);
         // Recheck each real directory before mkdir: a destination ancestor can
         // have become a link after the scan, including an alias into the source.
-        if(node.kind == Directory) {
+        if(mode != Mode::Rename && node.kind == Directory) {
             FileOpResult checked;
             const QString from = resolvedPath(node.source, checked);
             const QString to = checked == FileOpResult::SUCCESS ? resolvedPath(node.destination, checked) : QString();
@@ -553,8 +562,11 @@ struct FileOpsService::WorkerState {
             }
         }
         const QFileInfo destination(node.destination);
+        const bool caseOnlyRename = mode == Mode::Rename &&
+                                    source.absoluteFilePath() != destination.absoluteFilePath() &&
+                                    equalPath(source.absoluteFilePath(), destination.absoluteFilePath());
         if(source.absoluteFilePath() == destination.absoluteFilePath() ||
-           (node.kind == RegularFile && entryKind(destination) == RegularFile &&
+           (!caseOnlyRename && node.kind == RegularFile && entryKind(destination) == RegularFile &&
             source.canonicalFilePath() == destination.canonicalFilePath())) {
             tasks.pop_back();
             result(report, task.node, FileOpResult::NOTHING_TO_DO, true);
@@ -562,8 +574,8 @@ struct FileOpsService::WorkerState {
             return;
         }
         const EntryKind destinationKind = entryKind(destination);
-        const bool merge = node.kind == Directory && destinationKind == Directory;
-        const bool collision = destinationKind != Missing && !merge;
+        const bool merge = mode != Mode::Rename && node.kind == Directory && destinationKind == Directory;
+        const bool collision = destinationKind != Missing && !merge && !caseOnlyRename;
         if(collision) {
             if(options.skipExisting || (confirmedNode == task.node && confirmedKind == int(destinationKind) &&
                                         resolution == Resolution::Skip)) {
@@ -629,6 +641,13 @@ struct FileOpsService::WorkerState {
         confirmedNode = -1;
         resolution.reset();
         tasks.pop_back();
+        if(mode == Mode::Rename) {
+            bool sourceRemoved = false;
+            const FileOpResult outcome =
+                FileOperations::renameEntryToPath(node.source, node.destination, overwrite, &sourceRemoved);
+            result(report, task.node, outcome, outcome == FileOpResult::NOTHING_TO_DO, sourceRemoved);
+            return;
+        }
         if(node.kind != Directory) {
             bool sourceRemoved = false;
             FileOpResult outcome = FileOperations::transferEntryToPath(node.source, node.destination,
@@ -713,7 +732,7 @@ struct FileOpsService::WorkerState {
         }
         if(!started) {
             started = true;
-            if(!removalMode) {
+            if(!removalMode && mode != Mode::Rename) {
                 destinationDirectory = resolvedPath(destinationDirectory, destinationCheck);
                 if(destinationDirectory.isEmpty() && destinationCheck == FileOpResult::SUCCESS) {
                     destinationCheck = FileOpResult::DESTINATION_DOES_NOT_EXIST;
@@ -849,30 +868,38 @@ FileOpsService::~FileOpsService() {
 
 FileOpsService::OperationId FileOpsService::start(const QStringList &sources, const QString &destinationDirectory,
                                                   Mode mode, const Options &options) {
-    Q_ASSERT(QThread::currentThread() == thread());
-    if(m_closing || busy() || sources.isEmpty())
+    if(mode == Mode::Rename)
         return 0;
-    m_operation = std::make_unique<Operation>();
-    m_operation->id = ++m_nextOperationId;
-    m_operation->state = std::make_shared<WorkerState>();
-    m_operation->state->sources = sources;
-    m_operation->state->destinationDirectory = destinationDirectory;
-    m_operation->state->mode = mode;
-    m_operation->state->options = options;
-    const OperationId id = m_operation->id;
-    submitNext();
-    return id;
+    auto state = std::make_shared<WorkerState>();
+    state->sources = sources;
+    state->destinationDirectory = destinationDirectory;
+    state->mode = mode;
+    state->options = options;
+    return beginOperation(std::move(state));
 }
 
 FileOpsService::OperationId FileOpsService::startRemoval(const QStringList &sources, RemovalMode mode) {
+    auto state = std::make_shared<WorkerState>();
+    state->sources = sources;
+    state->removalMode = mode;
+    return beginOperation(std::move(state));
+}
+
+FileOpsService::OperationId FileOpsService::startRename(const QString &source, const QString &newName) {
+    auto state = std::make_shared<WorkerState>();
+    state->sources = {source};
+    state->renameName = newName;
+    state->mode = Mode::Rename;
+    return beginOperation(std::move(state));
+}
+
+FileOpsService::OperationId FileOpsService::beginOperation(std::shared_ptr<WorkerState> state) {
     Q_ASSERT(QThread::currentThread() == thread());
-    if(m_closing || busy() || sources.isEmpty())
+    if(m_closing || busy() || state->sources.isEmpty())
         return 0;
     m_operation = std::make_unique<Operation>();
     m_operation->id = ++m_nextOperationId;
-    m_operation->state = std::make_shared<WorkerState>();
-    m_operation->state->sources = sources;
-    m_operation->state->removalMode = mode;
+    m_operation->state = std::move(state);
     const OperationId id = m_operation->id;
     submitNext();
     return id;

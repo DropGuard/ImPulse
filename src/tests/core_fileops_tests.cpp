@@ -18,6 +18,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <filesystem>
 #include <memory>
 #include <utility>
 
@@ -78,11 +79,20 @@ class RemovalView : public coretest::RecordingView {
   public:
     QList<bool> updateChanges;
     std::function<void()> onUpdatesDisabled;
+    std::function<void()> onUpdatesEnabled;
+    std::function<void()> onImageClosed;
 
     void setUpdatesEnabled(bool enabled) override {
         updateChanges << enabled;
         if(!enabled && onUpdatesDisabled)
             onUpdatesDisabled();
+        if(enabled && onUpdatesEnabled)
+            onUpdatesEnabled();
+    }
+    void closeImage() override {
+        coretest::RecordingView::closeImage();
+        if(onImageClosed)
+            onImageClosed();
     }
 };
 } // namespace
@@ -124,6 +134,90 @@ class TestCoreFileOps : public ::testing::Test, protected EngineStackFixture, pr
         m_alpha = QDir(m_base).filePath("alpha");
         EXPECT_TRUE(QDir().mkpath(m_alpha));
         writeImage(QDir(m_alpha).filePath("a.png"));
+    }
+
+    void exerciseDirectorySymlinkTransfer(bool move) {
+        SCOPED_TRACE(move ? "move directory tree" : "copy directory tree");
+        const QString source = QDir(m_base).filePath("srcdir");
+        const QString real = QDir(source).filePath("real");
+        const QString outside = QDir(m_base).filePath("outside");
+        const QString destination = QDir(m_base).filePath("destination");
+        ASSERT_TRUE(QDir().mkpath(real));
+        ASSERT_TRUE(QDir().mkpath(outside));
+        ASSERT_TRUE(QDir().mkpath(destination));
+        const QByteArray innerBytes("inside-tree contents");
+        const QByteArray outsideBytes("outside-tree contents must survive");
+        const QString inside = makeTxt(real, "inside.txt", innerBytes.constData());
+        const QString precious = makeTxt(outside, "precious.txt", outsideBytes.constData());
+        ASSERT_EQ(readTestFile(inside), innerBytes);
+        ASSERT_EQ(readTestFile(precious), outsideBytes);
+        const auto outsideIdentity = coretest::entryIdentity(outside);
+        const auto preciousIdentity = coretest::entryIdentity(precious);
+        ASSERT_TRUE(outsideIdentity.has_value());
+        ASSERT_TRUE(preciousIdentity.has_value());
+
+        // Internal, tree-external, and cyclic directory links all remain links.
+        // Native creation is essential on Windows; QFile::link makes .lnk files.
+        const std::pair<QString, QString> links[] = {{"linkdir", real}, {"external", outside}, {"real/up", source}};
+        for(const auto &[relative, target] : links) {
+            const QString link = QDir(source).filePath(relative);
+            const bool created = FileOperations::createSymlink(target, link);
+#ifdef Q_OS_WIN
+            if(!created)
+                GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
+#else
+            ASSERT_TRUE(created);
+#endif
+            ASSERT_TRUE(QFileInfo(link).isSymLink());
+            std::error_code error;
+            const auto text = std::filesystem::read_symlink(coretest::nativePath(link), error);
+            ASSERT_FALSE(error) << error.message();
+            ASSERT_EQ(text, coretest::nativePath(target));
+        }
+
+        if(move)
+            core().fileOps().interactiveMove({source}, destination);
+        else
+            core().fileOps().interactiveCopy({source}, destination);
+        ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
+
+        const QStringList rootEntries{"external", "linkdir", "real"};
+        const QStringList realEntries{"inside.txt", "up"};
+        const auto assertTree = [&](const QString &root) {
+            ASSERT_TRUE(QFileInfo(root).isDir());
+            ASSERT_FALSE(QFileInfo(root).isSymLink());
+            const QString realRoot = QDir(root).filePath("real");
+            ASSERT_TRUE(QFileInfo(realRoot).isDir());
+            ASSERT_FALSE(QFileInfo(realRoot).isSymLink());
+            EXPECT_EQ(readTestFile(QDir(realRoot).filePath("inside.txt")), innerBytes);
+            EXPECT_EQ(
+                QDir(root).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDir::Name),
+                rootEntries);
+            EXPECT_EQ(QDir(realRoot).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot,
+                                               QDir::Name),
+                      realEntries);
+            for(const auto &[relative, target] : links) {
+                const QString link = QDir(root).filePath(relative);
+                // The absolute internal/back links can dangle after a move:
+                // their original link text must still be preserved verbatim.
+                ASSERT_TRUE(QFileInfo(link).isSymLink()) << link.toStdString();
+                std::error_code error;
+                const auto text = std::filesystem::read_symlink(coretest::nativePath(link), error);
+                ASSERT_FALSE(error) << error.message();
+                EXPECT_EQ(text, coretest::nativePath(target));
+            }
+        };
+        ASSERT_NO_FATAL_FAILURE(assertTree(QDir(destination).filePath("srcdir")));
+        if(move) {
+            EXPECT_FALSE(coretest::entryIdentity(source).has_value()) << "the source tree entry must be removed";
+        } else {
+            ASSERT_NO_FATAL_FAILURE(assertTree(source));
+        }
+        EXPECT_EQ(coretest::entryIdentity(outside), outsideIdentity);
+        EXPECT_EQ(coretest::entryIdentity(precious), preciousIdentity);
+        EXPECT_EQ(readTestFile(precious), outsideBytes);
+        EXPECT_EQ(m_ui.replaceCalls, 0);
+        EXPECT_EQ(m_ui.confirmCalls, 0);
     }
 };
 
@@ -255,36 +349,7 @@ TEST_F(TestCoreFileOps, interactiveCopyPlacesFileWithoutDialogs) {
 // recursive copy treated it as a real subdirectory and copied the target's
 // contents — and a link back up the tree would recurse without end.
 TEST_F(TestCoreFileOps, interactiveCopyDoesNotFollowDirectorySymlinks) {
-
-    const QString srcDir = QDir(m_base).filePath("srcdir");
-    const QString realDir = QDir(srcDir).filePath("real");
-    EXPECT_TRUE(QDir().mkpath(realDir));
-    makeTxt(realDir, "inside.txt", "inner");
-    // a link to a sibling directory, and one pointing back at the parent.
-    // REAL symlinks via FileOperations::createSymlink: QFile::link writes a
-    // .lnk shortcut on Windows, which would test the copy against shortcut
-    // files. Where the host grants no link privilege, skip loudly - the same
-    // discipline as the unreadable-fixture skips.
-    if(!FileOperations::createSymlink(realDir, QDir(srcDir).filePath("linkdir")) ||
-       !FileOperations::createSymlink(srcDir, QDir(realDir).filePath("up")))
-        GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
-
-    const QString destDir = QDir(m_base).filePath("linkdst");
-    EXPECT_TRUE(QDir().mkpath(destDir));
-
-    core().fileOps().interactiveCopy({srcDir}, destDir);
-    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
-
-    // the real directory and its file arrive; the links arrive as links (or
-    // are skipped), and nothing recurses through them
-    EXPECT_TRUE(QFileInfo::exists(QDir(destDir).filePath("srcdir/real/inside.txt")));
-    // the link arrived as a link: if the copy had followed it, the destination
-    // would hold a real directory with the target's contents inside
-    const QFileInfo copiedLink(QDir(destDir).filePath("srcdir/linkdir"));
-    EXPECT_TRUE(copiedLink.isSymLink()) << "the copy followed a directory symlink";
-    EXPECT_EQ(copiedLink.symLinkTarget(), realDir);
-    // and the upward link did not recurse the copy into itself
-    EXPECT_TRUE(QFileInfo(QDir(destDir).filePath("srcdir/real/up")).isSymLink());
+    exerciseDirectorySymlinkTransfer(false);
 }
 
 TEST_F(TestCoreFileOps, interactiveCopyYesToAllSticksAcrossTheBatch) {
@@ -399,27 +464,7 @@ TEST_F(TestCoreFileOps, interactiveCopyDeclinedDirectoryOverwriteKeepsTheFile) {
 // The same guard on the move side: a directory holding a symlink to another
 // directory must move the link, not walk into the target.
 TEST_F(TestCoreFileOps, interactiveMoveDoesNotFollowDirectorySymlinks) {
-
-    const QString srcDir = QDir(m_base).filePath("mvsrcdir");
-    const QString realDir = QDir(srcDir).filePath("real");
-    EXPECT_TRUE(QDir().mkpath(realDir));
-    makeTxt(realDir, "inside.txt", "inner");
-    if(!FileOperations::createSymlink(realDir, QDir(srcDir).filePath("linkdir")) ||
-       !FileOperations::createSymlink(srcDir, QDir(realDir).filePath("up")))
-        GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
-
-    const QString destDir = QDir(m_base).filePath("mvdst");
-    EXPECT_TRUE(QDir().mkpath(destDir));
-
-    core().fileOps().interactiveMove({srcDir}, destDir);
-    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
-
-    EXPECT_TRUE(QFileInfo::exists(QDir(destDir).filePath("mvsrcdir/real/inside.txt")));
-    // The links moved as links, so nothing recursed. The source directory
-    // itself survives with no regular contents — removeDir refuses a
-    // non-empty directory, and a directory of links is still non-empty.
-    const QStringList left = QDir(srcDir).entryList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot);
-    EXPECT_TRUE(left.isEmpty()) << "the move left behind: " << left.join(", ").toStdString();
+    exerciseDirectorySymlinkTransfer(true);
 }
 
 TEST_F(TestCoreFileOps, interactiveMoveOverwritesADirectoryCollisionWhenScriptedYes) {
@@ -546,7 +591,7 @@ TEST_F(TestCoreFileOps, cancellingQueuedRemovalRestoresTheCurrentAnimation) {
     EXPECT_EQ(view.updateChanges, QList<bool>({false, true}));
 }
 
-TEST_F(TestCoreFileOps, cancellingTrashFromTheViewSetupDoesNotCloseTheRestoredAnimation) {
+TEST_F(TestCoreFileOps, cancellingTrashFromTheViewSetupLeavesTheCurrentAnimationOpen) {
     const QString animation = QDir(m_alpha).filePath("reentrant.gif");
     writeAnimation(animation);
     WorkerPool pool(1);
@@ -571,9 +616,128 @@ TEST_F(TestCoreFileOps, cancellingTrashFromTheViewSetupDoesNotCloseTheRestoredAn
     EXPECT_TRUE(QFileInfo::exists(animation));
     EXPECT_EQ(subject.currentFilePath(), animation);
     EXPECT_EQ(view.updateChanges, QList<bool>({false, true}));
-    EXPECT_EQ(view.showAnimationCalls, 2);
-    EXPECT_EQ(view.closeImageCalls, closesBefore)
-        << "setup continued after synchronous cancellation restored the image";
+    EXPECT_EQ(view.showAnimationCalls, 1) << "setup cancellation restored media that was never closed";
+    EXPECT_EQ(view.closeImageCalls, closesBefore) << "setup continued after synchronous cancellation";
+}
+
+TEST_F(TestCoreFileOps, cancellingRemovalFromTheCloseCallbackRestoresTheReleasedAnimation) {
+    const QString animation = QDir(m_alpha).filePath("close-cancel.gif");
+    writeAnimation(animation);
+    WorkerPool pool(1);
+    RemovalView view;
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    deps.view = &view;
+    Core subject(deps);
+    ASSERT_TRUE(subject.loadPath(animation));
+    ASSERT_TRY_TRUE_TIMEOUT(subject.isSettled(), 10000);
+    ASSERT_EQ(view.showAnimationCalls, 1);
+
+    FileOpsPoolGate gate(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(gate.state->started.load(), 1000);
+    const int closesBefore = view.closeImageCalls;
+    view.onImageClosed = [&] {
+        subject.fileOps().cancelFileOperation();
+    };
+    subject.fileOps().removePermanent();
+
+    EXPECT_FALSE(subject.fileOps().fileOperationBusy()) << "queued cancellation did not finish inside closeImage";
+    EXPECT_TRUE(subject.isSettled());
+    EXPECT_TRUE(QFileInfo::exists(animation));
+    EXPECT_EQ(subject.currentFilePath(), animation);
+    EXPECT_EQ(view.closeImageCalls, closesBefore + 1);
+    EXPECT_EQ(view.showAnimationCalls, 2) << "the close callback cancelled without restoring released media";
+    EXPECT_EQ(view.updateChanges, QList<bool>({false, true}));
+}
+
+TEST_F(TestCoreFileOps, finishingRemovalStopsAfterItsViewCallbackStartsAndFinishesARename) {
+    class CleanupInteractions : public coretest::FakeInteractions {
+      public:
+        int dismissCalls = 0;
+        int hideCalls = 0;
+        void dismissFileReplacement() override {
+            ++dismissCalls;
+        }
+        void hideFileOperationProgress() override {
+            ++hideCalls;
+        }
+    } ui;
+    const QString animation = QDir(m_alpha).filePath("finish-reentry.gif");
+    const QString renamed = QDir(m_alpha).filePath("nested.gif");
+    writeAnimation(animation);
+    WorkerPool pool(1);
+    RemovalView view;
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    deps.view = &view;
+    deps.ui = &ui;
+    Core subject(deps);
+    ASSERT_TRUE(subject.loadPath(animation));
+    ASSERT_TRY_TRUE_TIMEOUT(subject.isSettled(), 10000);
+    ASSERT_EQ(view.showAnimationCalls, 1);
+
+    FileOpsPoolGate gate(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(gate.state->started.load(), 1000);
+    const int closesBefore = view.closeImageCalls;
+    const int messagesBefore = m_overlays.messageCalls;
+    bool nestedStarted = false;
+    bool nestedFinishedInCallback = false;
+    view.onUpdatesEnabled = [&] {
+        if(nestedStarted)
+            return;
+        nestedStarted = true;
+        EXPECT_FALSE(subject.fileOps().fileOperationBusy());
+        subject.fileOps().renameCurrentSelection(QStringLiteral("nested.gif"));
+        EXPECT_TRUE(subject.fileOps().fileOperationBusy());
+        subject.fileOps().cancelFileOperation();
+        nestedFinishedInCallback = !subject.fileOps().fileOperationBusy();
+    };
+    subject.fileOps().removePermanent();
+    ASSERT_TRUE(subject.fileOps().fileOperationBusy());
+    subject.fileOps().cancelFileOperation();
+
+    EXPECT_TRUE(nestedStarted);
+    EXPECT_TRUE(nestedFinishedInCallback) << "the test did not exercise a complete nested operation";
+    EXPECT_FALSE(subject.fileOps().fileOperationBusy());
+    EXPECT_TRUE(subject.isSettled());
+    EXPECT_TRUE(QFileInfo::exists(animation));
+    EXPECT_FALSE(QFileInfo::exists(renamed));
+    EXPECT_EQ(subject.currentFilePath(), animation);
+    EXPECT_EQ(view.closeImageCalls, closesBefore + 2);
+    EXPECT_EQ(view.showAnimationCalls, 2) << "the retired removal restored media after the rename already restored it";
+    EXPECT_EQ(view.updateChanges, QList<bool>({false, true, false, true}));
+    EXPECT_EQ(ui.dismissCalls, 1);
+    EXPECT_EQ(ui.hideCalls, 1) << "the retired removal hid progress after a newer operation finished";
+    EXPECT_EQ(m_overlays.messageCalls, messagesBefore + 1) << "the retired removal displayed a second result";
+}
+
+TEST_F(TestCoreFileOps, destroyingCoreFromTheMediaSetupDoesNotContinueClosingTheView) {
+    const QString animation = QDir(m_alpha).filePath("destroy-setup.gif");
+    writeAnimation(animation);
+    WorkerPool pool(1);
+    RemovalView view;
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    deps.view = &view;
+    auto subject = std::make_unique<Core>(deps);
+    ASSERT_TRUE(subject->loadPath(animation));
+    ASSERT_TRY_TRUE_TIMEOUT(subject->isSettled(), 10000);
+    ASSERT_EQ(view.showAnimationCalls, 1);
+
+    FileOpsPoolGate gate(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(gate.state->started.load(), 1000);
+    const int closesBefore = view.closeImageCalls;
+    view.onUpdatesDisabled = [&] {
+        subject.reset();
+    };
+    subject->fileOps().renameCurrentSelection(QStringLiteral("never-renamed.gif"));
+
+    EXPECT_FALSE(subject);
+    EXPECT_TRUE(QFileInfo::exists(animation));
+    EXPECT_FALSE(QFileInfo::exists(QDir(m_alpha).filePath("never-renamed.gif")));
+    EXPECT_EQ(view.showAnimationCalls, 1);
+    EXPECT_EQ(view.closeImageCalls, closesBefore) << "media setup continued after the controller was destroyed";
+    EXPECT_EQ(view.updateChanges, QList<bool>({false}));
 }
 
 TEST_F(TestCoreFileOps, removingAnimationThroughADirectoryAliasDoesNotRestoreTheDeletedSource) {
@@ -753,4 +917,74 @@ TEST_F(TestCoreFileOps, headlessCoreConstructsWithoutAnyWidget) {
 
     subject.enableFolderView();
     EXPECT_EQ(subject.viewState().viewMode.value(), MODE_FOLDERVIEW); // the state is the truth
+}
+
+TEST_F(TestCoreFileOps, cancellingQueuedRenameRestoresTheCurrentAnimation) {
+    const QString animation = QDir(m_alpha).filePath("queued-rename.gif");
+    writeAnimation(animation);
+    WorkerPool pool(1);
+    RemovalView view;
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    deps.view = &view;
+    Core subject(deps);
+    ASSERT_TRUE(subject.loadPath(animation));
+    ASSERT_TRY_TRUE_TIMEOUT(subject.isSettled(), 10000);
+    ASSERT_EQ(view.showAnimationCalls, 1);
+
+    FileOpsPoolGate gate(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(gate.state->started.load(), 1000);
+    const int closesBefore = view.closeImageCalls;
+    subject.fileOps().renameCurrentSelection("renamed.gif");
+    EXPECT_TRUE(subject.fileOps().fileOperationBusy());
+    EXPECT_FALSE(subject.isSettled());
+    EXPECT_TRUE(QFileInfo::exists(animation));
+    EXPECT_FALSE(QFileInfo::exists(QDir(m_alpha).filePath("renamed.gif")));
+    EXPECT_EQ(view.closeImageCalls, closesBefore + 1);
+    subject.fileOps().renameCurrentSelection("second.gif");
+    subject.fileOps().removePermanent();
+    EXPECT_EQ(m_ui.confirmCalls, 0);
+    subject.fileOps().cancelFileOperation();
+    ASSERT_TRY_TRUE_TIMEOUT(!subject.fileOps().fileOperationBusy(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(subject.isSettled(), 10000);
+    EXPECT_TRUE(QFileInfo::exists(animation));
+    EXPECT_FALSE(QFileInfo::exists(QDir(m_alpha).filePath("second.gif")));
+    EXPECT_EQ(subject.currentFilePath(), animation);
+    EXPECT_EQ(view.showAnimationCalls, 2);
+    EXPECT_EQ(view.updateChanges, QList<bool>({false, true}));
+}
+
+TEST_F(TestCoreFileOps, navigatingDuringRenameViewSetupDoesNotCloseTheNewImage) {
+    const QString still = QDir(m_alpha).filePath("a.png");
+    const QString animation = QDir(m_alpha).filePath("navigation-rename.gif");
+    writeAnimation(animation);
+    WorkerPool pool(1);
+    RemovalView view;
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    deps.view = &view;
+    Core subject(deps);
+    ASSERT_TRUE(subject.loadPath(still));
+    ASSERT_TRY_TRUE_TIMEOUT(subject.isSettled(), 10000);
+    ASSERT_TRUE(subject.loadPath(animation));
+    ASSERT_TRY_TRUE_TIMEOUT(subject.isSettled(), 10000);
+    ASSERT_EQ(view.showAnimationCalls, 1);
+
+    FileOpsPoolGate gate(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(gate.state->started.load(), 1000);
+    int closesAfterNavigation = -1;
+    view.onUpdatesDisabled = [&] {
+        EXPECT_TRUE(subject.loadPath(still));
+        closesAfterNavigation = view.closeImageCalls;
+    };
+    subject.fileOps().renameCurrentSelection("renamed.gif");
+    ASSERT_GE(closesAfterNavigation, 0);
+    EXPECT_EQ(subject.currentFilePath(), still);
+    EXPECT_EQ(view.closeImageCalls, closesAfterNavigation);
+    EXPECT_EQ(view.updateChanges, QList<bool>({false, true}));
+    subject.fileOps().cancelFileOperation();
+    ASSERT_TRY_TRUE_TIMEOUT(!subject.fileOps().fileOperationBusy(), 10000);
+    EXPECT_EQ(subject.currentFilePath(), still);
+    EXPECT_EQ(view.showAnimationCalls, 1);
+    EXPECT_EQ(view.closeImageCalls, closesAfterNavigation);
 }

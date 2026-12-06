@@ -210,22 +210,43 @@ TEST_F(TestCoreDelivery, commandsAboutTheImageOnScreenDecodeNothingOnTheUiThread
     EXPECT_FALSE(model->hasEdit(file));
 }
 
-TEST_F(TestCoreDelivery, renameCurrentSelectionForcesAfterScriptedConfirmation) {
-    EXPECT_TRUE(core().loadPath(QDir(m_alpha).filePath("a.png")));
-    EXPECT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
-    // the collision the rename will hit: renamed.png already exists
+TEST_F(TestCoreDelivery, renameCurrentSelectionOverwritesThroughTheFileOperationConflict) {
+    const QString source = QDir(m_alpha).filePath("a.png");
     const QString colliding = QDir(m_alpha).filePath("renamed.png");
-    writeImage(colliding);
-    const QByteArray original = readTestFile(QDir(m_alpha).filePath("a.png"));
+    ASSERT_TRUE(writeSplitImage(source));
+    ASSERT_TRUE(writeSolidImage(colliding, Qt::green, QSize(20, 10)));
+    const QByteArray original = readTestFile(source);
+    const QByteArray displaced = readTestFile(colliding);
+    ASSERT_FALSE(original.isEmpty());
+    ASSERT_FALSE(displaced.isEmpty());
+    ASSERT_NE(original, displaced);
+    const QImage expected(source);
+    ASSERT_FALSE(expected.isNull());
+    ASSERT_TRUE(core().loadPath(source));
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    const auto model = core().directoryModel();
+    ASSERT_NE(model, nullptr);
+    m_ui.replaceAnswers << DialogResult{true, false, false};
 
     core().fileOps().renameCurrentSelection("renamed.png");
 
-    EXPECT_TRY_TRUE_TIMEOUT(!QFileInfo::exists(QDir(m_alpha).filePath("a.png")), 10000);
-    EXPECT_TRUE(QFileInfo::exists(colliding));
-    // a forced rename moves the bytes, so the colliding name now holds
-    // exactly what the old name held
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy() && !QFileInfo::exists(source) &&
+                                model->listing().containsFile(colliding) && !model->listing().containsFile(source) &&
+                                model->listing().fileCount() == 1 && core().currentFilePath() == colliding &&
+                                core().isSettled(),
+                            10000);
+    ASSERT_TRUE(QFileInfo::exists(colliding));
     EXPECT_EQ(readTestFile(colliding), original);
-    EXPECT_EQ(m_ui.confirmCalls, 1); // the overwrite question was asked and scripted yes
+    EXPECT_NE(readTestFile(colliding), displaced);
+    const QImage renamed(colliding);
+    ASSERT_FALSE(renamed.isNull());
+    EXPECT_EQ(renamed, expected) << "the whole split image must replace the differently sized green target";
+    EXPECT_EQ(m_view.lastImageSize, expected.size());
+    EXPECT_TRUE(core().directoryModel()->listing().containsFile(colliding));
+    EXPECT_FALSE(core().directoryModel()->listing().containsFile(source));
+    EXPECT_EQ(core().directoryModel()->listing().fileCount(), 1);
+    EXPECT_EQ(m_ui.replaceCalls, 1);
+    EXPECT_EQ(m_ui.confirmCalls, 0);
 }
 
 TEST_F(TestCoreDelivery, renamingTheCurrentFileConvergesTheListingAndLandsOnTheNewName) {

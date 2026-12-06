@@ -9,6 +9,7 @@
 
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
+#include "testhelpers.h"
 #include "utils/fileoperations.h"
 
 #ifdef Q_OS_WIN
@@ -34,29 +35,6 @@ class TestFileOps : public ::testing::Test, protected EngineStackFixture {
     TestFileOps() : EngineStackFixture("fileops") {
     }
 
-  protected:
-    // a file with known content, plus a distinct mtime the timestamp-restore
-    // contract can be asserted against
-    // a helper cannot assert for its caller: it reports through qFatal, which
-    // aborts the (per-test) process, the same way the shared fixture does
-    QString makeFile(const QString &path, const QByteArray &content) {
-        QFile f(path);
-        if(!f.open(QIODevice::WriteOnly)) {
-            qFatal("cannot create %s: %s", qPrintable(path), qPrintable(f.errorString()));
-            return {};
-        }
-        f.write(content);
-        f.close();
-        return path;
-    }
-    QByteArray readTestFile(const QString &path) {
-        QFile f(path);
-        if(!f.open(QIODevice::ReadOnly)) {
-            qFatal("cannot read %s: %s", qPrintable(path), qPrintable(f.errorString()));
-            return {};
-        }
-        return f.readAll();
-    }
     static bool directoryRenameUnsupported(const FileOpResult &result) {
         if(result != FileOpResult::OTHER_ERROR)
             return false;
@@ -85,7 +63,7 @@ class TestFileOps : public ::testing::Test, protected EngineStackFixture {
 TEST_F(TestFileOps, readSharedReturnsBinaryPrefixesAndDistinguishesEmptyFromFailure) {
     resetFixture();
     const QByteArray bytes = QByteArray::fromHex("00010d0a1a7f80ff00414243");
-    const QString src = makeFile(m_fixtureDir + QStringLiteral("/中文数据.bin"), bytes);
+    const QString src = writeTestFile(m_fixtureDir + QStringLiteral("/中文数据.bin"), bytes);
     FileOpResult result = FileOpResult::fromErrno(EACCES);
 
     const auto all = FileOperations::readShared(src, result);
@@ -103,7 +81,7 @@ TEST_F(TestFileOps, readSharedReturnsBinaryPrefixesAndDistinguishesEmptyFromFail
         EXPECT_EQ(result, FileOpResult::SUCCESS);
     }
 
-    const QString empty = makeFile(m_fixtureDir + "/empty.bin", {});
+    const QString empty = writeTestFile(m_fixtureDir + "/empty.bin", {});
     for(const qint64 maxBytes : {-1, 0, 5}) {
         const auto data = FileOperations::readShared(empty, result, maxBytes);
         ASSERT_TRUE(data.has_value()) << qPrintable(result.detail);
@@ -126,7 +104,7 @@ TEST_F(TestFileOps, readSharedReturnsBinaryPrefixesAndDistinguishesEmptyFromFail
 TEST_F(TestFileOps, openSharedAllowsRenameWhileReaderIsAlive) {
     resetFixture();
     const QByteArray bytes = QByteArray::fromHex("00010d0a1a7f80ff00414243");
-    const QString src = makeFile(m_fixtureDir + "/shared.bin", bytes);
+    const QString src = writeTestFile(m_fixtureDir + "/shared.bin", bytes);
     const QString dest = m_fixtureDir + "/renamed.bin";
     QFile holder;
     FileOpResult result;
@@ -150,7 +128,7 @@ TEST_F(TestFileOps, openSharedAllowsRenameWhileReaderIsAlive) {
     }
 #endif
 
-    FileOperations::rename(src, "renamed.bin", false, result);
+    result = FileOperations::renameEntryToPath(src, dest);
     ASSERT_EQ(result, FileOpResult::SUCCESS);
     EXPECT_FALSE(QFileInfo::exists(src));
     EXPECT_EQ(readTestFile(dest), bytes);
@@ -164,7 +142,7 @@ TEST_F(TestFileOps, readSharedReleasesWindowsHandleAndRefreshesNativeErrors) {
 #else
     resetFixture();
     const QByteArray bytes("shared bytes");
-    const QString src = makeFile(m_fixtureDir + "/shared.bin", bytes);
+    const QString src = writeTestFile(m_fixtureDir + "/shared.bin", bytes);
     const QString nativePath = QDir::toNativeSeparators(src);
     FileOpResult result;
     {
@@ -213,7 +191,7 @@ TEST_F(TestFileOps, readSharedReleasesWindowsHandleAndRefreshesNativeErrors) {
 
 TEST_F(TestFileOps, copyFileToCopiesContentKeepsSourceAndRestoresTimestamps) {
     resetFixture();
-    QString src = makeFile(m_fixtureDir + "/a.txt", "original");
+    QString src = writeTestFile(m_fixtureDir + "/a.txt", "original");
     stampMTime(src);
     QString destDir = m_fixtureDir + "/dest";
     EXPECT_TRUE(QDir().mkpath(destDir));
@@ -231,7 +209,7 @@ TEST_F(TestFileOps, copyFileToCopiesContentKeepsSourceAndRestoresTimestamps) {
 
 TEST_F(TestFileOps, copyFileToNamesItsRefusals) {
     resetFixture();
-    QString src = makeFile(m_fixtureDir + "/a.txt", "x");
+    QString src = writeTestFile(m_fixtureDir + "/a.txt", "x");
 
     // the destination being the source's own directory is a no-op, not a copy
     FileOpResult result = FileOpResult::OTHER_ERROR;
@@ -250,11 +228,11 @@ TEST_F(TestFileOps, copyFileToNamesItsRefusals) {
 
 TEST_F(TestFileOps, copyFileToReportsCollisionWithoutForceAndOverwritesWithForce) {
     resetFixture();
-    QString src = makeFile(m_fixtureDir + "/a.txt", "new");
+    QString src = writeTestFile(m_fixtureDir + "/a.txt", "new");
     stampMTime(src); // the forced overwrite below pins the timestamp restore
     QString destDir = m_fixtureDir + "/dest";
     EXPECT_TRUE(QDir().mkpath(destDir));
-    makeFile(destDir + "/a.txt", "old");
+    writeTestFile(destDir + "/a.txt", "old");
 
     FileOpResult result = FileOpResult::OTHER_ERROR;
     FileOperations::copyFileTo(src, destDir, false, result);
@@ -282,8 +260,8 @@ TEST_F(TestFileOps, copyFileToReportsCollisionWithoutForceAndOverwritesWithForce
     const QString legacyName =
         destDir + "/a.txt_" +
         QString(QCryptographicHash::hash((destDir + "/a.txt").toUtf8(), QCryptographicHash::Md5).toHex());
-    makeFile(legacyName, "someone else's");
-    makeFile(destDir + "/a.txt", "old again");
+    writeTestFile(legacyName, "someone else's");
+    writeTestFile(destDir + "/a.txt", "old again");
     result = FileOpResult::OTHER_ERROR;
     FileOperations::copyFileTo(src, destDir, true, result);
     EXPECT_EQ(result, FileOpResult::SUCCESS);
@@ -293,7 +271,7 @@ TEST_F(TestFileOps, copyFileToReportsCollisionWithoutForceAndOverwritesWithForce
 
 TEST_F(TestFileOps, copyFileToRejectsADirectoryCollision) {
     resetFixture();
-    QString src = makeFile(m_fixtureDir + "/a.txt", "x");
+    QString src = writeTestFile(m_fixtureDir + "/a.txt", "x");
     QString destDir = m_fixtureDir + "/dest";
     EXPECT_TRUE(QDir(destDir).mkpath(destDir + "/a.txt")); // a DIRECTORY named like the file
 
@@ -312,7 +290,7 @@ TEST_F(TestFileOps, copyFileToReportsAnUnwritableDestination) {
     if(!unwritable.ok)
         GTEST_SKIP() << qPrintable(unwritable.reason);
     resetFixture();
-    QString src = makeFile(m_fixtureDir + "/a.txt", "x");
+    QString src = writeTestFile(m_fixtureDir + "/a.txt", "x");
     QString destDir = m_fixtureDir + "/rodest";
     EXPECT_TRUE(QDir().mkpath(destDir));
     EXPECT_TRUE(QFile::setPermissions(destDir, QFile::Permissions(0x5555)));
@@ -327,7 +305,7 @@ TEST_F(TestFileOps, copyFileToReportsAnUnwritableDestination) {
 
 TEST_F(TestFileOps, moveFileToMovesContentAndRemovesTheSource) {
     resetFixture();
-    QString src = makeFile(m_fixtureDir + "/a.txt", "content");
+    QString src = writeTestFile(m_fixtureDir + "/a.txt", "content");
     stampMTime(src);
     QString destDir = m_fixtureDir + "/dest";
     EXPECT_TRUE(QDir().mkpath(destDir));
@@ -347,7 +325,7 @@ TEST_F(TestFileOps, moveFileToMovesContentAndRemovesTheSource) {
 
 TEST_F(TestFileOps, moveFileToNamesItsRefusals) {
     resetFixture();
-    QString src = makeFile(m_fixtureDir + "/a.txt", "x");
+    QString src = writeTestFile(m_fixtureDir + "/a.txt", "x");
 
     // the destination being the source's own directory is a no-op, not a move
     FileOpResult result = FileOpResult::OTHER_ERROR;
@@ -380,10 +358,10 @@ TEST_F(TestFileOps, moveFileToReportsASourceItCouldNotRemove) {
     resetFixture();
     QString srcDir = m_fixtureDir + "/mvsrc";
     EXPECT_TRUE(QDir().mkpath(srcDir));
-    QString src = makeFile(srcDir + "/a.txt", "new");
+    QString src = writeTestFile(srcDir + "/a.txt", "new");
     QString destDir = m_fixtureDir + "/mvdst";
     EXPECT_TRUE(QDir().mkpath(destDir));
-    makeFile(destDir + "/a.txt", "old");
+    writeTestFile(destDir + "/a.txt", "old");
 
     // the removal happens through removeFile(), which needs a writable source
     // directory on Linux — a read-only one forces the post-copy removal to fail
@@ -418,7 +396,7 @@ TEST_F(TestFileOps, backupAndRestoreUseNoReplaceAndPreserveDanglingLinks) {
     EXPECT_FALSE(error) << error.message();
     EXPECT_FALSE(QFileInfo::exists(source));
 
-    makeFile(source, "new destination");
+    writeTestFile(source, "new destination");
     const FileOpResult refused = FileOperations::restoreBackup(backup, source);
     EXPECT_NE(refused, FileOpResult::SUCCESS);
     EXPECT_TRUE(QFileInfo(backup).isSymLink()) << "failed restore must leave the backup untouched";
@@ -434,7 +412,7 @@ TEST_F(TestFileOps, backupAndRestoreUseNoReplaceAndPreserveDanglingLinks) {
 
 TEST_F(TestFileOps, backupAndRestoreNeverCopyThroughAnOccupiedDanglingPath) {
     resetFixture();
-    const QString source = makeFile(m_fixtureDir + QStringLiteral("/original.txt"), "original");
+    const QString source = writeTestFile(m_fixtureDir + QStringLiteral("/original.txt"), "original");
     QString firstBackup;
     ASSERT_EQ(FileOperations::backupEntry(source, firstBackup), FileOpResult::SUCCESS);
     const qsizetype counterStart = firstBackup.lastIndexOf(QLatin1Char('-')) + 1;
@@ -465,7 +443,7 @@ TEST_F(TestFileOps, backupAndRestoreNeverCopyThroughAnOccupiedDanglingPath) {
     EXPECT_TRUE(QFileInfo(source).isSymLink());
     EXPECT_FALSE(QFileInfo::exists(trap)) << "restore must not copy bytes through a dangling occupant";
 
-    const QString copySource = makeFile(m_fixtureDir + QStringLiteral("/dangling-target"), "copy source");
+    const QString copySource = writeTestFile(m_fixtureDir + QStringLiteral("/dangling-target"), "copy source");
     const QString copyDirectory = m_fixtureDir + QStringLiteral("/copy-dangling");
     ASSERT_TRUE(QDir().mkpath(copyDirectory));
     const QString copyDestination = copyDirectory + QStringLiteral("/dangling-target");
@@ -482,7 +460,7 @@ TEST_F(TestFileOps, backupAndRestoreNeverCopyThroughAnOccupiedDanglingPath) {
 
 TEST_F(TestFileOps, restoreEntryTimestampsWorksOnReadOnlyFilesAndReportsInvalidTimes) {
     resetFixture();
-    const QString path = makeFile(m_fixtureDir + QStringLiteral("/readonly.txt"), "unchanged");
+    const QString path = writeTestFile(m_fixtureDir + QStringLiteral("/readonly.txt"), "unchanged");
     const QDateTime modified = QDateTime::currentDateTimeUtc().addDays(-30);
     const QDateTime accessed = QDateTime::currentDateTimeUtc().addDays(-20);
     ASSERT_TRUE(QFile::setPermissions(path, QFile::ReadOwner | QFile::ReadUser | QFile::ReadGroup | QFile::ReadOther));
@@ -506,8 +484,8 @@ TEST_F(TestFileOps, renameDirectoryToPathPreservesRootIdentityAndNestedContents)
     const QString destination = m_fixtureDir + QStringLiteral("/中文-destination");
     ASSERT_TRUE(QDir().mkpath(source + QStringLiteral("/nested/deeper")));
     ASSERT_TRUE(QDir().mkpath(source + QStringLiteral("/empty")));
-    makeFile(source + QStringLiteral("/root.txt"), "root bytes");
-    makeFile(source + QStringLiteral("/nested/deeper/child.bin"), QByteArray::fromHex("000a80ff"));
+    writeTestFile(source + QStringLiteral("/root.txt"), "root bytes");
+    writeTestFile(source + QStringLiteral("/nested/deeper/child.bin"), QByteArray::fromHex("000a80ff"));
     const auto sourceIdentity = coretest::entryIdentity(source);
     ASSERT_TRUE(sourceIdentity.has_value());
 
@@ -534,7 +512,7 @@ TEST_F(TestFileOps, renameDirectoryToPathRejectsMissingAndRegularFileSources) {
     EXPECT_EQ(missing, FileOpResult::SOURCE_DOES_NOT_EXIST);
     EXPECT_FALSE(QFileInfo::exists(destination));
 
-    const QString source = makeFile(m_fixtureDir + QStringLiteral("/file.txt"), "keep file bytes");
+    const QString source = writeTestFile(m_fixtureDir + QStringLiteral("/file.txt"), "keep file bytes");
     const FileOpResult regularFile = FileOperations::renameDirectoryToPath(source, destination);
     EXPECT_EQ(regularFile, FileOpResult::OTHER_ERROR);
     EXPECT_FALSE(regularFile.detail.isEmpty());
@@ -549,7 +527,7 @@ TEST_F(TestFileOps, renameDirectoryToPathRefusesDirectorySymlinksWithoutMovingTh
     const QString link = m_fixtureDir + QStringLiteral("/directory-link");
     const QString destination = m_fixtureDir + QStringLiteral("/destination");
     ASSERT_TRUE(QDir().mkpath(target + QStringLiteral("/nested")));
-    makeFile(target + QStringLiteral("/nested/keep.txt"), "keep target bytes");
+    writeTestFile(target + QStringLiteral("/nested/keep.txt"), "keep target bytes");
     std::error_code error;
     std::filesystem::create_directory_symlink(coretest::nativePath(target), coretest::nativePath(link), error);
 #ifdef Q_OS_WIN
@@ -592,10 +570,10 @@ TEST_F(TestFileOps, renameDirectoryToPathNeverReplacesAnExistingDirectory) {
         const QString destination = m_fixtureDir + QStringLiteral("/destination") + suffix;
         ASSERT_TRUE(QDir().mkpath(source + QStringLiteral("/nested")));
         ASSERT_TRUE(QDir().mkpath(destination));
-        makeFile(source + QStringLiteral("/nested/source.txt"), "source tree bytes");
+        writeTestFile(source + QStringLiteral("/nested/source.txt"), "source tree bytes");
         if(populated) {
             ASSERT_TRUE(QDir().mkpath(destination + QStringLiteral("/nested")));
-            makeFile(destination + QStringLiteral("/nested/destination.txt"), "destination tree bytes");
+            writeTestFile(destination + QStringLiteral("/nested/destination.txt"), "destination tree bytes");
         }
         const auto sourceIdentity = coretest::entryIdentity(source);
         const auto destinationIdentity = coretest::entryIdentity(destination);
@@ -625,7 +603,7 @@ TEST_F(TestFileOps, renameDirectoryToPathNeverReplacesAnExistingDirectory) {
 
 TEST_F(TestFileOps, transferEntryToPathPreservesTimestampsAndNamesRefusals) {
     resetFixture();
-    const QString source = makeFile(m_fixtureDir + QStringLiteral("/source.txt"), "source bytes");
+    const QString source = writeTestFile(m_fixtureDir + QStringLiteral("/source.txt"), "source bytes");
     const QDateTime modified = QDateTime::currentDateTimeUtc().addDays(-40);
     const QDateTime accessed = QDateTime::currentDateTimeUtc().addDays(-35);
     ASSERT_EQ(FileOperations::restoreEntryTimestamps(source, modified, accessed), FileOpResult::SUCCESS);
@@ -672,8 +650,8 @@ TEST_F(TestFileOps, transferEntryToPathRollsBackAnOverwriteWhenSourceCannotBeRea
     GTEST_SKIP() << "needs mode-bit read refusal";
 #endif
     resetFixture();
-    const QString source = makeFile(m_fixtureDir + QStringLiteral("/unreadable.txt"), "new");
-    const QString destination = makeFile(m_fixtureDir + QStringLiteral("/preserved.txt"), "old");
+    const QString source = writeTestFile(m_fixtureDir + QStringLiteral("/unreadable.txt"), "new");
+    const QString destination = writeTestFile(m_fixtureDir + QStringLiteral("/preserved.txt"), "old");
     ASSERT_TRUE(QFile::setPermissions(source, {}));
     const auto restorePermissions = qScopeGuard([&] {
         QFile::setPermissions(source, QFile::ReadOwner | QFile::WriteOwner);
@@ -694,7 +672,7 @@ TEST_F(TestFileOps, transferEntryToPathOnlyFallsBackWhenRenameReportsCrossDevice
         GTEST_SKIP() << qPrintable(crossDevice.reason);
     const QString sourceDir = m_fixtureDir + QStringLiteral("/transfer-source");
     ASSERT_TRUE(QDir().mkpath(sourceDir));
-    const QString source = makeFile(sourceDir + QStringLiteral("/a.txt"), "new");
+    const QString source = writeTestFile(sourceDir + QStringLiteral("/a.txt"), "new");
     const QDateTime modified = QDateTime::currentDateTimeUtc().addDays(-50);
     const QDateTime accessed = QDateTime::currentDateTimeUtc().addDays(-45);
     ASSERT_EQ(FileOperations::restoreEntryTimestamps(source, modified, accessed), FileOpResult::SUCCESS);
@@ -712,7 +690,8 @@ TEST_F(TestFileOps, transferEntryToPathOnlyFallsBackWhenRenameReportsCrossDevice
 
 TEST_F(TestFileOps, transferEntryToPathSameDeviceMovePreservesEntryIdentity) {
     resetFixture();
-    const QString source = makeFile(m_fixtureDir + QStringLiteral("/中文-source.txt"), "source bytes");
+    const QString source =
+        writeTestFile(m_fixtureDir + QStringLiteral("/中文-Ж-\U0001F5BC-source.txt"), "source bytes");
     const QString alias = m_fixtureDir + QStringLiteral("/hard-link.txt");
     std::error_code error;
     std::filesystem::create_hard_link(coretest::nativePath(source), coretest::nativePath(alias), error);
@@ -721,7 +700,7 @@ TEST_F(TestFileOps, transferEntryToPathSameDeviceMovePreservesEntryIdentity) {
     const QDateTime modified = QDateTime::currentDateTimeUtc().addDays(-33);
     const QDateTime accessed = QDateTime::currentDateTimeUtc().addDays(-29);
     ASSERT_EQ(FileOperations::restoreEntryTimestamps(source, modified, accessed), FileOpResult::SUCCESS);
-    const QString destination = m_fixtureDir + QStringLiteral("/中文-destination.txt");
+    const QString destination = m_fixtureDir + QStringLiteral("/中文-Ж-\U0001F5BC-destination.txt");
     const QFile::Permissions permissions = QFile::permissions(source);
     QFile sharedReader;
     FileOpResult opened;
@@ -744,7 +723,7 @@ TEST_F(TestFileOps, transferEntryToPathDeniedRenameRestoresADanglingDestination)
     resetFixture();
     const QString sourceDir = m_fixtureDir + QStringLiteral("/locked-source");
     ASSERT_TRUE(QDir().mkpath(sourceDir));
-    const QString source = makeFile(sourceDir + QStringLiteral("/source.txt"), "source");
+    const QString source = writeTestFile(sourceDir + QStringLiteral("/source.txt"), "source");
     const QString destination = m_fixtureDir + QStringLiteral("/destination-link");
     const QString linkText = m_fixtureDir + QStringLiteral("/missing-target");
     if(!FileOperations::createSymlink(linkText, destination))
@@ -786,8 +765,8 @@ TEST_F(TestFileOps, transferEntryToPathSameDeviceMoveDoesNotNeedSourceReadPermis
     GTEST_SKIP() << "needs mode-bit read refusal";
 #endif
     resetFixture();
-    const QString source = makeFile(m_fixtureDir + QStringLiteral("/unreadable.txt"), "unreadable source");
-    const QString destination = makeFile(m_fixtureDir + QStringLiteral("/destination.txt"), "old");
+    const QString source = writeTestFile(m_fixtureDir + QStringLiteral("/unreadable.txt"), "unreadable source");
+    const QString destination = writeTestFile(m_fixtureDir + QStringLiteral("/destination.txt"), "old");
     const QFile::Permissions permissions = QFile::permissions(source);
     ASSERT_TRUE(QFile::setPermissions(source, {}));
     const auto restore = qScopeGuard([&] {
@@ -814,15 +793,15 @@ TEST_F(TestFileOps, transferEntryToPathMovesSymlinkEntriesOnBothDevices) {
     auto crossDevice = coretest::crossDeviceTempDir(m_fixtureDir);
     if(!crossDevice.directory)
         GTEST_SKIP() << qPrintable(crossDevice.reason);
-    const QString target = makeFile(m_fixtureDir + QStringLiteral("/target.txt"), "precious file");
-    const QString targetDirectory = m_fixtureDir + QStringLiteral("/target-directory");
+    const QString target = writeTestFile(m_fixtureDir + QStringLiteral("/目标-Ж-\U0001F5BC.txt"), "precious file");
+    const QString targetDirectory = m_fixtureDir + QStringLiteral("/目标目录-Ж-\U0001F5BC");
     ASSERT_TRUE(QDir().mkdir(targetDirectory));
-    const QString keptChild = makeFile(targetDirectory + QStringLiteral("/kept.txt"), "precious child");
-    const QString sameDevice = m_fixtureDir + QStringLiteral("/same-device");
+    const QString keptChild = writeTestFile(targetDirectory + QStringLiteral("/kept.txt"), "precious child");
+    const QString sameDevice = m_fixtureDir + QStringLiteral("/同设备-Ж-\U0001F5BC");
     ASSERT_TRUE(QDir().mkdir(sameDevice));
     const QStringList linkTexts{QStringLiteral("../missing-relative-target"), target, targetDirectory};
     for(int i = 0; i < linkTexts.size(); ++i) {
-        const QString name = QStringLiteral("link-%1").arg(i);
+        const QString name = QStringLiteral("链接-Ж-\U0001F5BC-%1").arg(i);
         const QString source = QDir(m_fixtureDir).filePath(name);
         if(!FileOperations::createSymlink(linkTexts[i], source))
             GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
@@ -862,8 +841,8 @@ TEST_F(TestFileOps, transferEntryToPathCrossDeviceCopyFailureRestoresTheDestinat
     auto crossDevice = coretest::crossDeviceTempDir(m_fixtureDir);
     if(!crossDevice.directory)
         GTEST_SKIP() << qPrintable(crossDevice.reason);
-    const QString source = makeFile(m_fixtureDir + QStringLiteral("/unreadable.txt"), "new");
-    const QString destination = makeFile(crossDevice.directory->filePath("destination.txt"), "old destination");
+    const QString source = writeTestFile(m_fixtureDir + QStringLiteral("/unreadable.txt"), "new");
+    const QString destination = writeTestFile(crossDevice.directory->filePath("destination.txt"), "old destination");
     ASSERT_TRUE(QFile::setPermissions(source, {}));
     const auto restore = qScopeGuard([&] {
         QFile::setPermissions(source, QFile::ReadOwner | QFile::WriteOwner);
@@ -884,74 +863,289 @@ TEST_F(TestFileOps, transferEntryToPathCrossDeviceCopyFailureRestoresTheDestinat
                     .isEmpty());
 }
 
-TEST_F(TestFileOps, renameMovesTheFileAndRefusesCollisions) {
+TEST_F(TestFileOps, renameEntryMovesTheFileAndRefusesCollisions) {
     resetFixture();
-    QString src = makeFile(m_fixtureDir + "/a.txt", "x");
-    makeFile(m_fixtureDir + "/b.txt", "y");
+    const QString src = writeTestFile(m_fixtureDir + "/a.txt", "x");
+    const QString renamed = m_fixtureDir + "/c.txt";
+    const QString destination = writeTestFile(m_fixtureDir + "/b.txt", "y");
+    const auto sourceIdentity = coretest::entryIdentity(src);
+    ASSERT_TRUE(sourceIdentity.has_value());
 
-    FileOpResult result = FileOpResult::OTHER_ERROR;
-    FileOperations::rename(src, "c.txt", false, result);
-    EXPECT_EQ(result, FileOpResult::SUCCESS);
-    EXPECT_TRUE(!QFileInfo::exists(m_fixtureDir + "/a.txt"));
-    EXPECT_EQ(readTestFile(m_fixtureDir + "/c.txt"), QByteArray("x"));
+    bool sourceRemoved = false;
+    FileOpResult result = FileOperations::renameEntryToPath(src, renamed, false, &sourceRemoved);
+    ASSERT_EQ(result, FileOpResult::SUCCESS) << qPrintable(result.detail);
+    EXPECT_TRUE(sourceRemoved);
+    EXPECT_FALSE(QFileInfo::exists(src));
+    EXPECT_EQ(coretest::entryIdentity(renamed), sourceIdentity);
+    EXPECT_EQ(readTestFile(renamed), QByteArray("x"));
 
-    // renaming onto an existing file is refused without force, and a
-    // directory collision is refused even with it
-    result = FileOpResult::OTHER_ERROR;
-    FileOperations::rename(m_fixtureDir + "/c.txt", "b.txt", false, result);
+    sourceRemoved = true;
+    result = FileOperations::renameEntryToPath(renamed, destination, false, &sourceRemoved);
     EXPECT_EQ(result, FileOpResult::DESTINATION_FILE_EXISTS);
+    EXPECT_FALSE(sourceRemoved);
+    EXPECT_EQ(readTestFile(renamed), QByteArray("x"));
+    EXPECT_EQ(readTestFile(destination), QByteArray("y"));
 
-    // FORCED overwrite replaces the destination in one rename(2).
-    //
-    // What is asserted here is the property the old design could not offer, and
-    // an earlier draft of this test missed it: "no backup file is left behind"
-    // does NOT separate the two implementations, because the old one also
-    // cleaned up after a successful rename. What it cannot do is survive a
-    // second actor: its backup name was a fixed md5 of the destination, so any
-    // process touching the same file shared one backup path.
-    //
-    // Simulated without a second process by planting that exact path: the old
-    // implementation would remove the planted file as part of its dance; the
-    // single rename does not know the name and leaves it untouched.
-    {
-        const QString planted =
-            m_fixtureDir + "/b.txt_" +
-            QString(QCryptographicHash::hash((m_fixtureDir + "/b.txt").toUtf8(), QCryptographicHash::Md5).toHex());
-        makeFile(planted, "not ours");
-        result = FileOpResult::OTHER_ERROR;
-        FileOperations::rename(m_fixtureDir + "/c.txt", "b.txt", true, result);
-        EXPECT_EQ(result, FileOpResult::SUCCESS);
-        EXPECT_EQ(readTestFile(m_fixtureDir + "/b.txt"), QByteArray("x")); // the source's bytes won
-        EXPECT_TRUE(!QFileInfo::exists(m_fixtureDir + "/c.txt"));
-        EXPECT_TRUE(QFile::exists(planted))
-            << "the rename deleted a file whose name it does not own — the old fixed-md5 backup path";
-        EXPECT_EQ(readTestFile(planted), QByteArray("not ours"));
-        EXPECT_TRUE(QFile::remove(planted));
-        makeFile(m_fixtureDir + "/c.txt", "x"); // restore for the cases below
-    }
+    // The unique backup flow must never claim the historical fixed-md5 name.
+    const QString planted =
+        destination + "_" + QString(QCryptographicHash::hash(destination.toUtf8(), QCryptographicHash::Md5).toHex());
+    writeTestFile(planted, "not ours");
+    result = FileOperations::renameEntryToPath(renamed, destination, true, &sourceRemoved);
+    ASSERT_EQ(result, FileOpResult::SUCCESS) << qPrintable(result.detail);
+    EXPECT_TRUE(sourceRemoved);
+    EXPECT_FALSE(QFileInfo::exists(renamed));
+    EXPECT_EQ(coretest::entryIdentity(destination), sourceIdentity);
+    EXPECT_EQ(readTestFile(destination), QByteArray("x"));
+    EXPECT_EQ(readTestFile(planted), QByteArray("not ours"));
+    EXPECT_TRUE(
+        QDir(m_fixtureDir).entryList({"*.impulse-tmp-*"}, QDir::AllEntries | QDir::Hidden | QDir::System).isEmpty());
 
-    EXPECT_TRUE(QDir(m_fixtureDir).mkdir("dircollision"));
-    result = FileOpResult::OTHER_ERROR;
-    FileOperations::rename(m_fixtureDir + "/c.txt", "dircollision", true, result);
+    writeTestFile(renamed, "x");
+    ASSERT_TRUE(QDir(m_fixtureDir).mkdir("dircollision"));
+    sourceRemoved = true;
+    result = FileOperations::renameEntryToPath(renamed, m_fixtureDir + "/dircollision", true, &sourceRemoved);
     EXPECT_EQ(result, FileOpResult::DESTINATION_DIR_EXISTS);
+    EXPECT_FALSE(sourceRemoved);
+    EXPECT_EQ(readTestFile(renamed), QByteArray("x"));
 
-    // a missing source is named, not invented
-    result = FileOpResult::OTHER_ERROR;
-    FileOperations::rename(m_fixtureDir + "/missing.txt", "x.txt", false, result);
+    sourceRemoved = true;
+    result = FileOperations::renameEntryToPath(m_fixtureDir + "/missing.txt", m_fixtureDir + "/x.txt", false,
+                                               &sourceRemoved);
     EXPECT_EQ(result, FileOpResult::SOURCE_DOES_NOT_EXIST);
+    EXPECT_FALSE(sourceRemoved);
 
-    // the no-op cases: same name and empty name
-    result = FileOpResult::OTHER_ERROR;
-    FileOperations::rename(m_fixtureDir + "/c.txt", "c.txt", false, result);
+    sourceRemoved = true;
+    result = FileOperations::renameEntryToPath(renamed, renamed, false, &sourceRemoved);
     EXPECT_EQ(result, FileOpResult::NOTHING_TO_DO);
-    result = FileOpResult::OTHER_ERROR;
-    FileOperations::rename(m_fixtureDir + "/c.txt", "", false, result);
-    EXPECT_EQ(result, FileOpResult::NOTHING_TO_DO);
+    EXPECT_FALSE(sourceRemoved);
 }
+
+TEST_F(TestFileOps, renameEntryMovesDanglingLinksAndRequiresPermissionToReplaceThem) {
+    resetFixture();
+    const QString missing = m_fixtureDir + "/missing-target";
+    const QString source = m_fixtureDir + "/dangling-source";
+    const QString destination = m_fixtureDir + "/dangling-destination";
+    if(!FileOperations::createSymlink(missing, source))
+        GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
+    const auto sourceIdentity = coretest::entryIdentity(source);
+    ASSERT_TRUE(sourceIdentity.has_value());
+    const auto linkText = std::filesystem::read_symlink(coretest::nativePath(source));
+    bool sourceRemoved = false;
+    FileOpResult result = FileOperations::renameEntryToPath(source, destination, false, &sourceRemoved);
+    ASSERT_EQ(result, FileOpResult::SUCCESS) << qPrintable(result.detail);
+    EXPECT_TRUE(sourceRemoved);
+    EXPECT_FALSE(QFileInfo(source).isSymLink());
+    EXPECT_TRUE(QFileInfo(destination).isSymLink());
+    EXPECT_EQ(coretest::entryIdentity(destination), sourceIdentity);
+    EXPECT_EQ(std::filesystem::read_symlink(coretest::nativePath(destination)), linkText);
+
+    writeTestFile(source, "replacement");
+    const auto replacementIdentity = coretest::entryIdentity(source);
+    ASSERT_TRUE(replacementIdentity.has_value());
+    sourceRemoved = true;
+    result = FileOperations::renameEntryToPath(source, destination, false, &sourceRemoved);
+    EXPECT_EQ(result, FileOpResult::DESTINATION_FILE_EXISTS);
+    EXPECT_FALSE(sourceRemoved);
+    EXPECT_EQ(readTestFile(source), QByteArray("replacement"));
+    EXPECT_EQ(coretest::entryIdentity(destination), sourceIdentity);
+    EXPECT_EQ(std::filesystem::read_symlink(coretest::nativePath(destination)), linkText);
+
+    result = FileOperations::renameEntryToPath(source, destination, true, &sourceRemoved);
+    ASSERT_EQ(result, FileOpResult::SUCCESS) << qPrintable(result.detail);
+    EXPECT_TRUE(sourceRemoved);
+    EXPECT_FALSE(QFileInfo(destination).isSymLink());
+    EXPECT_EQ(coretest::entryIdentity(destination), replacementIdentity);
+    EXPECT_EQ(readTestFile(destination), QByteArray("replacement"));
+    EXPECT_FALSE(std::filesystem::exists(coretest::nativePath(missing)));
+    EXPECT_TRUE(
+        QDir(m_fixtureDir).entryList({"*.impulse-tmp-*"}, QDir::AllEntries | QDir::Hidden | QDir::System).isEmpty());
+}
+
+TEST_F(TestFileOps, renameEntryTreatsDirectorySymlinksAsEntries) {
+    resetFixture();
+    const QString target = m_fixtureDir + "/directory-target";
+    const QString source = m_fixtureDir + "/directory-link";
+    const QString destination = m_fixtureDir + "/renamed-link";
+    ASSERT_TRUE(QDir().mkpath(target));
+    writeTestFile(target + "/keep.txt", "target bytes");
+    std::error_code error;
+    std::filesystem::create_directory_symlink(coretest::nativePath(target), coretest::nativePath(source), error);
+#ifdef Q_OS_WIN
+    if(error.value() == ERROR_PRIVILEGE_NOT_HELD)
+        GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
+#endif
+    if(error == std::errc::operation_not_supported)
+        GTEST_SKIP() << error.message();
+    ASSERT_FALSE(error) << error.message();
+    const auto targetIdentity = coretest::entryIdentity(target);
+    const auto linkIdentity = coretest::entryIdentity(source);
+    ASSERT_TRUE(targetIdentity.has_value());
+    ASSERT_TRUE(linkIdentity.has_value());
+    const auto linkText = std::filesystem::read_symlink(coretest::nativePath(source));
+
+    bool sourceRemoved = false;
+    FileOpResult result = FileOperations::renameEntryToPath(source, destination, false, &sourceRemoved);
+    ASSERT_EQ(result, FileOpResult::SUCCESS) << qPrintable(result.detail);
+    EXPECT_TRUE(sourceRemoved);
+    EXPECT_FALSE(QFileInfo(source).isSymLink());
+    EXPECT_TRUE(QFileInfo(destination).isSymLink());
+    EXPECT_EQ(coretest::entryIdentity(destination), linkIdentity);
+    EXPECT_EQ(std::filesystem::read_symlink(coretest::nativePath(destination)), linkText);
+
+    writeTestFile(source, "replacement");
+    result = FileOperations::renameEntryToPath(source, destination, true, &sourceRemoved);
+    ASSERT_EQ(result, FileOpResult::SUCCESS) << qPrintable(result.detail);
+    EXPECT_TRUE(sourceRemoved);
+    EXPECT_FALSE(QFileInfo(destination).isSymLink());
+    EXPECT_EQ(readTestFile(destination), QByteArray("replacement"));
+    EXPECT_EQ(coretest::entryIdentity(target), targetIdentity);
+    EXPECT_EQ(readTestFile(target + "/keep.txt"), QByteArray("target bytes"));
+}
+
+TEST_F(TestFileOps, renameEntryMovesARealDirectoryWithoutRecreatingItsContents) {
+    resetFixture();
+    const QString source = m_fixtureDir + "/source-directory";
+    const QString destination = m_fixtureDir + "/renamed-directory";
+    ASSERT_TRUE(QDir().mkpath(source + "/nested"));
+    writeTestFile(source + "/nested/child.txt", "source bytes");
+    const auto sourceIdentity = coretest::entryIdentity(source);
+    const auto childIdentity = coretest::entryIdentity(source + "/nested/child.txt");
+    ASSERT_TRUE(sourceIdentity.has_value());
+    ASSERT_TRUE(childIdentity.has_value());
+
+    bool sourceRemoved = false;
+    const FileOpResult result = FileOperations::renameEntryToPath(source, destination, false, &sourceRemoved);
+    ASSERT_EQ(result, FileOpResult::SUCCESS) << qPrintable(result.detail);
+    EXPECT_TRUE(sourceRemoved);
+    EXPECT_FALSE(QFileInfo::exists(source));
+    EXPECT_EQ(coretest::entryIdentity(destination), sourceIdentity);
+    EXPECT_EQ(coretest::entryIdentity(destination + "/nested/child.txt"), childIdentity);
+    EXPECT_EQ(readTestFile(destination + "/nested/child.txt"), QByteArray("source bytes"));
+}
+
+TEST_F(TestFileOps, renameEntryNeverMergesAnOccupiedDirectory) {
+    resetFixture();
+    for(const bool populated : {false, true}) {
+        SCOPED_TRACE(populated);
+        const QString root = m_fixtureDir + (populated ? "/populated" : "/empty");
+        const QString source = root + "/source";
+        const QString destination = root + "/destination";
+        ASSERT_TRUE(QDir().mkpath(source + "/nested"));
+        ASSERT_TRUE(QDir().mkpath(destination));
+        writeTestFile(source + "/nested/source.txt", "source bytes");
+        if(populated)
+            writeTestFile(destination + "/keep.txt", "destination bytes");
+        const auto sourceIdentity = coretest::entryIdentity(source);
+        const auto destinationIdentity = coretest::entryIdentity(destination);
+        ASSERT_TRUE(sourceIdentity.has_value());
+        ASSERT_TRUE(destinationIdentity.has_value());
+
+        for(const bool overwrite : {false, true}) {
+            SCOPED_TRACE(overwrite);
+            bool sourceRemoved = true;
+            const FileOpResult result =
+                FileOperations::renameEntryToPath(source, destination, overwrite, &sourceRemoved);
+            EXPECT_EQ(result, FileOpResult::DESTINATION_DIR_EXISTS);
+            EXPECT_FALSE(sourceRemoved);
+            EXPECT_EQ(coretest::entryIdentity(source), sourceIdentity);
+            EXPECT_EQ(coretest::entryIdentity(destination), destinationIdentity);
+            EXPECT_EQ(readTestFile(source + "/nested/source.txt"), QByteArray("source bytes"));
+            EXPECT_FALSE(QFileInfo::exists(destination + "/nested"));
+            if(populated) {
+                EXPECT_EQ(readTestFile(destination + "/keep.txt"), QByteArray("destination bytes"));
+            }
+            EXPECT_TRUE(
+                QDir(root).entryList({"*.impulse-tmp-*"}, QDir::AllEntries | QDir::Hidden | QDir::System).isEmpty());
+        }
+    }
+}
+
+TEST_F(TestFileOps, renameEntryCrossDeviceFailureNeverCopiesAndRestoresItsOverwriteTarget) {
+    resetFixture();
+    const auto crossDevice = coretest::crossDeviceTempDir(m_fixtureDir);
+    if(!crossDevice.directory)
+        GTEST_SKIP() << qPrintable(crossDevice.reason);
+    for(const bool directory : {false, true}) {
+        SCOPED_TRACE(directory);
+        const QString name = directory ? "/source-directory" : "/source-file";
+        const QString source = m_fixtureDir + name;
+        const QString destination = crossDevice.directory->path() + name;
+        if(directory) {
+            ASSERT_TRUE(QDir().mkpath(source));
+            writeTestFile(source + "/child.txt", "source bytes");
+        } else {
+            writeTestFile(source, "source bytes");
+        }
+        const auto sourceIdentity = coretest::entryIdentity(source);
+        ASSERT_TRUE(sourceIdentity.has_value());
+
+        for(const bool overwrite : {false, true}) {
+            SCOPED_TRACE(overwrite);
+            if(overwrite)
+                writeTestFile(destination, "old destination");
+            const auto destinationIdentity = coretest::entryIdentity(destination);
+            bool sourceRemoved = true;
+            const FileOpResult result =
+                FileOperations::renameEntryToPath(source, destination, overwrite, &sourceRemoved);
+            EXPECT_EQ(result, FileOpResult::OTHER_ERROR) << qPrintable(result.detail);
+#ifdef Q_OS_WIN
+            EXPECT_EQ(result.nativeError, ERROR_NOT_SAME_DEVICE) << qPrintable(result.detail);
+#else
+            EXPECT_EQ(result.nativeError, EXDEV) << qPrintable(result.detail);
+#endif
+            EXPECT_FALSE(sourceRemoved);
+            EXPECT_EQ(coretest::entryIdentity(source), sourceIdentity);
+            EXPECT_EQ(readTestFile(directory ? source + "/child.txt" : source), QByteArray("source bytes"));
+            if(overwrite) {
+                EXPECT_EQ(coretest::entryIdentity(destination), destinationIdentity);
+                EXPECT_EQ(readTestFile(destination), QByteArray("old destination"));
+                EXPECT_FALSE(QFileInfo::exists(destination + "/child.txt"));
+            } else {
+                EXPECT_FALSE(QFileInfo::exists(destination));
+            }
+            EXPECT_TRUE(QDir(crossDevice.directory->path())
+                            .entryList({"*.impulse-tmp-*"}, QDir::AllEntries | QDir::Hidden | QDir::System)
+                            .isEmpty());
+        }
+    }
+}
+
+#ifdef Q_OS_WIN
+TEST_F(TestFileOps, renameEntryChangesCaseWithoutDisplacingItself) {
+    resetFixture();
+    for(const bool directory : {false, true}) {
+        SCOPED_TRACE(directory);
+        const QString oldName = directory ? "Mixed-Directory" : "Mixed-File.bin";
+        const QString newName = oldName.toLower();
+        const QString source = m_fixtureDir + "/" + oldName;
+        const QString destination = m_fixtureDir + "/" + newName;
+        if(directory) {
+            ASSERT_TRUE(QDir().mkpath(source));
+            writeTestFile(source + "/child.txt", "source bytes");
+        } else {
+            writeTestFile(source, "source bytes");
+        }
+        const auto sourceIdentity = coretest::entryIdentity(source);
+        ASSERT_TRUE(sourceIdentity.has_value());
+        bool sourceRemoved = false;
+        const FileOpResult result = FileOperations::renameEntryToPath(source, destination, false, &sourceRemoved);
+        ASSERT_EQ(result, FileOpResult::SUCCESS) << qPrintable(result.detail);
+        EXPECT_TRUE(sourceRemoved);
+        EXPECT_EQ(coretest::entryIdentity(destination), sourceIdentity);
+        EXPECT_EQ(readTestFile(directory ? destination + "/child.txt" : destination), QByteArray("source bytes"));
+        const QStringList names = QDir(m_fixtureDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot);
+        EXPECT_TRUE(names.contains(newName, Qt::CaseSensitive));
+        EXPECT_FALSE(names.contains(oldName, Qt::CaseSensitive));
+        EXPECT_TRUE(QDir(m_fixtureDir)
+                        .entryList({"*.impulse-tmp-*"}, QDir::AllEntries | QDir::Hidden | QDir::System)
+                        .isEmpty());
+    }
+}
+#endif
 
 TEST_F(TestFileOps, removeFileAndRemoveDirReportExactResults) {
     resetFixture();
-    QString src = makeFile(m_fixtureDir + "/a.txt", "x");
+    QString src = writeTestFile(m_fixtureDir + "/a.txt", "x");
 
     FileOpResult result = FileOpResult::OTHER_ERROR;
     FileOperations::removeFile(src, result);
@@ -962,7 +1156,7 @@ TEST_F(TestFileOps, removeFileAndRemoveDirReportExactResults) {
     FileOperations::removeFile(src, result);
     EXPECT_EQ(result, FileOpResult::SOURCE_DOES_NOT_EXIST);
 
-    makeFile(m_fixtureDir + "/subdir/inner.txt", "x"); // the fixture's subdir
+    writeTestFile(m_fixtureDir + "/subdir/inner.txt", "x"); // the fixture's subdir
     result = FileOpResult::OTHER_ERROR;
     FileOperations::removeDir(m_fixtureDir + "/subdir", false, result);
     EXPECT_EQ(result, FileOpResult::DIRECTORY_NOT_EMPTY); // non-recursive refuses
@@ -987,7 +1181,7 @@ TEST_F(TestFileOps, aSymlinkIsRemovedAsALinkNeverFollowingIt) {
     resetFixture();
     const QString real = m_fixtureDir + "/realdir";
     ASSERT_TRUE(QDir().mkpath(real));
-    makeFile(real + "/keep.txt", "precious");
+    writeTestFile(real + "/keep.txt", "precious");
     const QString link = m_fixtureDir + "/linkdir";
     if(!FileOperations::createSymlink(real, link))
         GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
@@ -1066,8 +1260,8 @@ TEST_F(TestFileOps, recursiveRemoveTakesADirectorySymlinkInsideTheTreeAndNeverIt
     const QString target = m_fixtureDir + "/outside-target";
     ASSERT_TRUE(QDir().mkpath(tree + "/real"));
     ASSERT_TRUE(QDir().mkpath(target));
-    makeFile(tree + "/real/inner.txt", "x");
-    makeFile(target + "/keep.txt", "x");
+    writeTestFile(tree + "/real/inner.txt", "x");
+    writeTestFile(target + "/keep.txt", "x");
     if(!FileOperations::createSymlink(target, tree + "/dirlink") ||
        !FileOperations::createSymlink(target + "/keep.txt", tree + "/filelink"))
         GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
@@ -1096,7 +1290,7 @@ TEST_F(TestFileOps, moveToTrashRemovesTheFileFromItsPlace) {
         GTEST_SKIP() << qPrintable(trash.reason);
 
     const QString source = m_fixtureDir + "/trash-wrapper.txt";
-    makeFile(source, "trash me");
+    writeTestFile(source, "trash me");
     FileOperations::moveToTrash(source, result);
     EXPECT_EQ(result, FileOpResult::SUCCESS);
     EXPECT_FALSE(QFileInfo::exists(source));
@@ -1138,7 +1332,7 @@ TEST_F(TestFileOps, aFailureThePlatformReportedCarriesWhatItSaid) {
     resetFixture();
     const QString dir = m_fixtureDir + "/locked";
     ASSERT_TRUE(QDir().mkpath(dir));
-    const QString src = makeFile(dir + "/a.txt", "x");
+    const QString src = writeTestFile(dir + "/a.txt", "x");
 #ifdef Q_OS_WIN32
     QFile holder(src);
     ASSERT_TRUE(holder.open(QIODevice::ReadOnly)) << qPrintable(holder.errorString());
@@ -1152,8 +1346,7 @@ TEST_F(TestFileOps, aFailureThePlatformReportedCarriesWhatItSaid) {
     const int expected = EACCES;
     const QString tag = QStringLiteral("errno %1").arg(expected);
 #endif
-    FileOpResult renamed;
-    FileOperations::rename(src, "b.txt", false, renamed);
+    const FileOpResult renamed = FileOperations::renameEntryToPath(src, m_fixtureDir + "/b.txt");
     FileOpResult removed;
     FileOperations::removeFile(src, removed);
 #ifdef Q_OS_WIN32

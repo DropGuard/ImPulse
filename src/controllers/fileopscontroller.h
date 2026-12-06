@@ -14,6 +14,8 @@
 #include "utils/fileoperations.h" // FileOpResult
 #include <memory>
 #include <optional>
+#include <utility>
+#include <variant>
 
 struct State;
 class DirectoryModel;
@@ -60,12 +62,52 @@ class FileOpsController : public QObject {
     void cancelFileOperation();
 
   private:
+    enum class MediaRelease {
+        Unneeded,
+        Requested,
+        UpdatesDisabled,
+        Closed
+    };
+    struct Transfer {
+        FileOpsService::Mode mode;
+        bool quickCopy;
+    };
+    struct Removal {
+        Removal(FileOpsService::RemovalMode requestedMode, quint64 requestedTotal)
+            : mode(requestedMode), total(requestedTotal) {
+        }
+
+        FileOpsService::RemovalMode mode;
+        quint64 total;
+        quint64 succeeded = 0;
+    };
+    using OperationKind = std::variant<Transfer, Removal>;
+    struct ActiveUiOperation {
+        ActiveUiOperation(FileOpsService::OperationId operationId, quint64 startedGeneration,
+                          OperationKind operationKind, QString sourcePath, QString operationTitle, MediaRelease release)
+            : id(operationId), generation(startedGeneration), kind(std::move(operationKind)),
+              source(std::move(sourcePath)), title(std::move(operationTitle)), mediaRelease(release) {
+        }
+
+        FileOpsService::OperationId id;
+        quint64 generation;
+        OperationKind kind;
+        QString source;
+        QString title;
+        QStringList failureReport;
+        MediaRelease mediaRelease;
+        bool sourceRemoved = false;
+    };
+
+    bool prepareOperation(FileOpsService::OperationId operationId, OperationKind kind, const QString &source,
+                          const QString &title, bool releaseCurrent);
+    bool hasActiveOperation(FileOpsService::OperationId operationId) const;
     void startRemoval(const QStringList &paths, FileOpsService::RemovalMode mode);
-    void outputError(const FileOpResult &error) const;
+    bool releaseCurrentImage(FileOpsService::OperationId operationId);
     void reportBatchRemoval(const QString &doneVerb, quint64 total, quint64 successCount) const;
-    FileOpsService::OperationId startFileOperation(const QList<QString> &paths, const QString &destDirectory,
+    FileOpsService::OperationId startFileOperation(const QList<QString> &paths, const QString &destination,
                                                    FileOpsService::Mode mode, const FileOpsService::Options &options,
-                                                   const QString &title, bool currentMove = false,
+                                                   const QString &title, bool releaseCurrent = false,
                                                    bool quickCopy = false);
     void onFileOperationProgress(FileOpsService::OperationId operationId, quint64 completed, quint64 total,
                                  const QString &currentPath);
@@ -81,16 +123,7 @@ class FileOpsController : public QObject {
     IUserInteractions *m_ui;
     IOverlayHost *m_overlays;
     FileOpsService m_fileOps;
-    FileOpsService::OperationId m_activeOperation = 0;
-    FileOpsService::Mode m_activeMode = FileOpsService::Mode::Copy;
-    std::optional<FileOpsService::RemovalMode> m_removalMode;
-    quint64 m_removalTotal = 0;
-    quint64 m_removalSucceeded = 0;
-    bool m_currentImageClosed = false;
-    bool m_currentSourceRemoved = false;
-    bool m_quickCopy = false;
-    QString m_activeTitle;
-    QString m_activeSource;
-    QStringList m_failureReport;
+    std::optional<ActiveUiOperation> m_activeUiOperation;
+    quint64 m_startedGeneration = 0;
     DirectoryModel *m_model = nullptr; // arrives via attachModel
 };

@@ -63,13 +63,6 @@ void DirectoryModel::removeFile(const QString &filePath, bool trash, FileOpResul
         FileOperations::removeFile(filePath, result);
 }
 
-void DirectoryModel::renameEntry(const QString &oldPath, const QString &newName, bool force, FileOpResult &result) {
-    // the disk is the only thing touched here: the watcher pairs the move into
-    // one Renamed event, so an in-app rename and an external one land on the
-    // mirror through the same single-event path
-    FileOperations::rename(oldPath, newName, force, result);
-}
-
 void DirectoryModel::removeDir(const QString &dirPath, bool trash, bool recursive, FileOpResult &result) {
     if(trash) {
         FileOperations::moveToTrash(dirPath, result);

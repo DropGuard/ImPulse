@@ -34,7 +34,6 @@
 
 #include <atomic>
 #include <cerrno>
-#include <cstdio> // ::rename — the atomic step in rename()
 #include <filesystem>
 #include <limits>
 #include <utility>
@@ -623,13 +622,26 @@ bool FileOperations::isCrossDeviceError(const FileOpResult &result) {
 
 FileOpResult FileOperations::transferEntryToPath(const QString &sourcePath, const QString &destinationPath, bool move,
                                                  bool overwrite, bool *sourceRemoved) {
+    return transferEntry(sourcePath, destinationPath, move ? EntryOperation::Move : EntryOperation::Copy, overwrite,
+                         sourceRemoved);
+}
+
+FileOpResult FileOperations::renameEntryToPath(const QString &sourcePath, const QString &destinationPath,
+                                               bool overwrite, bool *sourceRemoved) {
+    return transferEntry(sourcePath, destinationPath, EntryOperation::Rename, overwrite, sourceRemoved);
+}
+
+FileOpResult FileOperations::transferEntry(const QString &sourcePath, const QString &destinationPath,
+                                           EntryOperation operation, bool overwrite, bool *sourceRemoved) {
+    const bool move = operation != EntryOperation::Copy;
+    const bool renameOnly = operation == EntryOperation::Rename;
     if(sourceRemoved)
         *sourceRemoved = false;
     const QFileInfo source(sourcePath);
     const QFileInfo destination(destinationPath);
     if(!source.exists() && !source.isSymLink())
         return FileOpResult::SOURCE_DOES_NOT_EXIST;
-    if(!source.isSymLink() && !source.isFile()) {
+    if(!source.isSymLink() && !source.isFile() && !(renameOnly && source.isDir())) {
         FileOpResult result;
         result.detail = source.isDir() ? QStringLiteral("A directory requires the file-operation service.")
                                        : QStringLiteral("Unsupported source entry type: ") + sourcePath;
@@ -638,8 +650,13 @@ FileOpResult FileOperations::transferEntryToPath(const QString &sourcePath, cons
     // Existing copy/move-to-directory calls treat any transfer back into the
     // source directory as a no-op. Compare real files' resolved identities too,
     // but never follow a symlink as the copied entry.
+    bool caseOnlyRename = false;
+#ifdef Q_OS_WIN
+    caseOnlyRename = renameOnly && source.absoluteFilePath() != destination.absoluteFilePath() &&
+                     source.absoluteFilePath().compare(destination.absoluteFilePath(), Qt::CaseInsensitive) == 0;
+#endif
     if(source.absoluteFilePath() == destination.absoluteFilePath() ||
-       (!source.isSymLink() && !destination.isSymLink() && destination.exists() &&
+       (!caseOnlyRename && !source.isSymLink() && !destination.isSymLink() && destination.exists() &&
         source.canonicalFilePath() == destination.canonicalFilePath()))
         return FileOpResult::NOTHING_TO_DO;
 #ifdef Q_OS_WIN32
@@ -652,7 +669,7 @@ FileOpResult FileOperations::transferEntryToPath(const QString &sourcePath, cons
     if(!parent.isWritable())
         return FileOpResult::DESTINATION_NOT_WRITABLE;
 
-    const bool destinationEntryExists = destination.exists() || destination.isSymLink();
+    const bool destinationEntryExists = !caseOnlyRename && (destination.exists() || destination.isSymLink());
     if(destinationEntryExists) {
 #ifdef Q_OS_WIN32
         if(destination.exists() && !destination.isWritable())
@@ -682,7 +699,7 @@ FileOpResult FileOperations::transferEntryToPath(const QString &sourcePath, cons
     // A denied or unsupported rename is final. In particular, copying after a
     // sharing/permission failure could leave a second copy the user never asked
     // for. Only a different device requires copy/remove semantics.
-    if(!move || crossDevice) {
+    if(!move || (crossDevice && !renameOnly)) {
         if(source.isSymLink()) {
             // copy_symlink preserves a relative link verbatim. symLinkTarget()
             // expands it to an absolute path and would change a copied tree.
@@ -690,8 +707,8 @@ FileOpResult FileOperations::transferEntryToPath(const QString &sourcePath, cons
             const std::filesystem::path from(sourcePath.toStdWString());
             const std::filesystem::path to(destinationPath.toStdWString());
 #else
-            const auto from = std::filesystem::u8path(sourcePath.toUtf8().constData());
-            const auto to = std::filesystem::u8path(destinationPath.toUtf8().constData());
+            const std::filesystem::path from(sourcePath.toUtf8().constData());
+            const std::filesystem::path to(destinationPath.toUtf8().constData());
 #endif
             std::error_code error;
             std::filesystem::copy_symlink(from, to, error);
@@ -742,70 +759,6 @@ FileOpResult FileOperations::transferEntryToPath(const QString &sourcePath, cons
         }
     }
     return result;
-}
-
-void FileOperations::rename(const QString &srcFilePath, const QString &newName, bool force, FileOpResult &result) {
-    QFileInfo srcFile(srcFilePath);
-    // error checks
-    if(!srcFile.exists()) {
-        result = FileOpResult::SOURCE_DOES_NOT_EXIST;
-        return;
-    }
-#ifdef Q_OS_WIN32
-    if(!srcFile.isWritable()) {
-        result = FileOpResult::SOURCE_NOT_WRITABLE;
-        return;
-    }
-#endif
-    if(newName.isEmpty() || newName == srcFile.fileName()) {
-        result = FileOpResult::NOTHING_TO_DO;
-        return;
-    }
-    QString newFilePath = srcFile.absolutePath() + "/" + newName;
-    QFileInfo destFile(newFilePath);
-    if(destFile.exists()) {
-        // no writability probe here, unlike the copy shape: the displacement
-        // the copy performs needs the destination writable up front, while
-        // the atomic replace reports the real error when the write is refused
-        if(destFile.isDir()) {
-            result = FileOpResult::DESTINATION_DIR_EXISTS;
-            return;
-        }
-        if(!force) {
-            result = FileOpResult::DESTINATION_FILE_EXISTS;
-            return;
-        }
-    }
-    // One rename(2), which replaces an existing destination atomically. The
-    // previous shape moved the destination aside under a fixed
-    // "<name>_<md5>" backup, renamed the source on top, then deleted the
-    // backup — three syscalls where one does, and a backup file that a
-    // concurrent process could delete (the name carried no pid) and that a
-    // SIGKILL could leave on disk forever.
-    //
-    // ::rename rather than QFile::rename because Qt's is RENAME_NOREPLACE:
-    // it answers EEXIST when the destination exists, which is exactly the
-    // forced-overwrite case this branch is in. The bytes of the name are
-    // UTF-8 for the same reason saveWithBackup's rollback used them — that is
-    // what the listing keys on.
-#ifdef Q_OS_WIN
-    // mingw's rename() refuses an existing destination — it has no atomic
-    // replace, and the forced-overwrite case above is exactly what this call
-    // exists to serve. MoveFileEx with REPLACE_EXISTING is the Win32 spelling
-    // of POSIX rename(2)'s atomic replace; WRITE_THROUGH keeps the durability,
-    // and the wide forms carry Unicode names directly.
-    const QString fromW = srcFile.filePath();
-    const QString toW = newFilePath;
-    result = MoveFileExW(reinterpret_cast<const WCHAR *>(fromW.utf16()), reinterpret_cast<const WCHAR *>(toW.utf16()),
-                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
-                 ? FileOpResult(FileOpResult::SUCCESS)
-                 : FileOpResult::fromWin32(GetLastError());
-#else
-    const QByteArray from = srcFile.filePath().toUtf8();
-    const QByteArray to = newFilePath.toUtf8();
-    result = ::rename(from.constData(), to.constData()) == 0 ? FileOpResult(FileOpResult::SUCCESS)
-                                                             : FileOpResult::fromErrno(errno);
-#endif
 }
 
 void FileOperations::moveToTrash(const QString &filePath, FileOpResult &result) {

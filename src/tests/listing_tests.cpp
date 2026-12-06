@@ -1,6 +1,7 @@
 #include <QThread>
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
+#include "components/fileopsservice.h"
 
 #include <cstdio> // std::rename: RENAME_NOREPLACE is QFile::rename, and an
                   // overwrite is exactly what the paired event is for
@@ -456,9 +457,17 @@ TEST_F(TestListing, modelFileOperationsRideTheEngineRoundTrip) {
     ASSERT_TRY_EQ_TIMEOUT(model.listing().fileCount(), 2UL, 10000);
     EXPECT_FALSE(model.listing().containsFile(m_fixtureDir + "/img2.jpg"));
 
-    // A rename issued here follows the same route as an external one.
-    model.renameEntry(m_fixtureDir + "/img1.jpg", "renamed.jpg", false, result);
-    EXPECT_EQ(result, FileOpResult::SUCCESS);
+    // The service commits the rename; only the watcher updates the listing.
+    FileOpsService service(pool);
+    QSignalSpy finished(&service, &FileOpsService::finished);
+    const auto renameId = service.startRename(m_fixtureDir + "/img1.jpg", "renamed.jpg");
+    ASSERT_NE(renameId, 0U);
+    ASSERT_TRY_EQ_TIMEOUT(finished.count(), 1, 10000);
+    EXPECT_EQ(finished.at(0).at(0).toULongLong(), renameId);
+    const auto summary = qvariant_cast<FileOpsService::Summary>(finished.at(0).at(1));
+    EXPECT_EQ(summary.succeeded, 1U);
+    EXPECT_EQ(summary.failed, 0U);
+    EXPECT_FALSE(summary.cancelled);
     ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(m_fixtureDir + "/renamed.jpg"), 10000);
     EXPECT_TRUE(!model.listing().containsFile(m_fixtureDir + "/img1.jpg"));
 

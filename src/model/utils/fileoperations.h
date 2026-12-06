@@ -82,6 +82,14 @@ struct FileOpResult {
 };
 
 class FileOperations {
+    enum class EntryOperation {
+        Copy,
+        Move,
+        Rename
+    };
+    static FileOpResult transferEntry(const QString &sourcePath, const QString &destinationPath,
+                                      EntryOperation operation, bool overwrite, bool *sourceRemoved);
+
   public:
     static void copyFileTo(const QString &srcFilePath, const QString &destDirPath, bool force, FileOpResult &result);
     static void moveFileTo(const QString &srcFilePath, const QString &destDirPath, bool force, FileOpResult &result);
@@ -108,7 +116,10 @@ class FileOperations {
     // files and directories, and returns the failing native call's detail.
     static FileOpResult restoreEntryTimestamps(const QString &path, const QDateTime &modified,
                                                const QDateTime &accessed);
-    static void rename(const QString &srcFilePath, const QString &newName, bool force, FileOpResult &result);
+    // Rename one file, directory or symlink entry without copying or merging.
+    // Forced replacement uses the same recoverable displacement as transfers.
+    static FileOpResult renameEntryToPath(const QString &sourcePath, const QString &destinationPath,
+                                          bool overwrite = false, bool *sourceRemoved = nullptr);
     static void removeFile(const QString &filePath, FileOpResult &result);
     static void removeDir(const QString &dirPath, bool recursive, FileOpResult &result);
     static void moveToTrash(const QString &filePath, FileOpResult &result);
