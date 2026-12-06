@@ -456,6 +456,15 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
                          // Holding here also covers the redisplayed cache
                          // entry a request would otherwise be served from.
                          pixelsHold.emplace(pool);
+                         // Submission is not a barrier: Qt may still be waking
+                         // an idle worker when completeSave queues the read.
+                         // Wait without pumping GUI delivery while this save
+                         // callback still owns the handoff boundary.
+                         QElapsedTimer holdStart;
+                         holdStart.start();
+                         while(!pixelsHold->started() && holdStart.elapsed() < 5000)
+                             QThread::msleep(1);
+                         ASSERT_TRUE(pixelsHold->started());
                          if(publishAfterStart)
                              return;
                          if(publication == OwnSavePublication::NewRowWithSavedStamp) {

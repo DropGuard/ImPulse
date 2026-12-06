@@ -1,6 +1,11 @@
+#include <QScopeGuard>
 #include <QThread>
 #include <atomic>
+#include <chrono>
+#include <future>
 #include <thread>
+#include <tuple>
+#include <unordered_set>
 
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
@@ -78,12 +83,46 @@ class OrderJob : public PoolJob {
     int *m_order;
 };
 
-// spins inside run() until the cancel mark arrives — the deterministic
-// stand-in for "cancel() fired while this job was running". The spin carries
-// a deadline past every wait this file makes: an aborted test function never
-// reaches the matching cancel, and an abandoned spinning job would wedge the
-// pool's join forever — a ctest timeout that buries the failed assert naming
-// the real cause. The CI timeout on cancelSparesOtherOwners was exactly that.
+// Holds the real worker inside destruction, after run() has ended. This makes
+// the resource-release boundary observable without a hook in the pool.
+class DestructionGatedJob : public PoolJob {
+  public:
+    DestructionGatedJob(std::atomic_bool &entered, std::atomic_bool &release, std::atomic_int &runs,
+                        std::atomic_int &deaths, std::atomic_int &marks)
+        : m_entered(entered), m_release(release), m_runs(runs), m_deaths(deaths), m_marks(marks) {
+    }
+    ~DestructionGatedJob() override {
+        m_entered.store(true);
+        while(!m_release.load())
+            QThread::msleep(1);
+        m_deaths.fetch_add(1);
+    }
+    void run() override {
+        m_runs.fetch_add(1);
+    }
+
+  protected:
+    void onCancel() override {
+        m_marks.fetch_add(1);
+    }
+
+  private:
+    std::atomic_bool &m_entered;
+    std::atomic_bool &m_release;
+    std::atomic_int &m_runs;
+    std::atomic_int &m_deaths;
+    std::atomic_int &m_marks;
+};
+
+enum class RetirementPath {
+    Completed,
+    CancelledBeforeRun,
+    Serial
+};
+
+// Spins until cancellation, standing in for a cancel inside run(). Each test
+// also cancels on scope exit, so a fatal assertion cannot strand the worker.
+// Keep the bounded spin as a second backstop for a broken cancel implementation.
 class CancelGatedJob : public PoolJob {
   public:
     CancelGatedJob(std::atomic_bool *_sawMark, std::atomic_int *_starts, std::atomic_int *_deaths)
@@ -110,34 +149,140 @@ class CancelGatedJob : public PoolJob {
 
 } // namespace
 
-TEST_F(TestWorkerPool, drainReturnsExactlyTheUnstartedJobs) {
-    std::atomic_bool gate{false};
-    std::atomic_int starts{0}, runs{0}, deaths{0};
-    {
-        WorkerPool pool(1); // a single worker: the first job occupies it
-        pool.submit(PoolOwner::Loader, 0, std::make_unique<GatedJob>(&gate, &starts, &deaths));
-        ASSERT_TRY_EQ_TIMEOUT(starts.load(), 1, 10000); // worker is inside run()
-        for(int i = 0; i < 3; ++i)
-            pool.submit(PoolOwner::Loader, 0, std::make_unique<CountingJob>(&runs, &deaths));
+class WorkerPoolRetirementTests : public TestWorkerPool,
+                                  public ::testing::WithParamInterface<std::tuple<RetirementPath, bool>> {};
 
-        auto taken = pool.drain(PoolOwner::Loader);
-        EXPECT_TRUE(taken.size() == 3) << "only the queued jobs come back, not the running one";
-        EXPECT_EQ(runs.load(), 0); // so none of them ever ran
-        taken.clear();             // caller deletes what it took back
-        EXPECT_EQ(deaths.load(), 3);
-
-        gate = true; // the running job finishes normally
-        pool.waitForOwner(PoolOwner::Loader);
-        EXPECT_EQ(runs.load(), 0); // drained jobs never ran
-        // the gated job was pool-deleted. The destructor lands on the worker
-        // thread right after run() returns — the documented order — but
-        // waitForOwner's guarantee is run() completion, not the destructor's
-        // instant: under load the two are observable apart (measured one full
-        // gap apart on a busy desktop). What is pinned here is that the pool
-        // destroys it, which must still hold.
-        ASSERT_TRY_EQ_TIMEOUT(deaths.load(), 4, 10000);
+TEST_P(WorkerPoolRetirementTests, waitIncludesDestructionWithoutExposingTheRetiringJob) {
+    const auto path = std::get<0>(GetParam());
+    const bool waitAll = std::get<1>(GetParam());
+    const PoolOwner owner = path == RetirementPath::Serial ? PoolOwner::Animation : PoolOwner::Loader;
+    std::atomic_bool workerRelease{false}, destructionEntered{false}, destructionRelease{false};
+    std::atomic_int blockerStarts{0}, blockerDeaths{0}, runs{0}, deaths{0}, marks{0};
+    WorkerPool pool(1);
+    std::promise<void> waiterEntered;
+    auto entered = waiterEntered.get_future();
+    std::packaged_task<int()> wait([&] {
+        waiterEntered.set_value();
+        if(waitAll)
+            pool.waitForAll();
+        else
+            pool.waitForOwner(owner);
+        return deaths.load();
+    });
+    auto result = wait.get_future();
+    std::thread waiter;
+    const auto release = qScopeGuard([&] {
+        workerRelease.store(true);
+        destructionRelease.store(true);
+        if(waiter.joinable())
+            waiter.join();
+        pool.waitForAll();
+    });
+    if(path == RetirementPath::CancelledBeforeRun) {
+        pool.submit(PoolOwner::Maintenance, 0,
+                    std::make_unique<GatedJob>(&workerRelease, &blockerStarts, &blockerDeaths));
+        ASSERT_TRY_EQ_TIMEOUT(blockerStarts.load(), 1, 10000);
     }
-    EXPECT_EQ(deaths.load(), 4);
+    auto job = std::make_unique<DestructionGatedJob>(destructionEntered, destructionRelease, runs, deaths, marks);
+    if(path == RetirementPath::Serial)
+        pool.submitSerial(owner, std::move(job));
+    else
+        pool.submit(owner, 0, std::move(job));
+    if(path == RetirementPath::CancelledBeforeRun) {
+        pool.cancel(owner);
+        workerRelease.store(true);
+    }
+    ASSERT_TRY_EQ_TIMEOUT(destructionEntered.load(), true, 10000);
+    EXPECT_EQ(runs.load(), path == RetirementPath::CancelledBeforeRun ? 0 : 1);
+    EXPECT_TRUE(pool.hasOutstandingWork(owner));
+    EXPECT_FALSE(pool.hasQueuedOrRunning<DestructionGatedJob>(owner, [](const DestructionGatedJob &) {
+        return true;
+    }));
+    pool.cancel(owner);
+    EXPECT_EQ(marks.load(), path == RetirementPath::CancelledBeforeRun ? 1 : 0);
+    pool.waitForOwner(PoolOwner::Scaler); // another owner's retirement is independent
+
+    waiter = std::thread(std::move(wait));
+    ASSERT_EQ(entered.wait_for(std::chrono::seconds(10)), std::future_status::ready);
+    EXPECT_EQ(result.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout);
+    destructionRelease.store(true);
+    ASSERT_EQ(result.wait_for(std::chrono::seconds(10)), std::future_status::ready);
+    EXPECT_EQ(result.get(), 1);
+    EXPECT_EQ(deaths.load(), 1);
+}
+
+INSTANTIATE_TEST_SUITE_P(AllPaths, WorkerPoolRetirementTests,
+                         ::testing::Combine(::testing::Values(RetirementPath::Completed,
+                                                              RetirementPath::CancelledBeforeRun,
+                                                              RetirementPath::Serial),
+                                            ::testing::Bool()),
+                         [](const ::testing::TestParamInfo<WorkerPoolRetirementTests::ParamType> &caseInfo) {
+                             std::string name;
+                             switch(std::get<0>(caseInfo.param)) {
+                             case RetirementPath::Completed: name = "Completed"; break;
+                             case RetirementPath::CancelledBeforeRun: name = "CancelledBeforeRun"; break;
+                             case RetirementPath::Serial: name = "Serial"; break;
+                             }
+                             return name + (std::get<1>(caseInfo.param) ? "All" : "Owner");
+                         });
+
+TEST_F(TestWorkerPool, drainReturnsExactlyTheUnstartedJobs) {
+    constexpr int queuedCount = 256;
+    std::atomic_bool gate{false};
+    std::atomic_int starts{0}, blockerDeaths{0}, runs{0}, deaths{0}, otherRuns{0}, otherDeaths{0};
+    WorkerPool pool(1);
+    auto release = qScopeGuard([&] {
+        gate.store(true);
+        pool.waitForAll();
+    });
+    // Occupy both lanes so every later job is certainly still queued.
+    pool.submit(PoolOwner::Loader, 0, std::make_unique<GatedJob>(&gate, &starts, &blockerDeaths));
+    pool.submitSerial(PoolOwner::Loader, std::make_unique<GatedJob>(&gate, &starts, &blockerDeaths));
+    ASSERT_TRY_EQ_TIMEOUT(starts.load(), 2, 10000);
+
+    std::unordered_set<PoolJob *> queued;
+    for(int i = 0; i < queuedCount; ++i) {
+        auto job = std::make_unique<CountingJob>(&runs, &deaths);
+        queued.insert(job.get());
+        if(i % 2)
+            pool.submitSerial(PoolOwner::Loader, std::move(job));
+        else
+            pool.submit(PoolOwner::Loader, 0, std::move(job));
+    }
+    pool.submit(PoolOwner::Thumbnailer, 0, std::make_unique<CountingJob>(&otherRuns, &otherDeaths));
+    pool.submitSerial(PoolOwner::Thumbnailer, std::make_unique<CountingJob>(&otherRuns, &otherDeaths));
+
+    auto taken = pool.drain(PoolOwner::Loader);
+    ASSERT_EQ(taken.size(), queuedCount) << "only this owner's queued jobs come back, from both lanes";
+    for(const auto &job : taken)
+        EXPECT_EQ(queued.erase(job.get()), 1u) << "drain must return each original job exactly once";
+    EXPECT_TRUE(queued.empty());
+    EXPECT_TRUE(pool.drain(PoolOwner::Loader).empty()) << "the two running jobs stay in the pool";
+    EXPECT_EQ(runs.load(), 0);
+    EXPECT_EQ(deaths.load(), 0);
+    EXPECT_EQ(otherRuns.load(), 0);
+    EXPECT_EQ(otherDeaths.load(), 0);
+
+    // Caller deletion and resubmission both transfer the same unique_ptr back
+    // out of the pool; a drained Qt runnable must never retain that ownership.
+    for(int i = 0; i < queuedCount / 2; ++i)
+        taken[i].reset();
+    EXPECT_EQ(deaths.load(), queuedCount / 2);
+    for(int i = queuedCount / 2; i < queuedCount; ++i) {
+        if(i % 2)
+            pool.submitSerial(PoolOwner::Loader, std::move(taken[i]));
+        else
+            pool.submit(PoolOwner::Loader, 0, std::move(taken[i]));
+    }
+    EXPECT_EQ(runs.load(), 0);
+
+    gate.store(true);
+    pool.waitForAll();
+    EXPECT_EQ(runs.load(), queuedCount / 2);
+    EXPECT_EQ(deaths.load(), queuedCount);
+    EXPECT_EQ(blockerDeaths.load(), 2);
+    EXPECT_EQ(otherRuns.load(), 2) << "draining Loader must leave the other owner's jobs in both lanes";
+    EXPECT_EQ(otherDeaths.load(), 2);
 }
 
 // The typed query refuses to reinterpret a job it does not own. An owner holds
@@ -152,12 +297,9 @@ TEST_F(TestWorkerPool, typedQueryRejectsAForeignJob) {
     // RAII: a failing QVERIFY returns from the function, and the gate must
     // still open or waitForOwner below would block forever (this hung the
     // suite once already).
-    struct Release {
-        std::atomic_bool &gate;
-        ~Release() {
-            gate.store(true);
-        }
-    } release{gate};
+    auto release = qScopeGuard([&gate] {
+        gate.store(true);
+    });
 
     // hold the only worker with a Maintenance job so the foreign one stays
     // QUEUED — a queued job is what the query walks first
@@ -200,25 +342,39 @@ TEST_F(TestWorkerPool, typedQueryRejectsAForeignJob) {
 TEST_F(TestWorkerPool, priorityOrderIsHonoredWithinASharedPool) {
     std::atomic_bool gate{false};
     std::atomic_int starts{0}, next{0}, deaths{0};
-    int order[3] = {0, 0, 0};
+    int order[6] = {-1, -1, -1, -1, -1, -1};
     WorkerPool pool(1);
+    auto release = qScopeGuard([&] {
+        gate.store(true);
+        pool.waitForAll();
+    });
     pool.submit(PoolOwner::Scaler, 0, std::make_unique<GatedJob>(&gate, &starts, &deaths)); // occupies
     ASSERT_TRY_EQ_TIMEOUT(starts.load(), 1, 10000);
-    // submitted low first: priority, not submission order, decides
+    // Higher priorities go first; ties retain submission order across owners.
     pool.submit(PoolOwner::Loader, 0, std::make_unique<OrderJob>(0, &next, order));
-    pool.submit(PoolOwner::Loader, 2, std::make_unique<OrderJob>(2, &next, order));
-    pool.submit(PoolOwner::Scaler, 1, std::make_unique<OrderJob>(1, &next, order));
+    pool.submit(PoolOwner::Loader, 2, std::make_unique<OrderJob>(20, &next, order));
+    pool.submit(PoolOwner::Scaler, 1, std::make_unique<OrderJob>(10, &next, order));
+    pool.submit(PoolOwner::Scaler, 0, std::make_unique<OrderJob>(1, &next, order));
+    pool.submit(PoolOwner::Scaler, 2, std::make_unique<OrderJob>(21, &next, order));
+    pool.submit(PoolOwner::Loader, 1, std::make_unique<OrderJob>(11, &next, order));
     gate = true;
     pool.waitForAll();
-    EXPECT_EQ(order[0], 2);
-    EXPECT_EQ(order[1], 1);
-    EXPECT_EQ(order[2], 0);
+    EXPECT_EQ(next.load(), 6);
+    EXPECT_EQ(order[0], 20);
+    EXPECT_EQ(order[1], 21);
+    EXPECT_EQ(order[2], 10);
+    EXPECT_EQ(order[3], 11);
+    EXPECT_EQ(order[4], 0);
+    EXPECT_EQ(order[5], 1);
 }
 
 TEST_F(TestWorkerPool, waitForOwnerWaitsOnlyForItsOwner) {
     std::atomic_bool gate{false};
     std::atomic_int starts{0}, runs{0}, deaths{0};
     WorkerPool pool(2);
+    auto release = qScopeGuard([&gate] {
+        gate.store(true);
+    });
     pool.submit(PoolOwner::Loader, 0, std::make_unique<GatedJob>(&gate, &starts, &deaths));
     ASSERT_TRY_EQ_TIMEOUT(starts.load(), 1, 10000);
     pool.submit(PoolOwner::Thumbnailer, 0, std::make_unique<CountingJob>(&runs, &deaths));
@@ -241,6 +397,9 @@ TEST_F(TestWorkerPool, waitForAllWaitsForEveryOwner) {
     std::atomic_bool gate{false};
     std::atomic_int loaderStarts{0}, thumbRuns{0}, deaths{0};
     WorkerPool pool(2);
+    auto release = qScopeGuard([&gate] {
+        gate.store(true);
+    });
     pool.submit(PoolOwner::Loader, 0, std::make_unique<GatedJob>(&gate, &loaderStarts, &deaths));
     ASSERT_TRY_EQ_TIMEOUT(loaderStarts.load(), 1, 10000);
     pool.submit(PoolOwner::Thumbnailer, 0, std::make_unique<CountingJob>(&thumbRuns, &deaths));
@@ -248,25 +407,29 @@ TEST_F(TestWorkerPool, waitForAllWaitsForEveryOwner) {
     EXPECT_EQ(thumbRuns.load(), 1);        // one owner is provably finished with...
     EXPECT_TRUE(loaderStarts.load() == 1); // ...while another is still inside a job
 
-    std::atomic_bool returned{false};
-    std::thread waiter([&pool, &returned]() {
+    std::promise<void> entered;
+    auto started = entered.get_future();
+    std::packaged_task<bool()> wait([&] {
+        entered.set_value();
         pool.waitForAll();
-        returned.store(true);
+        return gate.load();
     });
-    QThread::msleep(100);
-    EXPECT_TRUE(!returned.load()) << "waitForAll() returned while a Loader job was still running";
-    gate = true;
-    waiter.join(); // it was waiting: opening the gate releases it
-    EXPECT_TRUE(returned.load());
-    // the pool destroys completed jobs on its worker thread, so the death
-    // count catches up asynchronously — asserting it as an instant value is
-    // a race this test authored, and it was the one red that arrived
-    // unnamed in the ASan sweep
-    ASSERT_TRY_EQ_TIMEOUT(deaths.load(), 2, 10000);
+    auto returned = wait.get_future();
+    std::thread waiter(std::move(wait));
+    auto join = qScopeGuard([&] {
+        gate.store(true);
+        waiter.join();
+    });
+    ASSERT_EQ(started.wait_for(std::chrono::seconds(10)), std::future_status::ready);
+    EXPECT_EQ(returned.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout)
+        << "waitForAll() returned while a Loader job was still running";
+    gate.store(true);
+    EXPECT_TRUE(returned.get()) << "waitForAll() returned before the job was released";
+    EXPECT_EQ(deaths.load(), 2);
 }
 
 // cancel() marks; what the pool does with the mark is exactly three facts: a
-// job marked while queued is discarded at the worker's pop and never starts,
+// job marked while queued is discarded at the start checkpoint and never starts,
 // a job marked inside run() observes the mark at its own seam, the mark
 // reaches nothing outside the owner it was given, and it satisfies no waiter
 // — only a retire does.
@@ -274,25 +437,31 @@ TEST_F(TestWorkerPool, cancelReachesQueuedJobs) {
     std::atomic_bool gate{false};
     std::atomic_int starts{0}, runs{0}, deaths{0};
     WorkerPool pool(1);
+    auto release = qScopeGuard([&gate] {
+        gate.store(true);
+    });
     pool.submit(PoolOwner::Loader, 0, std::make_unique<GatedJob>(&gate, &starts, &deaths));
     ASSERT_TRY_EQ_TIMEOUT(starts.load(), 1, 10000);
     pool.submit(PoolOwner::Loader, 0, std::make_unique<CountingJob>(&runs, &deaths));
     pool.cancel(PoolOwner::Loader);
     gate = true;
     pool.waitForOwner(PoolOwner::Loader);
-    // the pop checkpoint is where cancel reaches a queued job: the marked job
+    // the start checkpoint is where cancel reaches a queued job: the marked job
     // is discarded there, so it never runs — cancel reaches queued jobs by
     // making sure they never start
     EXPECT_EQ(runs.load(), 0);
-    ASSERT_TRY_EQ_TIMEOUT(deaths.load(), 2, 10000);
+    EXPECT_EQ(deaths.load(), 2);
 }
 
 TEST_F(TestWorkerPool, cancelReachesAJobInsideRun) {
     std::atomic_bool sawMark{false};
     std::atomic_int starts{0}, deaths{0};
     WorkerPool pool(1);
+    auto cancel = qScopeGuard([&pool] {
+        pool.cancel(PoolOwner::Loader);
+    });
     pool.submit(PoolOwner::Loader, 0, std::make_unique<CancelGatedJob>(&sawMark, &starts, &deaths));
-    // it is inside run(), spinning on the mark — cancelling before the pop
+    // it is inside run(), spinning on the mark — cancelling before the start
     // would discard the job at the checkpoint instead of marking it, and this
     // test pins the running-job path, not the queued one
     ASSERT_TRY_EQ_TIMEOUT(starts.load(), 1, 10000);
@@ -302,48 +471,64 @@ TEST_F(TestWorkerPool, cancelReachesAJobInsideRun) {
     // that leaked would hang here rather than pass
     pool.waitForOwner(PoolOwner::Loader);
     EXPECT_EQ(sawMark.load(), true);
-    ASSERT_TRY_EQ_TIMEOUT(deaths.load(), 1, 10000);
+    EXPECT_EQ(deaths.load(), 1);
 }
 
 TEST_F(TestWorkerPool, cancelSparesOtherOwners) {
     std::atomic_bool loaderMark{false}, scalerMark{false};
     std::atomic_int starts{0}, deaths{0};
     WorkerPool pool(2);
+    auto cancel = qScopeGuard([&pool] {
+        pool.cancel(PoolOwner::Loader);
+        pool.cancel(PoolOwner::Scaler);
+    });
     pool.submit(PoolOwner::Loader, 0, std::make_unique<CancelGatedJob>(&loaderMark, &starts, &deaths));
     pool.submit(PoolOwner::Scaler, 0, std::make_unique<CancelGatedJob>(&scalerMark, &starts, &deaths));
-    // both jobs confirmed inside run() before any cancel: a mark landing on a
-    // queued job discards it at the pop checkpoint, loaderMark would never
-    // rise, and the aborted test function would leave the other job spinning
-    // into the pool's join (the Windows CI timeout, 300s of nothing)
+    // Both jobs must be running before cancellation: cancelling a queued job
+    // discards it at the start checkpoint instead of setting loaderMark.
+    // The scope guard cancels both owners if this assertion returns early.
     ASSERT_TRY_EQ_TIMEOUT(starts.load(), 2, 10000);
     pool.cancel(PoolOwner::Loader);
     ASSERT_TRY_EQ_TIMEOUT(loaderMark.load(), true, 10000);
-    QThread::msleep(100);
-    EXPECT_TRUE(!scalerMark.load()) << "cancel(Loader) marked a job that belongs to Scaler";
+    pool.waitForOwner(PoolOwner::Loader);
+    EXPECT_TRUE(pool.hasQueuedOrRunning<CancelGatedJob>(PoolOwner::Scaler, [](const CancelGatedJob &job) {
+        return !job.cancelRequested();
+    }));
+    EXPECT_FALSE(scalerMark.load()) << "cancel(Loader) marked a job that belongs to Scaler";
     pool.cancel(PoolOwner::Scaler);
     pool.waitForAll();
     EXPECT_EQ(scalerMark.load(), true);
-    ASSERT_TRY_EQ_TIMEOUT(deaths.load(), 2, 10000);
+    EXPECT_EQ(deaths.load(), 2);
 }
 
 TEST_F(TestWorkerPool, cancelDoesNotSatisfyWaiters) {
     std::atomic_bool gate{false};
     std::atomic_int starts{0}, deaths{0};
     WorkerPool pool(1);
+    auto release = qScopeGuard([&gate] {
+        gate.store(true);
+    });
     pool.submit(PoolOwner::Loader, 0, std::make_unique<GatedJob>(&gate, &starts, &deaths));
     ASSERT_TRY_EQ_TIMEOUT(starts.load(), 1, 10000);
-    std::atomic_bool returned{false};
-    std::thread waiter([&pool, &returned]() {
+    std::promise<void> entered;
+    auto started = entered.get_future();
+    std::packaged_task<bool()> wait([&] {
+        entered.set_value();
         pool.waitForOwner(PoolOwner::Loader);
-        returned.store(true);
+        return gate.load();
     });
-    QThread::msleep(100);
-    EXPECT_TRUE(!returned.load()); // blocked on the running job, as designed
+    auto returned = wait.get_future();
+    std::thread waiter(std::move(wait));
+    auto join = qScopeGuard([&] {
+        gate.store(true);
+        waiter.join();
+    });
+    ASSERT_EQ(started.wait_for(std::chrono::seconds(10)), std::future_status::ready);
+    EXPECT_EQ(returned.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout);
     pool.cancel(PoolOwner::Loader);
-    QThread::msleep(100);
-    EXPECT_TRUE(!returned.load()) << "cancel() satisfied a waiter without a retire";
-    gate = true;
-    waiter.join(); // the retire, not the cancel, is what released it
-    EXPECT_TRUE(returned.load());
-    ASSERT_TRY_EQ_TIMEOUT(deaths.load(), 1, 10000);
+    EXPECT_EQ(returned.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout)
+        << "cancel() satisfied a waiter without a retire";
+    gate.store(true);
+    EXPECT_TRUE(returned.get()) << "waitForOwner() returned before the job was released";
+    EXPECT_EQ(deaths.load(), 1);
 }

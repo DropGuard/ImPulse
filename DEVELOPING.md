@@ -118,6 +118,26 @@ dialogs, `QFileSystemModel`) are Qt's.
 `DirectoryModel::cachedImage()` only observes; `requestFullPixels()` is the
 asynchronous way to get pixels (clipboard, print).
 
+**One owner for C++ pipeline execution.** `WorkerPool` submits each job to Qt's
+runnable queue: one `QThreadPool` has the configured ordinary-worker budget,
+and an independent one-worker `QThreadPool` provides the serial lane. Qt owns
+thread creation, scheduling and joining; consumers do not start private
+threads or use the global Qt pool. Runnable adapters use `setAutoDelete(false)`;
+an adapter that Qt invokes retires itself on that Qt worker. `WorkerPool`
+retains sole ownership of jobs until destruction or an explicit transfer back
+through `drain(owner)`. Draining transfers jobs that have not crossed the pool's
+start checkpoint, even if Qt has already dequeued their adapter; an adapter
+still held by Qt must then do no job work. Queued cancellation is checked at
+that same boundary, before the job can appear as running. Owner/all waits
+cover job destruction, not delivery of queued GUI callbacks; outstanding-work
+observation separately includes results still in flight to the GUI. Shutdown
+waits for both Qt pools before destroying the bookkeeping or completion observer.
+Priority orders Qt's queued work; it neither preempts an assigned runnable nor
+establishes a happens-before barrier between submissions. In Qt 6.10.2, waking
+an idle worker can enqueue the first runnable on the default-priority path, so
+a later submission can run first. Code needing a worker to have entered a phase
+must observe that phase explicitly.
+
 **Operations on one file run in order.** Edits, saves and full-pixel requests
 for a file queue in arrival order, and each consumes its predecessor's output,
 never whatever is selected when it finishes. An edit or save in flight

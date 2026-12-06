@@ -2,44 +2,38 @@
 
 #include <QtGlobal>
 #include <QObject>
+#include <QThreadPool>
 #include <atomic>
 #include <functional>
 #include <type_traits>
 #include <typeinfo>
 #include <condition_variable>
-#include <deque>
-#include <iterator>
+#include <list>
 #include <memory>
 #include <mutex>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
-// The one executor the image pipeline runs on: Loader decodes, Scaler scales,
-// Thumbnailer generates. Replaces three per-component QThreadPool instances,
-// whose waitForDone() tore the pool down and rebuilt it on every wave — the
-// shape that trips TSan's thread-registry CHECK, because Qt 6.10 joins pool
-// threads via pthread_clockjoin_np and the sanitizer does not intercept that
-// call (see the QIMGV_SANITIZERS block in the root CMakeLists.txt, and
-// ~/tsan-qthreadpool-check/ for the minimal repro). Workers are created in the
-// constructor and joined in the destructor; in between, the pool never creates
-// or joins a thread.
+// The one executor the image pipeline runs on. Qt owns task queues, priorities
+// and thread scheduling: N ordinary workers and a separate one-worker pool for
+// long-lived animation. Threads do not expire between waves; application waits
+// use the job registry, not QThreadPool::waitForDone(), which joins the threads.
 //
 // Ownership is explicit and single:
-//   - submit() transfers the job to the pool. The pool destroys it on the
-//     worker thread right after run() returns — the same pattern Thumbnailer's
-//     autoDelete(true) runnables already relied on. The jobs are parentless,
-//     childless, timerless QObjects whose signals carry copies of their
+//   - submit() transfers the job to the pool. A private QRunnable adapter owns
+//     it until completion and destroys it on the worker thread. The adapter
+//     uses autoDelete(false), so drain() can safely return that same job even
+//     when Qt has dequeued the adapter but its run() has not started the job.
+//     Parentless, childless, timerless QObject jobs carry copied signal
 //     arguments, so queued delivery survives the sender.
-//   - drain() hands the queued-but-unstarted jobs of one owner back to the
-//     caller, which decides whether to delete or re-submit them.
+//   - drain() hands queued-but-unstarted jobs of one owner back to the caller,
+//     which decides whether to delete or re-submit them. Empty adapters already
+//     held by Qt retire themselves without running the returned job.
 // Nobody else ever deletes a submitted job.
 //
-// Priorities: Loader's tier-1 decode runs at 2, Scaler at 1, Loader's tier-2
-// upgrade and Thumbnailer at 0. This is a deliberate consequence of sharing
-// one pool: an active scaling now outranks a background full-res upgrade,
-// where the per-pool isolation of the QThreadPool era never let them compete.
-// Editor runs at 2 beside tier-1: an edit is a keystroke the user is watching.
+// Priorities: Loader's tier-1 decode and Editor run at 2, Scaler at 1, Loader's
+// tier-2 upgrade and Thumbnailer at 0. Qt preserves FIFO within one priority
+// among queued jobs; submission is not a worker-start barrier.
 
 enum class PoolOwner : quint8 {
     Loader,
@@ -103,9 +97,9 @@ class PoolJob {
         m_cancel.request();
         onCancel();
     }
-    // The read side is public because the pool's worker loop evaluates the mark
-    // at the pop: a job marked while queued is discarded there, before it can
-    // enter the running record that the dedup query reads.
+    // The pool evaluates the mark at its start checkpoint: a job marked while
+    // queued is discarded before it can enter the running registry the dedup
+    // query reads.
     bool cancelRequested() const {
         return m_cancel.requested();
     }
@@ -128,19 +122,20 @@ class PoolJob {
 class WorkerPool {
   public:
     explicit WorkerPool(int threadCount);
-    // the size it was built with. Read-only: resizing a live pool is a
-    // different question (jobs hold threads' identities), so this answers
-    // "how many executors exist" for callers that must match it.
+    // Configured ordinary-worker capacity, not the number of threads Qt has
+    // lazily created. Fixed for this pool's lifetime; jobs may retain thread
+    // identities. The independent serial lane is not included.
     int threadCount() const {
         return m_threadCount;
     }
+    // Callers stop submitting before destruction, including from running jobs.
     ~WorkerPool();
     WorkerPool(const WorkerPool &) = delete;
     WorkerPool &operator=(const WorkerPool &) = delete;
 
     void submit(PoolOwner owner, int priority, std::unique_ptr<PoolJob> job);
     // Shares ownership, cancellation and observation with ordinary jobs, but
-    // runs on one persistent pipeline thread created with the pool.
+    // Qt lazily creates one independent, non-expiring pipeline thread.
     void submitSerial(PoolOwner owner, std::unique_ptr<PoolJob> job);
     // returns everything of `owner` that is queued but not started; running
     // jobs are not interrupted and complete normally
@@ -182,11 +177,10 @@ class WorkerPool {
     // again. The pool already tracks all three states; asking it cannot drift.
     //
     // There is no strand window: a job marked while queued is discarded at the
-    // worker's pop (before it enters `running`), and a job already past the pop
-    // runs to completion and delivers — so a collapse can only land on a job
-    // that will arrive. The check that makes this true is the worker loop's pop
-    // checkpoint; the count-based dedup this replaced had to be corrected at
-    // every exit instead, and the exit it missed was its strand.
+    // start checkpoint (before it enters `running`), and one already running
+    // completes and delivers — so a collapse can only land on a job that will
+    // arrive. Qt dequeue is not this checkpoint: an adapter waiting for our
+    // mutex still holds a queued job that cancel() or drain() can reach.
     template <typename Job, typename Match> bool hasQueuedOrRunning(PoolOwner owner, Match &&match) const {
         static_assert(std::is_base_of_v<PoolJob, Job>, "hasQueuedOrRunning: ask about a PoolJob subclass");
         return anyQueuedOrRunning(owner, [&](const PoolJob &job) {
@@ -225,7 +219,7 @@ class WorkerPool {
     // this query.
     //
     // The accounting has one increment (submit) and one decrement per way a
-    // job leaves the pool — discarded at the pop, handed back by drain(), or
+    // job leaves the pool — discarded before run(), handed back by drain(), or
     // observed after run() — so it cannot leak in either direction. The
     // observation is a queued functor on `m_completionObserver`, which lives
     // on the constructing thread: a job's own delivery was posted to that
@@ -234,45 +228,35 @@ class WorkerPool {
     // job whose run() emits nothing is observed all the same — the functor
     // does not depend on what run() did.
     bool hasOutstandingWork(PoolOwner owner) const;
-    // blocks until `owner` has nothing queued and nothing inside run()
+    // Blocks until the pool has destroyed every queued/running job of `owner`,
+    // including jobs discarded before run(). Borrowed resources can then be
+    // released. Queued result delivery is separate and is not pumped here.
     void waitForOwner(PoolOwner owner);
     void waitForAll();
 
   private:
-    struct Entry {
-        PoolOwner owner = PoolOwner{};
-        int priority = 0;
-        unsigned long seq = 0; // FIFO within one priority
-        std::unique_ptr<PoolJob> job;
-        bool serial = false;
-    };
-    // A running job's owner and address, for the duration of run(). The record is
-    // installed and removed under `mutex`, in the same sections that publish and
-    // retire the job itself, so cancel() marking a record can never reach a job
-    // the worker has already destroyed — which is the only way this could be a
-    // use-after-free rather than a race.
-    struct Running {
-        PoolOwner owner;
-        PoolJob *job;
-        bool serial;
-    };
+    class Task;
 
-    // the untyped half: the template above supplies the type check, this owns
-    // the lock and the two-list walk
+    // The template supplies the type check; this owns the lock and registry walk.
     bool anyQueuedOrRunning(PoolOwner owner, const std::function<bool(const PoolJob &)> &match) const;
     void enqueue(PoolOwner owner, int priority, std::unique_ptr<PoolJob> job, bool serial);
-    void workerLoop(bool serial);
-    bool ownerIdle(PoolOwner owner); // mutex held
-    bool allIdle();                  // mutex held
+    void execute(Task &task);
+    bool ownerIdle(PoolOwner owner) const; // mutex held
+    bool allIdle() const;                  // mutex held
 
     int m_threadCount = 1; // as constructed; see threadCount()
-    std::vector<std::thread> m_workers;
-    std::thread m_serialWorker;
+    QThreadPool m_workers;
+    QThreadPool m_serialWorker;
     mutable std::mutex m_mutex;
-    std::condition_variable m_workAvailable; // workers wait for submissions
-    std::condition_variable m_idle;          // waitForOwner/waitForAll wait here
-    std::deque<Entry> m_queue;
-    std::deque<Running> m_running; // one record per job inside run()
+    std::condition_variable m_idle; // waitForOwner/waitForAll wait here
+    // Ownership/cancellation registry, not a scheduling queue. Qt alone chooses
+    // which task starts next. An adapter enters running under m_mutex, so drain
+    // can still take its job if Qt has dequeued it but execute() has not begun.
+    std::list<Task *> m_tasks;
+    // A job leaves m_tasks before its destructor runs: cancellation and dedup
+    // must never access a partially destroyed object. Waiters still account for
+    // it until destruction finishes outside m_mutex.
+    std::unordered_map<PoolOwner, unsigned> m_retiring;
     // The completion observation lands here. A QObject member rather than a
     // base: the pool itself stays a plain object, and the observer carries
     // only the thread affinity the queued functor dispatches through.
@@ -282,6 +266,5 @@ class WorkerPool {
     // A map rather than an array over the enum so a PoolOwner added later
     // cannot silently index past a fixed size.
     std::unordered_map<PoolOwner, unsigned> m_unobserved;
-    unsigned long m_nextSeq = 0;
     bool m_stopping = false;
 };

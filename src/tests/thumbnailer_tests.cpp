@@ -15,6 +15,7 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -28,7 +29,7 @@
 // Occupies a worker until released, so a test can put the thumbnailer's job in
 // a state the scheduler would otherwise make racy: queued behind a running job.
 // Local rather than shared with workerpool_tests: each suite owns its fixtures
-// (the same reason the engine_stack units are separate binaries).
+// (the engine_stack sources share a binary but keep their fixtures local).
 class ThumbnailGateJob : public PoolJob {
   public:
     ThumbnailGateJob(std::atomic_bool *_gate, std::atomic_int *_starts) : m_gate(_gate), m_starts(_starts) {
@@ -37,6 +38,26 @@ class ThumbnailGateJob : public PoolJob {
         m_starts->fetch_add(1);
         while(!m_gate->load())
             QThread::msleep(1);
+    }
+
+  private:
+    std::atomic_bool *m_gate;
+    std::atomic_int *m_starts;
+};
+
+// The pool has recorded this real thumbnail job as running before the gate is
+// reached. Cancellation and dedup therefore exercise the running-job path even
+// on a fast machine, without guessing how long decoding an image takes.
+class RunningThumbnailJob : public ThumbnailerRunnable {
+  public:
+    RunningThumbnailJob(const QString &path, const LoadPolicy &policy, std::atomic_bool *gate, std::atomic_int *starts)
+        : ThumbnailerRunnable(nullptr, path, 128, false, true, policy), m_gate(gate), m_starts(starts) {
+    }
+    void run() override {
+        m_starts->fetch_add(1);
+        while(!m_gate->load())
+            QThread::msleep(1);
+        ThumbnailerRunnable::run();
     }
 
   private:
@@ -223,19 +244,16 @@ TEST_F(TestThumbnailer, thumbnailerDeduplicatesQueuedRequests) {
     std::atomic_bool gate{false};
     std::atomic_int starts{0};
     WorkerPool pool(2);
-    for(int i = 0; i < 2; ++i)
-        pool.submit(PoolOwner::Thumbnailer, 0, std::make_unique<ThumbnailGateJob>(&gate, &starts));
-    struct Release {
-        std::atomic_bool &gate;
-        ~Release() {
-            gate.store(true);
-        }
-    } release{gate};
-    ASSERT_TRY_EQ_TIMEOUT(starts.load(), 2, 10000);
-
     Thumbnailer thumb(pool);
     QSignalSpy ready(&thumb, &Thumbnailer::thumbnailReady);
-    EXPECT_TRUE(ready.isValid());
+    auto release = qScopeGuard([&] {
+        gate.store(true);
+        pool.waitForAll();
+    });
+    for(int i = 0; i < 2; ++i)
+        pool.submit(PoolOwner::Maintenance, 0, std::make_unique<ThumbnailGateJob>(&gate, &starts));
+    ASSERT_TRY_EQ_TIMEOUT(starts.load(), 2, 10000);
+    ASSERT_TRUE(ready.isValid());
 
     // every request goes straight into the pool; the engine no longer
     // schedules thumbnails
@@ -270,6 +288,11 @@ TEST_F(TestThumbnailer, aJobMarkedBeforeItStartsForgetsItsRequest) {
                          arrived.insert(filePath);
                      });
 
+    auto release = qScopeGuard([&] {
+        gate.store(true);
+        pool.waitForAll();
+    });
+
     // the only worker is busy in the gate, so the thumbnail job is queued
     pool.submit(PoolOwner::Maintenance, 0, std::make_unique<ThumbnailGateJob>(&gate, &starts));
     ASSERT_TRY_EQ_TIMEOUT(starts.load(), 1, 10000);
@@ -294,59 +317,106 @@ TEST_F(TestThumbnailer, aJobMarkedBeforeItStartsForgetsItsRequest) {
 
 TEST_F(TestThumbnailer, aClearedBatchIsRecoveredByTheNextWave) {
     resetFixture();
+    std::atomic_bool gate{false};
+    std::atomic_int starts{0};
     WorkerPool pool(2);
     Thumbnailer thumb(pool);
-    QSet<QString> ready;
+    QStringList ready;
     QObject::connect(&thumb, &Thumbnailer::thumbnailReady, &thumb,
-                     [&ready](std::shared_ptr<Thumbnail>, const QString &path) {
-                         ready.insert(path);
+                     [&ready](const std::shared_ptr<Thumbnail> &thumbnail, const QString &path) {
+                         ASSERT_NE(thumbnail, nullptr);
+                         ASSERT_NE(thumbnail->image(), nullptr);
+                         EXPECT_FALSE(thumbnail->image()->isNull());
+                         EXPECT_NE(thumbnail->info(), QStringLiteral("error"));
+                         ready.append(path);
                      });
+    auto release = qScopeGuard([&] {
+        gate.store(true);
+        pool.waitForAll();
+    });
+    for(int i = 0; i < 2; ++i)
+        pool.submit(PoolOwner::Maintenance, 0, std::make_unique<ThumbnailGateJob>(&gate, &starts));
+    ASSERT_TRY_EQ_TIMEOUT(starts.load(), 2, 10000);
     const QStringList batch = {
-        m_fixtureDir + "/img1.jpg",
-        m_fixtureDir + "/img2.jpg",
-        m_fixtureDir + "/img10.jpg",
+        m_fixtureDir + "/wave1.png",
+        m_fixtureDir + "/wave2.png",
+        m_fixtureDir + "/wave3.png",
     };
     for(const QString &path : batch)
-        thumb.getThumbnailAsync(path, 32, false, false);
-    // three requests, two in flight: the clear provably kills a pending
-    // request and marks jobs that may be inside generate()
-    thumb.clearTasks();
-
-    // the next wave re-requests the same files, and the batch recovers
+        ASSERT_TRUE(writeBigImage(path, "png", QSize(64, 64)));
+    const int before = ThumbnailerRunnable::constructionCount().load();
     for(const QString &path : batch)
         thumb.getThumbnailAsync(path, 32, false, false);
-    ASSERT_TRY_EQ_TIMEOUT(ready.count(), batch.count(), 10000);
+    ASSERT_EQ(ThumbnailerRunnable::constructionCount().load() - before, batch.size());
+
+    // Both workers are held: every old request is queued and clear must retire
+    // all three. Drain the GUI before starting a separately observed new wave.
+    thumb.clearTasks();
+    EXPECT_FALSE(pool.hasOutstandingWork(PoolOwner::Thumbnailer));
+    coretest::drainEvents();
+    ASSERT_TRUE(ready.isEmpty());
+
+    for(const QString &path : batch)
+        thumb.getThumbnailAsync(path, 32, false, false);
+    EXPECT_EQ(ThumbnailerRunnable::constructionCount().load() - before, 2 * batch.size());
+    gate.store(true);
+    ASSERT_TRY_EQ_TIMEOUT(ready.size(), batch.size(), 10000);
     pool.waitForOwner(PoolOwner::Thumbnailer);
+    coretest::drainEvents();
+    ASSERT_EQ(ready.size(), batch.size());
+    for(const QString &path : batch)
+        EXPECT_EQ(ready.count(path), 1) << path.toStdString();
 }
 
 TEST_F(TestThumbnailer, aMarkedRunningJobDoesNotSwallowTheReRequest) {
     resetFixture();
-    EXPECT_TRUE(writeBigImage(m_fixtureDir + "/slow.png", "png", QSize(5000, 4000)));
+    const QString path = m_fixtureDir + "/running.png";
+    ASSERT_TRUE(writeBigImage(path, "png", QSize(64, 64)));
     std::atomic_bool gate{false};
-    std::atomic_int holds{0};
+    std::atomic_int starts{0};
     WorkerPool pool(2);
-    pool.submit(PoolOwner::Scaler, 0, std::make_unique<ThumbnailGateJob>(&gate, &holds));
-    ASSERT_TRY_EQ_TIMEOUT(holds.load(), 1, 10000);
     Thumbnailer thumb(pool);
-    int delivered = 0;
-    QObject::connect(&thumb, &Thumbnailer::thumbnailReady, &thumb,
-                     [&delivered](std::shared_ptr<Thumbnail>, const QString &) {
-                         delivered++;
-                     });
-    const QString path = m_fixtureDir + "/slow.png";
-    thumb.getThumbnailAsync(path, 128, false, false);
-    // the second worker is free: the job is picked up immediately and sits
-    // inside generate(), past its entry checkpoint
-    QTest::qWait(60);
-    thumb.clearTasks();                               // marks it; it is past the checkpoint
-    thumb.getThumbnailAsync(path, 128, false, false); // the same wave's re-request
+    QSignalSpy ready(&thumb, &Thumbnailer::thumbnailReady);
+    auto release = qScopeGuard([&] {
+        gate.store(true);
+        pool.waitForAll();
+    });
+    ASSERT_TRUE(ready.isValid());
+    const int before = ThumbnailerRunnable::constructionCount().load();
+    auto job = std::make_unique<RunningThumbnailJob>(path, loadPolicy(), &gate, &starts);
+    QObject::connect(job.get(), &ThumbnailerRunnable::taskEnd, &thumb, &Thumbnailer::thumbnailReady);
+    pool.submit(PoolOwner::Thumbnailer, 0, std::move(job));
+    ASSERT_TRY_EQ_TIMEOUT(starts.load(), 1, 10000);
 
-    // The contract is that the file ARRIVES, not that it arrives twice.
-    // The dedup asks the pool, and the marked job is still in it (it is
-    // inside run()), so the re-request correctly collapses into the
-    // outstanding job — one decode, one delivery. Report settlement is the
-    // pool's record, so nothing here can be stranded by that collapse.
-    ASSERT_TRY_EQ_TIMEOUT(delivered, 1, 15000);
-    gate.store(true); // release the gate worker so the pool can be joined
+    thumb.clearTasks();
+    EXPECT_TRUE(
+        pool.hasQueuedOrRunning<ThumbnailerRunnable>(PoolOwner::Thumbnailer, [](const ThumbnailerRunnable &running) {
+            return running.cancelRequested();
+        }));
+    thumb.getThumbnailAsync(path, 128, false, true);
+    EXPECT_EQ(ThumbnailerRunnable::constructionCount().load() - before, 1)
+        << "the request must collapse into the marked, still-running job";
+    gate.store(true);
+    ASSERT_TRY_EQ_TIMEOUT(ready.count(), 1, 10000);
     pool.waitForOwner(PoolOwner::Thumbnailer);
+    coretest::drainEvents();
+    ASSERT_EQ(ready.count(), 1);
+    EXPECT_EQ(ready.at(0).at(1).toString(), path);
+    auto canceled = qvariant_cast<std::shared_ptr<Thumbnail>>(ready.at(0).at(0));
+    ASSERT_NE(canceled, nullptr);
+    EXPECT_EQ(canceled->info(), QStringLiteral("error"));
+
+    // Once the running record retires, the same request must decode again and
+    // deliver a usable image. A stale dedup record cannot satisfy this check.
+    thumb.getThumbnailAsync(path, 128, false, true);
+    ASSERT_TRY_EQ_TIMEOUT(ready.count(), 2, 10000);
+    pool.waitForOwner(PoolOwner::Thumbnailer);
+    coretest::drainEvents();
+    ASSERT_EQ(ready.count(), 2);
+    auto decoded = qvariant_cast<std::shared_ptr<Thumbnail>>(ready.at(1).at(0));
+    ASSERT_NE(decoded, nullptr);
+    ASSERT_NE(decoded->image(), nullptr);
+    EXPECT_FALSE(decoded->image()->isNull());
+    EXPECT_NE(decoded->info(), QStringLiteral("error"));
+    EXPECT_EQ(ThumbnailerRunnable::constructionCount().load() - before, 2);
 }
