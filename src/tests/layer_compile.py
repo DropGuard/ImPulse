@@ -243,7 +243,9 @@ def probe_text(layer, headers):
                 negative.add(root[4:] + '/' + name)
     if positive & negative:
         raise ValueError(f'ambiguous representative header names for {layer}: {positive & negative}')
-    lines = ['#if !defined(__has_include)', '#error QIMGV_LAYER_NEEDS_HAS_INCLUDE', '#endif']
+    # Use the production language mode too, not a separately supplied -std flag.
+    lines = ['static_assert(__cplusplus >= 202002L, "QIMGV_REQUIRES_CXX20");',
+             '#if !defined(__has_include)', '#error QIMGV_LAYER_NEEDS_HAS_INCLUDE', '#endif']
     for name in sorted(positive):
         lines.append(f'#include <{name}>')
     for name in sorted(negative):
@@ -262,9 +264,9 @@ def self_check():
     directory = os.path.realpath(os.getcwd())
     source = os.path.join(directory, 'layer-self-check.cpp')
     include = os.path.join(directory, 'base')
-    argv = ['c++', '-DFLAG="value"', '-I', include, '-MD', '-MF', 'a.d',
+    argv = ['c++', '-std=c++20', '-DFLAG="value"', '-I', include, '-MD', '-MF', 'a.d',
             '-o', 'a.o', '-c', source]
-    expected = ['c++', '-DFLAG="value"', '-I', include, '-fsyntax-only', '-x', 'c++']
+    expected = ['c++', '-std=c++20', '-DFLAG="value"', '-I', include, '-fsyntax-only', '-x', 'c++']
     if syntax_command(argv, source, directory) != expected:
         raise ValueError('self-check: syntax command changed semantic flags or kept output flags')
 

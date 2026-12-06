@@ -199,7 +199,7 @@ Counts may only shrink, and a reduction ships with the fix that earned it.
 
 ## Building
 
-Requirements: CMake ≥ 3.24, a C++17 compiler, Ninja, Qt ≥ 6.9 and a Rust
+Requirements: CMake ≥ 3.24, a C++20 compiler, Ninja, Qt ≥ 6.9 and a Rust
 toolchain. [Corrosion](https://github.com/corrosion-rs/corrosion) is fetched
 by CMake and runs Cargo inside the same build.
 

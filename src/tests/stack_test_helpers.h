@@ -139,7 +139,7 @@ inline std::filesystem::path nativePath(const QString &path) {
 #ifdef Q_OS_WIN
     return std::filesystem::path(path.toStdWString());
 #else
-    return std::filesystem::u8path(path.toUtf8().constData());
+    return std::filesystem::path(path.toUtf8().constData());
 #endif
 }
 

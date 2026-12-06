@@ -8,17 +8,10 @@ project(impulse
 
 message(STATUS "Build configuration: " ${CMAKE_BUILD_TYPE})
 
-# check for gcc
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
-        CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9.0)
-    message(FATAL_ERROR "\n!!! THIS PROJECT REQUIRES GCC 9.0 OR LATER !!!\n")
-endif()
-
-# C++ standard. Declaring cxx_std_17 as a compile *feature* only asks for "at
-# least 17", which GCC's own default already satisfies, so CMake writes no -std=
-# flag at all — and CXX_EXTENSIONS OFF quietly stops doing anything. The variable
-# form pins -std=c++17 on the command line, where it is visible and enforceable.
-set(CMAKE_CXX_STANDARD 17)
+# All project targets use ISO C++20, including plugins and compile probes.
+# Reject a toolchain that cannot select it instead of silently falling back to
+# an older language standard; no compiler-specific default or GNU extensions.
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
