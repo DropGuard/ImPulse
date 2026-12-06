@@ -34,6 +34,9 @@ include_directories(${CMAKE_SOURCE_DIR})
 add_executable(engine_contract_tests test_engine_contract.cpp)
 target_link_libraries(engine_contract_tests PRIVATE qimgv_engine_ffi qimgv_sanitizers)
 target_include_directories(engine_contract_tests PRIVATE ${CMAKE_SOURCE_DIR}/engine/qimgv-engine-ffi/include)
+if(QIMGV_SANITIZERS MATCHES "thread")
+    target_compile_definitions(engine_contract_tests PRIVATE QIMGV_CONTRACT_TSAN)
+endif()
 # The TSan tree's named noise baseline, wired where the tests are registered so
 # it is machine-absorbed rather than read by a human each run: the mixed binary
 # reports only the uninstrumented side (qimgv_engine / Rust std — see

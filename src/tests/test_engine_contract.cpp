@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -23,12 +24,11 @@
 // build and every production TU that includes the header check them; the Rust
 // mirror lives in lib.rs and architecture_rules.py R5 compares the two.
 
-static int failures = 0;
 #define CHECK(cond)                                                                                                    \
     do {                                                                                                               \
         if(!(cond)) {                                                                                                  \
             std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                                                \
-            ++failures;                                                                                                \
+            return 1;                                                                                                  \
         }                                                                                                              \
     } while(0)
 
@@ -52,18 +52,18 @@ int main() {
     CHECK(qimgv_engine_version() != nullptr);
     CHECK(std::strlen(qimgv_engine_version()) > 0);
 
-    qimgv_engine *engine = qimgv_engine_new(nullptr, nullptr, "jpg");
+    std::unique_ptr<qimgv_engine, decltype(&qimgv_engine_free)> engineOwner(qimgv_engine_new(nullptr, nullptr, "jpg"),
+                                                                            &qimgv_engine_free);
+    qimgv_engine *engine = engineOwner.get();
     CHECK(engine != nullptr);
-    if(!engine)
-        return 1;
 
     // fresh state
     CHECK(qimgv_engine_file_count(engine) == 0);
     CHECK(qimgv_engine_dir_count(engine) == 0);
     qimgv_event ev{};
     qimgv_mutation mut{};
-    char dirbuf[512];
-    char oldbuf[512];
+    char dirbuf[512]{};
+    char oldbuf[512]{};
     CHECK(qimgv_engine_take_event(engine, &ev, dirbuf, sizeof(dirbuf), oldbuf, sizeof(oldbuf), &mut) == 0);
 
     // error paths leave a readable diagnostic
@@ -77,8 +77,15 @@ int main() {
     CHECK(qimgv_engine_open(engine, fixture.c_str(), 0, &openEpoch) == QIMGV_OK);
     CHECK(openEpoch > 0);
 
+#ifdef QIMGV_CONTRACT_TSAN
+    // Starting the engine under TSan can exceed the ordinary five-second wait.
+    constexpr auto openTimeout = std::chrono::seconds(30);
+#else
+    constexpr auto openTimeout = std::chrono::seconds(5);
+#endif
+    const auto openDeadline = std::chrono::steady_clock::now() + openTimeout;
     int got = 0;
-    for(int i = 0; i < 1000; ++i) {
+    while(std::chrono::steady_clock::now() < openDeadline) {
         got = qimgv_engine_take_event(engine, &ev, dirbuf, sizeof(dirbuf), oldbuf, sizeof(oldbuf), &mut);
         if(got != 0)
             break;
@@ -92,7 +99,7 @@ int main() {
 
     CHECK(qimgv_engine_file_count(engine) == 2);
     qimgv_entry_meta meta{};
-    char name[64], path[512];
+    char name[64]{}, path[512]{};
     CHECK(qimgv_engine_file_entry_at(engine, 0, &meta, name, sizeof(name), path, sizeof(path)) == QIMGV_OK);
     CHECK(std::strcmp(name, "a.jpg") == 0);
 
@@ -155,12 +162,12 @@ int main() {
         CHECK(took == 1);
         CHECK(ev.kind == QIMGV_EVENT_DIR_MUTATED);
         CHECK(mut.kind == QIMGV_MUT_RENAMED);
-        CHECK(std::strcmp(dirbuf, to.c_str()) == 0);
         if(std::strcmp(dirbuf, to.c_str()) != 0)
             std::printf("  [contract] dirbuf=[%s]  to=[%s]\n", dirbuf, to.c_str());
-        CHECK(std::strcmp(oldbuf, from.c_str()) == 0);
+        CHECK(std::strcmp(dirbuf, to.c_str()) == 0);
         if(std::strcmp(oldbuf, from.c_str()) != 0)
             std::printf("  [contract] oldbuf=[%s]  from=[%s]\n", oldbuf, from.c_str());
+        CHECK(std::strcmp(oldbuf, from.c_str()) == 0);
         CHECK(mut.size == 1);
         // z.jpg after a.jpg in the engine's own order, and the event says so
         CHECK(mut.index == 1);
@@ -191,6 +198,7 @@ int main() {
     CHECK(needed > 32);
     std::vector<unsigned char> arena(needed);
     CHECK(qimgv_engine_export_listing(engine, arena.data(), arena.size(), &needed, &fc, &dc, &revision) == QIMGV_OK);
+    CHECK(needed == arena.size());
     CHECK(fc == 2);
     CHECK(dc == 1);
     // the revision travels with the bytes: two exports of an unchanged listing
@@ -224,22 +232,30 @@ int main() {
     CHECK(rd64(16) == revision);
     CHECK(int32_t(rd32(24)) == QIMGV_SORT_NAME);
     const uint32_t dirLen = rd32(28);
+    CHECK(dirLen <= arena.size() - 32);
     std::string arenaDir(reinterpret_cast<const char *>(arena.data()) + 32, dirLen);
     CHECK(arenaDir == fixture);
     // then the opened section: u32 opened_as (QIMGV_OPENED_DIR/FILE), u32
     // named_len, named bytes — this fixture opened a folder, so no name
     const size_t opened = 32 + size_t(dirLen);
+    CHECK(arena.size() - opened >= 8);
     CHECK(rd32(opened) == QIMGV_OPENED_DIR);
     const uint32_t namedLen = rd32(opened + 4);
     CHECK(namedLen == 0);
     // then the sibling section: a 0/1 flag and the two neighbour lengths, then
     // their bytes. The export may land before or after the neighbours do
     const size_t siblings = opened + 8 + size_t(namedLen);
+    CHECK(arena.size() - siblings >= 12);
     CHECK(rd32(siblings) <= 1);
+    const uint32_t prevLen = rd32(siblings + 4);
+    const uint32_t nextLen = rd32(siblings + 8);
+    CHECK(prevLen <= arena.size() - siblings - 12);
+    CHECK(nextLen <= arena.size() - siblings - 12 - prevLen);
     // the rows start after it; the first record is a file, and its
     // id/content_revision are what the mirror keys and diffs on — an id of 0
     // would make every row look like a fresh arrival
-    const size_t row0 = siblings + 12 + size_t(rd32(siblings + 4)) + size_t(rd32(siblings + 8));
+    const size_t row0 = siblings + 12 + size_t(prevLen) + size_t(nextLen);
+    CHECK(arena.size() - row0 >= 40);
     CHECK(rd64(row0) != 0);      // id
     CHECK(rd64(row0 + 8) != 0);  // content_revision
     CHECK(rd64(row0 + 16) == 1); // size ("x")
@@ -248,17 +264,20 @@ int main() {
         std::vector<uint64_t> ids;
         size_t off = row0;
         for(uint32_t r = 0; r < fc + dc; ++r) {
+            CHECK(arena.size() - off >= 40);
             ids.push_back(rd64(off));
             const uint32_t nameLen = rd32(off + 32);
             const uint32_t pathLen = rd32(off + 36);
-            off += 40 + nameLen + pathLen;
+            CHECK(nameLen <= arena.size() - off - 40);
+            CHECK(pathLen <= arena.size() - off - 40 - nameLen);
+            off += 40 + size_t(nameLen) + size_t(pathLen);
         }
         CHECK(off == arena.size()); // the arena is consumed exactly
         std::sort(ids.begin(), ids.end());
         CHECK(std::unique(ids.begin(), ids.end()) == ids.end());
     }
 
-    qimgv_engine_free(engine);
+    engineOwner.reset();
 
     // --- pure name comparator ----------------------------------------------
     // The Rust order/property suites own the ordering matrix. This C++ caller
@@ -296,6 +315,6 @@ int main() {
     // watcher support query must answer consistently with mutation events
     CHECK(qimgv_engine_supports_watching() == 1);
 
-    std::printf(failures == 0 ? "engine contract: OK\n" : "engine contract: %d FAILURES\n", failures);
-    return failures == 0 ? 0 : 1;
+    std::printf("engine contract: OK\n");
+    return 0;
 }
