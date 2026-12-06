@@ -78,6 +78,8 @@ jobs:
           root="$HOME/.local/share/toolchains/impulse-llvm-24"
           bash scripts/install-llvm.sh "$root"
           echo "$root/bin" >> "$GITHUB_PATH"
+          printf '%s\n' "ASAN_SYMBOLIZER_PATH=$root/bin/llvm-symbolizer" \
+            "TSAN_SYMBOLIZER_PATH=$root/bin/llvm-symbolizer" >> "$GITHUB_ENV"
           cp "$root/toolchain-evidence.txt" llvm-toolchain-evidence.txt
       - name: retain compiler and runtime evidence
         uses: actions/upload-artifact@v4
@@ -139,6 +141,8 @@ jobs:
           root="$HOME/.local/share/toolchains/impulse-llvm-24"
           bash scripts/install-llvm.sh "$root"
           echo "$root/bin" >> "$GITHUB_PATH"
+          printf '%s\n' "ASAN_SYMBOLIZER_PATH=$root/bin/llvm-symbolizer" \
+            "TSAN_SYMBOLIZER_PATH=$root/bin/llvm-symbolizer" >> "$GITHUB_ENV"
           cp "$root/toolchain-evidence.txt" llvm-toolchain-evidence.txt
       - name: retain compiler and runtime evidence
         uses: actions/upload-artifact@v4
