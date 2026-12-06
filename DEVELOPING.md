@@ -39,6 +39,15 @@ runtime libraries that the supported clang64 environment does not supply.
 Run `windows-clang64` and `check-windows-clang64` from an MSYS2 clang64 shell.
 The shared check target reports optional tools it skips by name.
 
+Keep Clang and compiler-rt at the same upstream version in that repository.
+Windows CI checks their package versions, compiler paths and runtime ownership,
+and records them in `windows-build-environment.txt`. As checked on 2026-12-06,
+the [official CLANG64 repository](https://packages.msys2.org/package/mingw-w64-clang-x86_64-clang?repo=clang64)
+still ships LLVM 23.x, not the Linux LLVM 24 snapshot below. Do not replace it
+with the MSVC-targeting official Windows LLVM installer or Linux sanitizer
+libraries. A Windows LLVM 24 upgrade remains unavailable through this supported
+package route; the Linux `pthread_clockjoin_np` fix makes no Windows claim.
+
 Windows file-system facts the code is written against, each pinned by a test:
 
 * **Sharing is the denial channel.** There are no mode bits: a handle opened
@@ -228,8 +237,10 @@ Requirements: CMake ≥ 3.24, a C++20 compiler, Ninja, Qt ≥ 6.9 and a Rust
 toolchain. [Corrosion](https://github.com/corrosion-rs/corrosion) is fetched
 by CMake and runs Cargo inside the same build.
 
-`CMakePresets.json` declares the supported build configurations. Use `linux`
-on Linux or `windows-clang64` in an MSYS2 clang64 shell on Windows:
+`CMakePresets.json` declares the supported build configurations. Install the
+dependencies and select the Linux toolchain described below before the first
+configure. Use `linux` on Linux or `windows-clang64` in an MSYS2 clang64 shell
+on Windows:
 
 ```bash
 cmake --preset linux
@@ -249,12 +260,57 @@ sudo apt install build-essential cmake ninja-build libgl1-mesa-dev libxkbcommon-
                  qt6-base-dev libopencv-dev libexiv2-dev libmpv-dev libgtest-dev libgmock-dev
 ```
 
+The Linux `linux`, `asan`, `tsan` and `miri` presets select `clang-24` /
+`clang++-24`. On Ubuntu 26.04 x86_64, install the pinned matched compiler and
+compiler-rt in a user directory:
+
+```bash
+sudo apt install curl ca-certificates libxml2-16 libffi8 libedit2 libz3-4 \
+                 libzstd1 liblzma5 libtinfo6
+bash scripts/install-llvm.sh
+source "${XDG_DATA_HOME:-$HOME/.local/share}/toolchains/llvm-24-acd5a4509fc9/env.sh"
+clang++-24 --version
+```
+
+The install root defaults to `${XDG_DATA_HOME:-$HOME/.local/share}/toolchains/llvm-24-acd5a4509fc9`
+and may be passed as the script's first argument; source that root's `env.sh`
+when using another location. The shared presets contain compiler names only,
+not a machine's temporary directory. The wrappers set the extracted LLVM
+library search path only for compiler/symbolizer processes. They do not put
+those libraries into the environment of the application or tests.
+
+The script pins all six official `apt.llvm.org` packages to
+`1:24~++20261205085308+acd5a4509fc9-1~exp1~20261205205534.387` and checks their
+SHA-256 and package versions before extraction. The hashes were verified on
+2026-12-06 against the [official repository](https://apt.llvm.org/)'s signed
+Resolute index using key `6084F3CF814B57C1CF12EFD515CF4D18AF4F7421`. This is a
+development snapshot, not a stable LLVM 24 release. Its
+[compiler-rt source](https://github.com/llvm/llvm-project/blob/acd5a4509fc9/compiler-rt/lib/tsan/rtl/tsan_interceptors_posix.cpp)
+contains the `pthread_clockjoin_np` interceptor from
+[LLVM fix 60cd43d](https://github.com/llvm/llvm-project/commit/60cd43d2cecff2b9ca9bf6c45bccadb878f545d7).
+That fix handles thread-registry cleanup when glibc/Qt joins via that API;
+it does not certify all races in an uninstrumented distro Qt as resolved.
+Never pair an older compiler with this snapshot's sanitizer runtime or inject
+the latter with `LD_PRELOAD` / `-resource-dir` as an upgrade substitute.
+
+Each installation writes `toolchain-evidence.txt` with the compiler version,
+resource directory, TSan runtime path and runtime SHA-256. Linux CI installs
+the same pinned set and uploads this evidence in both build and deep-check
+jobs. The formatter/tidy baseline remains version 21. Coverage stays on GCC;
+the Ubuntu 22.04 AppImage job also keeps its explicit GCC 12 compiler because
+the Resolute snapshot requires the newer host libraries. Other Linux hosts
+need a locally supplied, matched toolchain containing the same upstream fix;
+the pinned installer rejects unsupported hosts.
+
 For another Qt installation, supply its prefix on the initial configure, for
 example `cmake --preset linux -DCMAKE_PREFIX_PATH=/opt/qt/<version>/gcc_64`.
 Keep machine paths, compiler launchers, install prefixes and local environment
 in an ignored `CMakeUserPresets.json` inheriting a shared preset, or pass them
 on the command line. They do not belong in the shared presets or shell
-wrappers. CMake preserves these cache choices on subsequent builds.
+wrappers. CMake preserves these cache choices on subsequent builds. When
+switching an existing build tree to another compiler, use
+`cmake --preset linux --fresh`; an internal compiler-change reconfigure can
+discard preset cache values such as the build type and lint setting.
 
 Standard installation also installs the desktop integration. Set the prefix
 at configure time so the application and installed translations agree on

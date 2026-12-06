@@ -13,8 +13,7 @@ name: windows-ci
 # runtime ABI, and mixing their libraries produces link errors or silent
 # breakage. One environment, every package from it.
 #
-# Deliberately NO aqtinstall: Qt 6.12 comes from the msys2 packages, so the
-# job never faces the Qt-download problem the aqt-based Linux job did.
+# Qt comes from the same CLANG64 package set as every native dependency.
 #
 # Run the same shared check preset as local development, on a fresh checkout.
 # Pushes and manual runs restore a frozen msys2 package cache; the weekly
@@ -50,9 +49,9 @@ jobs:
         uses: msys2/setup-msys2@v2
         with:
           msystem: CLANG64
-          # the weekly sentinel rides the rolling repos (update + fresh env);
-          # per-push runs the frozen cached set — see the trigger comment above
-          update: ${{ github.event_name == 'schedule' }}
+          # Update the complete installation before installing rolling packages.
+          # The weekly run also bypasses setup caches to exercise fresh downloads.
+          update: true
           release: false
           # the pacman package cache: 230s of the job was downloading and
           # unpacking the same packages on every run. Off on the schedule:
@@ -63,6 +62,7 @@ jobs:
           install: >-
             git
             mingw-w64-clang-x86_64-toolchain
+            mingw-w64-clang-x86_64-compiler-rt
             mingw-w64-clang-x86_64-cmake
             mingw-w64-clang-x86_64-ninja
             mingw-w64-clang-x86_64-pkgconf
@@ -78,23 +78,60 @@ jobs:
             mingw-w64-clang-x86_64-rust
             mingw-w64-clang-x86_64-cppcheck
             mingw-w64-clang-x86_64-clang-tools-extra
+            mingw-w64-clang-x86_64-llvm-tools
             mingw-w64-clang-x86_64-clazy
             mingw-w64-clang-x86_64-ccache
-      # ccache for the compile itself; the setup-msys2 cache above covers only
-      # the pacman packages. The path is msys2's own home, not the Windows one.
+      - name: locate ccache directory
+        id: ccache-directory
+        run: |
+          set -euo pipefail
+          ccache --set-config="cache_dir=$HOME/.cache/ccache"
+          printf 'path=%s\n' "$(cygpath -m "$HOME/.cache/ccache")" >> "$GITHUB_OUTPUT"
+      # Resolve MSYS2's home at runtime rather than assuming its drive or user.
       - name: ccache
         uses: actions/cache@v4
         with:
-          path: C:\msys64\home\runneradmin\.cache\ccache
+          path: ${{ steps.ccache-directory.outputs.path }}
           key: ccache-${{ runner.os }}-clang64-${{ hashFiles('.github/workflows/windows-ci.yml') }}-${{ github.sha }}
           restore-keys: |
             ccache-${{ runner.os }}-clang64-${{ hashFiles('.github/workflows/windows-ci.yml') }}-
-      # the frozen cache is the pin, and a pin you cannot read is not one:
-      # this prints the restored package set into the run's log, so "which Qt
-      # did that run test against" has an answer that does not rot (the
-      # sentinel run's own log shows its update pass instead)
-      - name: record the package set
-        run: pacman -Q
+      - name: record the build environment
+        run: |
+          set -euo pipefail
+          # Keep Qt, compiler and runtime in the rolling CLANG64 ABI. The Linux
+          # LLVM24 snapshot is not a Windows package; never substitute MSVC LLVM.
+          [[ $MSYSTEM == CLANG64 ]]
+          [[ $(command -v clang) == /clang64/bin/clang ]]
+          [[ $(command -v clang++) == /clang64/bin/clang++ ]]
+          clang_package=$(pacman -Q mingw-w64-clang-x86_64-clang)
+          runtime_package=$(pacman -Q mingw-w64-clang-x86_64-compiler-rt)
+          clang_version=${clang_package##* }
+          runtime_version=${runtime_package##* }
+          [[ ${clang_version%-*} == "${runtime_version%-*}" ]]
+          resource=$(cygpath -u "$(clang -print-resource-dir)")
+          runtime=$(cygpath -u "$(clang --rtlib=compiler-rt -print-libgcc-file-name)")
+          [[ $resource == /clang64/lib/clang/* && $runtime == "$resource/"* && -f $runtime ]]
+          [[ $(pacman -Qqo "$runtime") == mingw-w64-clang-x86_64-compiler-rt ]]
+          mkdir -p build/windows-clang64/dist
+          {
+            printf 'Runner: %s %s\n' "$RUNNER_OS" "$RUNNER_ARCH"
+            printf 'MSYSTEM: %s\n' "$MSYSTEM"
+            printf 'Compiler: %s\nResource directory: %s\nRuntime: %s\n' \
+              "$(command -v clang++)" "$resource" "$runtime"
+            printf '%s\n%s\n' "$clang_package" "$runtime_package"
+            pacman -Qo "$runtime"
+            pacman -Q
+            clang --version
+            cmake --version
+            if command -v qtpaths6 >/dev/null 2>&1; then
+              qtpaths6 --query
+            else
+              qtpaths --query
+            fi
+            rustc -vV
+            cargo --version
+            python --version
+          } > build/windows-clang64/dist/windows-build-environment.txt
       # the lint gate's per-TU verdict cache (build/windows-clang64/.lint-cache): LINT alone
       # was 378s of the suites step on this runner. Same pattern as ccache —
       # the key carries the commit, restore-keys falls back to the newest

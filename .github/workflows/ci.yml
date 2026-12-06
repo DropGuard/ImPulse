@@ -25,11 +25,9 @@ jobs:
     # 18, and an Exiv2 0.27 that rejected API the code uses. None of that is
     # about the code — it was the runner, and this runner exists.
     #
-    # The gates are also only meaningful when both sides run the same
-    # instruments: clazy reads a compiler's AST, so GCC 13 and GCC 15 disagree
-    # about Qt's inlined containers and report different findings for identical
-    # source. Matching the distribution matches the compiler, the formatter and
-    # the library versions in one move.
+    # Keep the distro Qt/analysis baseline, but select the same pinned Clang24
+    # and compiler-rt as local Linux presets. Formatter/tidy stay at 21 until
+    # their diagnostic baselines are deliberately migrated.
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
@@ -40,13 +38,25 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            ninja-build cmake file python3-venv \
+            build-essential ninja-build cmake file python3-venv curl ca-certificates \
+            libxml2-16 libffi8 libedit2 libz3-4 libzstd1 liblzma5 libtinfo6 \
             qt6-base-dev qt6-tools-dev libqt6svg6-dev libgl1-mesa-dev libxkbcommon-dev \
             libopencv-dev libexiv2-dev libmpv-dev libgtest-dev libgmock-dev \
             clang-format-21 clang-tidy-21 clazy cppcheck ccache
           # the tree calls them by their unversioned names
           sudo ln -sf /usr/bin/clang-format-21 /usr/local/bin/clang-format
           sudo ln -sf /usr/bin/clang-tidy-21 /usr/local/bin/clang-tidy
+      - name: install matched Clang24 and compiler-rt
+        run: |
+          root="$HOME/.local/share/toolchains/impulse-llvm-24"
+          bash scripts/install-llvm.sh "$root"
+          echo "$root/bin" >> "$GITHUB_PATH"
+          cp "$root/toolchain-evidence.txt" llvm-toolchain-evidence.txt
+      - name: retain compiler and runtime evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: llvm-toolchain-build-test
+          path: llvm-toolchain-evidence.txt
       # ccache: every run used to compile the whole tree from scratch. The key
       # carries the commit, but restore-keys falls back to the newest cache from
       # this workflow — a key of the commit alone would never hit, and a key
@@ -55,9 +65,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ccache
-          key: ccache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-${{ github.sha }}
+          key: ccache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml', 'scripts/install-llvm.sh') }}-${{ github.sha }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-
+            ccache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml', 'scripts/install-llvm.sh') }}-
       # the lint gate's per-TU verdict cache (build/linux/.lint-cache): the cold scan
       # is minutes per tool over 155 TUs, and CI was paying it on every push.
       # Same pattern as ccache — the key carries the commit, restore-keys
@@ -69,15 +79,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/linux/.lint-cache
-          key: lint-cache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-${{ github.sha }}
+          key: lint-cache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml', 'scripts/install-llvm.sh') }}-${{ github.sha }}
           restore-keys: |
-            lint-cache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-
+            lint-cache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml', 'scripts/install-llvm.sh') }}-
       - name: configure
         run: |
           ccache --set-config=max_size=2G
           cmake --preset linux -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: build, suites and gates
-        run: cmake --build --preset check-linux --parallel $(nproc)
+        run: cmake --build --preset check-linux --parallel "$(nproc)"
 
   deep-checks:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -91,21 +101,33 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            ninja-build cmake file python3-venv \
+            build-essential ninja-build cmake file python3-venv curl ca-certificates \
+            libxml2-16 libffi8 libedit2 libz3-4 libzstd1 liblzma5 libtinfo6 \
             qt6-base-dev qt6-tools-dev libqt6svg6-dev libgl1-mesa-dev libxkbcommon-dev \
             libopencv-dev libexiv2-dev libmpv-dev libgtest-dev libgmock-dev \
             clang-format-21
           sudo ln -sf /usr/bin/clang-format-21 /usr/local/bin/clang-format
+      - name: install matched Clang24 and compiler-rt
+        run: |
+          root="$HOME/.local/share/toolchains/impulse-llvm-24"
+          bash scripts/install-llvm.sh "$root"
+          echo "$root/bin" >> "$GITHUB_PATH"
+          cp "$root/toolchain-evidence.txt" llvm-toolchain-evidence.txt
+      - name: retain compiler and runtime evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: llvm-toolchain-deep-checks
+          path: llvm-toolchain-evidence.txt
       - name: address and undefined behavior sanitizers
         env:
           ASAN_OPTIONS: detect_leaks=1
         run: |
           cmake --preset asan
-          cmake --build --preset check-asan --parallel $(nproc)
+          cmake --build --preset check-asan --parallel "$(nproc)"
       - name: thread sanitizer
         run: |
           cmake --preset tsan
-          cmake --build --preset check-tsan --parallel $(nproc)
+          cmake --build --preset check-tsan --parallel "$(nproc)"
       - name: Miri pure layer and race self-check
         run: |
           cmake --preset miri
@@ -135,7 +157,7 @@ jobs:
             libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 libxcb1-dev \
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
             libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
-            libopencv-dev libexiv2-dev libmpv-dev g++-12 libgtest-dev libgmock-dev
+            libopencv-dev libexiv2-dev libmpv-dev mpv g++-12 libgtest-dev libgmock-dev
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: qt 6.10.2 via aqtinstall
@@ -150,6 +172,7 @@ jobs:
           CXX: g++-12
         run: |
           cmake --preset appimage \
+            -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12 \
             -DCMAKE_PREFIX_PATH=/opt/qt/6.10.2/gcc_64
           cmake --build --preset appimage --parallel "$(nproc)"
       - name: assemble the AppDir

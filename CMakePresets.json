@@ -24,6 +24,10 @@
         "type": "equals",
         "lhs": "${hostSystemName}",
         "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang-24",
+        "CMAKE_CXX_COMPILER": "clang++-24"
       }
     },
     {
@@ -77,9 +81,11 @@
     },
     {
       "name": "appimage",
-      "displayName": "Linux AppImage release build",
+      "displayName": "Linux AppImage release build (GCC compatibility baseline)",
       "inherits": "linux",
       "cacheVariables": {
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++",
         "LINT_TESTS": "OFF"
       }
     },
