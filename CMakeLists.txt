@@ -156,18 +156,31 @@ if(WIN32)
 endif()
 
 # Run Rust's workspace checks on the same toolchain selected by Corrosion.
-# RUSTC pins the compiler; leading PATH also selects that toolchain's cargo
-# subcommands. Reuse the workspace target directory and serialize checks that
-# compile into it with cargo_target_dir.
+# RUSTC pins the compiler. Cargo inserts its home/bin ahead of PATH unless that
+# directory is already present, so include it after the selected toolchain to
+# keep rustup's fmt/clippy proxies from overriding native tools (MSYS2 CLANG64).
+# Reuse the workspace target directory and serialize compilations with
+# cargo_target_dir.
 string(REPLACE ";" "\\;" _rust_configure_path "$ENV{PATH}")
 get_filename_component(_rust_toolchain_bin "${Rust_COMPILER_CACHED}" DIRECTORY)
+set(_rust_cargo_home "$ENV{CARGO_HOME}")
+if(_rust_cargo_home STREQUAL "")
+    if(WIN32)
+        set(_rust_cargo_home "$ENV{USERPROFILE}/.cargo")
+    else()
+        set(_rust_cargo_home "$ENV{HOME}/.cargo")
+    endif()
+elseif(NOT IS_ABSOLUTE "${_rust_cargo_home}")
+    set(_rust_cargo_home "${CMAKE_CURRENT_SOURCE_DIR}/${_rust_cargo_home}")
+endif()
+string(REPLACE ";" "\\;" _rust_cargo_home_bin "${_rust_cargo_home}/bin")
 if(WIN32)
     set(_rust_path_sep "\\;")
 else()
     set(_rust_path_sep ":")
 endif()
 set(RUST_TEST_ENV
-    "RUSTC=${Rust_COMPILER_CACHED};PATH=${_rust_toolchain_bin}${_rust_path_sep}${_rust_configure_path}")
+    "RUSTC=${Rust_COMPILER_CACHED};PATH=${_rust_toolchain_bin}${_rust_path_sep}${_rust_configure_path}${_rust_path_sep}${_rust_cargo_home_bin}")
 add_test(NAME ENGINE_RUST
          COMMAND ${Rust_CARGO_CACHED} test --workspace
          WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

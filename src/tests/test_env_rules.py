@@ -77,6 +77,8 @@ def main():
         env = values.get('ENVIRONMENT', [])
         if SENTINEL not in env:
             failures.append(f'{name}: TEST_ENV did not arrive whole (ENVIRONMENT={env})')
+        if 'QT_FORCE_STDERR_LOGGING=1' not in env:
+            failures.append(f'{name}: Qt logs are not routed to stderr')
     exempt = EXEMPT & {t['name'] for t in tests}
     checked = len(tests) - len(exempt)
     # Check the discovered cases as well as the explicit registrations. A fixed

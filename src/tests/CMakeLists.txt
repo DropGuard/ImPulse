@@ -65,6 +65,8 @@ if(WIN32)
 else()
     set(TEST_ENV "${TSAN_ENV}")
 endif()
+# Tests capture Qt messages through stderr, including on headless Windows.
+list(APPEND TEST_ENV "QT_FORCE_STDERR_LOGGING=1")
 # The last element is a sentinel. It makes TEST_ENV a list of at least two on
 # every platform, so TEST_ENV_REACHES_EVERY_CASE always has an element after
 # the first to lose -- the position CMake 4.2's gtest_discover_tests drops.

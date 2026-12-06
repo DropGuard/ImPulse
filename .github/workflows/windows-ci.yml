@@ -16,14 +16,12 @@ name: windows-ci
 # Qt comes from the same CLANG64 package set as every native dependency.
 #
 # The main CI workflow calls this for pushes, pull requests and release tags.
-# Manual and weekly runs use the same gate and produce the same x64 installer.
+# Manual runs and the caller's weekly run use the same gate and x64 installer.
 # MSYS2 is a rolling distribution; caches speed up setup, not version-lock it.
 # Each successful package includes the actual toolchain and package versions.
 on:
   workflow_call:
   workflow_dispatch:
-  schedule:
-    - cron: "0 4 * * 1"
 
 permissions:
   contents: read

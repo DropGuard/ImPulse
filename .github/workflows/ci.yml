@@ -9,7 +9,8 @@ on:
   pull_request:
   workflow_dispatch:
   schedule:
-    - cron: "0 3 * * *"
+    # Monday 03:00 UTC (11:00 Asia/Shanghai); also runs the reusable Windows job.
+    - cron: "0 3 * * 1"
 # A newer push makes an older run's verdict irrelevant: cancel it rather than
 # let it finish behind the new one. `github.ref` keeps a tag push and a branch
 # push from cancelling each other.
@@ -54,8 +55,11 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          # Match rust-toolchain.toml: installing components on stable does not
+          # make them available to the project's pinned toolchain.
+          toolchain: "1.99.1"
           components: clippy,rustfmt
       - name: system deps (Qt, OpenCV, Exiv2, mpv, GTest, the lint instruments)
         run: |
@@ -176,7 +180,9 @@ jobs:
             libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
             libopencv-dev libexiv2-dev libmpv-dev mpv g++-12 libgtest-dev libgmock-dev
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
       - name: qt 6.10.2 via aqtinstall
         run: |
           python3 -m venv /opt/aqt-venv
@@ -225,11 +231,19 @@ jobs:
           # desktop whose ldconfig HAS every file. The job's PATH decides
           # which Qt gets deployed — pin it.
           export PATH="$PWD:/opt/qt/6.10.2/gcc_64/bin:$PATH"
-          # plugin-qt deploys libqxcb.so and nothing else by default; the
-          # wayland pair and the offscreen plugin the smoke runs under must
-          # be requested explicitly or the bundle is X11-only and the smoke
-          # dies with "Available platform plugins are: xcb"
-          export EXTRA_PLATFORM_PLUGINS="libqwayland-egl.so;libqwayland-generic.so;libqoffscreen.so"
+          # Request Wayland and the offscreen smoke backend from this Qt's
+          # actual layout: newer releases no longer use the old Wayland pair.
+          platforms="$(qmake -query QT_INSTALL_PLUGINS)/platforms"
+          shopt -s nullglob
+          wayland_plugins=("$platforms"/libqwayland*.so)
+          if (( ${#wayland_plugins[@]} == 0 )); then
+            echo "No Wayland platform plugin in $platforms" >&2
+            exit 1
+          fi
+          extra_plugins=("${wayland_plugins[@]##*/}" libqoffscreen.so)
+          printf -v EXTRA_PLATFORM_PLUGINS '%s;' "${extra_plugins[@]}"
+          export EXTRA_PLATFORM_PLUGINS="${EXTRA_PLATFORM_PLUGINS%;}"
+          printf 'Additional Qt platform plugins: %s\n' "$EXTRA_PLATFORM_PLUGINS"
           sha256sum linuxdeploy.AppImage linuxdeploy-plugin-qt.AppImage appimagetool.AppImage > appimage-build-tools.sha256
           dpkg-query -W > appimage-build-environment.txt
           ./linuxdeploy.AppImage --appdir AppDir --plugin qt \
