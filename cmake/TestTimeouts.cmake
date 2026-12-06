@@ -3,12 +3,12 @@
 # Normal Qt cases measured below four seconds on Linux and Windows. Thirty
 # seconds leaves room for their 10/15-second assertions to diagnose a failure
 # and release workers before CTest terminates the process tree.
-set(QIMGV_TEST_CASE_TIMEOUT 30)
-set(QIMGV_TEST_DISCOVERY_TIMEOUT 15)
+set(QIMGV_TEST_TIMEOUT_MULTIPLIER 1)
 if(QIMGV_SANITIZERS)
-    math(EXPR QIMGV_TEST_CASE_TIMEOUT "${QIMGV_TEST_CASE_TIMEOUT} * 3")
-    math(EXPR QIMGV_TEST_DISCOVERY_TIMEOUT "${QIMGV_TEST_DISCOVERY_TIMEOUT} * 3")
+    set(QIMGV_TEST_TIMEOUT_MULTIPLIER 3)
 endif()
+math(EXPR QIMGV_TEST_CASE_TIMEOUT "30 * ${QIMGV_TEST_TIMEOUT_MULTIPLIER}")
+math(EXPR QIMGV_TEST_DISCOVERY_TIMEOUT "15 * ${QIMGV_TEST_TIMEOUT_MULTIPLIER}")
 
 set(QIMGV_TEST_RULE_TIMEOUT 30)
 set(QIMGV_TEST_TOOL_TIMEOUT 60)

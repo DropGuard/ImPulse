@@ -10,12 +10,14 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -48,12 +50,29 @@ static std::string makeFixture() {
     return dir.generic_string();
 }
 
+struct EventNotification {
+    std::mutex mutex;
+    std::condition_variable ready;
+    bool notified = false;
+};
+
+static void notifyEvent(void *user) {
+    auto &notification = *static_cast<EventNotification *>(user);
+    {
+        std::lock_guard<std::mutex> lock(notification.mutex);
+        notification.notified = true;
+    }
+    notification.ready.notify_one();
+}
+
 int main() {
     CHECK(qimgv_engine_version() != nullptr);
     CHECK(std::strlen(qimgv_engine_version()) > 0);
 
-    std::unique_ptr<qimgv_engine, decltype(&qimgv_engine_free)> engineOwner(qimgv_engine_new(nullptr, nullptr, "jpg"),
-                                                                            &qimgv_engine_free);
+    // free joins the engine, so the callback state must outlive its owner.
+    EventNotification notification;
+    std::unique_ptr<qimgv_engine, decltype(&qimgv_engine_free)> engineOwner(
+        qimgv_engine_new(notifyEvent, &notification, "jpg"), &qimgv_engine_free);
     qimgv_engine *engine = engineOwner.get();
     CHECK(engine != nullptr);
 
@@ -77,24 +96,35 @@ int main() {
     CHECK(qimgv_engine_open(engine, fixture.c_str(), 0, &openEpoch) == QIMGV_OK);
     CHECK(openEpoch > 0);
 
-#ifdef QIMGV_CONTRACT_TSAN
-    // Starting the engine under TSan can exceed the ordinary five-second wait.
-    constexpr auto openTimeout = std::chrono::seconds(30);
-#else
-    constexpr auto openTimeout = std::chrono::seconds(5);
-#endif
-    const auto openDeadline = std::chrono::steady_clock::now() + openTimeout;
-    int got = 0;
-    while(std::chrono::steady_clock::now() < openDeadline) {
-        got = qimgv_engine_take_event(engine, &ev, dirbuf, sizeof(dirbuf), oldbuf, sizeof(oldbuf), &mut);
-        if(got != 0)
-            break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    // Exercise the C callback, including notifications that arrive before wait.
+    // The suite's shared sanitizer multiplier scales this bounded ABI check.
+    const auto openStarted = std::chrono::steady_clock::now();
+    const auto openDeadline = openStarted + std::chrono::milliseconds(QIMGV_CONTRACT_WAIT_MS);
+    bool notified = false;
+    {
+        std::unique_lock<std::mutex> lock(notification.mutex);
+        notified = notification.ready.wait_until(lock, openDeadline, [&] {
+            return notification.notified;
+        });
     }
-    CHECK(got == 1);
-    CHECK(ev.kind == QIMGV_EVENT_DIR_LISTED);
-    CHECK(ev.code == QIMGV_OK);
-    CHECK(ev.epoch == openEpoch);
+    if(!notified) {
+        const auto elapsed =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - openStarted);
+        std::fprintf(stderr, "FAIL async open: no notification after %lld ms (limit=%d ms, epoch=%llu)\n",
+                     static_cast<long long>(elapsed.count()), QIMGV_CONTRACT_WAIT_MS,
+                     static_cast<unsigned long long>(openEpoch));
+        return 1;
+    }
+    int got = qimgv_engine_take_event(engine, &ev, dirbuf, sizeof(dirbuf), oldbuf, sizeof(oldbuf), &mut);
+    if(got != 1 || ev.kind != QIMGV_EVENT_DIR_LISTED || ev.code != QIMGV_OK || ev.epoch != openEpoch) {
+        // No event does not update last_error: avoid printing an earlier error.
+        const char *error = (got != 0 && got != 1) || (got == 1 && ev.code != QIMGV_OK) ? qimgv_last_error() : nullptr;
+        const std::string detail = error ? error : "";
+        std::fprintf(stderr, "FAIL async open event: result=%d kind=%d code=%d epoch=%llu (expected=%llu) %s\n", got,
+                     ev.kind, ev.code, static_cast<unsigned long long>(ev.epoch),
+                     static_cast<unsigned long long>(openEpoch), detail.c_str());
+        return 1;
+    }
     CHECK(std::strcmp(dirbuf, fixture.c_str()) == 0);
 
     CHECK(qimgv_engine_file_count(engine) == 2);
