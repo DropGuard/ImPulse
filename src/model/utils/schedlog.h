@@ -10,8 +10,7 @@
 // The test environment (TEST_ENV in src/tests/CMakeLists.txt) arms all of them
 // with a message pattern carrying process time and thread id, so a test that
 // fails once already holds the order of events that led there in its own
-// output: ctest keeps every case's output, and verify-windows.sh brings the
-// failing ones home. This is Qt's own logging, not a recorder of ours: the
+// output: ctest keeps every case's output. This is Qt's own logging: the
 // question it answers is "which decision dropped this request", which a
 // sanitizer cannot see because nothing about it is a memory error.
 //

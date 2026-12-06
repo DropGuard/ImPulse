@@ -7,10 +7,9 @@
 // (the hedge, intended), or on it (on time). It asserts nothing and is not
 // registered with ctest.
 //
-// Run: ./build/qimgv/tests/flipbench
+// Run: ./build/linux/src/tests/flipbench
 // With loader decode times: QT_LOGGING_RULES="qimgv.perf.loader=true" ./build/...
-// The candidates this feeds live in notes/hardening.md (velocity window,
-// decode seams); numbers first, mechanisms second (discipline 6).
+// Measure before changing the preload window or decode boundaries.
 
 #include <QCoreApplication>
 #include <QDir>

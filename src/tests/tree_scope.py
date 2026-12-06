@@ -1,14 +1,8 @@
 """The tree's own source roots, in one place.
 
-Every gate that walks the tree — the format rule, the architecture rules, the
-pre-commit hook — asks this module instead of naming a root itself. They had
-each named the main root and each therefore missed `plugins/`: the hook's
-staged filter matched only that root, so a plugin edit bypassed format
-checking entirely, and
-the format ctest walked the same narrow root and reported a clean tree while
-six of the plugin's seven files were unformatted. A gate that scans nothing is
-indistinguishable from a passing one, which is the failure this module exists
-to make impossible.
+Format and architecture checks use these roots so they cover both src/ and
+plugins/. Keep their scope here to prevent a gate from silently skipping a
+project source directory.
 
 Vendored code is excluded by directory name, not by root: a new root is
 covered the moment it is listed here, and 3rdparty stays excluded wherever it

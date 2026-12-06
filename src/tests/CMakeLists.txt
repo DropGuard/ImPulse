@@ -394,8 +394,7 @@ set_tests_properties(TEST_ENV_REACHES_EVERY_CASE PROPERTIES ENVIRONMENT "${PY_TE
 
 # The flip-flight instrument: manual measurement, never a gate. Drives real
 # navigation over a large-image directory at keyboard rate and prints
-# stop-point latency plus delivery classification — the numbers the
-# velocity-window and decode-seam candidates in notes/hardening.md wait on.
+# stop-point latency plus delivery classification for preload tuning.
 # Not a test: it asserts nothing, and its runtime is fixture-generation bound.
 add_executable(flipbench EXCLUDE_FROM_ALL flipbench.cpp)
 target_link_libraries(flipbench PRIVATE Qt6::Test qimgv_app qimgv_resources)

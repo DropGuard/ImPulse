@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 # Pins scripts/lint_jobs.lint_workers, the one place every lint pass asks how
 # many workers to run. The incident it guards: LINT_JOBS capped the gcc pass
-# only, while clazy and clang-tidy hard-coded 8, so the knob AGENTS.md calls
-# "one cap" was a cap on a third of the scan. Pure arithmetic, no tools: it
-# never skips.
+# only, while clazy and clang-tidy hard-coded 8. The cap must reach every pass.
+# Pure arithmetic, no tools: it never skips.
 import os, sys
 from unittest.mock import patch
 

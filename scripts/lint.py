@@ -99,19 +99,9 @@ TIDY_EXCLUDE = ['bugprone-narrowing-conversions',
 # part of the gate so the convention cannot rot the way an unenforced one did.
 TIDY_CHECKS = '-*,bugprone-*,readability-identifier-naming' + ''.join(',-' + c for c in TIDY_EXCLUDE)
 DIAG = re.compile(r'^((?:[A-Za-z]:)?[\\/][^:]+):(\d+):\d+: (?:warning|error): .*?\[-?W?([a-z0-9-]+)\]$')
-# The check set is explicit, not clazy's default. AGENTS.md documents
-# level0,level1,detaching for the build-clazy tree, where clazy is the compiler
-# and reads CLAZY_CHECKS from the environment; clazy-standalone does NOT read
-# that variable, so an unqualified invocation would silently run its own
-# default (level1). The two sets happen to be identical today — verified by
-# diffing --list-checks — but "identical today" is not a rule: the moment
-# upstream moves a check between levels, the gate and the documented set part
-# ways with nothing to show for it.
-# level0,level1 is the whole set AGENTS.md documents: the detaching checks
-# (range-loop-detach, detaching-temporary, readlock-detaching) are level 1, so
-# a literal `detaching` token was not a group name at all — clazy answered
-# "Invalid check: detaching" on every TU and ran level0,level1 anyway. Passing
-# it never changed a verdict, which is exactly why it survived.
+# Keep the standalone check set explicit: clazy-standalone does not read
+# CLAZY_CHECKS from the environment. The detaching checks belong to level1;
+# `detaching` itself is not a valid check group.
 CLAZY_CHECKS = 'level0,level1'
 CLAZY = re.compile(r'^((?:[A-Za-z]:)?[\\/][^:]+):(\d+):\d+: warning: .* \[-Wclazy-([a-z0-9-]+)\]$')
 TIDY = re.compile(r'^((?:[A-Za-z]:)?[\\/][^:]+):(\d+):\d+: (?:warning|error): .*?\[((?:bugprone|readability)-[a-z0-9-]+)(?:,.*)?\]$')
