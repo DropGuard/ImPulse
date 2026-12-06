@@ -41,7 +41,9 @@ class DirectoryManager : public QObject {
     // reopened survive: the open IS the listing they are waiting for.
     // `named` is the file the user asked for by path: the engine lists it past
     // the extension whitelist when its content is an image (scan.rs), so the
-    // decision stays the engine's and no file is read on this thread.
+    // decision stays the engine's and no file is read on this thread. True
+    // means queued: metadata and readability failures arrive via loadingFailed,
+    // leaving the previous mirror in place and restoring directoryPath().
     bool setDirectory(const QString &, const QString &named = QString());
     // The folders before and after this one in its parent, as the engine
     // published them: read once per open, after the listing (watcher.rs
@@ -82,12 +84,6 @@ class DirectoryManager : public QObject {
     QString prevOfFile(const QString &filePath) const;
     QString nextOfFile(const QString &filePath) const;
     QDateTime lastModified(const QString &filePath) const;
-    // The synchronous checks setDirectory itself performs before asking the
-    // engine. Public because a caller that commits more than the open on
-    // success (navigation's reset) asks the same question first, so the
-    // recoverable case — a neighbour that went stale — never reaches it.
-    static bool directoryUsable(const QString &dirPath);
-
     QString firstFile() const;
     QString lastFile() const;
     void setSortingMode(SortingMode mode);

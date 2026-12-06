@@ -182,6 +182,11 @@ void Core::onViewModeChanged(ViewMode mode) {
     actionManager->setDocumentActive(mode != MODE_FOLDERVIEW);
 }
 
+void Core::finishStartup() {
+    if(!firstFramePending())
+        showGui();
+}
+
 void Core::showGui() {
     if(!m_mw)
         return; // headless Core has nothing to show
@@ -610,11 +615,20 @@ bool Core::isSettled() const {
     // submitted behind it. The duplicate-print guard is separate and is not
     // used to gate navigation.
     return m_model && m_model->listing().isSettled() && !m_model->loaderBusy() && !m_nav->framePending() &&
-           !m_model->editBusy() && !m_model->pixelsBusy() && !m_fileOps->fileOperationBusy();
+           !m_nav->navigationPending() && !m_model->editBusy() && !m_model->pixelsBusy() &&
+           !m_fileOps->fileOperationBusy();
 }
 
 void Core::guiSetImage(std::shared_ptr<Image> img) {
+    const auto publication = ++m_guiPublication;
+    const QPointer<Core> guard(this);
+    const auto stamp = m_nav->presentationStamp();
+    const auto stillCurrent = [guard, stamp, publication] {
+        return guard && guard->m_guiPublication == publication && guard->m_nav->isPresentationCurrent(stamp);
+    };
     m_state.hasActiveImage = true;
+    if(!stillCurrent())
+        return;
     if(!img) {
         m_overlays->showMessage(tr("Error: could not load image."));
         return;
@@ -635,9 +649,15 @@ void Core::guiSetImage(std::shared_ptr<Image> img) {
         // workaround for mpv. If we play video while mainwindow is hidden we get black screen.
         // affects only initial startup (e.g. we open webm from file manager)
         showGui();
+        if(!stillCurrent())
+            return;
         m_view->showVideo(video->filePath());
     }
+    if(!stillCurrent())
+        return;
     img->isEdited() ? m_overlays->showSaveOverlay() : m_overlays->hideSaveOverlay();
+    if(!stillCurrent())
+        return;
     m_overlays->setExifInfo(img->getExifTags());
 }
 

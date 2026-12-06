@@ -13,12 +13,17 @@
 // signal a bound key produces.
 
 #include "gtest_qt.h"
+#include "directorymanager_test_peer.h"
 #include <QtTest/QSignalSpy>
 #ifdef Q_OS_WIN
 #include <qt_windows.h> // CreateFileW: the exclusive lock is the platform's refusal channel
+#elif defined(Q_OS_UNIX)
+#include <unistd.h> // geteuid: root can read a mode-0 folder through the real engine
 #endif
 #include <QtTest/qtestcase.h>
 #include <QQueue>
+#include <QPointer>
+#include <memory>
 #include "utils/imagefactory.h"
 #include "gui/overlays/imageinfooverlayproxy.h"
 #include "gui/crop/cropcontroller.h"
@@ -27,8 +32,10 @@
 #include "gui/overlays/saveconfirmoverlay.h"
 #include "gui/crop/cropoverlay.h"
 #include "gui/overlays/floatingmessageproxy.h"
+#include <functional>
 #include <utility>
 #include <QApplication>
+#include <QWheelEvent>
 
 #include <cerrno>
 #include <cstdio> // std::rename: the external rename below is what a file
@@ -584,25 +591,238 @@ TEST_F(TestCoreNav, scalingWaitsForTheWindowThenActs) {
     EXPECT_TRY_TRUE_TIMEOUT(requests.count() >= 1, 10000); // ready → act
 }
 
-TEST_F(TestCoreNav, gotoAdjacentAtFolderEndEntersNextFolder) {
+TEST_F(TestCoreNav, wheelStepsAcrossFoldersKeepTheirOrderAndCanReverseBeforeLanding) {
     settings->setFolderEndAction(FOLDER_END_GOTO_ADJACENT);
-    EXPECT_TRUE(settings->folderEndAction() == FOLDER_END_GOTO_ADJACENT);
-
-    QSignalSpy listed(&EngineBridge::instance(), &EngineBridge::dirListed);
-    EXPECT_TRUE(listed.isValid());
+    const QString lastAlpha = QDir(m_alpha).filePath("z.png");
+    const QString lastBeta = QDir(m_beta).filePath("z.png");
+    const QString gamma = QDir(m_base).filePath("gamma");
+    const QString firstGamma = QDir(gamma).filePath("g.png");
+    ASSERT_TRUE(QDir().mkpath(gamma));
+    writeImage(lastAlpha);
+    writeImage(lastBeta);
+    writeImage(firstGamma);
 
     Core core;
-    EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
-    // opening a file defers the folder listing until the image is ready
-    EXPECT_TRY_TRUE_TIMEOUT(sawDir(listed, m_alpha), 10000);
-    EXPECT_EQ(core.currentFilePath(), QDir(m_alpha).filePath("a.png"));
+    ASSERT_TRUE(core.loadPath(lastAlpha));
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    ASSERT_EQ(core.currentFilePath(), lastAlpha);
+    auto wheel = [&core](bool forward) {
+        QWheelEvent event(QPointF(4, 4), QPointF(4, 4), QPoint(), QPoint(0, forward ? -120 : 120), Qt::NoButton,
+                          Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(core.mainWindow(), &event);
+    };
 
-    const int before = listed.count();
+    // No event-loop pump between notches: the second and third reach Core
+    // while the first folder's listing is still landing. Each notch must be
+    // one step through A(a,z), B(b,z), C(g), never a row of the old mirror.
+    wheel(true);
+    wheel(true);
+    wheel(true);
+    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), firstGamma, 10000);
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(core.directoryModel()->listing().directoryPath(), gamma);
+
+    wheel(false);
+    wheel(false);
+    wheel(false);
+    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), lastAlpha, 10000);
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(core.directoryModel()->listing().directoryPath(), m_alpha);
+
+    // A reversal received before the adjacent listing arrives must return
+    // from B's first row to A's last row, rather than guessing from A's rows.
+    wheel(true);
+    wheel(false);
+    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), lastAlpha, 10000);
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(core.directoryModel()->listing().directoryPath(), m_alpha);
+}
+
+TEST_F(TestCoreNav, aWatcherRenameKeepsTheStepsWaitingForSiblingFolders) {
+    settings->setFolderEndAction(FOLDER_END_GOTO_ADJACENT);
+    const QString firstAlpha = QDir(m_alpha).filePath("a.png");
+    const QString renamedAlpha = QDir(m_alpha).filePath("renamed.png");
+    const QString lastBeta = QDir(m_beta).filePath("z.png");
+    writeImage(lastBeta);
+
+    Core core;
+    ASSERT_TRUE(core.loadPath(firstAlpha));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    auto &listing = core.directoryModel()->listing();
+    auto &bridge = EngineBridge::instance();
+    QSignalBlocker notifications(&bridge);
+    EngineBridge::Snapshot snapshot;
+    ASSERT_TRUE(bridge.readSnapshot(snapshot));
+    ASSERT_TRUE(snapshot.siblingsKnown);
+    ASSERT_EQ(snapshot.nextDir, m_beta);
+
+    // Replay the two mirror states with no event-loop gap: the row rename is
+    // reconciled before the waiting sibling callback is dispatched. Keep the
+    // real engine revision so these synthetic states cannot hide a subsequent
+    // directory's snapshot when navigation opens it from the callback.
+    snapshot.siblingsKnown = false;
+    DirectoryManagerTestPeer::publish(listing, snapshot);
+    core.nextDirectory();
+    core.nextImage();
+    ASSERT_FALSE(core.isSettled());
+    ASSERT_TRUE(QFile::rename(firstAlpha, renamedAlpha));
+    ASSERT_EQ(snapshot.files.size(), 1u);
+    snapshot.files.front().name = "renamed.png";
+    snapshot.files.front().path = renamedAlpha;
+    snapshot.siblingsKnown = true;
+    DirectoryManagerTestPeer::publish(listing, snapshot);
+    notifications.unblock();
+
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(core.currentFilePath(), lastBeta);
+    EXPECT_EQ(listing.directoryPath(), m_beta);
+}
+
+TEST_F(TestCoreNav, anExplicitOpenRetiresTheStepsWaitingForAnAdjacentFolder) {
+    settings->setFolderEndAction(FOLDER_END_GOTO_ADJACENT);
+    const QString lastAlpha = QDir(m_alpha).filePath("z.png");
+    const QString firstBeta = QDir(m_beta).filePath("b.png");
+    const QString lastBeta = QDir(m_beta).filePath("z.png");
+    writeImage(lastAlpha);
+    writeImage(lastBeta);
+
+    coretest::FakeOverlayHost overlays;
+    Core::Deps deps;
+    deps.overlays = &overlays;
+    Core core(deps);
+    ASSERT_TRUE(core.loadPath(lastAlpha));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     actionManager->action("nextImage")->trigger();
-    EXPECT_TRY_TRUE_TIMEOUT(sawDir(listed, m_beta, before), 10000);
-    // it must land on the new folder's image, not on whatever the previous
-    // folder's mirror still had at index 0
-    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), QDir(m_beta).filePath("b.png"), 10000);
+    actionManager->action("nextImage")->trigger();
+    ASSERT_FALSE(core.isSettled());
+
+    // The queued second step would land on B/z. A new named open owns the
+    // destination instead, even when it names the folder already in flight.
+    ASSERT_TRUE(core.loadPath(firstBeta));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(core.currentFilePath(), firstBeta);
+    EXPECT_EQ(core.directoryModel()->listing().directoryPath(), m_beta);
+    actionManager->action("nextImage")->trigger();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(core.currentFilePath(), lastBeta);
+
+    // The same retirement applies to an open destined to fail: B's cached
+    // neighbour still names A, but the explicit open owns the next listing,
+    // error report and queued row step before A's refusal can be delivered.
+    ASSERT_TRUE(QDir(m_alpha).removeRecursively());
+    auto &listing = core.directoryModel()->listing();
+    QSignalSpy failed(&listing, &DirectoryManager::loadingFailed);
+    const int errorsBefore = overlays.errorCalls;
+    core.prevDirectory();
+    core.nextImage();
+    ASSERT_FALSE(core.isSettled());
+    EXPECT_EQ(listing.directoryPath(), m_alpha);
+    ASSERT_TRUE(core.loadPath(firstBeta));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(core.currentFilePath(), firstBeta);
+    EXPECT_EQ(listing.directoryPath(), m_beta);
+    EXPECT_EQ(core.viewState().directoryPath.value(), m_beta);
+    EXPECT_EQ(failed.count(), 0);
+    EXPECT_EQ(overlays.errorCalls, errorsBefore);
+}
+
+TEST_F(TestCoreNav, anExplicitOpenRetiresAnAlreadyDispatchedSiblingCommand) {
+    const QString firstAlpha = QDir(m_alpha).filePath("a.png");
+    const QString chosenAlpha = QDir(m_alpha).filePath("z.png");
+    writeImage(chosenAlpha);
+
+    Core core;
+    ASSERT_TRUE(core.loadPath(firstAlpha));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    auto &listing = core.directoryModel()->listing();
+    auto &bridge = EngineBridge::instance();
+    QSignalBlocker notifications(&bridge);
+    EngineBridge::Snapshot snapshot;
+    ASSERT_TRUE(bridge.readSnapshot(snapshot));
+    ASSERT_TRUE(snapshot.siblingsKnown);
+    ASSERT_EQ(snapshot.nextDir, m_beta);
+    snapshot.siblingsKnown = false;
+    DirectoryManagerTestPeer::publish(listing, snapshot);
+
+    bool opened = false;
+    listing.whenSiblingsKnown([&] {
+        opened = core.loadPath(chosenAlpha);
+    });
+    core.nextDirectory();
+    core.nextImage();
+    ASSERT_FALSE(core.isSettled());
+    // Both callbacks are already in the dispatch batch. Opening a listed file
+    // keeps the engine session, so cancelListed cannot retract the old action.
+    snapshot.siblingsKnown = true;
+    DirectoryManagerTestPeer::publish(listing, snapshot);
+    notifications.unblock();
+
+    ASSERT_TRUE(opened);
+    EXPECT_EQ(listing.directoryPath(), m_alpha);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(core.currentFilePath(), chosenAlpha);
+    EXPECT_EQ(listing.directoryPath(), m_alpha);
+}
+
+TEST_F(TestCoreNav, aSlideshowTickDoesNotQueueARowStepWhileSiblingNavigationIsPending) {
+    settings->setUsePreloader(false);
+    const QString firstAlpha = QDir(m_alpha).filePath("a.png");
+    const QString firstBeta = QDir(m_beta).filePath("b.png");
+    writeImage(QDir(m_beta).filePath("z.png"));
+    ManualScheduler scheduler;
+    Core::Deps deps;
+    deps.scheduler = &scheduler;
+    Core core(deps);
+    ASSERT_TRUE(core.loadPath(firstAlpha));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    auto &listing = core.directoryModel()->listing();
+    auto &bridge = EngineBridge::instance();
+    QSignalBlocker notifications(&bridge);
+    EngineBridge::Snapshot snapshot;
+    ASSERT_TRUE(bridge.readSnapshot(snapshot));
+    ASSERT_TRUE(snapshot.siblingsKnown);
+    snapshot.siblingsKnown = false;
+    DirectoryManagerTestPeer::publish(listing, snapshot);
+    core.nextDirectory();
+    ASSERT_FALSE(core.isSettled());
+    core.toggleSlideshow();
+    ASSERT_TRUE(core.slideshowTickArmed());
+    ASSERT_GT(scheduler.pending().size(), 0u);
+    scheduler.fireAll();
+    EXPECT_EQ(core.currentFilePath(), firstAlpha);
+    EXPECT_GT(scheduler.pending().size(), 0u);
+
+    snapshot.siblingsKnown = true;
+    DirectoryManagerTestPeer::publish(listing, snapshot);
+    notifications.unblock();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(core.currentFilePath(), firstBeta);
+    EXPECT_EQ(listing.directoryPath(), m_beta);
+}
+
+TEST_F(TestCoreNav, anEmptyAdjacentFolderReleasesItsLandingAndTheWaitingSteps) {
+    settings->setFolderEndAction(FOLDER_END_GOTO_ADJACENT);
+    const QString empty = QDir(m_base).filePath("alpha-empty");
+    const QString firstAlpha = QDir(m_alpha).filePath("a.png");
+    const QString firstBeta = QDir(m_beta).filePath("b.png");
+    ASSERT_TRUE(QDir().mkpath(empty));
+
+    Core core;
+    ASSERT_TRUE(core.loadPath(firstAlpha));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    actionManager->action("nextImage")->trigger();
+    actionManager->action("nextImage")->trigger();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(core.currentFilePath(), firstBeta);
+    EXPECT_EQ(core.directoryModel()->listing().directoryPath(), m_beta);
+
+    actionManager->action("prevImage")->trigger();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(core.directoryModel()->listing().directoryPath(), empty);
+    EXPECT_TRUE(core.currentFilePath().isEmpty());
+    actionManager->action("prevImage")->trigger();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(core.currentFilePath(), firstAlpha);
 }
 
 TEST_F(TestCoreNav, noActionAtFolderEndStaysInThisFolder) {
@@ -751,10 +971,9 @@ TEST_F(TestCoreNav, aFolderKeyPressedBeforeTheNeighboursArriveWaitsForThem) {
 
 // The neighbours are the engine's open-time capture, and the parent is not
 // watched: a sibling renamed after this folder opened keeps being offered, and
-// the open that answers it fails at the synchronous usability check. One
-// recompute — the folder re-open, which is when the engine reads the parent
-// again — is worth a keypress: the command lands on whatever now sorts
-// adjacent, and no error is reported for an answer it recovered from.
+// its accepted open fails asynchronously. One source-folder re-open refreshes
+// the parent: the command lands on whatever now sorts adjacent, and no error
+// is reported for an answer it recovered from.
 TEST_F(TestCoreNav, aSiblingRenamedBehindTheAppIsRetriedOnceOntoItsNewName) {
     coretest::FakeOverlayHost overlayFake;
     Core::Deps deps;
@@ -776,10 +995,18 @@ TEST_F(TestCoreNav, aSiblingRenamedBehindTheAppIsRetriedOnceOntoItsNewName) {
     const QString dirB2 = parent + QStringLiteral("/bbb2");
     ASSERT_TRUE(QDir().rename(dirB, dirB2));
 
+    auto &listing = core.directoryModel()->listing();
+    QSignalSpy failed(&listing, &DirectoryManager::loadingFailed);
     const int errorsBefore = overlayFake.errorCalls;
     core.nextDirectory();
-    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled() && core.directoryModel()->listing().directoryPath() == dirB2, 10000);
+    EXPECT_EQ(listing.directoryPath(), dirB);
+    EXPECT_EQ(failed.count(), 0); // the stale path was queued, not rejected on this thread
+    EXPECT_FALSE(core.isSettled());
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && listing.directoryPath() == dirB2, 10000);
+    ASSERT_EQ(failed.count(), 1);
+    EXPECT_EQ(failed.at(0).at(0).toString(), dirB);
     EXPECT_EQ(core.currentFilePath(), dirB2 + QStringLiteral("/two.png"));
+    EXPECT_EQ(core.viewState().directoryPath.value(), dirB2);
     EXPECT_EQ(overlayFake.errorCalls, errorsBefore);
 }
 
@@ -800,28 +1027,37 @@ TEST_F(TestCoreNav, aSiblingDeletedBehindTheAppRetriesOntoWhateverNowSortsAdjace
     writeImage(dirA + QStringLiteral("/one.png"));
     writeImage(dirB + QStringLiteral("/two.png"));
     writeImage(dirC + QStringLiteral("/three.png"));
+    const QString lastC = dirC + QStringLiteral("/z.png");
+    writeImage(lastC);
 
     EXPECT_TRUE(core.loadPath(dirA + QStringLiteral("/one.png")));
-    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
 
     ASSERT_TRUE(QDir(dirB).removeRecursively());
 
+    auto &listing = core.directoryModel()->listing();
+    QSignalSpy failed(&listing, &DirectoryManager::loadingFailed);
     const int errorsBefore = overlayFake.errorCalls;
     core.nextDirectory();
-    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled() && core.directoryModel()->listing().directoryPath() == dirC, 10000);
-    EXPECT_EQ(core.currentFilePath(), dirC + QStringLiteral("/three.png"));
+    core.nextImage(); // stays behind the folder command through failure, refresh and landing
+    EXPECT_EQ(listing.directoryPath(), dirB);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && listing.directoryPath() == dirC, 10000);
+    ASSERT_EQ(failed.count(), 1);
+    EXPECT_EQ(failed.at(0).at(0).toString(), dirB);
+    EXPECT_EQ(core.currentFilePath(), lastC);
+    EXPECT_EQ(core.viewState().directoryPath.value(), dirC);
     EXPECT_EQ(overlayFake.errorCalls, errorsBefore);
 }
 
-// The bound on the recompute: an answer that still fails usability after the
-// refresh is setDirectory's to report, not a second refresh's to chase. The
-// one sibling the fresh report can name and the usability check still refuse
-// is an unreadable directory (the parent scan lists directories by type, not
-// readability), so this is the POSIX-only construction; without the one-chain
-// arm this command re-opens the folder forever and isSettled never returns.
+// The retry is bounded: if the refreshed neighbour also fails in the engine,
+// report it rather than refreshing the source again. A parent scan lists an
+// unreadable directory by type, so the two actual failures name the same path.
 TEST_F(TestCoreNav, aNeighbourStillUnusableAfterTheRefreshReportsAndDoesNotLoop) {
 #ifndef Q_OS_UNIX
     GTEST_SKIP() << "needs a directory a mode bit can make unreadable";
+#else
+    if(::geteuid() == 0)
+        GTEST_SKIP() << "root can read the mode-0 folder through the engine";
 #endif
     coretest::FakeOverlayHost overlayFake;
     Core::Deps deps;
@@ -838,14 +1074,21 @@ TEST_F(TestCoreNav, aNeighbourStillUnusableAfterTheRefreshReportsAndDoesNotLoop)
     EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
 
     ASSERT_TRUE(QFile::setPermissions(dirB, QFileDevice::Permissions())); // mode 0
+    auto &listing = core.directoryModel()->listing();
+    QSignalSpy failed(&listing, &DirectoryManager::loadingFailed);
+    QSignalSpy loaded(&listing, &DirectoryManager::loaded);
     const int errorsBefore = overlayFake.errorCalls;
     core.nextDirectory();
+    EXPECT_EQ(listing.directoryPath(), dirB);
+    EXPECT_EQ(failed.count(), 0);
     EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(failed.count(), 2);
+    EXPECT_EQ(loaded.count(), 1); // only the source-folder refresh, never a second retry
+    EXPECT_TRUE(sawDir(loaded, dirA));
     EXPECT_EQ(overlayFake.errorCalls, errorsBefore + 1);
     EXPECT_EQ(overlayFake.lastError, QStringLiteral("Could not load folder: ") + dirB);
-    // the chain ended where it started: the failed open left the folder, and
-    // settling proves no recompute loop is chasing the same answer
-    EXPECT_EQ(core.directoryModel()->listing().directoryPath(), dirA);
+    EXPECT_EQ(listing.directoryPath(), dirA);
+    EXPECT_EQ(core.viewState().directoryPath.value(), dirA);
     ASSERT_TRUE(QFile::setPermissions(dirB, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
 }
 
@@ -1089,15 +1332,21 @@ class RecordingNavHost : public INavigationHost {
     int guiSetImageCalls = 0;
     int updateInfoStringCalls = 0;
     int showGuiCalls = 0;
+    std::function<void()> onNextInfoUpdate;
+    std::function<void()> onNextShowGui;
     void guiSetImage(std::shared_ptr<Image> img) override {
         Q_UNUSED(img)
         ++guiSetImageCalls;
     }
     void updateInfoString() override {
         ++updateInfoStringCalls;
+        if(auto callback = std::exchange(onNextInfoUpdate, {}))
+            callback();
     }
     void showGui() override {
         ++showGuiCalls;
+        if(auto callback = std::exchange(onNextShowGui, {}))
+            callback();
     }
     int viewModeChanges = 0;
     ViewMode lastMode = MODE_DOCUMENT;
@@ -1106,6 +1355,185 @@ class RecordingNavHost : public INavigationHost {
         lastMode = mode;
     }
 };
+
+class ReentrantPresentationView : public coretest::RecordingView {
+  public:
+    std::function<void()> onNextImage;
+    void showImage(std::shared_ptr<const QImage> image) override {
+        coretest::RecordingView::showImage(std::move(image));
+        if(auto callback = std::exchange(onNextImage, {}))
+            callback();
+    }
+};
+
+class ReentrantPresentationOverlays : public coretest::FakeOverlayHost {
+  public:
+    std::function<void()> onNextHideSave;
+    int exifCalls = 0;
+    void hideSaveOverlay() override {
+        coretest::FakeOverlayHost::hideSaveOverlay();
+        if(auto callback = std::exchange(onNextHideSave, {}))
+            callback();
+    }
+    void setExifInfo(const QMap<QString, QString> &exif) override {
+        Q_UNUSED(exif)
+        ++exifCalls;
+    }
+};
+
+TEST_F(TestCoreNav, aNestedDiscardKeepsTheCleanFramesOverlayAndExifEffects) {
+    settings->setUsePreloader(false);
+    const QString file = QDir(m_alpha).filePath("a.png");
+    QImage original(8, 5, QImage::Format_ARGB32);
+    original.fill(Qt::blue);
+    ASSERT_TRUE(original.save(file));
+    ManualScheduler scheduler;
+    coretest::FakeInteractions ui;
+    ReentrantPresentationView view;
+    ReentrantPresentationOverlays overlays;
+    Core::Deps deps;
+    deps.scheduler = &scheduler;
+    deps.headless = true;
+    deps.ui = &ui;
+    deps.view = &view;
+    deps.overlays = &overlays;
+    Core core(deps);
+    const auto model = core.directoryModel();
+    ASSERT_TRUE(core.loadPath(file));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    core.editing().rotateRight();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(file), 10000);
+    ASSERT_EQ(view.lastImageSize, QSize(5, 8));
+    ASSERT_TRUE(core.viewState().currentInfo.value().edited);
+    int cleanShows = -1;
+    int cleanExif = -1;
+    bool discarded = false;
+    view.onNextImage = [&] {
+        core.editing().discardEdits();
+        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !model->hasEdit(file) && view.lastImageSize == QSize(8, 5), 10000);
+        cleanShows = overlays.saveOverlayShows;
+        cleanExif = overlays.exifCalls;
+        discarded = true;
+    };
+    model->loadFocused(file, true, false);
+    ASSERT_TRUE(discarded);
+    EXPECT_EQ(view.lastImageSize, QSize(8, 5));
+    EXPECT_FALSE(core.viewState().currentInfo.value().edited);
+    EXPECT_EQ(overlays.saveOverlayShows, cleanShows);
+    EXPECT_EQ(overlays.exifCalls, cleanExif);
+}
+
+TEST_F(TestCoreNav, destroyingCoreFromTheViewRetiresItsOverlayAndExifEffects) {
+    settings->setUsePreloader(true);
+    settings->setSortingMode(SortingMode::SORT_NAME);
+    const QString first = QDir(m_alpha).filePath("a.png");
+    const QString second = QDir(m_alpha).filePath("b.png");
+    writeImage(second);
+    WorkerPool pool(2);
+    ManualScheduler scheduler;
+    coretest::FakeInteractions ui;
+    ReentrantPresentationView view;
+    ReentrantPresentationOverlays overlays;
+    Core::Deps deps;
+    deps.pool = &pool;
+    deps.scheduler = &scheduler;
+    deps.headless = true;
+    deps.ui = &ui;
+    deps.view = &view;
+    deps.overlays = &overlays;
+    auto core = std::make_unique<Core>(deps);
+    const auto model = core->directoryModel();
+    ASSERT_TRUE(core->loadPath(first));
+    ASSERT_TRY_TRUE_TIMEOUT(core->isSettled() && model->cachedImage(second), 10000);
+    const int hidden = overlays.saveOverlayHides;
+    const int exif = overlays.exifCalls;
+    const int displayed = view.showImageCalls;
+    view.onNextImage = [&] {
+        core.reset();
+    };
+    core->nextImage();
+    EXPECT_FALSE(core);
+    EXPECT_EQ(view.showImageCalls, displayed + 1);
+    EXPECT_EQ(overlays.saveOverlayHides, hidden);
+    EXPECT_EQ(overlays.exifCalls, exif);
+}
+
+TEST_F(TestCoreNav, anOpenFromTheSaveOverlayRetiresThePreviousExifEffect) {
+    settings->setUsePreloader(true);
+    settings->setSortingMode(SortingMode::SORT_NAME);
+    const QString first = QDir(m_alpha).filePath("a.png");
+    const QString second = QDir(m_alpha).filePath("b.png");
+    const QString replacement = QDir(m_beta).filePath("b.png");
+    writeImage(second);
+    ManualScheduler scheduler;
+    coretest::FakeInteractions ui;
+    ReentrantPresentationView view;
+    ReentrantPresentationOverlays overlays;
+    Core::Deps deps;
+    deps.scheduler = &scheduler;
+    deps.headless = true;
+    deps.ui = &ui;
+    deps.view = &view;
+    deps.overlays = &overlays;
+    Core core(deps);
+    const auto model = core.directoryModel();
+    ASSERT_TRUE(core.loadPath(first));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->cachedImage(second), 10000);
+    const int exif = overlays.exifCalls;
+    overlays.onNextHideSave = [&] {
+        EXPECT_TRUE(core.loadPath(replacement));
+    };
+    core.nextImage();
+    EXPECT_EQ(core.currentFilePath(), replacement);
+    EXPECT_TRUE(core.firstFramePending());
+    EXPECT_EQ(overlays.exifCalls, exif);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(core.currentFilePath(), replacement);
+    EXPECT_EQ(overlays.exifCalls, exif + 1);
+    EXPECT_EQ(core.viewState().currentInfo.value().filePath, replacement);
+}
+
+TEST_F(TestCoreNav, anOpenFromSaveCompletionKeepsTheSaveAndRetiresItsRemainingUiEffects) {
+    const QString source = QDir(m_alpha).filePath("a.png");
+    const QString replacement = QDir(m_beta).filePath("b.png");
+    ASSERT_TRUE(makeImageFile(source, QSize(8, 5)));
+    ManualScheduler scheduler;
+    coretest::FakeInteractions ui;
+    ReentrantPresentationView view;
+    ReentrantPresentationOverlays overlays;
+    Core::Deps deps;
+    deps.scheduler = &scheduler;
+    deps.headless = true;
+    deps.ui = &ui;
+    deps.view = &view;
+    deps.overlays = &overlays;
+    Core core(deps);
+    const auto model = core.directoryModel();
+    ASSERT_TRUE(core.loadPath(source));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    core.editing().rotateRight();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(source), 10000);
+    const int successes = overlays.successCalls;
+    bool redirected = false;
+    // The clean redisplay hides the edit overlay first. The second hide is
+    // saveFile's completion, after the model has committed the saved draft.
+    overlays.onNextHideSave = [&] {
+        overlays.onNextHideSave = [&] {
+            redirected = true;
+            EXPECT_TRUE(core.loadPath(replacement));
+        };
+    };
+    core.editing().saveCurrentFile();
+    ASSERT_TRY_TRUE_TIMEOUT(redirected && core.isSettled(), 10000);
+    EXPECT_FALSE(model->hasEdit(source));
+    EXPECT_EQ(QImage(source).size(), QSize(5, 8));
+    EXPECT_EQ(core.currentFilePath(), replacement);
+    EXPECT_EQ(core.viewState().currentInfo.value().filePath, replacement);
+    EXPECT_EQ(overlays.successCalls, successes);
+}
+
+
+
 
 // The NavigationController pilot's payoff pin: the controller constructs,
 // attaches and walks WITHOUT Core — no crop seam, no DialogHost, no ui_
@@ -1161,6 +1589,316 @@ TEST_F(TestCoreNav, navigationControllerConstructsAndWalksStandalone) {
     nav.startSlideshow();
     ASSERT_TRY_TRUE_TIMEOUT(nav.slideshowTickArmed(), 10000);
     nav.stopSlideshow();
+
+    // Public folder changes still clear the presentation immediately, but an
+    // asynchronous refusal must restore State's directory to the old mirror.
+    auto &listing = model.listing();
+    ASSERT_TRY_TRUE_TIMEOUT(listing.isSettled() && !nav.framePending() && !model.loaderBusy(), 10000);
+    const quint64 revision = listing.appliedRevision();
+    const QString missing = QDir(dir).filePath("missing");
+    QSignalSpy failed(&listing, &DirectoryManager::loadingFailed);
+    const int errorsBefore = overlays.errorCalls;
+    ASSERT_TRUE(nav.setDirectory(missing));
+    EXPECT_EQ(listing.directoryPath(), missing);
+    EXPECT_EQ(state.directoryPath.value(), missing);
+    EXPECT_EQ(failed.count(), 0);
+    EXPECT_TRUE(state.currentFilePath.value().isEmpty());
+
+    ASSERT_TRY_EQ_TIMEOUT(failed.count(), 1, 10000);
+    EXPECT_EQ(failed.at(0).at(0).toString(), missing);
+    EXPECT_TRUE(listing.isSettled());
+    EXPECT_FALSE(nav.navigationPending());
+    EXPECT_EQ(listing.directoryPath(), dir);
+    EXPECT_EQ(state.directoryPath.value(), dir);
+    EXPECT_EQ(listing.fileCount(), 2UL);
+    EXPECT_EQ(listing.appliedRevision(), revision);
+    EXPECT_EQ(overlays.errorCalls, errorsBefore + 1);
+    EXPECT_EQ(overlays.lastError, QStringLiteral("Could not load folder: ") + missing);
+}
+
+TEST_F(TestCoreNav, destroyingTheControllerDuringSiblingDispatchRetiresItsCallback) {
+    WorkerPool pool(2);
+    auto &bridge = EngineBridge::instance();
+    Thumbnailer thumbnailer(pool);
+    DirectoryPresenter thumbPresenter(thumbnailer);
+    DirectoryPresenter folderPresenter(thumbnailer);
+    State state;
+    RecordingNavHost host;
+    coretest::RecordingView view;
+    coretest::FakeOverlayHost overlays;
+    auto nav = std::make_unique<NavigationController>(&state, &host, &view, &overlays, thumbPresenter, folderPresenter,
+                                                      QtScheduler::instance());
+    DirectoryModel model(pool, bridge);
+    nav->attachModel(&model);
+    const QString firstAlpha = QDir(m_alpha).filePath("a.png");
+    ASSERT_TRUE(nav->loadPath(firstAlpha));
+    ASSERT_TRY_TRUE_TIMEOUT(!nav->navigationPending() && !nav->framePending() && !model.loaderBusy() &&
+                                model.listing().siblingsKnown(),
+                            10000);
+    auto &listing = model.listing();
+    QSignalBlocker notifications(&bridge);
+    EngineBridge::Snapshot snapshot;
+    ASSERT_TRUE(bridge.readSnapshot(snapshot));
+    ASSERT_TRUE(snapshot.siblingsKnown);
+    ASSERT_EQ(snapshot.nextDir, m_beta);
+    snapshot.siblingsKnown = false;
+    DirectoryManagerTestPeer::publish(listing, snapshot);
+    listing.whenSiblingsKnown([&] {
+        nav.reset();
+    });
+    nav->nextDirectory();
+    nav->nextImage();
+    ASSERT_TRUE(nav->navigationPending());
+    const int deliveredFrames = host.guiSetImageCalls;
+
+    // Destruction occurs after DirectoryManager has taken both callbacks out
+    // of its cancellable queue. The later callback must remain a no-op.
+    snapshot.siblingsKnown = true;
+    DirectoryManagerTestPeer::publish(listing, snapshot);
+    EXPECT_FALSE(nav);
+    EXPECT_EQ(listing.directoryPath(), m_alpha);
+    EXPECT_EQ(state.currentFilePath.value(), firstAlpha);
+    EXPECT_EQ(host.guiSetImageCalls, deliveredFrames);
+    notifications.unblock();
+    ASSERT_TRY_TRUE_TIMEOUT(!model.loaderBusy(), 10000);
+    EXPECT_EQ(host.guiSetImageCalls, deliveredFrames);
+}
+
+TEST_F(TestCoreNav, destroyingTheControllerDuringARowStepRetiresTheCommandLoop) {
+    WorkerPool pool(2);
+    auto &bridge = EngineBridge::instance();
+    Thumbnailer thumbnailer(pool);
+    DirectoryPresenter thumbPresenter(thumbnailer);
+    DirectoryPresenter folderPresenter(thumbnailer);
+    State state;
+    RecordingNavHost host;
+    coretest::RecordingView view;
+    coretest::FakeOverlayHost overlays;
+    auto nav = std::make_unique<NavigationController>(&state, &host, &view, &overlays, thumbPresenter, folderPresenter,
+                                                      QtScheduler::instance());
+    DirectoryModel model(pool, bridge);
+    nav->attachModel(&model);
+    const QString first = QDir(m_alpha).filePath("a.png");
+    const QString second = QDir(m_alpha).filePath("b.png");
+    writeImage(second);
+    ASSERT_TRUE(nav->loadPath(first));
+    ASSERT_TRY_TRUE_TIMEOUT(!nav->navigationPending() && !nav->framePending() && !model.loaderBusy(), 10000);
+    // Keep the callback at loadFileIndex's final host notification, rather
+    // than inside a synchronous cache-hit imageReady notification.
+    model.unload(second);
+    ASSERT_FALSE(model.cachedImage(second));
+    const int infoUpdates = host.updateInfoStringCalls;
+    const int deliveredFrames = host.guiSetImageCalls;
+    host.onNextInfoUpdate = [&] {
+        nav.reset();
+    };
+
+    nav->nextImage();
+    EXPECT_FALSE(nav);
+    EXPECT_EQ(state.currentFilePath.value(), second);
+    EXPECT_EQ(host.updateInfoStringCalls, infoUpdates + 1);
+    ASSERT_TRY_TRUE_TIMEOUT(!model.loaderBusy(), 10000);
+    EXPECT_EQ(host.guiSetImageCalls, deliveredFrames);
+}
+
+TEST_F(TestCoreNav, destroyingTheControllerDuringACachedFrameRetiresTheLeafDelivery) {
+    settings->setUsePreloader(true);
+    WorkerPool pool(2);
+    auto &bridge = EngineBridge::instance();
+    Thumbnailer thumbnailer(pool);
+    DirectoryPresenter thumbPresenter(thumbnailer);
+    DirectoryPresenter folderPresenter(thumbnailer);
+    State state;
+    RecordingNavHost host;
+    coretest::RecordingView view;
+    coretest::FakeOverlayHost overlays;
+    ManualScheduler scheduler;
+    auto nav = std::make_unique<NavigationController>(&state, &host, &view, &overlays, thumbPresenter, folderPresenter,
+                                                      scheduler);
+    DirectoryModel model(pool, bridge);
+    nav->attachModel(&model);
+    const QString first = QDir(m_alpha).filePath("a.png");
+    const QString second = QDir(m_alpha).filePath("b.png");
+    writeImage(second);
+    ASSERT_TRUE(nav->loadPath(first));
+    ASSERT_TRY_TRUE_TIMEOUT(
+        !nav->navigationPending() && !nav->framePending() && !model.loaderBusy() && model.cachedImage(second), 10000);
+    const int infoUpdates = host.updateInfoStringCalls;
+    const int deliveredFrames = host.guiSetImageCalls;
+    const int reveals = host.showGuiCalls;
+    state.delayModel = true;
+    host.onNextInfoUpdate = [&] {
+        nav.reset();
+    };
+
+    // The held neighbour delivers imageReady inside loadFocused. Destruction
+    // belongs to that leaf's info callback, before loadFileIndex can guard it.
+    nav->nextImage();
+    EXPECT_FALSE(nav);
+    EXPECT_EQ(state.currentFilePath.value(), second);
+    EXPECT_EQ(host.guiSetImageCalls, deliveredFrames + 1);
+    EXPECT_EQ(host.updateInfoStringCalls, infoUpdates + 1);
+    EXPECT_EQ(host.showGuiCalls, reveals);
+    ASSERT_TRY_TRUE_TIMEOUT(!model.loaderBusy(), 10000);
+    EXPECT_EQ(host.guiSetImageCalls, deliveredFrames + 1);
+}
+
+TEST_F(TestCoreNav, anExplicitOpenFromACachedFrameKeepsItsOwnPendingReveal) {
+    settings->setUsePreloader(true);
+    WorkerPool pool(2);
+    auto &bridge = EngineBridge::instance();
+    Thumbnailer thumbnailer(pool);
+    DirectoryPresenter thumbPresenter(thumbnailer);
+    DirectoryPresenter folderPresenter(thumbnailer);
+    State state;
+    RecordingNavHost host;
+    coretest::RecordingView view;
+    coretest::FakeOverlayHost overlays;
+    ManualScheduler scheduler;
+    NavigationController nav(&state, &host, &view, &overlays, thumbPresenter, folderPresenter, scheduler);
+    DirectoryModel model(pool, bridge);
+    nav.attachModel(&model);
+    const QString first = QDir(m_alpha).filePath("a.png");
+    const QString second = QDir(m_alpha).filePath("b.png");
+    const QString replacement = QDir(m_beta).filePath("b.png");
+    writeImage(second);
+    ASSERT_TRUE(nav.loadPath(first));
+    ASSERT_TRY_TRUE_TIMEOUT(
+        !nav.navigationPending() && !nav.framePending() && !model.loaderBusy() && model.cachedImage(second), 10000);
+    const int reveals = host.showGuiCalls;
+    bool redirected = false;
+    host.onNextInfoUpdate = [&] {
+        redirected = nav.loadPath(replacement);
+    };
+
+    nav.nextImage();
+    ASSERT_TRUE(redirected);
+    EXPECT_EQ(state.currentFilePath.value(), replacement);
+    EXPECT_TRUE(state.delayModel.value()) << "the superseded cache delivery consumed the new open's reveal";
+    EXPECT_TRUE(nav.framePending());
+    EXPECT_EQ(host.showGuiCalls, reveals);
+    ASSERT_TRY_TRUE_TIMEOUT(!nav.navigationPending() && !nav.framePending() && !model.loaderBusy(), 10000);
+    EXPECT_EQ(state.currentFilePath.value(), replacement);
+    EXPECT_EQ(host.showGuiCalls, reveals + 1);
+    EXPECT_TRUE(model.cachedImage(replacement));
+}
+
+TEST_F(TestCoreNav, returningToTheSamePathWithinAnIntentRetiresTheEarlierFrameEffects) {
+    settings->setUsePreloader(true);
+    WorkerPool pool(2);
+    auto &bridge = EngineBridge::instance();
+    Thumbnailer thumbnailer(pool);
+    DirectoryPresenter thumbPresenter(thumbnailer);
+    DirectoryPresenter folderPresenter(thumbnailer);
+    State state;
+    RecordingNavHost host;
+    coretest::RecordingView view;
+    coretest::FakeOverlayHost overlays;
+    ManualScheduler scheduler;
+    NavigationController nav(&state, &host, &view, &overlays, thumbPresenter, folderPresenter, scheduler);
+    DirectoryModel model(pool, bridge);
+    nav.attachModel(&model);
+    nav.applySlideshowSettings(1000, true);
+    const QString first = QDir(m_alpha).filePath("a.png");
+    const QString second = QDir(m_alpha).filePath("b.png");
+    writeImage(second);
+    ASSERT_TRUE(nav.loadPath(first));
+    ASSERT_TRY_TRUE_TIMEOUT(!nav.navigationPending() && !nav.framePending() && !model.loaderBusy() &&
+                                model.cachedImage(first) && model.cachedImage(second),
+                            10000);
+    const auto initial = nav.presentationStamp();
+    const int reveals = host.showGuiCalls;
+    state.delayModel = true;
+    host.onNextInfoUpdate = [&] {
+        EXPECT_EQ(state.currentFilePath.value(), second);
+        // Slideshow advances enter the row transition directly, so these two
+        // cache deliveries reenter before the original row command returns.
+        nav.nextImageSlideshow();
+        EXPECT_EQ(state.currentFilePath.value(), first);
+        nav.nextImageSlideshow();
+        EXPECT_EQ(state.currentFilePath.value(), second);
+    };
+    nav.nextImage();
+    EXPECT_EQ(nav.presentationStamp().generation, initial.generation);
+    EXPECT_GT(nav.presentationStamp().revision, initial.revision + 1);
+    EXPECT_EQ(state.currentFilePath.value(), second);
+    EXPECT_FALSE(nav.framePending());
+    EXPECT_EQ(host.showGuiCalls, reveals + 1) << "an older frame repeated the reveal after an ABA row change";
+}
+
+TEST_F(TestCoreNav, destroyingTheControllerDuringADirectoryLandingRetiresItsQueuedSteps) {
+    WorkerPool pool(2);
+    auto &bridge = EngineBridge::instance();
+    Thumbnailer thumbnailer(pool);
+    DirectoryPresenter thumbPresenter(thumbnailer);
+    DirectoryPresenter folderPresenter(thumbnailer);
+    State state;
+    RecordingNavHost host;
+    coretest::RecordingView view;
+    coretest::FakeOverlayHost overlays;
+    auto nav = std::make_unique<NavigationController>(&state, &host, &view, &overlays, thumbPresenter, folderPresenter,
+                                                      QtScheduler::instance());
+    DirectoryModel model(pool, bridge);
+    nav->attachModel(&model);
+    const QString firstAlpha = QDir(m_alpha).filePath("a.png");
+    const QString firstBeta = QDir(m_beta).filePath("b.png");
+    ASSERT_TRUE(nav->loadPath(firstAlpha));
+    ASSERT_TRY_TRUE_TIMEOUT(!nav->navigationPending() && !nav->framePending() && !model.loaderBusy() &&
+                                model.listing().siblingsKnown(),
+                            10000);
+    const int infoUpdates = host.updateInfoStringCalls;
+    const int deliveredFrames = host.guiSetImageCalls;
+    host.onNextInfoUpdate = [&] {
+        nav.reset();
+    };
+    nav->nextDirectory();
+    ASSERT_TRUE(nav);
+    ASSERT_TRUE(nav->navigationPending());
+    nav->nextImage();
+
+    ASSERT_TRY_TRUE_TIMEOUT(!nav, 10000);
+    EXPECT_EQ(model.listing().directoryPath(), m_beta);
+    EXPECT_EQ(state.currentFilePath.value(), firstBeta);
+    EXPECT_EQ(host.updateInfoStringCalls, infoUpdates + 1);
+    ASSERT_TRY_TRUE_TIMEOUT(!model.loaderBusy(), 10000);
+    EXPECT_EQ(host.guiSetImageCalls, deliveredFrames);
+}
+
+TEST_F(TestCoreNav, anExplicitOpenFromARefusedLandingKeepsItsOwnQueuedStep) {
+    WorkerPool pool(2);
+    auto &bridge = EngineBridge::instance();
+    Thumbnailer thumbnailer(pool);
+    DirectoryPresenter thumbPresenter(thumbnailer);
+    DirectoryPresenter folderPresenter(thumbnailer);
+    State state;
+    RecordingNavHost host;
+    coretest::RecordingView view;
+    coretest::FakeOverlayHost overlays;
+    NavigationController nav(&state, &host, &view, &overlays, thumbPresenter, folderPresenter, QtScheduler::instance());
+    DirectoryModel model(pool, bridge);
+    nav.attachModel(&model);
+    const QString refusedDir = uniqueDir("refusedlanding");
+    const QString refused = makeTxt(refusedDir, "notes.txt", "not an image");
+    const QString first = QDir(m_alpha).filePath("a.png");
+    const QString second = QDir(m_alpha).filePath("b.png");
+    writeImage(second);
+    bool redirected = false;
+    // A decode failure can also reveal the GUI. Silence that signal so the
+    // reentrant open belongs specifically to the listing's refusal callback.
+    QSignalBlocker decodeNotifications(&model);
+    host.onNextShowGui = [&] {
+        decodeNotifications.unblock();
+        redirected = nav.loadPath(first);
+        nav.nextImage();
+    };
+    ASSERT_TRUE(nav.loadPath(refused));
+
+    ASSERT_TRY_TRUE_TIMEOUT(redirected, 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(!nav.navigationPending() && !nav.framePending() && !model.loaderBusy(), 10000);
+    EXPECT_EQ(model.listing().directoryPath(), m_alpha);
+    EXPECT_EQ(state.currentFilePath.value(), second);
+    EXPECT_TRUE(model.isLoaded(second));
+    EXPECT_FALSE(model.cachedImage(refused));
 }
 
 // The executor pool sizes itself from the hardware: decode, scale and

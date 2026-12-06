@@ -4,7 +4,7 @@
  * reactions that keep the current image pinned to the listing. Owns the
  * slideshow timer, the shuffle randomizer, the folder-end policy and the
  * loop flag; writes the navigation slice of State (currentFilePath,
- * directoryPath, viewMode, slideshow, shuffle, pendingListedToken,
+ * directoryPath, viewMode, slideshow, shuffle,
  * delayModel, two hasActiveImage clears). The coordinator's kernel — the
  * display sink, the info projection, the window shower — is NOT owned:
  * the controller calls it back through INavigationHost. The listing
@@ -19,6 +19,8 @@
 #include "components/directorymanager/directorymanager.h" // ListingFileChanges
 #include "gui/icoreview.h"
 #include "gui/ioverlayhost.h"
+#include <QPointer>
+#include <QScopeGuard>
 #include <algorithm>
 #include <utility>
 
@@ -79,33 +81,42 @@ void NavigationController::applySlideshowSettings(int intervalMs, bool loop) {
 }
 
 void NavigationController::toggleShuffle() {
-    if(m_state->shuffle) {
-        m_overlays->showMessage(tr("Shuffle mode: OFF"));
-    } else {
+    const QPointer<NavigationController> guard(this);
+    const auto stamp = presentationStamp();
+    const bool shuffle = !m_state->shuffle;
+    if(shuffle)
         syncRandomizer();
-        m_overlays->showMessage(tr("Shuffle mode: ON"));
-    }
-    m_state->shuffle = !m_state->shuffle;
-    m_host->updateInfoString();
+    m_state->shuffle = shuffle;
+    if(!guard || !guard->isPresentationCurrent(stamp) || guard->m_state->shuffle.value() != shuffle)
+        return;
+    m_overlays->showMessage(shuffle ? tr("Shuffle mode: ON") : tr("Shuffle mode: OFF"));
+    if(guard && guard->isPresentationCurrent(stamp))
+        m_host->updateInfoString();
 }
 
 void NavigationController::toggleSlideshow() {
-    if(m_state->slideshow) {
+    const QPointer<NavigationController> guard(this);
+    const bool wasRunning = m_state->slideshow;
+    if(wasRunning)
         stopSlideshow();
-        m_overlays->showMessage(tr("Slideshow: OFF"));
-
-    } else {
+    else
         startSlideshow();
-        m_overlays->showMessage(tr("Slideshow: ON"));
-    }
+    if(guard && guard->m_state->slideshow.value() != wasRunning)
+        m_overlays->showMessage(wasRunning ? tr("Slideshow: OFF") : tr("Slideshow: ON"));
 }
 
 void NavigationController::startSlideshow() {
     if(navigationDenied())
         return;
     if(!m_state->slideshow) {
+        const QPointer<NavigationController> guard(this);
+        const auto stamp = presentationStamp();
         m_state->slideshow = true;
+        if(!guard || !guard->isPresentationCurrent(stamp) || !guard->m_state->slideshow)
+            return;
         enableDocumentView();
+        if(!guard || !guard->m_state->slideshow || guard->m_state->viewMode.value() != MODE_DOCUMENT)
+            return;
         startSlideshowTimer();
         m_host->updateInfoString();
     }
@@ -113,10 +124,13 @@ void NavigationController::startSlideshow() {
 
 void NavigationController::stopSlideshow() {
     if(m_state->slideshow) {
-        m_state->slideshow = false;
         m_armClockOnReady = false;
         m_slideshowCall.cancel();
-        m_host->updateInfoString();
+        const QPointer<NavigationController> guard(this);
+        const auto stamp = presentationStamp();
+        m_state->slideshow = false;
+        if(guard && guard->isPresentationCurrent(stamp) && !guard->m_state->slideshow)
+            m_host->updateInfoString();
     }
 }
 
@@ -140,16 +154,22 @@ void NavigationController::syncRandomizer() {
 }
 
 void NavigationController::onModelLoaded() {
-    m_thumbPanelPresenter.selectAndFocus(m_state->currentFilePath);
-    m_folderViewPresenter.selectAndFocus(m_state->currentFilePath);
-    if(m_state->shuffle)
+    const QPointer<NavigationController> guard(this);
+    const auto stamp = presentationStamp();
+    m_thumbPanelPresenter.selectAndFocus(stamp.path);
+    if(!guard || !guard->isPresentationCurrent(stamp))
+        return;
+    m_folderViewPresenter.selectAndFocus(stamp.path);
+    if(guard && guard->isPresentationCurrent(stamp) && m_state->shuffle)
         syncRandomizer();
 }
 
 void NavigationController::onDirectoryViewFileActivated(const QString &filePath) {
-    // we aren`t using async load so it won't flicker with empty view
+    const QPointer<NavigationController> guard(this);
+    const auto stamp = presentationStamp();
     enterMode(MODE_DOCUMENT);
-    loadPath(filePath);
+    if(guard && guard->isPresentationCurrent(stamp))
+        loadPath(filePath);
 }
 
 // the mode is Core's decision, recorded in state; the window subscribes and
@@ -157,8 +177,11 @@ void NavigationController::onDirectoryViewFileActivated(const QString &filePath)
 // overlays for a newly loaded folder) lives at the load site, not in this
 // transition.
 void NavigationController::enterMode(ViewMode mode) {
+    const QPointer<NavigationController> guard(this);
+    const auto stamp = presentationStamp();
     m_state->viewMode = mode;
-    m_host->onViewModeChanged(mode);
+    if(guard && guard->isPresentationCurrent(stamp) && guard->m_state->viewMode.value() == mode)
+        m_host->onViewModeChanged(mode);
 }
 
 void NavigationController::enableFolderView() {
@@ -166,8 +189,11 @@ void NavigationController::enableFolderView() {
         return;
     if(m_state->viewMode.value() == MODE_FOLDERVIEW)
         return;
+    const QPointer<NavigationController> guard(this);
+    const auto stamp = presentationStamp();
     stopSlideshow();
-    enterMode(MODE_FOLDERVIEW);
+    if(guard && guard->isPresentationCurrent(stamp))
+        enterMode(MODE_FOLDERVIEW);
 }
 
 void NavigationController::enableDocumentView() {
@@ -175,7 +201,11 @@ void NavigationController::enableDocumentView() {
         return;
     if(m_state->viewMode.value() == MODE_DOCUMENT)
         return;
+    const QPointer<NavigationController> guard(this);
+    const auto stamp = presentationStamp();
     enterMode(MODE_DOCUMENT);
+    if(!guard || !guard->isPresentationCurrent(stamp) || guard->m_state->viewMode.value() != MODE_DOCUMENT)
+        return;
     if(m_model && m_model->listing().fileCount() && m_state->currentFilePath == "") {
         const QString selected = m_folderViewPresenter.currentPath();
         // if it is a directory - ignore and just open the first file
@@ -212,23 +242,41 @@ void NavigationController::onFilesReconciled(const ListingFileChanges &changes) 
         std::find_if(changes.displaced.cbegin(), changes.displaced.cend(), [&previousPath](const auto &file) {
             return file.oldPath == previousPath;
         });
-    if(listing.isEmpty()) {
-        m_view->closeImage();
+    const bool empty = listing.isEmpty();
+    const bool clearTarget = empty || (displaced != changes.displaced.cend() && displaced->newPath.isEmpty() &&
+                                       m_state->viewMode.value() != MODE_DOCUMENT);
+    if(clearTarget) {
+        const QPointer<NavigationController> guard(this);
+        const auto stamp = beginPresentation(QString(), false);
+        const auto stillCurrent = [guard, stamp] {
+            return guard && guard->isPresentationCurrent(stamp);
+        };
+        m_state->currentFilePath = stamp.path;
+        if(!stillCurrent())
+            return;
         m_state->hasActiveImage = false;
-        m_state->currentFilePath = "";
+        if(!stillCurrent())
+            return;
+        if(empty) {
+            m_view->closeImage();
+            if(!stillCurrent())
+                return;
+        }
     } else if(displaced != changes.displaced.cend()) {
         if(!displaced->newPath.isEmpty()) {
             loadFileIndex(listing.indexOfFile(displaced->newPath), false, settings->usePreloader());
-        } else if(m_state->viewMode.value() == MODE_DOCUMENT) {
-            const int candidate = std::min(displaced->oldIndex, int(listing.fileCount()) - 1);
-            if(!loadFileIndex(candidate, true, settings->usePreloader()) && candidate > 0)
-                loadFileIndex(candidate - 1, true, settings->usePreloader());
         } else {
-            m_state->hasActiveImage = false;
-            m_state->currentFilePath = "";
+            const int candidate = std::min(displaced->oldIndex, int(listing.fileCount()) - 1);
+            const QPointer<NavigationController> guard(this);
+            const auto stamp = presentationStamp();
+            if(!loadFileIndex(candidate, true, settings->usePreloader()) && guard &&
+               guard->isPresentationCurrent(stamp) && candidate > 0)
+                loadFileIndex(candidate - 1, true, settings->usePreloader());
         }
+        return; // the guarded row publication owns its info update
     } else if(changes.hasAdditions && listing.fileCount() == 1 && previousPath.isEmpty()) {
         loadFileIndex(0, false, settings->usePreloader());
+        return;
     }
     m_host->updateInfoString();
 }
@@ -316,8 +364,7 @@ bool NavigationController::loadPathInternal(const QString &path) {
     if(target.startsWith("file://", Qt::CaseInsensitive))
         target.remove(0, 7);
 
-    stopSlideshow();
-    m_state->delayModel = false;
+    const QPointer<NavigationController> guard(this);
     QFileInfo fileInfo(target);
     // the target lives in a local until the model has accepted it — the
     // state->directoryPath write is the commit point inside setDirectory, and
@@ -328,17 +375,29 @@ bool NavigationController::loadPathInternal(const QString &path) {
         dir = QDir(target).absolutePath();
     } else if(fileInfo.isFile()) {
         dir = fileInfo.absolutePath();
-        // delayModel now means exactly one thing: the GUI is still hidden and
-        // the first ready item must raise it. It no longer defers the listing
-        // — the open target below arms to the landing instead of racing it
-        m_state->delayModel = (m_model->listing().directoryPath() != dir);
+        // The first ready frame raises the GUI for a new directory.
     } else {
         m_overlays->showError(tr("Could not open target: ") + target);
         qDebug() << "Could not open target: " << target;
         return false;
     }
-    if(!setDirectory(dir, fileInfo.isFile() ? fileInfo.absoluteFilePath() : QString()))
+    if(!retireIntent())
         return false;
+    auto stamp = presentationStamp();
+    const auto stillCurrent = [guard, &stamp] {
+        return guard && guard->isPresentationCurrent(stamp);
+    };
+    stopSlideshow();
+    if(!stillCurrent())
+        return false;
+    m_state->delayModel = fileInfo.isFile() && m_model->listing().directoryPath() != dir;
+    if(!stillCurrent())
+        return false;
+    if(!changeDirectory(dir, fileInfo.isFile() ? fileInfo.absoluteFilePath() : QString()))
+        return false;
+    if(!guard)
+        return false;
+    stamp = presentationStamp();
 
     // load file / folderview
     if(fileInfo.isFile()) {
@@ -348,6 +407,8 @@ bool NavigationController::loadPathInternal(const QString &path) {
         // openable. No local insert (forceInsert retired 2026-11 — the mirror
         // has no writers besides the apply target), and no read on this thread
         enterMode(MODE_DOCUMENT);
+        if(!stillCurrent())
+            return false;
         int index = m_model->listing().indexOfFile(fileInfo.absoluteFilePath());
         if(index != -1)
             return loadFileIndex(index, false, settings->usePreloader());
@@ -359,29 +420,28 @@ bool NavigationController::loadPathInternal(const QString &path) {
         // never this thread — so the frame may be shown for a file the
         // landing then refuses, and the refusal withdraws it.
         const QString filePath = fileInfo.absoluteFilePath();
-        m_namedOpenFile = filePath;
-        m_namedFrameShown = false;
-        m_namedLoadFailed = false;
-        m_state->currentFilePath = filePath;
-        m_framePending = true;
+        awaitLanding(NamedOpen{filePath});
+        stamp = beginPresentation(filePath, true);
+        m_state->currentFilePath = stamp.path;
+        if(!stillCurrent())
+            return false;
         m_model->loadNamed(filePath);
-        m_state->pendingListedToken = m_model->listing().whenListed(dir, [this, filePath] {
-            landNamedOpen(filePath);
-        });
-        return true;
+        return stillCurrent();
     } else {
         enterMode(MODE_FOLDERVIEW);
-        return true;
+        return stillCurrent();
     }
 }
 
-void NavigationController::landNamedOpen(const QString &filePath) {
-    m_state->pendingListedToken = 0;
+void NavigationController::landNamedOpen(const NamedOpen &open) {
+    const QPointer<NavigationController> guard(this);
+    auto stamp = presentationStamp();
+    const auto stillCurrent = [guard, &stamp] {
+        return guard && guard->isPresentationCurrent(stamp);
+    };
+    const QString &filePath = open.path;
     if(filePath != m_state->currentFilePath) {
-        // a later choice of file or open owns the screen now; this
-        // landing is not that open's to act on. (A duplicate arm for
-        // the same open still matches currentFilePath, and adopting
-        // twice is harmless bookkeeping.)
+        // A watcher follow may already have selected a replacement row.
         m_model->discardNamed(filePath);
         return;
     }
@@ -392,46 +452,62 @@ void NavigationController::landNamedOpen(const QString &filePath) {
         // needed row identity happens: the neighbor the open would
         // have preloaded, and a failure that waited for the verdict.
         m_thumbPanelPresenter.selectAndFocus(filePath);
+        if(!stillCurrent())
+            return;
         m_folderViewPresenter.selectAndFocus(filePath);
+        if(!stillCurrent())
+            return;
         m_host->updateInfoString();
-        if(!m_namedLoadFailed && settings->usePreloader()) {
+        if(!stillCurrent())
+            return;
+        if(!open.loadFailed() && settings->usePreloader()) {
             const QString next = m_model->listing().nextOfFile(filePath);
             if(!next.isEmpty())
                 m_model->preload(next);
+            if(!stillCurrent())
+                return;
         }
-        if(m_namedFrameShown && m_model->scaledCacheHolds(filePath)) {
+        if(open.frameShown() && m_model->scaledCacheHolds(filePath)) {
             // the frame arrived before this landing, so the dwell its
             // display scheduled may have fired while the file was not
             // yet a row and been refused; re-arm it now that the row
             // exists (a landing under the dwell leaves two timers, and
             // the second one refuses harmlessly)
-            m_scheduler.after(UpgradeDwellMs, this, [this, filePath] {
-                if(m_state->currentFilePath == filePath)
-                    m_model->upgradeToFull(filePath);
+            m_scheduler.after(UpgradeDwellMs, this, [this, stamp] {
+                if(isPresentationCurrent(stamp))
+                    m_model->upgradeToFull(stamp.path);
             });
         }
-        if(m_namedLoadFailed)
+        if(open.loadFailed())
             m_overlays->showMessage(tr("Load failed: ") + filePath);
-        // the markers fall BEFORE the queue drains: a queued step asks
-        // the same question again and must now see the landed row
-        m_namedOpenFile.clear();
-        m_namedFrameShown = false;
-        m_namedLoadFailed = false;
-        runDeferredRowCommands();
     } else {
         // refused: the engine's membership rule decided, and a frame
         // or delivery this open started is not a row. Retire it, and
         // say why the path is not openable.
+        const bool reveal = m_state->delayModel;
+        m_openIntent.commands.clear(); // a refused name has no rows to step
+        stamp = beginPresentation(QString(), false);
+        m_state->currentFilePath = stamp.path;
+        if(!stillCurrent())
+            return;
         m_model->discardNamed(filePath);
-        if(m_namedFrameShown) {
-            m_view->closeImage();
+        if(!stillCurrent())
+            return;
+        if(open.frameShown()) {
             m_state->hasActiveImage = false;
+            if(!stillCurrent())
+                return;
+            m_view->closeImage();
+            if(!stillCurrent())
+                return;
         }
-        m_state->currentFilePath = "";
-        m_framePending = false;
-        if(m_state->delayModel) {
-            m_host->showGui();
+        if(reveal) {
             m_state->delayModel = false;
+            if(!stillCurrent())
+                return;
+            m_host->showGui();
+            if(!stillCurrent())
+                return;
         }
         const QFileInfo info(filePath);
         if(info.isDir())
@@ -440,22 +516,32 @@ void NavigationController::landNamedOpen(const QString &filePath) {
             m_overlays->showError(tr("No longer exists: ") + filePath);
         else
             m_overlays->showError(tr("Not in this folder's listing: ") + filePath);
-        m_namedOpenFile.clear();
-        m_namedFrameShown = false;
-        m_namedLoadFailed = false;
-        m_deferredRowCommands.clear(); // a refused name has no rows to step
     }
 }
 
 bool NavigationController::setDirectory(const QString &path, const QString &named) {
+    // A new open supersedes the whole navigation intent, including a named
+    // landing in a folder whose rows have already arrived. Automatic row
+    // follows never retire it: they can run before this snapshot's callbacks.
+    return retireIntent() && changeDirectory(path, named);
+}
+
+bool NavigationController::changeDirectory(const QString &path, const QString &named) {
     // The same folder is reopened too when the user names a file its listing
     // does not hold: only an open carries `named` to the engine, and without
     // one the armed open would wait for a landing that never comes (or
     // misreport a renamed image as not in the listing).
     const bool namedUnlisted = !named.isEmpty() && m_model->listing().indexOfFile(named) == -1;
     if(m_model->listing().directoryPath() != path || namedUnlisted) {
-        this->reset();
-        if(!m_model->setDirectory(path, named)) {
+        const QPointer<NavigationController> guard(this);
+        if(!resetDirectory())
+            return false;
+        const auto stamp = presentationStamp();
+        const bool accepted = m_model->setDirectory(path, named);
+        if(!guard || !guard->isPresentationCurrent(stamp))
+            return false;
+        if(!accepted) {
+            m_openIntent.commands.clear();
             m_overlays->showError(tr("Could not load folder: ") + path);
             return false;
         }
@@ -466,6 +552,7 @@ bool NavigationController::setDirectory(const QString &path, const QString &name
         // state on the next/prev directory paths, which never touched
         // state->directoryPath and left it stale.
         m_state->directoryPath = QDir(path).absolutePath();
+        return guard && guard->isPresentationCurrent(stamp);
     }
     return true;
 }
@@ -473,19 +560,23 @@ bool NavigationController::setDirectory(const QString &path, const QString &name
 bool NavigationController::loadFileIndex(int index, bool async, bool preload) {
     if(!m_model)
         return false;
-    // an explicit choice of file outranks the deferred folder-boundary load
-    if(m_state->pendingListedToken) {
-        m_model->listing().cancelListed(m_state->pendingListedToken);
-        m_state->pendingListedToken = 0;
-    }
     auto entry = m_model->listing().fileEntryAt(index);
     if(entry.path.isEmpty())
         return false;
     // direction-aware preload: decode only the side of travel
     int oldIndex = m_model->listing().indexOfFile(m_state->currentFilePath);
     bool movingForward = (oldIndex == -1) ? true : (index >= oldIndex);
-    m_state->currentFilePath = entry.path;
-    m_model->unloadExcept(entry.path, preload);
+    const auto stamp = beginPresentation(entry.path, true);
+    const QPointer<NavigationController> guard(this);
+    const auto stillCurrent = [guard, stamp] {
+        return guard && guard->isPresentationCurrent(stamp);
+    };
+    m_state->currentFilePath = stamp.path;
+    if(!stillCurrent())
+        return false;
+    m_model->unloadExcept(stamp.path, preload);
+    if(!stillCurrent())
+        return false;
     // the flip window: the stop point promotes over everything the flight
     // left queued, the direction neighbor survives, the rest dies — a
     // queued job has not started, so dropping it costs nothing decoded. A
@@ -494,13 +585,19 @@ bool NavigationController::loadFileIndex(int index, bool async, bool preload) {
     // full-resolution decode on the UI thread instead, and every open from
     // the command line, every slideshow tick and every rename follow took it.
     Q_UNUSED(async)
-    // set before the call: a cached file delivers inside it and clears this
-    m_framePending = true;
-    m_model->loadFocused(entry.path, movingForward, preload);
+    // beginPresentation set pending before any notify: a cached file delivers
+    // inside this call, and its leaf publication can retire the entire flow.
+    m_model->loadFocused(stamp.path, movingForward, preload);
+    if(!stillCurrent())
+        return false;
     m_thumbPanelPresenter.selectAndFocus(entry.path);
+    if(!stillCurrent())
+        return false;
     m_folderViewPresenter.selectAndFocus(entry.path);
+    if(!stillCurrent())
+        return false;
     m_host->updateInfoString();
-    return true;
+    return stillCurrent();
 }
 
 void NavigationController::loadParentDir() {
@@ -508,211 +605,234 @@ void NavigationController::loadParentDir() {
         return;
     if(m_model->listing().directoryPath().isEmpty() || m_state->viewMode.value() != MODE_FOLDERVIEW)
         return;
+    const QPointer<NavigationController> guard(this);
+    const auto stamp = presentationStamp();
+    const QFileInfo currentDir(m_model->listing().directoryPath());
+    const QFileInfo parentDir(currentDir.absolutePath());
     stopSlideshow();
-    QFileInfo currentDir(m_model->listing().directoryPath());
-    QFileInfo parentDir(currentDir.absolutePath());
-    if(parentDir.exists() && parentDir.isReadable())
-        loadPath(parentDir.absoluteFilePath());
-    m_folderViewPresenter.selectAndFocus(currentDir.absoluteFilePath());
-}
-
-// The neighbours are read after the listing (watcher.rs siblings_and_report):
-// a folder key that arrives first waits for them instead of reporting a
-// boundary that is not there. The wait holds the token a deferred folder load
-// holds, so an explicit choice of file, or another open, cancels it.
-bool NavigationController::awaitSiblings(std::function<void()> retry) {
-    auto &listing = m_model->listing();
-    if(listing.siblingsKnown())
-        return false;
-    if(m_state->pendingListedToken)
-        listing.cancelListed(m_state->pendingListedToken);
-    m_state->pendingListedToken = listing.whenSiblingsKnown([this, retry = std::move(retry)] {
-        m_state->pendingListedToken = 0;
-        retry();
-    });
-    return true;
-}
-
-void NavigationController::deferRowCommand(std::function<void()> command) {
-    m_deferredRowCommands.push_back(std::move(command));
-}
-
-// The neighbours are the engine's open-time capture: watcher.rs reads the
-// parent once per open and does not watch it, so a folder renamed or deleted
-// since this folder opened keeps being offered until the folder is opened
-// again — and the re-open IS the recompute. Armed before the refresh, cleared
-// once the retried command has run: its outcome (a landing, a boundary, or
-// setDirectory's reset and error) is the chain's end, and a second unusable
-// answer must report rather than loop. reset also clears the arm, so a
-// superseding open or a canceled wait cannot leave later commands without the
-// recompute they were promised.
-void NavigationController::refreshNeighboursAndRetry(std::function<void()> command) {
-    if(m_neighbourRefreshArmed)
+    if(!guard || !guard->isPresentationCurrent(stamp))
         return;
-    m_neighbourRefreshArmed = true;
-    // the model call, not this->setDirectory: the wrapper no-ops on the folder
-    // already shown, and a refresh must not reset the folder the user is in.
-    // A named open still landing keeps its name listed through the re-open.
-    if(!m_model->setDirectory(m_model->listing().directoryPath(), m_namedOpenFile)) {
-        m_neighbourRefreshArmed = false;
-        m_overlays->showError(tr("Could not load folder: ") + m_model->listing().directoryPath());
+    if(parentDir.exists() && parentDir.isReadable() && !loadPath(parentDir.absoluteFilePath()))
+        return;
+    if(guard)
+        m_folderViewPresenter.selectAndFocus(currentDir.absoluteFilePath());
+}
+
+bool NavigationController::navigationPending() const {
+    return !std::holds_alternative<std::monostate>(m_openIntent.landing);
+}
+
+bool NavigationController::retireIntent() {
+    auto retired = std::exchange(m_openIntent, OpenIntent{});
+    m_openIntent.generation = retired.generation + 1;
+    const auto *named = std::get_if<NamedOpen>(&retired.landing);
+    if(named)
+        m_framePending = false;
+    // Retire private state before withdrawing model work, which can notify.
+    const QPointer<NavigationController> guard(this);
+    const auto stamp = presentationStamp();
+    if(retired.listedToken)
+        m_model->listing().cancelListed(retired.listedToken);
+    if(guard && guard->isPresentationCurrent(stamp) && named)
+        m_model->discardNamed(named->path);
+    return guard && guard->isPresentationCurrent(stamp);
+}
+
+void NavigationController::awaitLanding(OpenLanding landing) {
+    auto &listing = m_model->listing();
+    if(m_openIntent.listedToken)
+        listing.cancelListed(m_openIntent.listedToken);
+    const auto generation = ++m_openIntent.generation;
+    m_openIntent.landing = std::move(landing);
+    // A cancelled callback can already be in DirectoryManager's delivery batch.
+    // It must neither clear a newer wait nor outlive this controller.
+    const QPointer<NavigationController> guard(this);
+    auto ready = [guard, generation] {
+        if(guard)
+            guard->finishLanding(generation);
+    };
+    m_openIntent.listedToken = std::holds_alternative<SiblingWait>(m_openIntent.landing)
+                                   ? listing.whenSiblingsKnown(std::move(ready))
+                                   : listing.whenListed(listing.directoryPath(), std::move(ready));
+}
+
+void NavigationController::finishLanding(quint64 generation) {
+    if(generation != m_openIntent.generation)
+        return;
+    m_openIntent.listedToken = 0;
+    const QPointer<NavigationController> guard(this);
+    {
+        // Host callbacks can destroy this controller. Restore the execution
+        // guard through its observer, without keeping a reference to a member.
+        const bool wasDraining = std::exchange(m_drainingCommands, true);
+        auto restoreDraining = qScopeGuard([guard, wasDraining] {
+            if(guard)
+                guard->m_drainingCommands = wasDraining;
+        });
+        auto landing = std::exchange(m_openIntent.landing, std::monostate{});
+        if(const auto *named = std::get_if<NamedOpen>(&landing)) {
+            landNamedOpen(*named);
+        } else if(const auto *directory = std::get_if<DirectoryLanding>(&landing)) {
+            // A failed neighbour must leave the source frame intact. Commit
+            // the directory transition only after the engine admits it.
+            const auto stamp = beginPresentation(QString(), false);
+            m_state->currentFilePath = stamp.path;
+            if(!guard || !guard->isPresentationCurrent(stamp))
+                return;
+            m_state->hasActiveImage = false;
+            if(!guard || !guard->isPresentationCurrent(stamp))
+                return;
+            m_state->directoryPath = m_model->listing().directoryPath();
+            if(!guard || !guard->isPresentationCurrent(stamp))
+                return;
+            const auto count = m_model->listing().fileCount();
+            if(count)
+                loadFileIndex(directory->selectLast ? static_cast<int>(count) - 1 : 0, false, true);
+        }
+    }
+    if(guard)
+        runCommands();
+}
+
+void NavigationController::submitCommand(RelativeAction action) {
+    if(navigationDenied())
+        return;
+    m_openIntent.commands.emplace_back(action);
+    runCommands();
+}
+
+void NavigationController::runCommands() {
+    if(m_drainingCommands)
+        return;
+    const QPointer<NavigationController> guard(this);
+    m_drainingCommands = true;
+    auto restoreDraining = qScopeGuard([guard] {
+        if(guard)
+            guard->m_drainingCommands = false;
+    });
+    while(!navigationPending() && !m_openIntent.commands.empty()) {
+        const auto command = m_openIntent.commands.front();
+        m_openIntent.commands.pop_front();
+        executeCommand(command);
+        if(!guard)
+            return;
+    }
+}
+
+void NavigationController::openAdjacentDirectory(const QString &path, RelativeCommand command, bool selectLast) {
+    const QString origin = m_model->listing().directoryPath();
+    const QPointer<NavigationController> guard(this);
+    const auto stamp = presentationStamp();
+    const bool accepted = m_model->setDirectory(path);
+    if(!guard || !guard->isPresentationCurrent(stamp))
+        return;
+    if(!accepted) {
+        m_overlays->showError(tr("Could not load folder: ") + path);
         return;
     }
-    awaitSiblings([this, command = std::move(command)]() mutable {
-        command();
-        m_neighbourRefreshArmed = false;
-    });
+    // Keep the source frame and mirror while the engine resolves the path.
+    // Following commands wait until this first/last row or retry has landed.
+    awaitLanding(DirectoryLanding{selectLast, origin, command});
+    m_overlays->showMessageDirectory(QFileInfo(path).baseName());
 }
 
-void NavigationController::runDeferredRowCommands() {
-    // what is queued at adoption is due now, in arrival order; a command that
-    // opens another directory starts its own window, and anything it queues
-    // belongs to that landing, not this one
-    auto due = std::move(m_deferredRowCommands);
-    m_deferredRowCommands.clear();
-    for(auto &command : due)
-        command();
+void NavigationController::executeDirectoryCommand(RelativeCommand command, bool forward, bool selectLast) {
+    auto &listing = m_model->listing();
+    if(listing.directoryPath().isEmpty() || m_state->viewMode.value() != MODE_DOCUMENT)
+        return;
+    const QPointer<NavigationController> guard(this);
+    const auto stamp = presentationStamp();
+    stopSlideshow();
+    if(!guard || !guard->isPresentationCurrent(stamp))
+        return;
+    // Siblings arrive after rows. Keep this command at the head until their
+    // snapshot can answer it, so subsequent image/jump/folder keys stay FIFO.
+    if(!listing.siblingsKnown()) {
+        m_openIntent.commands.push_front(command);
+        awaitLanding(SiblingWait{});
+        return;
+    }
+    const QString adjacent = listing.adjacentDirectory(forward);
+    if(adjacent.isEmpty())
+        return;
+    openAdjacentDirectory(adjacent, command, selectLast);
+}
+
+void NavigationController::executeCommand(RelativeCommand command) {
+    // A deferred user action must still respect an edit/surface opened while
+    // its listing was in flight, just as an immediate action does.
+    if(navigationDenied())
+        return;
+    const QPointer<NavigationController> guard(this);
+    const auto stamp = presentationStamp();
+    const auto stillCurrent = [guard, stamp] {
+        return guard && guard->isPresentationCurrent(stamp);
+    };
+    switch(command.action) {
+    case RelativeAction::NextDirectory: executeDirectoryCommand(command, true, false); return;
+    case RelativeAction::PrevDirectory: executeDirectoryCommand(command, false, false); return;
+    case RelativeAction::PrevDirectoryLast: executeDirectoryCommand(command, false, true); return;
+    case RelativeAction::FirstImage:
+    case RelativeAction::LastImage:
+        if(!m_model->listing().isEmpty()) {
+            stopSlideshow();
+            if(!stillCurrent())
+                return;
+            loadFileIndex(command.action == RelativeAction::FirstImage ? 0 : m_model->listing().fileCount() - 1, true,
+                          settings->usePreloader());
+        }
+        return;
+    case RelativeAction::NextImage:
+    case RelativeAction::PrevImage: break;
+    }
+    if(m_state->viewMode.value() == MODE_FOLDERVIEW)
+        return;
+    if(m_model->listing().isEmpty() && m_folderEndAction != FOLDER_END_GOTO_ADJACENT)
+        return;
+    stopSlideshow();
+    if(!stillCurrent())
+        return;
+    const bool forward = command.action == RelativeAction::NextImage;
+    if(m_state->shuffle) {
+        loadFileIndex(forward ? m_randomizer.next() : m_randomizer.prev(), true, false);
+        return;
+    }
+    const int newIndex = m_model->listing().indexOfFile(m_state->currentFilePath) + (forward ? 1 : -1);
+    const auto decision = FolderEnd::decide(m_folderEndAction, newIndex, m_model->listing().fileCount());
+    switch(decision.outcome) {
+    case FolderEnd::Outcome::LoadIndex: loadFileIndex(decision.index, true, settings->usePreloader()); return;
+    case FolderEnd::Outcome::EnterAdjacentFolder:
+        command.action = forward ? RelativeAction::NextDirectory : RelativeAction::PrevDirectoryLast;
+        executeDirectoryCommand(command, forward, !forward);
+        return;
+    case FolderEnd::Outcome::ReportBoundary: return;
+    }
 }
 
 void NavigationController::nextDirectory() {
-    if(navigationDenied())
-        return;
-    if(m_model->listing().directoryPath().isEmpty() || m_state->viewMode.value() != MODE_DOCUMENT)
-        return;
-    stopSlideshow();
-    if(awaitSiblings([this] {
-           nextDirectory();
-       }))
-        return;
-    QString next = m_model->listing().adjacentDirectory(true);
-    if(next.isEmpty()) {
-        return;
-    }
-    // the neighbour was captured when this folder opened, and the parent is
-    // not watched: a folder renamed or deleted since then keeps being offered,
-    // and the open that answers it fails at the synchronous usability check.
-    // One recompute per command: the refresh re-opens this folder (the engine
-    // reads the neighbours once per open) and runs the command again against
-    // the fresh answer; a second unusable answer falls through to
-    // setDirectory, whose reset and error end the chain.
-    if(!m_neighbourRefreshArmed && !DirectoryManager::directoryUsable(next)) {
-        refreshNeighboursAndRetry([this] {
-            nextDirectory();
-        });
-        return;
-    }
-    if(!setDirectory(next))
-        return;
-    m_overlays->showMessageDirectory(QFileInfo(next).baseName());
-    // the new folder's listing is in flight; loading index 0 here would show a
-    // file of the folder we just left — defer until it lands
-    m_state->pendingListedToken = m_model->listing().whenListed(next, [this] {
-        if(m_model->listing().fileCount())
-            loadFileIndex(0, false, true);
-    });
+    submitCommand(RelativeAction::NextDirectory);
 }
 
 void NavigationController::prevDirectory(bool selectLast) {
-    if(navigationDenied())
-        return;
-    if(m_model->listing().directoryPath().isEmpty() || m_state->viewMode.value() != MODE_DOCUMENT)
-        return;
-    if(awaitSiblings([this, selectLast] {
-           prevDirectory(selectLast);
-       }))
-        return;
-    QString prev = m_model->listing().adjacentDirectory(false);
-    if(prev.isEmpty()) {
-        return;
-    }
-    // the same one-recompute rule as nextDirectory, preserving selectLast
-    if(!m_neighbourRefreshArmed && !DirectoryManager::directoryUsable(prev)) {
-        refreshNeighboursAndRetry([this, selectLast] {
-            prevDirectory(selectLast);
-        });
-        return;
-    }
-    if(!setDirectory(prev))
-        return;
-    m_overlays->showMessageDirectory(QFileInfo(prev).baseName());
-    m_state->pendingListedToken = m_model->listing().whenListed(prev, [this, selectLast] {
-        if(m_model->listing().fileCount())
-            loadFileIndex(selectLast ? static_cast<int>(m_model->listing().fileCount()) - 1 : 0, false, true);
-    });
+    submitCommand(selectLast ? RelativeAction::PrevDirectoryLast : RelativeAction::PrevDirectory);
 }
 
 void NavigationController::prevDirectory() {
-    if(navigationDenied())
-        return;
     prevDirectory(false);
 }
 
 void NavigationController::nextImage() {
-    if(navigationDenied())
-        return;
-    if(m_state->viewMode.value() == MODE_FOLDERVIEW)
-        return;
-    if(!m_namedOpenFile.isEmpty()) {
-        // steps by listing row, and the named row has not landed: run in
-        // order at adoption; a refusal retires it
-        deferRowCommand([this] {
-            nextImage();
-        });
-        return;
-    }
-    if(m_model->listing().isEmpty() && m_folderEndAction != FOLDER_END_GOTO_ADJACENT)
-        return;
-    stopSlideshow();
-    if(m_state->shuffle) {
-        loadFileIndex(m_randomizer.next(), true, false);
-        return;
-    }
-    int newIndex = m_model->listing().indexOfFile(m_state->currentFilePath) + 1;
-    auto decision = FolderEnd::decide(m_folderEndAction, newIndex, m_model->listing().fileCount());
-    switch(decision.outcome) {
-    case FolderEnd::Outcome::LoadIndex: loadFileIndex(decision.index, true, settings->usePreloader()); return;
-    case FolderEnd::Outcome::EnterAdjacentFolder: nextDirectory(); return;
-    case FolderEnd::Outcome::ReportBoundary:
-        if(!m_model->loaderBusy())
-            return;
-    }
+    submitCommand(RelativeAction::NextImage);
 }
 
 void NavigationController::prevImage() {
-    if(navigationDenied())
-        return;
-    if(m_state->viewMode.value() == MODE_FOLDERVIEW)
-        return;
-    if(!m_namedOpenFile.isEmpty()) {
-        // same rule as nextImage: the row decides the step, and it has not landed
-        deferRowCommand([this] {
-            prevImage();
-        });
-        return;
-    }
-    if(m_model->listing().isEmpty() && m_folderEndAction != FOLDER_END_GOTO_ADJACENT)
-        return;
-    stopSlideshow();
-    if(m_state->shuffle) {
-        loadFileIndex(m_randomizer.prev(), true, false);
-        return;
-    }
-
-    int newIndex = m_model->listing().indexOfFile(m_state->currentFilePath) - 1;
-    auto decision = FolderEnd::decide(m_folderEndAction, newIndex, m_model->listing().fileCount());
-    switch(decision.outcome) {
-    case FolderEnd::Outcome::LoadIndex: loadFileIndex(decision.index, true, settings->usePreloader()); return;
-    case FolderEnd::Outcome::EnterAdjacentFolder: prevDirectory(true); return;
-    case FolderEnd::Outcome::ReportBoundary:
-        if(!m_model->loaderBusy())
-            return;
-    }
+    submitCommand(RelativeAction::PrevImage);
 }
 
 void NavigationController::nextImageSlideshow() {
     if(m_overlays->hasPendingSurface())
         return; // the clock tick is not user intent — denied silently
-    if(!m_namedOpenFile.isEmpty() && m_namedOpenFile == m_state->currentFilePath.value()) {
+    if(navigationPending()) {
         // the tick's row is still landing: advancing by index now would read
         // the previous listing; keep the cadence and let the landing decide
         startSlideshowTimer();
@@ -721,19 +841,24 @@ void NavigationController::nextImageSlideshow() {
     if(m_model->listing().isEmpty() || m_state->viewMode.value() == MODE_FOLDERVIEW)
         return;
     if(m_state->shuffle) {
-        loadFileIndex(m_randomizer.next(), false, false);
+        if(!loadFileIndex(m_randomizer.next(), false, false))
+            return;
     } else {
         int newIndex = m_model->listing().indexOfFile(m_state->currentFilePath) + 1;
         if(newIndex >= static_cast<int>(m_model->listing().fileCount())) {
             if(m_loopSlideshow) {
                 newIndex = 0;
             } else {
+                const QPointer<NavigationController> guard(this);
+                const auto stamp = presentationStamp();
                 stopSlideshow();
-                m_overlays->showMessage(tr("End of directory."));
+                if(guard && guard->isPresentationCurrent(stamp))
+                    m_overlays->showMessage(tr("End of directory."));
                 return;
             }
         }
-        loadFileIndex(newIndex, false, true);
+        if(!loadFileIndex(newIndex, false, true))
+            return;
     }
     startSlideshowTimer();
 }
@@ -773,56 +898,63 @@ void NavigationController::startSlideshowTimer() {
 }
 
 void NavigationController::jumpToFirst() {
-    if(navigationDenied())
-        return;
-    if(!m_namedOpenFile.isEmpty()) {
-        deferRowCommand([this] {
-            jumpToFirst();
-        });
-        return;
-    }
-    if(m_model->listing().isEmpty())
-        return;
-    stopSlideshow();
-    loadFileIndex(0, true, settings->usePreloader());
+    submitCommand(RelativeAction::FirstImage);
 }
 
 void NavigationController::jumpToLast() {
-    if(navigationDenied())
-        return;
-    if(!m_namedOpenFile.isEmpty()) {
-        deferRowCommand([this] {
-            jumpToLast();
-        });
-        return;
-    }
-    if(m_model->listing().isEmpty())
-        return;
-    stopSlideshow();
-    loadFileIndex(m_model->listing().fileCount() - 1, true, settings->usePreloader());
+    submitCommand(RelativeAction::LastImage);
 }
 
 void NavigationController::onLoadingFailed(const QString &path) {
-    // The engine's own open failed after the synchronous checks passed — the
-    // same vanished path / permission change the error names. If a named open
-    // was waiting on it, no landing will ever adopt the name: retire the
-    // provisional frame now, so no image outlives undeniable failure to list
-    // its folder, and leave the state exactly where the old open left it.
-    if(!m_namedOpenFile.isEmpty() && QFileInfo(m_namedOpenFile).absolutePath() == path) {
-        const QString named = m_namedOpenFile;
-        m_namedOpenFile.clear();
-        m_namedLoadFailed = false;
-        m_deferredRowCommands.clear(); // no landing will carry these
-        m_model->discardNamed(named);
-        if(m_namedFrameShown) {
-            m_view->closeImage();
+    const QPointer<NavigationController> guard(this);
+    if(const auto *directory = std::get_if<DirectoryLanding>(&m_openIntent.landing);
+       directory && directory->command.neighbours == RelativeCommand::Neighbours::Cached) {
+        // The parent is not watched. Resolve the stale-neighbour recovery on
+        // the engine too, with one fresh sibling snapshot per command. Keep
+        // later keys queued behind this retry and retain the source frame.
+        const auto retry = *directory;
+        const auto stamp = presentationStamp();
+        const bool reopened = m_model->setDirectory(retry.origin);
+        if(!guard || !guard->isPresentationCurrent(stamp))
+            return;
+        if(reopened) {
+            auto command = retry.command;
+            command.neighbours = RelativeCommand::Neighbours::Refreshed;
+            m_openIntent.commands.push_front(command);
+            awaitLanding(SiblingWait{});
+            return;
         }
-        m_namedFrameShown = false;
-        if(m_state->currentFilePath.value() == named) {
-            m_state->currentFilePath = "";
-            m_state->hasActiveImage = false;
-            m_framePending = false;
-        }
+    }
+    // Decide withdrawal before cancellation or notifying public state. A
+    // replacement open from any of these boundaries owns its own landing.
+    bool closeFrame = false;
+    bool clearTarget = false;
+    if(const auto *named = std::get_if<NamedOpen>(&m_openIntent.landing);
+       named && QFileInfo(named->path).absolutePath() == path) {
+        closeFrame = named->frameShown();
+        clearTarget = m_state->currentFilePath.value() == named->path;
+    }
+    if(!retireIntent())
+        return;
+    const auto stamp = clearTarget ? beginPresentation(QString(), false) : presentationStamp();
+    const auto stillCurrent = [guard, stamp] {
+        return guard && guard->isPresentationCurrent(stamp);
+    };
+    if(clearTarget) {
+        m_state->currentFilePath = stamp.path;
+        if(!stillCurrent())
+            return;
+        m_state->hasActiveImage = false;
+        if(!stillCurrent())
+            return;
+    }
+    m_state->directoryPath = m_model->listing().directoryPath();
+    if(!stillCurrent())
+        return;
+    if(closeFrame) {
+        m_view->closeImage();
+        if(!stillCurrent())
+            return;
     }
     m_overlays->showError(tr("Could not load folder: ") + path);
 }
@@ -838,75 +970,131 @@ void NavigationController::onLoadFailed(const QString &path) {
         return;
     }
     m_framePending = false;
-    if(path == m_namedOpenFile) {
-        // a named open still waiting for its landing: the listing's verdict
-        // is the outcome (a refusal explains itself there), so the failure is
-        // recorded and announced only if the landing adopts the row
-        m_namedLoadFailed = true;
-    } else {
+    const bool reveal = m_state->delayModel;
+    const bool armClock = std::exchange(m_armClockOnReady, false);
+    bool announce = true;
+    if(auto *named = std::get_if<NamedOpen>(&m_openIntent.landing); named && path == named->path) {
+        // The listing's verdict is the outcome; announce decode failure only
+        // if that landing adopts the row rather than refusing the name.
+        named->markLoadFailed();
+        announce = false;
+    }
+    const QPointer<NavigationController> guard(this);
+    const auto stamp = presentationStamp();
+    const auto stillCurrent = [guard, stamp] {
+        return guard && guard->isPresentationCurrent(stamp);
+    };
+    if(announce) {
         m_overlays->showMessage(tr("Load failed: ") + path);
+        if(!stillCurrent())
+            return;
     }
-    m_view->closeImage(); // the seam, not the window: headless Core lands here too
-    // the held-back window is revealed by the first frame OR its failure: a
-    // cold open of a broken file must show the window with the error in it
-    if(m_state->delayModel) {
-        m_host->showGui();
+    m_view->closeImage();
+    if(!stillCurrent())
+        return;
+    // The held-back window is revealed by the first frame OR its failure.
+    if(reveal) {
         m_state->delayModel = false;
+        if(!stillCurrent())
+            return;
+        m_host->showGui();
+        if(!stillCurrent())
+            return;
     }
-    // a broken slideshow stop plays nothing: the clock moves past it
-    if(m_armClockOnReady && m_state->slideshow)
+    if(armClock && m_state->slideshow)
         startSlideshowTimer();
 }
 
-void NavigationController::onModelItemReady(std::shared_ptr<Image> img, const QString &path, bool scaled) {
-    if(path == m_state->currentFilePath) {
-        if(path == m_namedOpenFile)
-            m_namedFrameShown = true; // a refusal must withdraw this frame
-        m_framePending = false;
-        m_host->guiSetImage(img);
-        m_host->updateInfoString();
-        if(m_state->delayModel) {
-            m_host->showGui();
-            m_state->delayModel = false;
-        }
-        m_model->unloadExcept(m_state->currentFilePath, settings->usePreloader());
-        if(m_armClockOnReady && m_state->slideshow)
-            startSlideshowTimer();
-        // two-tier: a scaled image on screen schedules the full-res upgrade —
-        // but only after the file has held the view for the dwell. Starting it
-        // immediately made every intermediate file of a flight queue an
-        // upgrade the next flip renders stale: measured at 5-19 zombies per
-        // flight, each burning 150-250ms of decode on exactly the cores the
-        // flight's own decodes need (flipbench on taskset-constrained cores,
-        // 2026-11-19 — per-flip display latency ran to ~1s at 2 cores). The
-        // timer's currency check makes a superseded file drop out without
-        // ever starting a decode; at rest the dwell is the only cost, and it
-        // is invisible behind the tier-1 image already on screen.
-        if(scaled) {
-            qCDebug(lcSchedNav, ) << "dwell scheduled" << path << UpgradeDwellMs << "ms";
-            m_scheduler.after(UpgradeDwellMs, this, [this, path] {
-                const bool holds = m_state->currentFilePath == path;
-                qCDebug(lcSchedNav, ) << "dwell fired" << path << (holds ? "upgrade" : "superseded");
-                if(holds)
-                    m_model->upgradeToFull(path);
-            });
-        }
+NavigationController::PresentationStamp NavigationController::presentationStamp() const {
+    return {m_openIntent.generation, m_presentationRevision, m_state->currentFilePath.value()};
+}
+
+bool NavigationController::isPresentationCurrent(const PresentationStamp &stamp) const {
+    return m_openIntent.generation == stamp.generation && m_presentationRevision == stamp.revision &&
+           m_state->currentFilePath.value() == stamp.path;
+}
+
+NavigationController::PresentationStamp NavigationController::beginPresentation(const QString &path, bool pending) {
+    ++m_presentationRevision;
+    m_framePending = pending;
+    return {m_openIntent.generation, m_presentationRevision, path};
+}
+
+void NavigationController::publishPresentation(PresentationCommit commit) {
+    const QPointer<NavigationController> guard(this);
+    const auto stillCurrent = [guard, stamp = commit.stamp] {
+        return guard && guard->isPresentationCurrent(stamp);
+    };
+    m_host->guiSetImage(std::move(commit.image));
+    if(!stillCurrent())
+        return;
+    m_host->updateInfoString();
+    if(!stillCurrent())
+        return;
+    if(commit.reveal) {
+        m_state->delayModel = false;
+        if(!stillCurrent())
+            return;
+        m_host->showGui();
+        if(!stillCurrent())
+            return;
+    }
+    if(commit.finishLoad) {
+        m_model->unloadExcept(commit.stamp.path, settings->usePreloader());
+        if(!stillCurrent())
+            return;
+    }
+    if(commit.armClock && m_state->slideshow) {
+        startSlideshowTimer();
+        if(!stillCurrent())
+            return;
+    }
+    // A scaled frame earns a full-resolution upgrade only after holding the
+    // view for the dwell. A row change, including away-and-back to this path,
+    // retires the old timer before it can submit unnecessary decode work.
+    if(commit.scaled) {
+        qCDebug(lcSchedNav, ) << "dwell scheduled" << commit.stamp.path << UpgradeDwellMs << "ms";
+        m_scheduler.after(UpgradeDwellMs, this, [this, stamp = commit.stamp] {
+            const bool holds = isPresentationCurrent(stamp);
+            qCDebug(lcSchedNav, ) << "dwell fired" << stamp.path << (holds ? "upgrade" : "superseded");
+            if(holds)
+                m_model->upgradeToFull(stamp.path);
+        });
     }
 }
 
+void NavigationController::onModelItemReady(std::shared_ptr<Image> img, const QString &path, bool scaled) {
+    if(path != m_state->currentFilePath)
+        return;
+    // Decide the transition before a display sink or property subscriber can
+    // navigate again. Publication owns only these captured effects afterwards.
+    if(auto *named = std::get_if<NamedOpen>(&m_openIntent.landing); named && path == named->path)
+        named->markFrameShown();
+    m_framePending = false;
+    PresentationCommit commit{presentationStamp(), std::move(img)};
+    commit.reveal = m_state->delayModel;
+    commit.finishLoad = true;
+    commit.armClock = std::exchange(m_armClockOnReady, false);
+    commit.scaled = scaled;
+    publishPresentation(std::move(commit));
+}
+
 void NavigationController::onModelItemUpdated(const QString &filePath) {
-    if(filePath == m_state->currentFilePath) {
-        // the held image (a fresh draft, or the cached original) is shown at
-        // once; nothing held (a discard dropped the cache) arrives from the pool
-        if(auto held = m_model->cachedImage(filePath)) {
-            m_framePending = false;
-            m_host->guiSetImage(held);
-        } else {
-            m_framePending = true;
-            m_model->load(filePath, true);
-        }
-        m_host->updateInfoString();
+    if(filePath != m_state->currentFilePath)
+        return;
+    // A model update belongs to the current target; it does not itself move
+    // that target or retire edit/save completions waiting on this same image.
+    m_framePending = false;
+    const auto stamp = presentationStamp();
+    if(auto held = m_model->cachedImage(filePath)) {
+        publishPresentation({stamp, std::move(held)});
+        return;
     }
+    m_framePending = true;
+    const QPointer<NavigationController> guard(this);
+    m_model->load(filePath, true);
+    if(guard && guard->isPresentationCurrent(stamp))
+        m_host->updateInfoString();
 }
 
 void NavigationController::onModelSortingChanged(SortingMode mode) {
@@ -914,18 +1102,22 @@ void NavigationController::onModelSortingChanged(SortingMode mode) {
 }
 
 void NavigationController::reset() {
-    m_framePending = false;
-    m_namedOpenFile.clear();
-    m_namedFrameShown = false;
-    m_namedLoadFailed = false;
-    // a superseding open retires row steps that were waiting on the old landing
-    m_deferredRowCommands.clear();
-    m_neighbourRefreshArmed = false;
+    if(retireIntent())
+        resetDirectory();
+}
+
+bool NavigationController::resetDirectory() {
+    const auto stamp = beginPresentation(QString(), false);
+    const QPointer<NavigationController> guard(this);
+    const auto stillCurrent = [guard, stamp] {
+        return guard && guard->isPresentationCurrent(stamp);
+    };
+    m_state->currentFilePath = stamp.path;
+    if(!stillCurrent())
+        return false;
     m_state->hasActiveImage = false;
-    m_state->currentFilePath = "";
-    if(m_state->pendingListedToken) {
-        m_model->listing().cancelListed(m_state->pendingListedToken);
-        m_state->pendingListedToken = 0;
-    }
+    if(!stillCurrent())
+        return false;
     m_model->setDirectory("");
+    return stillCurrent();
 }

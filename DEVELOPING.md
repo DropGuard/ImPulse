@@ -89,6 +89,11 @@ the C++ mirror installs a snapshot only if it is newer and belongs to its
 current request (`DirectoryManager::applySnapshot`). A late or coalesced notice
 is therefore harmless. `Core::isSettled()` describes the requested open and
 sort, not whether the filesystem has stopped changing.
+`DirectoryManager::setDirectory()` accepts a queued request; metadata validation
+runs on the engine thread, and `loadingFailed` restores the previous mirror and
+directory path. Adjacent-folder navigation keeps the current frame until the
+new listing lands; a stale cached neighbour triggers one refresh and retry,
+with the remaining navigation commands kept in order.
 
 **Rows are identities, not positions.** A row's engine-assigned ID follows a
 known rename and survives an in-place save; an observed delete and recreate is

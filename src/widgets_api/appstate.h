@@ -106,9 +106,6 @@ struct State {
     // the GUI is waiting for the first ready frame: main defers showGui while
     // set, and onModelItemReady raises the window with the image already in it
     QProperty<bool> delayModel{false};
-    // armed via DirectoryManager::whenListed: which image to show on a
-    // folder-boundary transition is only knowable when the listing lands
-    QProperty<qint64> pendingListedToken{0};
     QProperty<QString> currentFilePath{QString()};
     QProperty<QString> directoryPath{QString()};
     // the projection the views bind to — written by updateInfoString after

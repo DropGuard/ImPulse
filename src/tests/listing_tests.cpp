@@ -169,10 +169,44 @@ TEST_F(TestListing, siblingNavigationUsesTheEnginesNameOrder) {
     EXPECT_EQ(rows.contains(QStringLiteral("casedir")), caseTwinExists);
 }
 
-TEST_F(TestListing, missingDirectoryFailsFast) {
+TEST_F(TestListing, aMissingDirectoryFailsAsynchronouslyAndRestoresThePreviousMirror) {
     resetFixture();
     DirectoryManager dm{EngineBridge::instance()};
-    EXPECT_TRUE(!dm.setDirectory("/nonexistent/qimgv-test-42"));
+    ASSERT_TRUE(dm.setDirectory(m_fixtureDir));
+    ASSERT_TRY_TRUE_TIMEOUT(dm.isSettled(), 10000);
+    const quint64 revision = dm.appliedRevision();
+    const quint64 firstId = dm.fileEntryAt(0).id;
+    const quint64 subdirId = dm.dirEntryAt(0).id;
+    const QString missing = m_fixtureDir + "/missing";
+    ASSERT_FALSE(QFileInfo::exists(missing));
+    QSignalSpy loaded(&dm, &DirectoryManager::loaded);
+    QSignalSpy failed(&dm, &DirectoryManager::loadingFailed);
+
+    // Acceptance queues work, not a filesystem verdict. Until the engine
+    // answers, the requested path changes but the old rows remain readable.
+    ASSERT_TRUE(dm.setDirectory(missing));
+    EXPECT_EQ(dm.directoryPath(), missing);
+    EXPECT_FALSE(dm.isSettled());
+    EXPECT_EQ(failed.count(), 0);
+    EXPECT_EQ(dm.filePathAt(0), m_fixtureDir + "/img1.jpg");
+    bool fired = false;
+    const qint64 token = dm.whenListed(missing, [&fired] {
+        fired = true;
+    });
+
+    ASSERT_TRY_EQ_TIMEOUT(failed.count(), 1, 10000);
+    EXPECT_EQ(failed.at(0).at(0).toString(), missing);
+    EXPECT_TRUE(dm.isSettled());
+    EXPECT_EQ(dm.directoryPath(), m_fixtureDir);
+    EXPECT_EQ(dm.fileCount(), 3UL);
+    EXPECT_EQ(dm.dirCount(), 1UL);
+    EXPECT_EQ(dm.fileEntryAt(0).id, firstId);
+    EXPECT_EQ(dm.dirEntryAt(0).id, subdirId);
+    EXPECT_EQ(dm.filePathAt(2), m_fixtureDir + "/img10.jpg");
+    EXPECT_EQ(dm.appliedRevision(), revision);
+    EXPECT_EQ(loaded.count(), 0);
+    EXPECT_FALSE(fired);
+    EXPECT_FALSE(dm.cancelListed(token)); // a failed listing drops its own waiter
 }
 
 TEST_F(TestListing, liveFileCreationArrivesViaWatcher) {
@@ -276,9 +310,8 @@ TEST_F(TestListing, overwriteRenameReplacesTheListedRow) {
 #ifdef Q_OS_WIN
     // mingw's rename() carries the MSRT semantics and answers EEXIST for
     // an existing destination — the exact case this test exists to
-    // produce. MoveFileEx(REPLACE_EXISTING) is rename(2)'s overwrite
-    // atomics on this platform, the same spelling FileOperations::rename
-    // uses for the forced-overwrite branch.
+    // produce. MoveFileEx(REPLACE_EXISTING) produces an atomic overwrite
+    // event on this platform.
     EXPECT_TRUE(MoveFileExW(reinterpret_cast<const WCHAR *>((m_fixtureDir + QStringLiteral("/over.jpg")).utf16()),
                             reinterpret_cast<const WCHAR *>((m_fixtureDir + QStringLiteral("/img1.jpg")).utf16()),
                             MOVEFILE_REPLACE_EXISTING));
@@ -323,21 +356,27 @@ TEST_F(TestListing, whenListedIsSupersededByANewerOpen) {
     QFile f(m_fixtureDir + "/second/z.jpg");
     EXPECT_TRUE(f.open(QIODevice::WriteOnly));
 
-    DirectoryManager dm{EngineBridge::instance()};
-    EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
-    bool staleFired = false;
-    dm.whenListed(m_fixtureDir, [&staleFired] {
-        staleFired = true;
-    });
-    // a newer open supersedes the queue before the stale listing lands
-    EXPECT_TRUE(dm.setDirectory(m_fixtureDir + "/second"));
-    EXPECT_TRUE(!staleFired);
-    bool freshFired = false;
-    dm.whenListed(m_fixtureDir + "/second", [&freshFired] {
-        freshFired = true;
-    });
-    ASSERT_TRY_TRUE_TIMEOUT(freshFired, 10000);
-    EXPECT_TRUE(!staleFired);
+    // A superseded success and a superseded failure must both stay silent.
+    // No Qt event-loop pump separates the two requests.
+    for(const QString &superseded : {m_fixtureDir, m_fixtureDir + "/missing"}) {
+        DirectoryManager dm{EngineBridge::instance()};
+        QSignalSpy failed(&dm, &DirectoryManager::loadingFailed);
+        ASSERT_TRUE(dm.setDirectory(superseded));
+        bool staleFired = false;
+        dm.whenListed(superseded, [&staleFired] {
+            staleFired = true;
+        });
+        ASSERT_TRUE(dm.setDirectory(m_fixtureDir + "/second"));
+        EXPECT_FALSE(staleFired);
+        bool freshFired = false;
+        dm.whenListed(m_fixtureDir + "/second", [&freshFired] {
+            freshFired = true;
+        });
+        ASSERT_TRY_TRUE_TIMEOUT(freshFired, 10000);
+        EXPECT_FALSE(staleFired);
+        EXPECT_EQ(failed.count(), 0);
+        EXPECT_EQ(dm.directoryPath(), m_fixtureDir + "/second");
+    }
 }
 
 TEST_F(TestListing, aReopenOfTheSameDirectoryIsNotSettledUntilItsListingLands) {

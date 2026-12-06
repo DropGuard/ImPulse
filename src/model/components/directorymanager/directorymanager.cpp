@@ -42,13 +42,10 @@ bool DirectoryManager::setDirectory(const QString &dirPath, const QString &named
         m_bridge.stopWatch();
         return false;
     }
-    if(!directoryUsable(dirPath))
-        return false;
-
-    // The listing is asynchronous — it arrives as a snapshot, and the
-    // vectors keep serving the previous directory until then. A *refused* request
-    // is not asynchronous though: nothing will ever arrive, so it has to fail
-    // here rather than leave the caller staring at a silently empty folder.
+    // Resolution and readability belong to the engine thread as well as the
+    // scan. Keep serving the old mirror until the new snapshot or open failure
+    // arrives; even metadata can block on a disconnected or sleeping device.
+    // A refused command cannot deliver either answer, so report that here.
     if(!m_bridge.openDir(dirPath, EngineBridge::sortCode(m_sortingMode), m_showHiddenFiles, named)) {
         qWarning() << "[DirectoryManager] engine refused" << dirPath << EngineBridge::lastError();
         return false;
@@ -79,23 +76,6 @@ QString DirectoryManager::adjacentDirectory(bool forward) const {
     if(!siblingsKnown())
         return QString();
     return forward ? m_nextDir : m_prevDir;
-}
-
-bool DirectoryManager::directoryUsable(const QString &dirPath) {
-    if(!std::filesystem::exists(toStdString(dirPath))) {
-        qDebug() << "[DirectoryManager] Error - path does not exist.";
-        return false;
-    }
-    if(!std::filesystem::is_directory(toStdString(dirPath))) {
-        qDebug() << "[DirectoryManager] Error - path is not a directory.";
-        return false;
-    }
-    QDir dir(dirPath);
-    if(!dir.isReadable()) {
-        qDebug() << "[DirectoryManager] Error - cannot read directory.";
-        return false;
-    }
-    return true;
 }
 
 const QString &DirectoryManager::directoryPath() const {

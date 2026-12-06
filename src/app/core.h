@@ -92,6 +92,8 @@ class Core : public QObject, public INavigationHost {
     Core();
     explicit Core(const Deps &deps);
     ~Core() override;
+    // Complete main's startup: an outstanding first frame owns the reveal.
+    void finishStartup();
     void showGui() override;
     void onViewModeChanged(ViewMode mode) override;
     // the file on screen; the state Core owns and every navigation decision reads
@@ -268,6 +270,8 @@ class Core : public QObject, public INavigationHost {
     IOverlayHost *m_overlays = nullptr;
 
     State m_state;
+    // A newer frame of the same target retires an in-progress UI publication.
+    quint64 m_guiPublication = 0;
 
     // the navigation object: owns the slideshow clock, the shuffle randomizer
     // and the folder-end policy; writes the navigation slice of State

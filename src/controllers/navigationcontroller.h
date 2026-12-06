@@ -6,9 +6,10 @@
 // the display sink or the info projection.
 
 #include <QObject>
-#include <functional>
+#include <deque>
 #include <memory>
-#include <vector>
+#include <utility>
+#include <variant>
 
 #include "settings.h" // ViewMode, SortingMode
 #include "utils/folderend.h"
@@ -86,6 +87,25 @@ class NavigationController : public QObject {
         return m_framePending;
     }
 
+    // A row or neighbour decision is still waiting for its listing. A frame
+    // may already be visible, but relative navigation has not landed yet.
+    bool navigationPending() const;
+
+    // Currency for a single presentation, shared with the display sink and
+    // edit dialogs. Relative row changes can reuse an open generation, so the
+    // revision also retires a flow that goes away from a path and back to it.
+    struct PresentationStamp {
+        PresentationStamp(quint64 openGeneration, quint64 presentationRevision, QString filePath)
+            : generation(openGeneration), revision(presentationRevision), path(std::move(filePath)) {
+        }
+
+        quint64 generation;
+        quint64 revision;
+        QString path;
+    };
+    PresentationStamp presentationStamp() const;
+    bool isPresentationCurrent(const PresentationStamp &stamp) const;
+
     // Says why an edit cannot proceed, for the states that refuse one. The
     // decision is the caller's (`interactionState() == Slideshow`); this only
     // speaks, so the reason lives in one place. The clock's owner is the party
@@ -142,26 +162,98 @@ class NavigationController : public QObject {
     bool loadPathInternal(const QString &path);
 
   private:
+    enum class RelativeAction {
+        NextImage,
+        PrevImage,
+        FirstImage,
+        LastImage,
+        NextDirectory,
+        PrevDirectory,
+        PrevDirectoryLast
+    };
+    struct RelativeCommand {
+        explicit RelativeCommand(RelativeAction requestedAction) : action(requestedAction) {
+        }
+        RelativeAction action;
+        // A stale adjacent path gets one fresh sibling snapshot, per command.
+        enum class Neighbours {
+            Cached,
+            Refreshed
+        } neighbours = Neighbours::Cached;
+    };
+    struct NamedOpen {
+        QString path;
+        // Decoding and the listing race; only the listing decides admission.
+        // A shown preview can still receive a later decode failure.
+        enum class Frame {
+            Waiting,
+            Shown,
+            Failed,
+            ShownFailed
+        } frame = Frame::Waiting;
+        bool frameShown() const {
+            return frame == Frame::Shown || frame == Frame::ShownFailed;
+        }
+        bool loadFailed() const {
+            return frame == Frame::Failed || frame == Frame::ShownFailed;
+        }
+        void markFrameShown() {
+            frame = loadFailed() ? Frame::ShownFailed : Frame::Shown;
+        }
+        void markLoadFailed() {
+            frame = frameShown() ? Frame::ShownFailed : Frame::Failed;
+        }
+    };
+    struct DirectoryLanding {
+        bool selectLast = false;
+        QString origin;
+        RelativeCommand command;
+    };
+    struct SiblingWait {};
+    using OpenLanding = std::variant<std::monostate, NamedOpen, DirectoryLanding, SiblingWait>;
+    struct OpenIntent {
+        // Every new wait or explicit open invalidates callbacks already in a
+        // DirectoryManager delivery batch, which cancelListed cannot retract.
+        quint64 generation = 0;
+        qint64 listedToken = 0;
+        OpenLanding landing;
+        std::deque<RelativeCommand> commands;
+    };
+
+    struct PresentationCommit {
+        PresentationCommit(PresentationStamp presentation, std::shared_ptr<Image> frame)
+            : stamp(std::move(presentation)), image(std::move(frame)) {
+        }
+
+        PresentationStamp stamp;
+        std::shared_ptr<Image> image;
+        bool reveal = false;
+        bool finishLoad = false;
+        bool armClock = false;
+        bool scaled = false;
+    };
+    // Private transitions precede publication; every notifying effect below
+    // must recheck the stamp before touching this controller again.
+    PresentationStamp beginPresentation(const QString &path, bool framePending);
+    void publishPresentation(PresentationCommit commit);
     void onFilesReconciled(const ListingFileChanges &changes);
-    // true when the folder key has to wait for the neighbours; `retry` runs it again
-    bool awaitSiblings(std::function<void()> retry);
-    // the neighbour the open answered with is gone: one re-open of the shown
-    // folder (the engine reads the neighbours once per open) and the command
-    // runs again against the fresh answer
-    void refreshNeighboursAndRetry(std::function<void()> command);
-    // A command that steps by listing row, issued while the named open's row is
-    // still landing: queued, not guessed. The queue drains in order at adoption;
-    // a refusal retires it (and reset, and a superseding open).
-    void deferRowCommand(std::function<void()> command);
-    void runDeferredRowCommands();
-    // the named open's landing: the listing adopted the row (the neighbor
-    // preload, the dwell re-arm, and the markers clearing before the deferred
-    // queue drains) or refused it (retire the frame, say why the path is not
-    // openable). A later choice of file or open retires this landing silently.
-    void landNamedOpen(const QString &filePath);
+    // Internal directory transitions keep the remaining relative commands.
+    // Public setDirectory/reset retire them when another open supersedes them.
+    bool changeDirectory(const QString &path, const QString &named = QString());
+    bool resetDirectory();
+    bool retireIntent();
+    void awaitLanding(OpenLanding landing);
+    void finishLanding(quint64 generation);
+    void openAdjacentDirectory(const QString &path, RelativeCommand command, bool selectLast);
+    void submitCommand(RelativeAction action);
+    void runCommands();
+    void executeCommand(RelativeCommand command);
+    void executeDirectoryCommand(RelativeCommand command, bool forward, bool selectLast);
+    // Adopt or refuse the named path before relative commands can use its row.
+    void landNamedOpen(const NamedOpen &open);
 
     // the navigation slice of State this controller writes: currentFilePath,
-    // directoryPath, viewMode, slideshow, shuffle, pendingListedToken,
+    // directoryPath, viewMode, slideshow, shuffle,
     // delayModel, and the two hasActiveImage clears (reset, onFilesReconciled).
     // The rest of State is the coordinator's.
     State *m_state;
@@ -185,21 +277,10 @@ class NavigationController : public QObject {
     // arm waits for that file's imageReady (or loadFailed) instead of guessing
     bool m_armClockOnReady = false;
     bool m_framePending = false;
-    // The cold open whose first frame runs before its listing lands. Set at
-    // the open, cleared when the landing adopts or refuses the name; while it
-    // is non-empty the path has no row, so commands that name a row refuse
-    // (DirectoryModel) and a decode failure is not announced until the
-    // landing's verdict decides what there is to say.
-    QString m_namedOpenFile;
-    bool m_namedFrameShown = false;
-    bool m_namedLoadFailed = false;
-    // Row-stepping commands that arrived before the named open's row landed.
-    // They run at adoption, in arrival order; a refusal clears them unrun.
-    std::vector<std::function<void()>> m_deferredRowCommands;
-    // armed for the one neighbour recompute an adjacent-directory command may
-    // take; cleared when the retried command has run and by reset, so a
-    // superseding open cannot leave later commands without the recompute
-    bool m_neighbourRefreshArmed = false;
+    quint64 m_presentationRevision = 0;
+    OpenIntent m_openIntent;
+    // Execution guard only: a reentrant key appends to the same FIFO.
+    bool m_drainingCommands = false;
     Randomizer m_randomizer;
     FolderEndAction m_folderEndAction;
     bool m_loopSlideshow;

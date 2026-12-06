@@ -117,8 +117,7 @@ class TestClipboard : public ::testing::Test {
             10000);
         if(!loaded) {
             // Name the unfinished leg before another navigation resets it.
-            qInfo() << "[clipboard waitLoaded] path" << core.currentFilePath() << "pendingListedToken"
-                    << core.viewState().pendingListedToken.value();
+            qInfo() << "[clipboard waitLoaded] path" << core.currentFilePath();
             const auto &model = core.directoryModel();
             qInfo() << "[clipboard waitLoaded] model" << bool(model);
             if(model) {

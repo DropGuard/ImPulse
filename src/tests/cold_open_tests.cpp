@@ -18,6 +18,7 @@
 #include "utils/imagefactory.h" // UiDecodePermit: the decode guard the opens answer to
 #include "gui/crop/croppanel.h" // CropPanel: the shownOnce probe
 #include "core_test_helpers.h"
+#include "manual_scheduler.h"
 #include "testhelpers.h"
 
 class TestColdOpen : public ::testing::Test {
@@ -57,14 +58,51 @@ TEST_F(TestColdOpen, coldOpenOfAnUndecodableFileStillRevealsTheWindow) {
         ASSERT_GT(file.write("this is not a png"), 0);
     }
     Core core;
+    ASSERT_NE(core.mainWindow(), nullptr);
     ASSERT_FALSE(core.mainWindow()->isVisible());
     ASSERT_TRUE(core.loadPath(broken));
     ASSERT_TRUE(core.firstFramePending());
-    if(!core.firstFramePending()) // main's tail
-        core.showGui();
+    core.finishStartup();
+    EXPECT_FALSE(core.mainWindow()->isVisible());
     ASSERT_TRY_TRUE_TIMEOUT(!core.firstFramePending(), 10000);
     EXPECT_TRUE(core.mainWindow()->isVisible()) << "the failed first load left the window hidden";
     EXPECT_EQ(core.currentFilePath(), broken);
+}
+
+TEST_F(TestColdOpen, anOpenFromTheActiveImageNotifyRetiresThePreviousFrameEffects) {
+    const QString first = QDir(uniqueDir("notify-first")).filePath("first.png");
+    const QString replacement = QDir(uniqueDir("notify-replacement")).filePath("replacement.png");
+    writeImage(first);
+    writeImage(replacement);
+    ManualScheduler scheduler;
+    coretest::FakeInteractions ui;
+    coretest::RecordingView view;
+    coretest::FakeOverlayHost overlays;
+    Core::Deps deps;
+    deps.scheduler = &scheduler;
+    deps.headless = true;
+    deps.ui = &ui;
+    deps.view = &view;
+    deps.overlays = &overlays;
+    Core core(deps);
+    bool redirected = false;
+    QPropertyChangeHandler activeNotify(core.viewState().hasActiveImage, [&] {
+        if(!core.viewState().hasActiveImage || redirected)
+            return;
+        redirected = true;
+        EXPECT_EQ(view.showImageCalls, 0);
+        EXPECT_TRUE(core.loadPath(replacement));
+        EXPECT_TRUE(core.firstFramePending());
+        EXPECT_TRUE(core.viewState().delayModel);
+    });
+    ASSERT_TRUE(core.loadPath(first));
+    ASSERT_TRY_TRUE_TIMEOUT(redirected && core.isSettled(), 10000);
+    EXPECT_EQ(core.currentFilePath(), replacement);
+    EXPECT_EQ(core.viewState().currentInfo.value().filePath, replacement);
+    EXPECT_EQ(view.showImageCalls, 1) << "the retired first frame reached the view after its active notify";
+    EXPECT_EQ(overlays.saveOverlayHides, 1);
+    EXPECT_FALSE(core.firstFramePending());
+    EXPECT_FALSE(core.viewState().delayModel);
 }
 
 // Opening a file is a navigation like any other: the tier-1 decode runs on
@@ -186,6 +224,29 @@ TEST_F(TestColdOpen, aDuplicateColdOpenAdoptsTheSameFrameTwice) {
     EXPECT_TRUE(core.directoryModel()->isLoaded(file));
 }
 
+TEST_F(TestColdOpen, anOpenFromTheLoadedSignalSupersedesTheNamedLanding) {
+    const QString dir = uniqueDir("supersededlanding");
+    const QString first = QDir(dir).filePath("a.png");
+    const QString chosen = QDir(dir).filePath("z.png");
+    writeImage(first);
+    writeImage(chosen);
+
+    Core core;
+    auto &listing = core.directoryModel()->listing();
+    bool reopened = false;
+    QObject::connect(&listing, &DirectoryManager::loaded, &core, [&](const QString &loaded) {
+        if(loaded == dir && !reopened) {
+            reopened = true;
+            EXPECT_TRUE(core.loadPath(chosen));
+        }
+    });
+    ASSERT_TRUE(core.loadPath(first));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_TRUE(reopened);
+    EXPECT_EQ(core.currentFilePath(), chosen);
+    EXPECT_TRUE(core.directoryModel()->isLoaded(chosen));
+}
+
 // The engine accepted the open and then failed its own scan: no landing will
 // ever adopt the name, so the provisional frame is retired when the failure
 // arrives. (The arrival itself is the engine's timing; the test drives the
@@ -231,6 +292,54 @@ TEST_F(TestColdOpen, aRowStepIssuedDuringTheColdOpenRunsAtTheLanding) {
     EXPECT_TRUE(core.directoryModel()->isLoaded(b));
 }
 
+TEST_F(TestColdOpen, mixedRelativeCommandsKeepTheirOrderAcrossColdAndDirectoryLandings) {
+    settings->setFolderEndAction(FOLDER_END_GOTO_ADJACENT);
+    const QString parent = uniqueDir("coldmixed");
+    const QString alpha = QDir(parent).filePath("alpha");
+    const QString beta = QDir(parent).filePath("beta");
+    ASSERT_TRUE(QDir().mkpath(alpha));
+    ASSERT_TRUE(QDir().mkpath(beta));
+    const QString firstAlpha = QDir(alpha).filePath("a.png");
+    const QString lastAlpha = QDir(alpha).filePath("z.png");
+    const QString firstBeta = QDir(beta).filePath("b.png");
+    const QString middleBeta = QDir(beta).filePath("m.png");
+    const QString lastBeta = QDir(beta).filePath("z.png");
+    for(const auto &path : {firstAlpha, lastAlpha, firstBeta, middleBeta, lastBeta})
+        writeImage(path);
+
+    Core core;
+    QStringList landings;
+    QPropertyChangeHandler pathNotify(core.viewState().currentFilePath, [&] {
+        const QString path = core.currentFilePath();
+        if(!path.isEmpty())
+            landings << path;
+    });
+    ASSERT_TRUE(core.loadPath(firstAlpha));
+    ASSERT_NE(core.directoryModel(), nullptr);
+    ASSERT_FALSE(core.directoryModel()->listing().containsFile(firstAlpha));
+    core.nextImage();         // A/z after the cold name becomes a row
+    core.nextImage();         // enter B, whose first row must land before the jump
+    core.jumpToLast();        // B/z
+    core.prevDirectory(true); // A/z, with a last-row landing
+    core.jumpToFirst();       // A/a
+    core.nextDirectory();     // B/b
+    core.jumpToLast();        // B/z
+    core.prevImage();         // B/m
+    EXPECT_EQ(core.currentFilePath(), firstAlpha);
+    EXPECT_EQ(landings, QStringList{firstAlpha});
+    ASSERT_FALSE(core.isSettled());
+
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    // Observe production path publications, including every queued command's
+    // landing. The final three commands alone reach the same end point.
+    const QStringList expected{firstAlpha, lastAlpha, firstBeta, lastBeta,  lastAlpha,
+                               firstAlpha, firstBeta, lastBeta,  middleBeta};
+    EXPECT_EQ(landings, expected);
+    EXPECT_EQ(core.currentFilePath(), middleBeta);
+    EXPECT_EQ(core.directoryModel()->listing().directoryPath(), beta);
+    EXPECT_TRUE(core.directoryModel()->isLoaded(middleBeta));
+}
+
 // A queued step is retired with the name it waited on: a refusal has no rows
 // to step to.
 TEST_F(TestColdOpen, aRowStepWaitingOnARefusedNameIsRetired) {
@@ -250,12 +359,24 @@ TEST_F(TestColdOpen, aRowStepWaitingOnARefusedNameIsRetired) {
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
 }
 
+TEST_F(TestColdOpen, startupWithoutANamedFileShowsTheWindow) {
+    Core core;
+    ASSERT_NE(core.mainWindow(), nullptr);
+    ASSERT_FALSE(core.mainWindow()->isVisible());
+    ASSERT_FALSE(core.firstFramePending());
+
+    core.finishStartup();
+
+    EXPECT_TRUE(core.mainWindow()->isVisible());
+    EXPECT_FALSE(core.firstFramePending());
+}
+
 // 14a61f7a armed the cold open to the listing landing but left main's
 // unconditional showGui in place: the window appeared empty first and the
 // image arrived after. The reveal belongs to the first ready frame.
 TEST_F(TestColdOpen, coldOpenKeepsTheWindowHiddenUntilTheFirstFrame) {
     QString dir = QDir(m_base).filePath("waitfirst");
-    EXPECT_TRUE(QDir().mkpath(dir));
+    ASSERT_TRUE(QDir().mkpath(dir));
     QStringList files;
     for(const char *n : {"one", "two"}) {
         const QString path = QDir(dir).filePath(QString(n) + ".png");
@@ -264,15 +385,14 @@ TEST_F(TestColdOpen, coldOpenKeepsTheWindowHiddenUntilTheFirstFrame) {
     }
 
     Core core;
-    EXPECT_TRUE(!core.mainWindow()->isVisible());
-    EXPECT_TRUE(core.loadPath(files.at(0)));
-    EXPECT_TRUE(core.firstFramePending());
-    // main's tail, faithfully: show only when nothing is pending
-    if(!core.firstFramePending())
-        core.showGui();
-    EXPECT_TRUE(!core.mainWindow()->isVisible());
+    ASSERT_NE(core.mainWindow(), nullptr);
+    ASSERT_FALSE(core.mainWindow()->isVisible());
+    ASSERT_TRUE(core.loadPath(files.at(0)));
+    ASSERT_TRUE(core.firstFramePending());
+    core.finishStartup();
+    EXPECT_FALSE(core.mainWindow()->isVisible());
 
-    EXPECT_TRY_TRUE_TIMEOUT(!core.firstFramePending(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(!core.firstFramePending(), 10000);
     EXPECT_TRUE(core.mainWindow()->isVisible());
     EXPECT_EQ(core.currentFilePath(), files.at(0));
     // the heavy panels arrive with the window's own first show (shownOnce,

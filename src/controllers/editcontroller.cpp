@@ -54,8 +54,9 @@ void EditController::onEditFailed() {
 // A command issued behind a keystroke acts on its result. The guard is for
 // the queue the model keeps: it is not this object's to outlive.
 void EditController::afterEdits(const QString &path, std::function<void()> command) {
-    m_model->afterEdits(path, [self = QPointer<EditController>(this), command = std::move(command)] {
-        if(self)
+    const auto stamp = m_nav.presentationStamp();
+    m_model->afterEdits(path, [self = QPointer<EditController>(this), stamp, path, command = std::move(command)] {
+        if(self && self->m_nav.isPresentationCurrent(stamp) && self->m_selection.selectedPath() == path)
             command();
     });
 }
@@ -103,9 +104,13 @@ void EditController::askSavePath(const QString &path) {
     // an edited image earns a fresh target: Save As's quick path writes a
     // copy, and the original survives until Ctrl+S deliberately says
     // otherwise — the same law that keeps the disk off the bare keys
+    const QPointer<EditController> guard(this);
+    const auto stamp = m_nav.presentationStamp();
     const auto img = m_model->cachedImage(path);
     const QString suggested = (img && img->isEdited()) ? FileOperations::nextFreeVariantPath(path) : path;
     const QString destination = m_dialogs->getSaveFileName(suggested);
+    if(!guard || !guard->m_nav.isPresentationCurrent(stamp) || guard->m_selection.selectedPath() != path)
+        return;
     if(destination.isEmpty())
         return;
     if(m_model->cachedImage(path) != img) {
@@ -173,8 +178,19 @@ void EditController::edit_template(
     DirectoryModel::EditTransform transform = [editFunc, as...](std::shared_ptr<const QImage> pixels) mutable {
         return editFunc(std::move(pixels), as...);
     };
-    if(!m_model->editImage(path, transform))
+    const QPointer<EditController> guard(this);
+    const auto stamp = m_nav.presentationStamp();
+    const auto stillCurrent = [guard, stamp] {
+        return guard && guard->m_nav.isPresentationCurrent(stamp);
+    };
+    const bool accepted = m_model->editImage(path, transform);
+    if(!stillCurrent())
+        return;
+    if(!accepted) {
         m_overlays->showError(tr("Could not edit this image"));
+        if(!stillCurrent())
+            return;
+    }
     m_host->updateInfoString();
 }
 
@@ -208,15 +224,26 @@ void EditController::crop(QRect rect) {
 }
 
 void EditController::cropAndSave(QRect rect) {
+    const QPointer<EditController> guard(this);
+    const auto stamp = m_nav.presentationStamp();
     edit_template({ImageLib::cropped}, rect);
+    if(!guard || !guard->m_nav.isPresentationCurrent(stamp))
+        return;
     const QString path = m_selection.selectedPath();
     saveFile(path, path, false);
 }
 
 void EditController::saveFile(const QString &filePath, const QString &newPath, bool showSuccess) {
+    auto stamp = m_nav.presentationStamp();
+    QString selection = m_selection.selectedPath();
     m_model->saveFile(
-        filePath, newPath, [self = QPointer<EditController>(this), filePath, newPath, showSuccess](auto result) {
-            if(!self)
+        filePath, newPath,
+        [self = QPointer<EditController>(this), stamp, selection, filePath, newPath, showSuccess](auto result) mutable {
+            const auto stillCurrent = [&] {
+                return self && self->m_nav.isPresentationCurrent(stamp) &&
+                       self->m_selection.selectedPath() == selection;
+            };
+            if(!stillCurrent())
                 return;
             if(result == DirectoryModel::SaveResult::SourceChanged) {
                 self->m_overlays->showError(tr("The original changed. Keep your edit by saving to a new PNG file."));
@@ -226,15 +253,30 @@ void EditController::saveFile(const QString &filePath, const QString &newPath, b
                 self->m_overlays->showError(tr("Could not save file"));
                 return;
             }
-            if(!self->m_model->hasEdit(filePath))
+            if(!self->m_model->hasEdit(filePath)) {
                 self->m_overlays->hideSaveOverlay();
-            // The saved draft is already consumed. Discarding here would discard
-            // a later edit queued during the save; the navigation gate keeps it.
+                if(!stillCurrent())
+                    return;
+            }
+            // Model ownership of the saved draft is already resolved.
+            // Only a still-current UI follows the new path and publishes.
             if(self->m_state.currentFilePath == filePath && newPath != filePath &&
-               self->m_model->listing().containsFile(newPath) && self->m_state.viewMode.value() == MODE_DOCUMENT)
-                self->m_nav.loadPath(newPath);
-            if(showSuccess)
+               self->m_model->listing().containsFile(newPath) && self->m_state.viewMode.value() == MODE_DOCUMENT) {
+                const bool followed = self->m_nav.loadPath(newPath);
+                if(!self || !followed)
+                    return;
+                // The successful follow deliberately advances the target.
+                // Adopt it only after its guarded navigation has returned.
+                stamp = self->m_nav.presentationStamp();
+                if(stamp.path != newPath)
+                    return;
+                selection = self->m_selection.selectedPath();
+            }
+            if(showSuccess) {
                 self->m_overlays->showMessageSuccess(tr("File saved"));
+                if(!stillCurrent())
+                    return;
+            }
             self->m_host->updateInfoString();
         });
 }
@@ -256,8 +298,11 @@ void EditController::discardEdits() {
     // a keystroke still computing is discarded too: the discard waits for it
     const QString path = m_selection.selectedPath();
     afterEdits(path, [this, path] {
+        const QPointer<EditController> guard(this);
+        const auto stamp = m_nav.presentationStamp();
         m_model->discardEdit(path);
-        m_overlays->hideSaveOverlay();
+        if(guard && guard->m_nav.isPresentationCurrent(stamp))
+            m_overlays->hideSaveOverlay();
     });
 }
 
