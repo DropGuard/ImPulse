@@ -198,23 +198,25 @@ class ImageViewerV2 : public QGraphicsView {
 
     QPixmap m_checkboard;
 
-    void zoomAnchored(float newScale);
-    void fitNormal();
-    void fitWidth();
-    void fitWindow();
+    // False retires the caller after a synchronous notification destroys this
+    // viewer or replaces its content.
+    bool zoomAnchored(float newScale);
+    bool fitNormal();
+    bool fitWidth();
+    bool fitWindow();
 
     void scroll(int dx, int dy, bool animated);
 
     void mousePan(QMouseEvent *event);
     void mouseMoveZoom(QMouseEvent *event);
     void reset();
-    void applyFitMode();
+    bool applyFitMode();
 
     QTimeLine *m_scrollTimeLineX, *m_scrollTimeLineY;
     void stopPosAnimation();
     QPointF sceneRoundPos(QPointF scenePoint) const;
     QRectF sceneRoundRect(QRectF sceneRect) const;
-    void doZoom(float newScale);
+    bool doZoom(float newScale);
     void swapToOriginalPixmap();
     void setZoomAnchor(QPoint viewportPos);
     void updatePixmap(std::unique_ptr<QPixmap> newPixmap, std::shared_ptr<void> displayLease = {});
@@ -233,7 +235,7 @@ class ImageViewerV2 : public QGraphicsView {
     void scrollPrecise(int dx, int dy);
     void updateFitWindowScale();
     void updateMinScale();
-    void fitFree(float scale);
+    bool fitFree(float scale);
     void applySavedViewportPos();
     void saveViewportPos();
     void lockZoom();

@@ -15,6 +15,7 @@
 #include <QElapsedTimer>
 #include <QGraphicsPixmapItem>
 #include <QImageIOPlugin>
+#include <QPointer>
 #include <QSignalSpy>
 #include <QSlider>
 #include <QThread>
@@ -347,6 +348,110 @@ TEST_F(AnimationViewerTests, ReentrantFrameChangedReplacementRemainsTheDisplayed
     expectBudgetBound(replacement->bufferStats());
 }
 
+TEST_F(AnimationViewerTests, ReentrantFitNotificationsCannotResumeTheReplacementAnimation) {
+    for(bool fromFitMode : {false, true}) {
+        SCOPED_TRACE(fromFitMode ? "fit-mode notification" : "scaleChanged");
+        WorkerPool pool(1);
+        QWidget parent;
+        parent.resize(160, 120);
+        ImageViewerV2 viewer(&parent);
+        viewer.resize(parent.size());
+        parent.show();
+        coretest::drainEvents();
+        ASSERT_TRUE(viewer.isVisible());
+        ASSERT_GT(viewer.viewport()->width(), 0);
+        ASSERT_GT(viewer.viewport()->height(), 0);
+        viewer.setExpandImage(false);
+        viewer.setFitMode(fromFitMode ? FIT_FREE : FIT_WINDOW);
+        ASSERT_EQ(viewer.fitMode(), fromFitMode ? FIT_FREE : FIT_WINDOW);
+        ASSERT_FLOAT_EQ(viewer.currentScale(), 1.0f);
+        // Oversized cached frames make fitting this viewport change the scale.
+        const QSize frameSize = viewer.viewport()->size() * (4.0 * viewer.devicePixelRatioF());
+        ASSERT_GT(frameSize.width(), viewer.viewport()->width() * viewer.devicePixelRatioF());
+        ASSERT_GT(frameSize.height(), viewer.viewport()->height() * viewer.devicePixelRatioF());
+        auto originalSource = std::make_shared<AnimationSource>(*source(2, 60000));
+        auto red = std::make_shared<QImage>(frameSize, QImage::Format_ARGB32);
+        red->fill(Qt::red);
+        originalSource->firstFrame = std::move(red);
+        auto original = std::make_shared<AnimationSession>(pool, originalSource);
+        auto replacementSource = std::make_shared<AnimationSource>(*source(1, 60000));
+        auto green = std::make_shared<QImage>(frameSize, QImage::Format_ARGB32);
+        green->fill(Qt::green);
+        replacementSource->firstFrame = std::move(green);
+        std::shared_ptr<AnimationSession> replacement;
+        QSignalSpy paused(&viewer, &ImageViewerV2::animationPaused);
+        bool replaced = false;
+        const auto replace = [&] {
+            if(replaced)
+                return;
+            replaced = true;
+            // Constructing a session retires the pool's previous animation lane.
+            replacement = std::make_shared<AnimationSession>(pool, replacementSource);
+            viewer.showAnimation(replacement);
+            viewer.stopAnimation();
+        };
+        auto fitNotifier = viewer.observeFitMode([&] {
+            if(fromFitMode) {
+                EXPECT_NE(viewer.fitMode(), FIT_FREE);
+                replace();
+            }
+        });
+        QObject::connect(&viewer, &ImageViewerV2::scaleChanged, &viewer, [&](qreal scale) {
+            if(!fromFitMode) {
+                EXPECT_LT(scale, 1.0);
+                replace();
+            }
+        });
+
+        viewer.showAnimation(original);
+
+        ASSERT_TRUE(replaced);
+        EXPECT_TRUE(viewer.hasAnimation());
+        EXPECT_EQ(displayedColor(viewer), QColor(Qt::green));
+        ASSERT_EQ(paused.size(), 2);
+        EXPECT_FALSE(paused.first().at(0).toBool());
+        EXPECT_TRUE(paused.last().at(0).toBool());
+        EXPECT_EQ(original->bufferStats().displayBytes, 0);
+        // The replacement's explicit pause belongs to its own presentation.
+        // Only this later public request may start it again.
+        viewer.startAnimation();
+        ASSERT_EQ(paused.size(), 3);
+        EXPECT_FALSE(paused.last().at(0).toBool());
+        viewer.stopAnimation();
+    }
+}
+
+TEST_F(AnimationViewerTests, ScaleChangedCanDestroyTheViewerDuringInitialPresentation) {
+    for(bool animated : {false, true}) {
+        SCOPED_TRACE(animated ? "animation" : "static image");
+        WorkerPool pool(1);
+        QWidget parent;
+        auto *viewer = new ImageViewerV2(&parent);
+        viewer->setExpandImage(true);
+        viewer->setFitMode(FIT_WINDOW);
+        QPointer<ImageViewerV2> alive(viewer);
+        bool notified = false;
+        QObject receiver;
+        QObject::connect(viewer, &ImageViewerV2::scaleChanged, &receiver, [viewer, &notified](qreal) {
+            notified = true;
+            delete viewer;
+        });
+        auto session = std::make_shared<AnimationSession>(pool, source(1, 60000));
+
+        if(animated) {
+            viewer->showAnimation(session);
+        } else {
+            auto pixmap = std::make_unique<QPixmap>(2, 2);
+            pixmap->fill(Qt::red);
+            viewer->showImage(std::move(pixmap));
+        }
+
+        EXPECT_TRUE(notified);
+        EXPECT_TRUE(alive.isNull());
+        EXPECT_EQ(session->bufferStats().displayBytes, 0);
+    }
+}
+
 TEST_F(AnimationViewerTests, SingleFrameLoopDoesNotSeekDecodeOrRepublishTheCachedFrame) {
     WorkerPool pool(1);
     auto value = std::make_shared<AnimationSource>(*source(1, 1));
@@ -482,11 +587,14 @@ TEST_F(AnimationViewerTests, AutomaticLoopDisplaysTerminalThenFirstWithoutFinish
     viewer.setLoopPlayback(true);
     QSignalSpy frames(&viewer, &ImageViewerV2::frameChanged);
     QSignalSpy finished(&viewer, &ImageViewerV2::playbackFinished);
+    QObject::connect(&viewer, &ImageViewerV2::frameChanged, &viewer, [&](int) {
+        if(frames.size() == 3)
+            viewer.stopAnimation();
+    });
     viewer.showAnimation(session);
     ASSERT_TRUE(QTest::qWaitFor([&] {
-        return frames.size() >= 3;
+        return frames.size() == 3;
     }));
-    viewer.stopAnimation();
     ASSERT_EQ(frames.size(), 3);
     EXPECT_EQ(frames.at(0).at(0).toInt(), 0);
     EXPECT_EQ(frames.at(1).at(0).toInt(), 1);
@@ -526,27 +634,84 @@ TEST_F(AnimationViewerTests, ReplacedSessionCannotDeliverItsQueuedSeekResult) {
     EXPECT_EQ(displayedColor(viewer), QColor(Qt::green));
 }
 
-TEST_F(AnimationViewerTests, ResumePreservesRemainingDurationInsteadOfRestartingTheFrame) {
+TEST_F(AnimationViewerTests, ResumePreservesAnExpiredDeadlineInsteadOfRestartingTheFrame) {
+    WorkerPool pool(1);
+    const auto value = source(2, 1000);
+    auto session = std::make_shared<AnimationSession>(pool, value);
+    ImageViewerV2 viewer;
+    QSignalSpy frames(&viewer, &ImageViewerV2::frameChanged);
+    QSignalSpy finished(&viewer, &ImageViewerV2::playbackFinished);
+    viewer.showAnimation(session);
+    // Prepare the decoded frame without dispatching the viewer's timer. The
+    // source's first-frame duration then expires while that frame stays visible.
+    QDeadlineTimer readyDeadline(2000);
+    while(session->bufferStats().queuedFrames != 1 && !readyDeadline.hasExpired())
+        QThread::yieldCurrentThread();
+    ASSERT_EQ(session->bufferStats().queuedFrames, 1u);
+    QTest::qSleep(value->firstDelayMs + 1);
+    ASSERT_EQ(frames.size(), 1);
+    viewer.stopAnimation();
+    viewer.startAnimation();
+    ASSERT_TRUE(QMetaObject::invokeMethod(&viewer, "onAnimationTimer", Qt::DirectConnection));
+    ASSERT_EQ(frames.size(), 2);
+    EXPECT_EQ(frames.last().at(0).toInt(), 1);
+    EXPECT_EQ(displayedColor(viewer), QColor(Qt::blue));
+    EXPECT_TRUE(finished.isEmpty());
+}
+
+TEST_F(AnimationViewerTests, ResumeWithTimeRemainingDoesNotDisplayThePrefetchedFrameImmediately) {
     WorkerPool pool(1);
     auto session = std::make_shared<AnimationSession>(pool, source(2, 60000));
     ImageViewerV2 viewer;
+    QSignalSpy frames(&viewer, &ImageViewerV2::frameChanged);
+    QSignalSpy paused(&viewer, &ImageViewerV2::animationPaused);
     viewer.showAnimation(session);
-    QTimer *timer = nullptr;
-    const auto timers = viewer.findChildren<QTimer *>();
-    for(auto *candidate : timers) {
-        if(candidate->isActive() && candidate->interval() > 10000)
-            timer = candidate;
-    }
-    ASSERT_NE(timer, nullptr);
-    // This short wait creates a measurable consumed part of a very long frame;
-    // the test never waits for that frame's actual deadline.
-    QTest::qWait(20);
-    const int remaining = timer->remainingTime();
     viewer.stopAnimation();
-    QTest::qWait(20);
+    ASSERT_TRUE(QTest::qWaitFor([&] {
+        return session->bufferStats().queuedFrames == 1;
+    }));
+    coretest::drainEvents();
+    ASSERT_EQ(frames.size(), 1);
+    ASSERT_FALSE(paused.isEmpty());
+    EXPECT_TRUE(paused.last().at(0).toBool());
     viewer.startAnimation();
-    EXPECT_LE(timer->interval(), remaining + 1);
-    EXPECT_GE(timer->interval(), remaining - 100);
+    ASSERT_TRUE(QMetaObject::invokeMethod(&viewer, "onAnimationTimer", Qt::DirectConnection));
+    EXPECT_EQ(frames.size(), 1);
+    EXPECT_EQ(displayedColor(viewer), QColor(Qt::red));
+    ASSERT_FALSE(paused.isEmpty());
+    EXPECT_FALSE(paused.last().at(0).toBool());
+    viewer.stopAnimation();
+}
+
+TEST_F(AnimationViewerTests, ResumeRestoresTheDeadlineBeforeNotifyingPlayback) {
+    WorkerPool pool(1);
+    const auto value = source(2, 250);
+    auto session = std::make_shared<AnimationSession>(pool, value);
+    ImageViewerV2 viewer;
+    QSignalSpy frames(&viewer, &ImageViewerV2::frameChanged);
+    viewer.showAnimation(session);
+    viewer.stopAnimation();
+    ASSERT_TRUE(QTest::qWaitFor([&] {
+        return session->bufferStats().queuedFrames == 1;
+    }));
+    // Expire the old wall-clock deadline while playback is paused. The ready
+    // frame must still wait for the first frame's remaining active duration.
+    QTest::qSleep(value->firstDelayMs + 1);
+    ASSERT_EQ(frames.size(), 1);
+    bool notified = false;
+    QObject::connect(&viewer, &ImageViewerV2::animationPaused, &viewer, [&](bool paused) {
+        if(!paused) {
+            notified = true;
+            EXPECT_TRUE(QMetaObject::invokeMethod(&viewer, "onAnimationTimer", Qt::DirectConnection));
+        }
+    });
+
+    viewer.startAnimation();
+
+    EXPECT_TRUE(notified);
+    EXPECT_EQ(frames.size(), 1);
+    EXPECT_EQ(displayedColor(viewer), QColor(Qt::red));
+    viewer.stopAnimation();
 }
 
 TEST_F(AnimationViewerTests, PauseWhileWaitingForDecodeDoesNotAccidentallyResume) {

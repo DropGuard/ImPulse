@@ -101,10 +101,11 @@ ImageViewerV2::~ImageViewerV2() {
 // devicePixelRatioF() does not provide correct value on wayland until the first paint event occurs
 // catch change event & do the needful
 bool ImageViewerV2::eventFilter(QObject *o, QEvent *ev) {
+    QPointer<ImageViewerV2> guard(this);
     if(ev->type() == QEvent::DevicePixelRatioChange) {
         onDPRChanged();
     }
-    return QObject::eventFilter(o, ev);
+    return !guard || QObject::eventFilter(o, ev);
 }
 
 void ImageViewerV2::onDPRChanged() {
@@ -128,9 +129,13 @@ void ImageViewerV2::onDPRChanged() {
         auto pixmap = std::make_unique<QPixmap>(*m_pixmap);
         updatePixmap(std::move(pixmap), std::move(lease));
         updateMinScale();
-        applyFitMode();
+        if(!applyFitMode())
+            return;
+        QPointer<ImageViewerV2> guard(this);
+        const quint64 contentRevision = m_contentRevision;
         requestScaling();
-        update();
+        if(guard && m_contentRevision == contentRevision)
+            update();
     }
 }
 
@@ -158,8 +163,11 @@ void ImageViewerV2::readSettings() {
     // set bg color
     onFullscreenModeChanged(m_isFullscreen);
     updateMinScale();
+    QPointer<ImageViewerV2> guard(this);
+    const quint64 contentRevision = m_contentRevision;
     setScalingFilter(settings->scalingFilter());
-    setFitMode(m_imageFitModeDefault);
+    if(guard && m_contentRevision == contentRevision)
+        setFitMode(m_imageFitModeDefault);
 }
 
 void ImageViewerV2::onFullscreenModeChanged(bool mode) {
@@ -188,6 +196,7 @@ void ImageViewerV2::startAnimation() {
     const auto animation = m_animation;
     const quint64 revision = m_animationRevision;
     QPointer<ImageViewerV2> guard(this);
+    m_animationDeadlineMs = now + m_animationRemainingMs;
     m_animationPlaying = true;
     emit animationPaused(false);
     if(!guard || m_animation != animation || m_animationRevision != revision || !m_animationPlaying)
@@ -198,7 +207,6 @@ void ImageViewerV2::startAnimation() {
             stopAnimation();
         return;
     }
-    m_animationDeadlineMs = m_animationClock.elapsed() + m_animationRemainingMs;
     if(!m_animationSeeking && !m_animationTerminal)
         m_animation->requestNext();
     scheduleAnimation();
@@ -493,19 +501,25 @@ void ImageViewerV2::showAnimation(std::shared_ptr<AnimationSession> animation) {
         updateMinScale();
         if(m_imageFitMode.value() == FIT_FREE)
             m_imageFitMode = m_imageFitModeDefault;
+        if(!guard || m_contentRevision != contentRevision)
+            return;
 
         if(m_viewLock == LOCK_NONE) {
-            applyFitMode();
+            if(!applyFitMode())
+                return;
             // fit original declares "I am inspecting": the viewport follows
             // the user across switches instead of re-centering
             if(m_imageFitMode.value() == FIT_ORIGINAL)
                 applySavedViewportPos();
         } else {
             m_imageFitMode = FIT_FREE;
-            fitFree(m_lockedScale);
+            if(!guard || m_contentRevision != contentRevision || !fitFree(m_lockedScale))
+                return;
             if(m_viewLock == LOCK_ALL)
                 applySavedViewportPos();
         }
+        if(m_animation != session || m_animationRevision != revision)
+            return;
         startAnimation();
     }
 }
@@ -531,19 +545,24 @@ void ImageViewerV2::showImage(std::unique_ptr<QPixmap> _pixmap) {
 
         if(m_imageFitMode.value() == FIT_FREE)
             m_imageFitMode = m_imageFitModeDefault;
+        if(!resetGuard || m_contentRevision != contentRevision)
+            return;
 
         if(m_viewLock == LOCK_NONE) {
-            applyFitMode();
+            if(!applyFitMode())
+                return;
             if(m_imageFitMode.value() == FIT_ORIGINAL)
                 applySavedViewportPos();
         } else {
             m_imageFitMode = FIT_FREE;
-            fitFree(m_lockedScale);
+            if(!resetGuard || m_contentRevision != contentRevision || !fitFree(m_lockedScale))
+                return;
             if(m_viewLock == LOCK_ALL)
                 applySavedViewportPos();
         }
         requestScaling();
-        update();
+        if(resetGuard && m_contentRevision == contentRevision)
+            update();
     }
 }
 
@@ -670,14 +689,16 @@ Qt::TransformationMode ImageViewerV2::selectTransformationMode() {
 void ImageViewerV2::setExpandImage(bool mode) {
     m_expandImage = mode;
     updateMinScale();
-    applyFitMode();
-    requestScaling();
+    if(applyFitMode())
+        requestScaling();
 }
 
 void ImageViewerV2::show() {
     setMouseTracking(false);
+    QPointer<ImageViewerV2> guard(this);
     QGraphicsView::show();
-    setMouseTracking(true);
+    if(guard)
+        setMouseTracking(true);
 }
 
 void ImageViewerV2::hide() {
@@ -875,14 +896,16 @@ void ImageViewerV2::showEvent(QShowEvent *event) {
     // only ran every queued and input event nested inside the show.
     // the window-ready moment: whatever scaling was suppressed while hidden
     // is re-requested here with fresh parameters — this is "ready, then act"
+    QPointer<ImageViewerV2> guard(this);
+    const quint64 contentRevision = m_contentRevision;
     if(m_pixmap)
         requestScaling();
+    if(!guard || m_contentRevision != contentRevision)
+        return;
     // reapply fitmode to fix viewport position; the saved viewport follows
     // so a show in the middle of an inspection does not re-center
-    if(m_imageFitMode.value() == FIT_ORIGINAL) {
-        applyFitMode();
+    if(m_imageFitMode.value() == FIT_ORIGINAL && applyFitMode())
         applySavedViewportPos();
-    }
 }
 
 void ImageViewerV2::drawBackground(QPainter *painter, const QRectF &rect) {
@@ -912,9 +935,11 @@ inline void ImageViewerV2::mouseMoveZoom(QMouseEvent *event) {
     int moveDistance = m_mouseMoveStartPos.y() - currentPos;
     float newScale = currentScale() * (1.0f + stepMultiplier * moveDistance * m_dpr);
     m_mouseMoveStartPos = event->pos();
+    QPointer<ImageViewerV2> guard(this);
+    const quint64 contentRevision = m_contentRevision;
     m_imageFitMode = FIT_FREE;
-
-    zoomAnchored(newScale);
+    if(!guard || m_contentRevision != contentRevision || !zoomAnchored(newScale))
+        return;
     centerIfNecessary();
     snapToEdges();
     if(m_pixmapItem.scale() == m_fitWindowScale)
@@ -953,9 +978,9 @@ void ImageViewerV2::updateMinScale() {
         m_minScale = m_lockedScale;
 }
 
-void ImageViewerV2::fitWidth() {
+bool ImageViewerV2::fitWidth() {
     if(!m_pixmap)
-        return;
+        return true;
     float scaleX = static_cast<float>(viewport()->width()) * m_dpr / m_pixmap->width();
     if(!m_expandImage && scaleX > 1.0f)
         scaleX = 1.0f;
@@ -963,7 +988,8 @@ void ImageViewerV2::fitWidth() {
         scaleX = m_expandLimit;
     if(currentScale() != scaleX) {
         swapToOriginalPixmap();
-        doZoom(scaleX);
+        if(!doZoom(scaleX))
+            return false;
     }
     centerIfNecessary();
     // just center somewhere at the top then do snap
@@ -973,39 +999,47 @@ void ImageViewerV2::fitWidth() {
         centerOn(centerTarget);
     }
     snapToEdges();
+    return true;
 }
 
-void ImageViewerV2::fitWindow() {
+bool ImageViewerV2::fitWindow() {
     if(!m_pixmap)
-        return;
+        return true;
     if(imageFits() && !m_expandImage) {
-        fitNormal();
+        return fitNormal();
     } else {
         if(currentScale() != m_fitWindowScale) {
             swapToOriginalPixmap();
-            doZoom(m_fitWindowScale);
+            if(!doZoom(m_fitWindowScale))
+                return false;
         }
         // There's either a qt bug or I am misusing something.
         // First call to scrollbar->setValue() produces wrong results
         // - unless when called from eventloop
         if(m_scrollBarWorkaround) {
             m_scrollBarWorkaround = false;
-            QTimer::singleShot(0, this, SLOT(centerOnPixmap()));
+            const quint64 contentRevision = m_contentRevision;
+            QTimer::singleShot(0, this, [this, contentRevision] {
+                if(m_contentRevision == contentRevision)
+                    centerOnPixmap();
+            });
         } else {
             centerOnPixmap();
         }
     }
+    return true;
 }
 
-void ImageViewerV2::fitNormal() {
-    fitFree(1.0f);
+bool ImageViewerV2::fitNormal() {
+    return fitFree(1.0f);
 }
 
-void ImageViewerV2::fitFree(float scale) {
+bool ImageViewerV2::fitFree(float scale) {
     if(!m_pixmap)
-        return;
+        return true;
     if(m_focusIn1to1 == FOCUS_TOP) {
-        doZoom(scale);
+        if(!doZoom(scale))
+            return false;
         centerIfNecessary();
         if(scaledSizeR().height() > viewport()->height()) {
             QPointF centerTarget = m_pixmapItem.sceneBoundingRect().center();
@@ -1018,18 +1052,20 @@ void ImageViewerV2::fitFree(float scale) {
             setZoomAnchor(viewport()->rect().center());
         else
             setZoomAnchor(mapFromGlobal(cursor().pos()));
-        zoomAnchored(scale);
+        if(!zoomAnchored(scale))
+            return false;
         centerIfNecessary();
         snapToEdges();
     }
+    return true;
 }
 
-void ImageViewerV2::applyFitMode() {
+bool ImageViewerV2::applyFitMode() {
     switch(m_imageFitMode.value()) {
-    case FIT_ORIGINAL: fitNormal(); break;
-    case FIT_WIDTH: fitWidth(); break;
-    case FIT_WINDOW: fitWindow(); break;
-    default: break;
+    case FIT_ORIGINAL: return fitNormal();
+    case FIT_WIDTH: return fitWidth();
+    case FIT_WINDOW: return fitWindow();
+    default: return true;
     }
 }
 
@@ -1038,8 +1074,11 @@ void ImageViewerV2::setFitMode(ImageFitMode newMode) {
     if(m_scaleTimer->isActive())
         m_scaleTimer->stop();
     stopPosAnimation();
+    QPointer<ImageViewerV2> guard(this);
+    const quint64 contentRevision = m_contentRevision;
     m_imageFitMode = newMode;
-    applyFitMode();
+    if(!guard || m_contentRevision != contentRevision || !applyFitMode())
+        return;
     requestScaling();
 }
 
@@ -1050,14 +1089,20 @@ void ImageViewerV2::setFitOriginal() {
 
 // public, sends scale request
 void ImageViewerV2::setFitWidth() {
+    QPointer<ImageViewerV2> guard(this);
+    const quint64 contentRevision = m_contentRevision;
     setFitMode(FIT_WIDTH);
-    requestScaling();
+    if(guard && m_contentRevision == contentRevision)
+        requestScaling();
 }
 
 // public, sends scale request
 void ImageViewerV2::setFitWindow() {
+    QPointer<ImageViewerV2> guard(this);
+    const quint64 contentRevision = m_contentRevision;
     setFitMode(FIT_WINDOW);
-    requestScaling();
+    if(guard && m_contentRevision == contentRevision)
+        requestScaling();
 }
 
 void ImageViewerV2::resizeEvent(QResizeEvent *event) {
@@ -1072,8 +1117,8 @@ void ImageViewerV2::resizeEvent(QResizeEvent *event) {
         if(m_imageFitMode.value() == FIT_FREE || m_imageFitMode.value() == FIT_ORIGINAL) {
             centerIfNecessary();
             snapToEdges();
-        } else {
-            applyFitMode();
+        } else if(!applyFitMode()) {
+            return;
         }
         update();
         if(m_scaleTimer->isActive())
@@ -1195,16 +1240,21 @@ void ImageViewerV2::setZoomAnchor(QPoint viewportPos) {
     m_zoomAnchor = QPair<QPointF, QPoint>(m_pixmapItem.mapFromScene(mapToScene(viewportPos)), viewportPos);
 }
 
-void ImageViewerV2::zoomAnchored(float newScale) {
+bool ImageViewerV2::zoomAnchored(float newScale) {
     if(currentScale() != newScale) {
         QPointF vportCenter = mapToScene(viewport()->geometry()).boundingRect().center();
-        doZoom(newScale);
+        if(!doZoom(newScale))
+            return false;
         // calculate shift to adjust viewport center
         // we do this in viewport coordinates to avoid any rounding errors
         QPointF diff = m_zoomAnchor.second - mapFromScene(m_pixmapItem.mapToScene(m_zoomAnchor.first));
         centerOn(vportCenter - diff);
+        QPointer<ImageViewerV2> guard(this);
+        const quint64 contentRevision = m_contentRevision;
         requestScaling();
+        return guard && m_contentRevision == contentRevision;
     }
+    return true;
 }
 
 // zoom in around viewport center
@@ -1238,11 +1288,14 @@ void ImageViewerV2::doZoomIn(bool atCursor) {
             }
         }
     }
-    zoomAnchored(newScale);
+    if(!zoomAnchored(newScale))
+        return;
     centerIfNecessary();
     snapToEdges();
+    QPointer<ImageViewerV2> guard(this);
+    const quint64 contentRevision = m_contentRevision;
     m_imageFitMode = FIT_FREE;
-    if(m_pixmapItem.scale() == m_fitWindowScale)
+    if(guard && m_contentRevision == contentRevision && m_pixmapItem.scale() == m_fitWindowScale)
         m_imageFitMode = FIT_WINDOW;
 }
 
@@ -1277,11 +1330,14 @@ void ImageViewerV2::doZoomOut(bool atCursor) {
             }
         }
     }
-    zoomAnchored(newScale);
+    if(!zoomAnchored(newScale))
+        return;
     centerIfNecessary();
     snapToEdges();
+    QPointer<ImageViewerV2> guard(this);
+    const quint64 contentRevision = m_contentRevision;
     m_imageFitMode = FIT_FREE;
-    if(m_pixmapItem.scale() == m_fitWindowScale)
+    if(guard && m_contentRevision == contentRevision && m_pixmapItem.scale() == m_fitWindowScale)
         m_imageFitMode = FIT_WINDOW;
 }
 
@@ -1302,8 +1358,11 @@ bool ImageViewerV2::lockZoomEnabled() {
 
 void ImageViewerV2::lockZoom() {
     m_lockedScale = m_pixmapItem.scale();
+    QPointer<ImageViewerV2> guard(this);
+    const quint64 contentRevision = m_contentRevision;
     m_imageFitMode = FIT_FREE;
-    saveViewportPos();
+    if(guard && m_contentRevision == contentRevision)
+        saveViewportPos();
 }
 
 void ImageViewerV2::toggleLockView() {
@@ -1311,8 +1370,11 @@ void ImageViewerV2::toggleLockView() {
         return;
     if(m_viewLock != LOCK_ALL) {
         m_viewLock = LOCK_ALL;
+        QPointer<ImageViewerV2> guard(this);
+        const quint64 contentRevision = m_contentRevision;
         lockZoom();
-        saveViewportPos();
+        if(guard && m_contentRevision == contentRevision)
+            saveViewportPos();
     } else {
         m_viewLock = LOCK_NONE;
     }
@@ -1381,9 +1443,9 @@ void ImageViewerV2::snapToEdges() {
     centerOn(centerTarget + QPointF(xShift, yShift));
 }
 
-void ImageViewerV2::doZoom(float newScale) {
+bool ImageViewerV2::doZoom(float newScale) {
     if(!m_pixmap)
-        return;
+        return true;
     newScale = qBound(m_minScale, newScale, 500.0f);
     // fix scene position to integer values
     auto tl = m_pixmapItem.sceneBoundingRect().topLeft().toPoint();
@@ -1392,7 +1454,10 @@ void ImageViewerV2::doZoom(float newScale) {
 
     m_pixmapItem.setTransformationMode(selectTransformationMode());
     swapToOriginalPixmap();
+    QPointer<ImageViewerV2> guard(this);
+    const quint64 contentRevision = m_contentRevision;
     emit scaleChanged(newScale);
+    return guard && m_contentRevision == contentRevision;
 }
 
 ImageFitMode ImageViewerV2::fitMode() const {
