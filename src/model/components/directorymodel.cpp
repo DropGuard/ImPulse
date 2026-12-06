@@ -27,6 +27,7 @@ DirectoryModel::DirectoryModel(WorkerPool &pool, EngineBridge &bridge, QObject *
                                                             return m_cache.get(p);
                                                         }}) {
     qRegisterMetaType<SaveJob::Receipt>("SaveJob::Receipt");
+    qRegisterMetaType<ImageExportJob::Artifact>("ImageExportJob::Artifact");
     connect(&m_dirManager, &DirectoryManager::loaded, this, &DirectoryModel::onListingOpened);
     connect(&m_dirManager, &DirectoryManager::filesChanged, this, &DirectoryModel::onFilesChanged);
     connect(&m_dirManager, &DirectoryManager::sortingChanged, this, &DirectoryModel::onSortingChanged);
@@ -48,6 +49,7 @@ DirectoryModel::~DirectoryModel() {
     // reports are disconnected when this object dies; no save is cancelled.
     m_pool.waitForOwner(PoolOwner::Saver);
     m_pool.waitForOwner(PoolOwner::SaveReload);
+    m_pool.waitForOwner(PoolOwner::Export);
 }
 
 // -----------------------------------------------------------------------------
@@ -175,8 +177,8 @@ std::optional<DocumentInput::InputVersion> DirectoryModel::boundInput(const QStr
 }
 
 void DirectoryModel::startSave(const QString &path, const QString &destination, SaveCompletion completion,
-                               OperationContext &context, EntryRef requested) {
-    const auto input = boundInput(path, context, requested);
+                               EditPipeline &pipeline, EntryRef requested) {
+    const auto input = boundInput(path, pipeline.context, requested);
     if(!input) {
         if(completion)
             completion(SaveResult::Failed);
@@ -205,77 +207,86 @@ void DirectoryModel::startSave(const QString &path, const QString &destination, 
             return;
         }
     }
-    EditFlight flight;
-    flight.ticket = {++m_nextEditTicket};
-    flight.saving = true;
-    flight.input = std::move(*input);
-    flight.replacingSource = request.replacingSource;
-    flight.draftId = id;
-    flight.destination = destination;
-    flight.savedPixels = request.pixels;
-    flight.completed = std::move(completion);
+    SaveFlight flight{{++m_nextEditTicket},    *input,
+                      request.replacingSource, destination,
+                      std::move(completion),   SaveWriting{id, request.pixels, {}}};
     auto job = std::make_unique<SaveJob>(flight.ticket.value, std::move(request));
     connect(job.get(), &SaveJob::finished, this,
             [this, path](quint64 ticket, SaveResult result, SaveJob::Receipt receipt) {
                 onSaveFinished(ticket, path, result, std::move(receipt));
             });
-    m_editFlights.insert(path, std::move(flight));
+    pipeline.active = std::move(flight);
     m_pool.submit(PoolOwner::Saver, 2, std::move(job));
     emit saveStateChanged();
 }
 
-// the flight this report still belongs to: found by path, held only while
-// the ticket matches. Semantic clauses (saving, saveResult, refreshingPaths)
-// stay at the call site - this answers only "is this report for the flight
-// the path now carries".
-DirectoryModel::EditFlight *DirectoryModel::flightFor(const QString &path, quint64 ticket) {
-    auto it = m_editFlights.find(path);
-    if(it == m_editFlights.end() || it->ticket.value != ticket)
-        return nullptr;
-    return &*it;
+DirectoryModel::SaveFlight *DirectoryModel::saveFor(const QString &path, quint64 ticket) {
+    const auto pipeline = m_editPipelines.value(path);
+    auto *flight = pipeline ? std::get_if<SaveFlight>(&pipeline->active) : nullptr;
+    return flight && flight->ticket.value == ticket ? flight : nullptr;
 }
 
 void DirectoryModel::onSaveFinished(quint64 ticket, const QString &path, SaveResult result, SaveJob::Receipt receipt) {
-    EditFlight *flight = flightFor(path, ticket);
-    if(!flight || !flight->saving || flight->saveResult)
+    SaveFlight *flight = saveFor(path, ticket);
+    auto *writing = flight ? std::get_if<SaveWriting>(&flight->phase) : nullptr;
+    if(!writing)
         return;
-    flight->saveResult = result;
-    flight->saveReceipt = std::move(receipt);
     if(result == SaveResult::Saved) {
-        const auto draft = m_edits.constFind(flight->draftId);
-        if(draft != m_edits.cend() && draft->image->getImage() == flight->savedPixels)
-            finishEdit(flight->draftId);
-        flight->changedPaths.insert(flight->destination);
+        const auto draft = m_edits.constFind(writing->draftId);
+        if(draft != m_edits.cend() && draft->image->getImage() == writing->pixels)
+            finishEdit(writing->draftId);
+        writing->changedPaths.insert(flight->destination);
         // A first edit may have decoded its own original without caching it.
         // Later saves must wait for that original too, not fail on a cache gap.
-        if(!flight->draftId.isNull() || !m_cache.contains(path))
-            flight->changedPaths.insert(path);
+        if(!writing->draftId.isNull() || !m_cache.contains(path))
+            writing->changedPaths.insert(path);
     }
     // The watch may see our commit before this report. It defers those paths
     // rather than synchronously decoding them or announcing our own save as a
     // divergence. Redisplay is full quality, but never on this thread.
-    for(const auto &changed : std::as_const(flight->changedPaths)) {
+    SaveRefreshing refresh{result, std::move(receipt), {}};
+    for(const auto &changed : std::as_const(writing->changedPaths)) {
         if(m_dirManager.containsFile(changed) && !hasEdit(changed))
-            flight->refreshingPaths.insert(changed);
+            refresh.paths.insert(changed);
     }
-    const auto refreshing = flight->refreshingPaths;
+    const auto refreshing = refresh.paths;
     const QString destination = flight->destination;
+    flight->phase = std::move(refresh);
+    QPointer<DirectoryModel> self(this);
     for(const auto &changed : refreshing) {
         unload(changed);
         m_scaledCache.remove(changed);
         reloadSaveImage(ticket, path, changed);
         emit imageUpdated(changed);
+        if(!self)
+            return;
     }
     if(result == SaveResult::Saved && destination != path && !refreshing.contains(path))
         emit imageUpdated(path);
+    if(!self)
+        return;
     if(refreshing.isEmpty())
         completeSave(ticket, path);
 }
 
 bool DirectoryModel::saveRefreshPending(const QString &path) const {
-    return std::any_of(m_editFlights.cbegin(), m_editFlights.cend(), [&path](const EditFlight &flight) {
-        return flight.refreshingPaths.contains(path);
+    return std::any_of(m_editPipelines.cbegin(), m_editPipelines.cend(), [&path](const auto &pipeline) {
+        const auto *flight = std::get_if<SaveFlight>(&pipeline->active);
+        const auto *refresh = flight ? std::get_if<SaveRefreshing>(&flight->phase) : nullptr;
+        return refresh && refresh->paths.contains(path);
     });
+}
+
+bool DirectoryModel::deferSaveRefresh(const QString &path) {
+    for(auto it = m_editPipelines.cbegin(); it != m_editPipelines.cend(); ++it) {
+        auto *flight = std::get_if<SaveFlight>(&it.value()->active);
+        if(flight && (it.key() == path || flight->destination == path)) {
+            if(auto *writing = std::get_if<SaveWriting>(&flight->phase))
+                writing->changedPaths.insert(path);
+            return true;
+        }
+    }
+    return false;
 }
 
 // "a save or a reload owns this path's redisplay" — the judgment the frame
@@ -289,10 +300,15 @@ void DirectoryModel::reloadSaveImage(quint64 ticket, const QString &path, const 
     m_reloads.remove(changed);
     m_loader.reloadAsync(changed, false, LoadPolicy::fromSettings(),
                          [this, ticket, path, changed](auto image, const QString &, bool) {
-                             EditFlight *flight = flightFor(path, ticket);
-                             if(!flight || !flight->refreshingPaths.contains(changed))
+                             SaveFlight *flight = saveFor(path, ticket);
+                             const auto *refresh = flight ? std::get_if<SaveRefreshing>(&flight->phase) : nullptr;
+                             if(!refresh || !refresh->paths.contains(changed))
                                  return;
-                             if(!publishImage(image.value_or(nullptr), changed, false)) {
+                             QPointer<DirectoryModel> self(this);
+                             const bool published = publishImage(image.value_or(nullptr), changed, false);
+                             if(!self)
+                                 return;
+                             if(!published) {
                                  reloadSaveImage(ticket, path, changed);
                                  return;
                              }
@@ -301,29 +317,27 @@ void DirectoryModel::reloadSaveImage(quint64 ticket, const QString &path, const 
 }
 
 void DirectoryModel::finishSaveRefresh(quint64 ticket, const QString &path, const QString &changed) {
-    EditFlight *flight = flightFor(path, ticket);
-    if(flight && flight->refreshingPaths.remove(changed) && flight->refreshingPaths.isEmpty())
+    SaveFlight *flight = saveFor(path, ticket);
+    auto *refresh = flight ? std::get_if<SaveRefreshing>(&flight->phase) : nullptr;
+    if(refresh && refresh->paths.remove(changed) && refresh->paths.isEmpty())
         completeSave(ticket, path);
 }
 
 void DirectoryModel::completeSave(quint64 ticket, const QString &path) {
-    EditFlight *found = flightFor(path, ticket);
-    if(!found)
-        return;
-    const auto &saveResult = found->saveResult;
-    if(!saveResult)
-        return;
-    const SaveResult result = *saveResult;
-    EditFlight flight = std::move(*found);
-    m_editFlights.remove(path);
     const auto pipeline = m_editPipelines.value(path);
-    if(!pipeline)
+    SaveFlight *found = saveFor(path, ticket);
+    const auto *pending = found ? std::get_if<SaveRefreshing>(&found->phase) : nullptr;
+    if(!pending || !pending->paths.isEmpty())
         return;
+    SaveFlight flight = std::move(*found);
+    pipeline->active = std::monostate{};
+    const auto &refresh = std::get<SaveRefreshing>(flight.phase);
+    const SaveResult result = refresh.result;
     ++pipeline->deliveries;
     ++m_editDeliveries;
     // The saved input and observed encoded source are a predecessor output,
     // consumed by this FIFO, not labels retrofitted onto anonymous commands.
-    pipeline->context.applySave({flight.input, flight.destination, result, flight.replacingSource, flight.saveReceipt},
+    pipeline->context.applySave({flight.input, flight.destination, result, flight.replacingSource, refresh.receipt},
                                 mirrorAt(path), diskStampFor(path));
     QPointer<DirectoryModel> self(this);
     // Register all later work before callbacks may try to navigate. An empty
@@ -372,10 +386,9 @@ void DirectoryModel::onFilesChanged(const ListingFileChanges &changes) {
     };
     m_fullPixels.observeRunningFlights(affected);
     for(auto pipeline = m_editPipelines.cbegin(); pipeline != m_editPipelines.cend(); ++pipeline) {
-        const auto active = m_editFlights.constFind(pipeline.key());
         // The next save supplies its own output. Its watcher publication can
         // precede the receipt and must not retire the preceding saved source.
-        if(active != m_editFlights.cend() && active->saving)
+        if(std::holds_alternative<SaveFlight>(pipeline.value()->active))
             continue;
         auto &source = pipeline.value()->context.source;
         if(source.state() != DocumentInput::BindingState::Uncaptured && affected(pipeline.key()))
@@ -418,12 +431,8 @@ void DirectoryModel::onFileModified(const QString &filePath) {
     QDateTime modTime = m_dirManager.lastModified(filePath);
     if(!modTime.isValid())
         return;
-    for(auto it = m_editFlights.begin(); it != m_editFlights.end(); ++it) {
-        if(it->saving && (it.key() == filePath || it->destination == filePath)) {
-            it->changedPaths.insert(filePath);
-            return;
-        }
-    }
+    if(deferSaveRefresh(filePath))
+        return;
     std::shared_ptr<Image> img = editedImageAt(filePath);
     if(!img)
         img = m_cache.get(filePath);
@@ -532,8 +541,7 @@ void DirectoryModel::afterEdits(const QString &filePath, std::function<void()> c
 
 bool DirectoryModel::editPending(const QString &filePath) const {
     const auto pipeline = m_editPipelines.value(filePath);
-    return m_editFlights.contains(filePath) ||
-           (pipeline && (!pipeline->queued.empty() || !pipeline->reentrant.empty()));
+    return pipeline && (pipeline->hasActiveStep() || !pipeline->queued.empty() || !pipeline->reentrant.empty());
 }
 
 bool DirectoryModel::editBusy() const {
@@ -541,13 +549,13 @@ bool DirectoryModel::editBusy() const {
 }
 
 bool DirectoryModel::savePending(const QString &filePath) const {
-    const auto it = m_editFlights.constFind(filePath);
-    return it != m_editFlights.cend() && it->saving;
+    const auto pipeline = m_editPipelines.value(filePath);
+    return pipeline && std::holds_alternative<SaveFlight>(pipeline->active);
 }
 
 bool DirectoryModel::saveBusy() const {
-    return std::any_of(m_editFlights.cbegin(), m_editFlights.cend(), [](const EditFlight &flight) {
-        return flight.saving;
+    return std::any_of(m_editPipelines.cbegin(), m_editPipelines.cend(), [](const auto &pipeline) {
+        return std::holds_alternative<SaveFlight>(pipeline->active);
     });
 }
 
@@ -556,7 +564,7 @@ void DirectoryModel::enqueueEditStep(const QString &path, EditStep step) {
     // Completion delivery stays busy, but a new call after the FIFO emptied
     // is a new operation, not a queued beneficiary of the previous save.
     if(!pipeline || (!pipeline->dispatching && pipeline->deliveries != 0 && pipeline->queued.empty() &&
-                     pipeline->reentrant.empty() && !m_editFlights.contains(path))) {
+                     pipeline->reentrant.empty() && !pipeline->hasActiveStep())) {
         pipeline = std::make_shared<EditPipeline>(step.requested, path);
         m_editPipelines.insert(path, pipeline);
     }
@@ -573,11 +581,11 @@ void DirectoryModel::dispatchEditSteps(const QString &path) {
         return;
     pipeline->dispatching = true;
     QPointer<DirectoryModel> self(this);
-    while(!pipeline->queued.empty() && !m_editFlights.contains(path)) {
+    while(!pipeline->queued.empty() && !pipeline->hasActiveStep()) {
         auto step = std::move(pipeline->queued.front());
         pipeline->queued.pop_front();
         if(auto *edit = std::get_if<EditKeystroke>(&step.action)) {
-            if(!startEdit(path, std::move(edit->transform), pipeline->context, step.requested)) {
+            if(!startEdit(path, std::move(edit->transform), *pipeline, step.requested)) {
                 pipeline->queued.erase(std::remove_if(pipeline->queued.begin(), pipeline->queued.end(),
                                                       [](const EditStep &queued) {
                                                           return std::holds_alternative<EditKeystroke>(queued.action);
@@ -597,7 +605,7 @@ void DirectoryModel::dispatchEditSteps(const QString &path) {
                 pipeline->reentrant.pop_back();
             }
         } else if(auto *save = std::get_if<SaveStep>(&step.action)) {
-            startSave(path, save->destination, std::move(save->completion), pipeline->context, step.requested);
+            startSave(path, save->destination, std::move(save->completion), *pipeline, step.requested);
         } else {
             m_fullPixels.startFullPixels(std::get<FullPixelsStep>(step.action).ticket.value, pipeline->context);
         }
@@ -610,7 +618,7 @@ void DirectoryModel::dispatchEditSteps(const QString &path) {
 
 void DirectoryModel::retireEditPipeline(const QString &path, const std::shared_ptr<EditPipeline> &pipeline) {
     if(!pipeline->dispatching && pipeline->deliveries == 0 && pipeline->queued.empty() && pipeline->reentrant.empty() &&
-       !m_editFlights.contains(path) && m_editPipelines.value(path) == pipeline)
+       !pipeline->hasActiveStep() && m_editPipelines.value(path) == pipeline)
         m_editPipelines.remove(path);
 }
 
@@ -618,9 +626,9 @@ void DirectoryModel::retireEditPipeline(const QString &path, const std::shared_p
 // exists, else the full-resolution original when the cache holds one decoded
 // from the bytes the listing describes (a tier-1 frame is not the image), else
 // nothing - and the job decodes the original itself, off this thread.
-bool DirectoryModel::startEdit(const QString &path, EditTransform transform, OperationContext &context,
+bool DirectoryModel::startEdit(const QString &path, EditTransform transform, EditPipeline &pipeline,
                                EntryRef requested) {
-    const auto input = boundInput(path, context, requested);
+    const auto input = boundInput(path, pipeline.context, requested);
     if(!input)
         return false;
     std::shared_ptr<ImageStatic> source = editedImageAt(path);
@@ -633,28 +641,23 @@ bool DirectoryModel::startEdit(const QString &path, EditTransform transform, Ope
             source = std::move(cached);
         }
     }
-    EditFlight flight;
-    flight.ticket = {++m_nextEditTicket};
-    flight.firstEdit = firstEdit;
-    flight.input = std::move(*input);
+    EditFlight flight{{++m_nextEditTicket}, *input, firstEdit};
     auto job = std::make_unique<EditJob>(flight.ticket.value, path, firstEdit, std::move(source), sourceStamp,
                                          LoadPolicy::fromSettings(), std::move(transform));
     connect(job.get(), &EditJob::finished, this, &DirectoryModel::onEditFinished);
-    m_editFlights.insert(path, std::move(flight));
+    pipeline.active = std::move(flight);
     m_pool.submit(PoolOwner::Editor, 2, std::move(job));
     return true;
 }
 
 void DirectoryModel::onEditFinished(quint64 ticket, const QString &path, const std::shared_ptr<ImageStatic> &base,
                                     const QByteArray &digest, const std::shared_ptr<const QImage> &pixels) {
-    EditFlight *found = flightFor(path, ticket);
-    if(!found)
+    const auto pipeline = m_editPipelines.value(path);
+    auto *found = pipeline ? std::get_if<EditFlight>(&pipeline->active) : nullptr;
+    if(!found || found->ticket.value != ticket)
         return;
     EditFlight flight = std::move(*found);
-    m_editFlights.remove(path);
-    const auto pipeline = m_editPipelines.value(path);
-    if(!pipeline)
-        return;
+    pipeline->active = std::monostate{};
     ++pipeline->deliveries;
     ++m_editDeliveries;
     // Landing emits imageUpdated. Reentrant calls join the registered FIFO,
@@ -742,15 +745,67 @@ QList<RecoverableEdit> DirectoryModel::recoverableEdits() const {
     return edits;
 }
 
-bool DirectoryModel::exportRecoveredEdit(const QUuid &id, const QString &destPath) {
-    const auto it = m_edits.constFind(id);
-    if(it != m_edits.cend() && it->entryId != 0)
-        return false;
-    const QImage pixels = it == m_edits.cend() ? m_draftStore.read(id) : *it->image->getImage();
-    if(pixels.isNull() || !EditDraftStore::exportNew(pixels, destPath))
-        return false;
-    finishEdit(id);
-    return true;
+void DirectoryModel::submitExport(ImageExportJob::Request request, ExportCompletion completion) {
+    auto job = std::make_unique<ImageExportJob>(std::move(request));
+    ++m_exportsInFlight;
+    connect(
+        job.get(), &ImageExportJob::finished, this,
+        [this, completion = std::move(completion)](ImageExportJob::Artifact artifact) mutable {
+            --m_exportsInFlight;
+            completion(std::move(artifact));
+        },
+        Qt::QueuedConnection);
+    m_pool.submit(PoolOwner::Export, 2, std::move(job));
+}
+
+void DirectoryModel::exportTemporaryPng(std::shared_ptr<const QImage> pixels, const QString &directory, int quality,
+                                        QObject *receiver, ExportCompletion completion) {
+    ImageExportJob::Request request;
+    request.pixels = std::move(pixels);
+    request.destination = directory;
+    request.pngQuality = quality;
+    const QPointer<QObject> guard(receiver);
+    submitExport(std::move(request), [guard, completion = std::move(completion)](ImageExportJob::Artifact artifact) {
+        if(guard)
+            completion(std::move(artifact));
+    });
+}
+
+void DirectoryModel::exportRecoveredEdit(const QUuid &id, const QString &destPath, QObject *receiver,
+                                         std::function<void(bool)> completion) {
+    const QPointer<QObject> guard(receiver);
+    const auto report = [guard, completion = std::move(completion)](bool saved) {
+        if(guard)
+            completion(saved);
+    };
+    const auto draft = m_edits.constFind(id);
+    if(m_exportingDrafts.contains(id) || (draft != m_edits.cend() && draft->entryId != 0)) {
+        QMetaObject::invokeMethod(
+            this,
+            [report] {
+                report(false);
+            },
+            Qt::QueuedConnection);
+        return;
+    }
+    ImageExportJob::Request request;
+    request.output = ImageExportJob::Output::NewPng;
+    request.destination = destPath;
+    request.recoveryPath = m_draftStore.pathOf(id);
+    if(draft != m_edits.cend())
+        request.pixels = draft->image->getImage();
+    const auto exportedPixels = request.pixels;
+    m_exportingDrafts.insert(id);
+    submitExport(std::move(request), [this, id, exportedPixels, report](ImageExportJob::Artifact artifact) {
+        m_exportingDrafts.remove(id);
+        const auto current = m_edits.constFind(id);
+        // An old snapshot must not consume a later edit, or a recovered draft
+        // which has since become a live document again.
+        if(artifact &&
+           (current == m_edits.cend() || (current->entryId == 0 && current->image->getImage() == exportedPixels)))
+            finishEdit(id);
+        report(bool(artifact));
+    });
 }
 
 void DirectoryModel::load(const QString &filePath, bool asyncHint) {
@@ -775,12 +830,8 @@ void DirectoryModel::load(const QString &filePath, bool asyncHint) {
 }
 
 void DirectoryModel::reload(const QString &filePath) {
-    for(auto it = m_editFlights.begin(); it != m_editFlights.end(); ++it) {
-        if(it->saving && (it.key() == filePath || it->destination == filePath)) {
-            it->changedPaths.insert(filePath);
-            return; // the save's own full-quality redisplay will follow
-        }
-    }
+    if(deferSaveRefresh(filePath))
+        return; // the save's own full-quality redisplay will follow
     if(auto edited = editedImageAt(filePath)) {
         emit imageReady(edited, filePath, false);
         return;
@@ -812,9 +863,15 @@ void DirectoryModel::reloadImage(quint64 ticket, const QString &path) {
                 m_reloads.remove(path);
                 return;
             }
+            QPointer<DirectoryModel> self(this);
+            bool published = true;
             if(auto edited = editedImageAt(path))
                 emit imageReady(edited, path, false);
-            else if(!publishImage(image.value_or(nullptr), path, false)) {
+            else
+                published = publishImage(image.value_or(nullptr), path, false);
+            if(!self)
+                return;
+            if(!published) {
                 reloadImage(ticket, path);
                 return;
             }

@@ -317,18 +317,29 @@ void EditController::recoverEdits() {
     QStringList labels;
     for(const auto &edit : edits)
         labels.append(tr("%1 — %2").arg(edit.sourcePath, edit.id.toString(QUuid::WithoutBraces).left(8)));
+    const QPointer<EditController> guard(this);
+    const auto stamp = m_nav.presentationStamp();
+    const auto stillCurrent = [guard, stamp] {
+        return guard && guard->m_nav.isPresentationCurrent(stamp);
+    };
     const int index = m_dialogs->chooseEditDraft(labels);
-    if(index < 0)
+    if(!stillCurrent() || index < 0 || index >= edits.size())
         return;
-    const auto &draft = edits.at(index);
+    const auto draft = edits.at(index);
     const QFileInfo original(draft.sourcePath);
     const QString directory = original.absoluteDir().exists() ? original.absolutePath() : QDir::homePath();
     const QString suggested = QDir(directory).filePath(original.completeBaseName() + tr("-recovered.png"));
     const QString destination = m_dialogs->getRecoveryFileName(suggested);
-    if(destination.isEmpty())
+    if(!stillCurrent() || destination.isEmpty())
         return;
-    if(m_model->exportRecoveredEdit(draft.id, destination))
-        m_overlays->showMessageSuccess(tr("Edit recovered to a new file."));
-    else
-        m_overlays->showError(tr("Could not export the draft. Choose a new PNG file."));
+    // Export owns its worker operation and resolves draft consumption even
+    // after this UI retires. Only the report's presentation is conditional.
+    m_model->exportRecoveredEdit(draft.id, destination, this, [guard, stamp](bool recovered) {
+        if(!guard || !guard->m_nav.isPresentationCurrent(stamp))
+            return;
+        if(recovered)
+            guard->m_overlays->showMessageSuccess(tr("Edit recovered to a new file."));
+        else
+            guard->m_overlays->showError(tr("Could not export the draft. Choose a new PNG file."));
+    });
 }

@@ -101,7 +101,7 @@ function(qimgv_gtest_discover target)
     endif()
     # Use the suite's own parameter names; raw aggregate pretty values contain
     # process addresses and differ between CMake versions.
-    gtest_discover_tests(${target} DISCOVERY_TIMEOUT ${QIMGV_TEST_DISCOVERY_TIMEOUT} NO_PRETTY_VALUES
+    gtest_discover_tests(${target} DISCOVERY_TIMEOUT ${QIMGV_TEST_DISCOVERY_TIMEOUT} NO_PRETTY_VALUES ${ARGN}
         PROPERTIES ENVIRONMENT "${env}" TIMEOUT ${QIMGV_TEST_CASE_TIMEOUT}
                    LABELS "suite_${target}")
 endfunction()
@@ -233,7 +233,15 @@ foreach(suite grid_tests slideshow_tests clipboard_tests print_tests overlay_key
               shortcut_resolver_tests shortcut_delivery_tests shortcut_persistence_tests shortcut_registry_tests shortcut_dialog_tests)
     add_executable(${suite} ${suite}.cpp core_test_helpers.h)
     target_link_libraries(${suite} PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
-    qimgv_gtest_discover(${suite})
+    if(suite STREQUAL "clipboard_tests")
+        # QSimpleDrag's nested event loop needs the minimal platform; keep this
+        # case in the normal suite without having a test launch its own binary.
+        set(nested_drag_case "TestClipboard.destroyingTheDragSourceCancelsItsNestedEventLoop")
+        qimgv_gtest_discover(${suite} TEST_FILTER "-${nested_drag_case}")
+        qimgv_gtest_discover(${suite} TEST_FILTER "${nested_drag_case}" EXTRA_ARGS -platform minimal)
+    else()
+        qimgv_gtest_discover(${suite})
+    endif()
 endforeach()
 
 # Playback's codec contract is checked independently of the model/widget

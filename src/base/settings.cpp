@@ -263,12 +263,9 @@ void Settings::sync() {
 }
 //------------------------------------------------------------------------------
 QString Settings::tmpDir() {
-    // Scratch space, created once in setupCache() and re-created here when it
-    // is gone: tmpfiles.d sweeps it on a long-running session, and a path that
-    // does not exist fails at the open, far from here. The clipboard's
-    // edited-image export is why that matters — when its QTemporaryFile cannot
-    // open it falls back to a FIXED name, so two exports share one file and
-    // the second consumer reads the first's pixels.
+    // Re-create scratch space after tmpfiles.d removes it during a long
+    // session. Each image export still checks that its own file opens and
+    // encodes before publishing a URL.
     const QString path = m_tmpDir->path();
     if(!m_tmpDir->exists())
         QDir().mkpath(path);

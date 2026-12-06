@@ -615,7 +615,7 @@ bool Core::isSettled() const {
     // submitted behind it. The duplicate-print guard is separate and is not
     // used to gate navigation.
     return m_model && m_model->listing().isSettled() && !m_model->loaderBusy() && !m_nav->framePending() &&
-           !m_nav->navigationPending() && !m_model->editBusy() && !m_model->pixelsBusy() &&
+           !m_nav->navigationPending() && !m_model->editBusy() && !m_model->pixelsBusy() && !m_model->exportBusy() &&
            !m_fileOps->fileOperationBusy();
 }
 

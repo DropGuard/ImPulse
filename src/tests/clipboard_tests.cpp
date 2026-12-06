@@ -3,8 +3,11 @@
 #include <utility>
 #include <QSignalSpy>
 #include <QApplication>
+#include <QDrag>
+#include <QPointer>
 #include <QTimer>
 #include <QThread>
+#include <QScopeGuard>
 
 #include "pool_hold.h"
 #include "sourcecontainers/imagestatic.h"
@@ -342,6 +345,106 @@ TEST_F(TestClipboard, copyingFullPixelsRunsOffThreadAndKeepsTheOriginalTarget) {
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
 }
 
+TEST_F(TestClipboard, anEditedFileCopyEncodesOnTheWorkerAndStaysPendingUntilPublished) {
+    WorkerPool pool(1);
+    Core core(headlessDeps(pool));
+    const QString file = QDir(m_alpha).filePath("a.png");
+    ASSERT_TRUE(core.loadPath(file));
+    ASSERT_TRUE(waitLoaded(core));
+    core.editing().flipH();
+    ASSERT_TRUE(waitLoaded(core));
+    const auto model = core.directoryModel();
+    QApplication::clipboard()->setText("unchanged");
+
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+    bool heartbeat = false;
+    QTimer::singleShot(0, &core, [&] {
+        heartbeat = true;
+    });
+    core.transfer().copyFileClipboard();
+    ASSERT_TRY_TRUE_TIMEOUT(model->exportBusy(), 5000);
+    ASSERT_TRY_TRUE_TIMEOUT(heartbeat, 5000);
+    EXPECT_FALSE(core.isSettled());
+    EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
+
+    hold.release();
+    pool.waitForOwner(PoolOwner::Export);
+    EXPECT_TRUE(model->exportBusy()) << "worker completion retired the pending GUI publication";
+    EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
+    ASSERT_TRUE(waitLoaded(core));
+    const auto *mime = QApplication::clipboard()->mimeData();
+    ASSERT_TRUE(mime->hasImage());
+    ASSERT_TRUE(mime->hasUrls());
+    const QString exported = mime->urls().constFirst().toLocalFile();
+    EXPECT_NE(exported, file);
+    EXPECT_TRUE(QFileInfo::exists(exported));
+    EXPECT_EQ(QImage(exported).size(), QSize(8, 8));
+    QApplication::clipboard()->clear();
+    EXPECT_FALSE(QFileInfo::exists(exported));
+}
+
+TEST_F(TestClipboard, aSupersededPngExportDiscardsItsArtifactWithoutPublishing) {
+    WorkerPool pool(1);
+    Core core(headlessDeps(pool));
+    const QString file = QDir(m_alpha).filePath("a.png");
+    ASSERT_TRUE(core.loadPath(file));
+    ASSERT_TRUE(waitLoaded(core));
+    core.editing().flipH();
+    ASSERT_TRUE(waitLoaded(core));
+    const auto model = core.directoryModel();
+    QApplication::clipboard()->setText("unchanged");
+    const QDir scratch(settings->tmpDir());
+    const auto before = scratch.entryList(QDir::Files);
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+    core.transfer().copyFileClipboard();
+    ASSERT_TRY_TRUE_TIMEOUT(model->exportBusy(), 5000);
+    const int messages = m_overlays.messageCalls;
+    core.transfer().copyPathClipboard();
+    EXPECT_EQ(QApplication::clipboard()->text(), file);
+
+    hold.release();
+    pool.waitForOwner(PoolOwner::Export);
+    EXPECT_EQ(scratch.entryList(QDir::Files).size(), before.size() + 1);
+    ASSERT_TRUE(waitLoaded(core));
+    EXPECT_EQ(QApplication::clipboard()->text(), file);
+    EXPECT_EQ(m_overlays.messageCalls, messages + 1);
+    EXPECT_EQ(m_overlays.lastMessage, QStringLiteral("Path copied"));
+    EXPECT_EQ(scratch.entryList(QDir::Files), before);
+}
+
+TEST_F(TestClipboard, aFailedEditedExportKeepsTheClipboardAndOffersNoDragFallback) {
+    WorkerPool pool(1);
+    Core core(headlessDeps(pool));
+    const QString file = QDir(m_alpha).filePath("a.png");
+    ASSERT_TRUE(core.loadPath(file));
+    ASSERT_TRUE(waitLoaded(core));
+    core.editing().flipH();
+    ASSERT_TRUE(waitLoaded(core));
+    QApplication::clipboard()->setText("unchanged");
+    const QString scratch = QDir::cleanPath(settings->tmpDir());
+    const QString savedScratch = scratch + QStringLiteral(".export-blocked");
+    ASSERT_FALSE(QFileInfo::exists(savedScratch));
+    ASSERT_TRUE(QDir().rename(scratch, savedScratch));
+    const auto restoreScratch = qScopeGuard([&] {
+        if(QFileInfo(scratch).isFile()) {
+            EXPECT_TRUE(QFile::remove(scratch));
+        }
+        EXPECT_TRUE(QDir().rename(savedScratch, scratch));
+    });
+    QFile blocker(scratch);
+    ASSERT_TRUE(blocker.open(QIODevice::WriteOnly));
+    blocker.close();
+    const int errors = m_overlays.errorCalls;
+    core.transfer().copyFileClipboard();
+    ASSERT_TRUE(waitLoaded(core));
+    EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
+    EXPECT_EQ(m_overlays.errorCalls, errors + 1);
+    EXPECT_EQ(core.transfer().mimeDataForPaths({file}), nullptr);
+    EXPECT_TRUE(QDir(savedScratch).entryList(QDir::Files).isEmpty());
+}
+
 TEST_F(TestClipboard, aNewerImageCopySupersedesAnOlderPixelRequest) {
     WorkerPool pool(1);
     Core core(headlessDeps(pool));
@@ -411,6 +514,26 @@ TEST_F(TestClipboard, destroyingCoreDuringClipboardInstallationDoesNotUseTheOldR
     EXPECT_EQ(QApplication::clipboard()->mimeData()->urls().value(0), QUrl::fromLocalFile(file));
     EXPECT_TRUE(QApplication::clipboard()->mimeData()->hasImage());
     EXPECT_EQ(m_overlays.messageCalls, messagesBefore) << "a destroyed receiver announced copy success";
+    EXPECT_EQ(m_overlays.errorCalls, 0);
+}
+
+TEST_F(TestClipboard, destroyingCoreDuringPathCopyDoesNotAnnounceSuccess) {
+    WorkerPool pool(1);
+    auto core = std::make_unique<Core>(headlessDeps(pool));
+    const QString file = QDir(m_alpha).filePath("a.png");
+    ASSERT_TRUE(core->loadPath(file));
+    ASSERT_TRUE(waitLoaded(*core));
+    QApplication::clipboard()->setText("unchanged");
+    const int messages = m_overlays.messageCalls;
+    QObject receiver;
+    QObject::connect(QApplication::clipboard(), &QClipboard::dataChanged, &receiver, [&] {
+        core.reset();
+    });
+
+    core->transfer().copyPathClipboard();
+    EXPECT_FALSE(core);
+    EXPECT_EQ(QApplication::clipboard()->text(), file);
+    EXPECT_EQ(m_overlays.messageCalls, messages);
     EXPECT_EQ(m_overlays.errorCalls, 0);
 }
 
@@ -734,33 +857,94 @@ TEST_F(TestClipboard, draggingAnUndecodedEntryStillOffersTheFile) {
     EXPECT_EQ(mime->urls().constFirst(), QUrl::fromLocalFile(farPath));
 }
 
-// A drag is an OPERATION, not a session object: QDrag::exec() blocks until
-// the gesture ends, so nothing it carries may outlive the call that started
-// it. The old shape (m_drag = new QDrag(this)) overwrote the member on every
-// gesture and left the previous QDrag — plus the QMimeData it owns, which
-// for image drags can carry pixels — parented to Core for the whole session.
-// Pin: repeated drag-outs retain nothing on Core.
+// This observes Qt's pending deletion after an offscreen rejection, not an
+// external XCB consumer. Source destruction must not destroy a still-live MIME;
+// the platform's eventual QDrag deletion releases exactly its temporary PNG.
+TEST_F(TestClipboard, destroyingTheDragSourceKeepsItsMimeUntilQtDeletesTheDrag) {
+    WorkerPool pool(1);
+    auto core = std::make_unique<Core>(headlessDeps(pool));
+    const QString file = QDir(m_alpha).filePath("a.png");
+    ASSERT_TRUE(core->loadPath(file));
+    ASSERT_TRUE(waitLoaded(*core));
+    core->editing().flipH();
+    ASSERT_TRUE(waitLoaded(*core));
+    QObject *source = &core->transfer();
+    core->transfer().onDraggedOut({file});
+
+    // Observe either ownership arrangement so the old controller-parented
+    // implementation reaches the destruction/file assertions below.
+    auto drags = qApp->findChildren<QDrag *>();
+    drags.append(core->findChildren<QDrag *>());
+    QPointer<QDrag> pending;
+    for(QDrag *drag : std::as_const(drags))
+        if(drag->source() == source)
+            pending = drag;
+    ASSERT_TRUE(pending);
+    const QString exported = pending->mimeData()->urls().value(0).toLocalFile();
+    ASSERT_NE(exported, file);
+    ASSERT_TRUE(QFileInfo::exists(exported));
+
+    core.reset();
+    EXPECT_TRUE(pending) << "source destruction reclaimed a platform-owned drag";
+    EXPECT_TRUE(QFileInfo::exists(exported));
+    if(pending) {
+        EXPECT_EQ(pending->mimeData()->urls().value(0), QUrl::fromLocalFile(exported));
+        EXPECT_EQ(QImage(exported).size(), QSize(8, 8));
+    }
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    EXPECT_FALSE(pending);
+    EXPECT_FALSE(QFileInfo::exists(exported));
+}
+
+TEST_F(TestClipboard, destroyingTheDragSourceCancelsItsNestedEventLoop) {
+    // Offscreen's drag() returns immediately. Run this case with -platform
+    // minimal for Qt's real QSimpleDrag nested event loop; the test executable
+    // never relaunches itself (the suite's R13 ownership rule).
+    if(QGuiApplication::platformName() != QStringLiteral("minimal"))
+        GTEST_SKIP() << "requires -platform minimal and this test's exact --gtest_filter";
+
+    WorkerPool pool(1);
+    auto core = std::make_unique<Core>(headlessDeps(pool));
+    const QString file = QDir(m_alpha).filePath("a.png");
+    ASSERT_TRUE(core->loadPath(file));
+    ASSERT_TRUE(waitLoaded(*core));
+    bool sourceDestroyed = false;
+    bool watchdogFired = false;
+    QObject receiver;
+    QTimer watchdog;
+    watchdog.setSingleShot(true);
+    QObject::connect(&watchdog, &QTimer::timeout, &receiver, [&] {
+        watchdogFired = true;
+        QDrag::cancel(); // bound the failure if source destruction leaves exec stuck
+    });
+    QTimer::singleShot(0, &receiver, [&] {
+        core.reset();
+        sourceDestroyed = true;
+    });
+    watchdog.start(2000);
+    core->transfer().onDraggedOut({file});
+    watchdog.stop();
+    EXPECT_TRUE(sourceDestroyed) << "the platform did not enter its nested event loop";
+    EXPECT_FALSE(watchdogFired) << "source destruction left exec running until the watchdog canceled it";
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+// Qt owns each drag and its MIME until the platform completes the transfer.
+// Offscreen rejects these drags; deferred deletion must reclaim them from both
+// possible QObject owners. Native XCB's delayed consumer is outside this test.
 TEST_F(TestClipboard, repeatedDragOutsRetainNothing) {
     Core core;
     EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
     EXPECT_TRUE(waitLoaded(core));
     const QString file = QDir(m_alpha).filePath("a.png");
-    // the drag is parented to the object that starts it, and since the
-    // clipboard and drag-and-drop left Core that is the transfer controller:
-    // counting Core's children would count nowhere a drag can land
-    QObject &owner = core.transfer();
-    const int before = owner.children().size();
+    const int before = qApp->findChildren<QDrag *>().size();
 
     for(int i = 0; i < 8; ++i)
         core.transfer().onDraggedOut({file});
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 
-    int drags = 0;
-    for(QObject *child : owner.children())
-        if(child->metaObject()->className() == QLatin1String("QDrag"))
-            ++drags;
-    EXPECT_TRUE(drags == 0) << qPrintable(
-        QStringLiteral("QDrag objects retained by the transfer controller after 8 drag-outs"));
-    EXPECT_EQ(owner.children().size(), before);
+    EXPECT_TRUE(core.findChildren<QDrag *>().isEmpty());
+    EXPECT_EQ(qApp->findChildren<QDrag *>().size(), before);
 }
 
 // The folder view's Ctrl+V: the clipboard holds file paths, the browsing

@@ -51,6 +51,9 @@ enum class PoolOwner : quint8 {
     // A save's full-quality redisplay has a required continuation; ordinary
     // Loader flight-window pruning must not drop it and strand the save.
     SaveReload,
+    // Clipboard PNGs and recovered edits are explicit outputs. They complete
+    // independently of navigation, saves and the recovery writer's queue.
+    Export,
     // Explicit full-resolution pixels requested by copy/print. This owner is
     // outside Loader's navigation window and is never pruned as preload work.
     FullPixels,

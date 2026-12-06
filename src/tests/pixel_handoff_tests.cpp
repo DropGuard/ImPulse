@@ -615,6 +615,101 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
 }
 
+TEST_F(TestPixelHandoff, ownSaveSnapshotBeforeSaverReportDefersReloadAndKeepsQueuedPixels) {
+    resetFixture();
+    const QString path = m_fixtureDir + "/own-save-before-report.png";
+    ASSERT_TRUE(writeBigImage(path, "png", QSize(16, 12)));
+    ASSERT_TRUE(writeStampedFile(path, readTestFile(path), QDateTime::currentDateTime().addSecs(-120)));
+    const qint64 originalMs = QFileInfo(path).lastModified().toMSecsSinceEpoch();
+    EngineBridge bridge;
+    WorkerPool pool(1);
+    DirectoryModel model(pool, bridge);
+    ASSERT_TRUE(model.setDirectory(m_fixtureDir));
+    ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(path) && model.listing().isSettled(), 10000);
+    QSignalBlocker notifications(&bridge);
+    EngineBridge::Snapshot snapshot;
+    ASSERT_TRUE(bridge.readSnapshot(snapshot));
+    const int index = model.listing().indexOfFile(path);
+    const auto originalEntry = model.listing().fileEntryAt(index);
+    ASSERT_EQ(originalEntry.mtimeMs, originalMs);
+    ASSERT_TRUE(model.editImage(path, [](std::shared_ptr<const QImage> source) {
+        QImage edited = *source;
+        edited.fill(Qt::blue);
+        return std::make_unique<const QImage>(std::move(edited));
+    }));
+    ASSERT_TRY_TRUE_TIMEOUT(model.hasEdit(path) && !model.editPending(path), 10000);
+    const auto draft = model.cachedImage(path);
+    ASSERT_TRUE(draft && draft->getImage());
+    const QImage expected = draft->getImage()->convertToFormat(QImage::Format_ARGB32);
+    QSignalSpy divergences(&model, &DirectoryModel::divergenceDetected);
+    QSignalSpy modified(&model, &DirectoryModel::fileModified);
+    QSignalSpy updated(&model, &DirectoryModel::imageUpdated);
+    QSignalSpy ready(&model, &DirectoryModel::imageReady);
+    QObject receiver;
+    QStringList completions;
+    std::optional<DirectoryModel::SaveResult> saved;
+    std::optional<DirectoryModel::PixelResult> pixels;
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+    const int uiDecodes = UiDecodePermit::unpermittedDecodes();
+    model.saveFile(path, path, [&](DirectoryModel::SaveResult result) {
+        EXPECT_FALSE(pixels.has_value());
+        saved = result;
+        completions.append("save");
+    });
+    model.requestFullPixels(path, &receiver, [&](DirectoryModel::PixelResult result) {
+        ASSERT_TRUE(saved.has_value());
+        EXPECT_EQ(*saved, DirectoryModel::SaveResult::Saved);
+        pixels = std::move(result);
+        completions.append("pixels");
+    });
+    ASSERT_TRUE(model.savePending(path));
+    hold.release();
+    pool.waitForOwner(PoolOwner::Saver);
+
+    // No GUI turn: the write is finished, but its receipt has not retired the
+    // draft or moved the save from Writing to Refreshing.
+    ASSERT_TRUE(model.savePending(path));
+    ASSERT_TRUE(model.hasEdit(path));
+    EXPECT_FALSE(saved.has_value());
+    EXPECT_FALSE(pixels.has_value());
+    const QFileInfo savedFile(path);
+    const qint64 savedMs = savedFile.lastModified().toMSecsSinceEpoch();
+    ASSERT_NE(savedMs, originalMs);
+    ASSERT_EQ(QImage(path).convertToFormat(QImage::Format_ARGB32), expected);
+    ASSERT_TRUE(advanceFileSnapshot(snapshot, path, savedMs, static_cast<quint64>(savedFile.size())));
+    DirectoryManagerTestPeer::publish(model.listing(), snapshot);
+    EXPECT_EQ(model.listing().fileEntryAt(index).id, originalEntry.id);
+    EXPECT_GT(model.listing().fileEntryAt(index).contentRevision, originalEntry.contentRevision);
+    EXPECT_EQ(model.listing().fileEntryAt(index).mtimeMs, savedMs);
+    EXPECT_TRUE(model.savePending(path));
+    EXPECT_TRUE(model.hasEdit(path));
+    EXPECT_EQ(model.cachedImage(path), draft);
+    EXPECT_TRUE(model.pixelsBusy());
+    EXPECT_FALSE(model.loaderBusy());
+    EXPECT_EQ(divergences.count(), 0);
+    EXPECT_EQ(modified.count(), 0);
+    EXPECT_EQ(updated.count(), 0);
+    EXPECT_EQ(ready.count(), 0);
+    EXPECT_TRUE(completions.isEmpty());
+
+    ASSERT_TRY_TRUE_TIMEOUT(saved.has_value() && pixels.has_value() && !model.editBusy() && !model.pixelsBusy() &&
+                                !model.loaderBusy(),
+                            10000);
+    EXPECT_EQ(completions, (QStringList{"save", "pixels"}));
+    EXPECT_EQ(*saved, DirectoryModel::SaveResult::Saved);
+    EXPECT_FALSE(model.hasEdit(path));
+    EXPECT_EQ(divergences.count(), 0);
+    EXPECT_EQ(modified.count(), 0);
+    EXPECT_EQ(updated.count(), 1);
+    EXPECT_EQ(ready.count(), 1);
+    EXPECT_EQ(pixels->state, FullPixelsJob::State::Ready);
+    EXPECT_FALSE(pixels->edited);
+    ASSERT_NE(pixels->pixels, nullptr);
+    EXPECT_EQ(pixels->pixels->convertToFormat(QImage::Format_ARGB32), expected);
+    EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
+}
+
 TEST_F(TestPixelHandoff, ownSaveCatchupBeforeSaveCompletionKeepsFullPixels) {
     checkOwnSaveFullPixels(OwnSavePublication::BeforeSaveCompletion);
 }

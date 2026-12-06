@@ -1532,8 +1532,112 @@ TEST_F(TestCoreNav, anOpenFromSaveCompletionKeepsTheSaveAndRetiresItsRemainingUi
     EXPECT_EQ(overlays.successCalls, successes);
 }
 
+TEST_F(TestCoreNav, aReloadCanDestroyTheCoresLastModelOwnerWhilePublishingTheFrame) {
+    settings->setUsePreloader(false);
+    const QString file = QDir(m_alpha).filePath("a.png");
+    WorkerPool pool(2);
+    ManualScheduler scheduler;
+    coretest::FakeInteractions ui;
+    ReentrantPresentationView view;
+    ReentrantPresentationOverlays overlays;
+    Core::Deps deps;
+    deps.pool = &pool;
+    deps.scheduler = &scheduler;
+    deps.headless = true;
+    deps.ui = &ui;
+    deps.view = &view;
+    deps.overlays = &overlays;
+    auto core = std::make_unique<Core>(deps);
+    QPointer<DirectoryModel> model(core->directoryModel().get());
+    const std::weak_ptr<DirectoryModel> lifetime = core->directoryModel();
+    ASSERT_TRUE(core->loadPath(file));
+    ASSERT_TRY_TRUE_TIMEOUT(core->isSettled(), 10000);
+    const int displayed = view.showImageCalls;
+    view.onNextImage = [&] {
+        core.reset();
+    };
+    core->fileOps().reloadImage();
+    ASSERT_TRY_TRUE_TIMEOUT(!core, 10000);
+    EXPECT_TRUE(model.isNull());
+    EXPECT_TRUE(lifetime.expired());
+    EXPECT_EQ(view.showImageCalls, displayed + 1);
+}
 
+TEST_F(TestCoreNav, aSavedCleanFrameCanDestroyTheCoresLastModelOwner) {
+    settings->setUsePreloader(false);
+    const QString file = QDir(m_alpha).filePath("a.png");
+    ASSERT_TRUE(makeImageFile(file, QSize(8, 5)));
+    WorkerPool pool(2);
+    ManualScheduler scheduler;
+    coretest::FakeInteractions ui;
+    ReentrantPresentationView view;
+    ReentrantPresentationOverlays overlays;
+    Core::Deps deps;
+    deps.pool = &pool;
+    deps.scheduler = &scheduler;
+    deps.headless = true;
+    deps.ui = &ui;
+    deps.view = &view;
+    deps.overlays = &overlays;
+    auto core = std::make_unique<Core>(deps);
+    QPointer<DirectoryModel> model(core->directoryModel().get());
+    const std::weak_ptr<DirectoryModel> lifetime = core->directoryModel();
+    ASSERT_TRUE(core->loadPath(file));
+    ASSERT_TRY_TRUE_TIMEOUT(core->isSettled(), 10000);
+    core->editing().rotateRight();
+    ASSERT_TRY_TRUE_TIMEOUT(core->isSettled() && model->hasEdit(file), 10000);
+    ASSERT_EQ(view.lastImageSize, QSize(5, 8));
+    view.onNextImage = [&] {
+        core.reset();
+    };
+    core->editing().saveCurrentFile();
+    ASSERT_TRY_TRUE_TIMEOUT(!core, 10000);
+    EXPECT_TRUE(model.isNull());
+    EXPECT_TRUE(lifetime.expired());
+    EXPECT_EQ(QImage(file).size(), QSize(5, 8));
+}
 
+TEST_F(TestCoreNav, savingOverASiblingCanDestroyTheLastModelOwnerDuringItsFirstRefresh) {
+    settings->setUsePreloader(false);
+    const QString source = QDir(m_alpha).filePath("a.png");
+    const QString destination = QDir(m_alpha).filePath("b.png");
+    ASSERT_TRUE(makeImageFile(source, QSize(8, 5)));
+    ASSERT_TRUE(makeImageFile(destination, QSize(3, 7)));
+    WorkerPool pool(2);
+    ManualScheduler scheduler;
+    coretest::FakeInteractions ui;
+    ReentrantPresentationView view;
+    ReentrantPresentationOverlays overlays;
+    Core::Deps deps;
+    deps.pool = &pool;
+    deps.scheduler = &scheduler;
+    deps.headless = true;
+    deps.ui = &ui;
+    deps.view = &view;
+    deps.overlays = &overlays;
+    auto core = std::make_unique<Core>(deps);
+    QPointer<DirectoryModel> model(core->directoryModel().get());
+    const std::weak_ptr<DirectoryModel> lifetime = core->directoryModel();
+    ASSERT_TRUE(core->loadPath(source));
+    ASSERT_TRY_TRUE_TIMEOUT(core->isSettled() && model->listing().containsFile(destination), 10000);
+    core->editing().rotateRight();
+    ASSERT_TRY_TRUE_TIMEOUT(core->isSettled() && model->hasEdit(source), 10000);
+    QObject receiver;
+    int refreshes = 0;
+    QObject::connect(model.data(), &DirectoryModel::imageUpdated, &receiver, [&](const QString &path) {
+        if((path == source || path == destination) && model->saveBusy() && !model->hasEdit(source)) {
+            ++refreshes;
+            core.reset();
+        }
+    });
+    core->editing().saveCurrentFileAs(destination);
+    ASSERT_TRY_TRUE_TIMEOUT(!core, 10000);
+    EXPECT_TRUE(model.isNull());
+    EXPECT_TRUE(lifetime.expired());
+    EXPECT_EQ(refreshes, 1);
+    EXPECT_EQ(QImage(source).size(), QSize(8, 5));
+    EXPECT_EQ(QImage(destination).size(), QSize(5, 8));
+}
 
 // The NavigationController pilot's payoff pin: the controller constructs,
 // attaches and walks WITHOUT Core — no crop seam, no DialogHost, no ui_

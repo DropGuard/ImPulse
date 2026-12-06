@@ -7,6 +7,7 @@ target_sources(qimgv_model PRIVATE
     editdraftstore.cpp
     editjob.cpp
     fullpixelscoordinator.cpp
+    imageexportjob.cpp
     fileopsservice.cpp
     savejob.cpp
 

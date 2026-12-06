@@ -26,6 +26,8 @@ class EditDraftStore : public QObject {
     bool flush();
     QList<RecoverableEdit> recoverable() const;
     QImage read(const QUuid &id) const;
+    // Capture a recovery read without decoding on the caller's thread.
+    QString pathOf(const QUuid &id) const;
     static bool exportNew(const QImage &pixels, const QString &destPath);
 
   signals:
@@ -41,7 +43,6 @@ class EditDraftStore : public QObject {
     void enqueue(const QUuid &id, Change change);
     void drain();
     bool apply(const QUuid &id, const Change &change) const;
-    QString pathOf(const QUuid &id) const;
 
     WorkerPool &m_pool;
     const QString m_dir;

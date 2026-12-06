@@ -13,6 +13,7 @@
 #include "documentinput.h"
 #include "editdraftstore.h"
 #include "fullpixelscoordinator.h"
+#include "imageexportjob.h"
 #include "savejob.h"
 #include "scaler/scaler.h"
 #include "loader/loader.h"
@@ -119,7 +120,17 @@ class DirectoryModel : public QObject {
     bool saveBusy() const;
     void discardEdit(const QString &filePath);
     QList<RecoverableEdit> recoverableEdits() const;
-    bool exportRecoveredEdit(const QUuid &id, const QString &destPath);
+    // Output stays pending until its queued result is applied. Explicit
+    // exports finish even when the receiver disappears; only notification
+    // depends on the receiver. Temporary artifacts own their file's cleanup.
+    bool exportBusy() const {
+        return m_exportsInFlight != 0;
+    }
+    using ExportCompletion = std::function<void(ImageExportJob::Artifact)>;
+    void exportTemporaryPng(std::shared_ptr<const QImage> pixels, const QString &directory, int quality,
+                            QObject *receiver, ExportCompletion completion);
+    void exportRecoveredEdit(const QUuid &id, const QString &destPath, QObject *receiver,
+                             std::function<void(bool)> completion);
 
     void unload(const QString &filePath);
     bool isLoaded(int index) const;
@@ -212,35 +223,49 @@ class DirectoryModel : public QObject {
         EntryRef requested;
         std::variant<EditKeystroke, Continuation, SaveStep, FullPixelsStep> action;
     };
+    struct EditFlight {
+        TaskTicket ticket;
+        DocumentInput::InputVersion input;
+        bool firstEdit = false;
+    };
+    struct SaveWriting {
+        QUuid draftId;
+        std::shared_ptr<const QImage> pixels;
+        QSet<QString> changedPaths;
+    };
+    struct SaveRefreshing {
+        SaveResult result = SaveResult::Failed;
+        SaveJob::Receipt receipt;
+        QSet<QString> paths;
+    };
+    struct SaveFlight {
+        TaskTicket ticket;
+        DocumentInput::InputVersion input;
+        bool replacingSource = false;
+        QString destination;
+        SaveCompletion completed;
+        std::variant<SaveWriting, SaveRefreshing> phase;
+    };
     struct EditPipeline {
         EditPipeline(EntryRef requested, const QString &path) : context(requested, path) {
+        }
+        bool hasActiveStep() const {
+            return !std::holds_alternative<std::monostate>(active);
         }
         OperationContext context;
         std::deque<EditStep> queued;
         std::deque<EditStep> reentrant;
+        std::variant<std::monostate, EditFlight, SaveFlight> active;
         bool dispatching = false;
         bool inContinuation = false;
         unsigned deliveries = 0;
     };
     QHash<QString, std::shared_ptr<EditPipeline>> m_editPipelines;
     unsigned m_editDeliveries = 0;
-    struct EditFlight {
-        TaskTicket ticket;
-        bool firstEdit = false;
-        DocumentInput::InputVersion input;
-        bool saving = false;
-        bool replacingSource = false;
-        SaveJob::Receipt saveReceipt;
-        QUuid draftId;
-        QString destination;
-        std::shared_ptr<const QImage> savedPixels;
-        SaveCompletion completed;
-        QSet<QString> changedPaths;
-        QSet<QString> refreshingPaths;
-        std::optional<SaveResult> saveResult;
-    };
-    QHash<QString, EditFlight> m_editFlights;
     quint64 m_nextEditTicket = 0;
+    int m_exportsInFlight = 0;
+    QSet<QUuid> m_exportingDrafts;
+    void submitExport(ImageExportJob::Request request, ExportCompletion completion);
     // the full-pixels flights, as their own owner; declared last so its pool
     // drain (its destructor) runs first when this object dies
     FullPixelsCoordinator m_fullPixels;
@@ -256,15 +281,15 @@ class DirectoryModel : public QObject {
     // caller keeps its own refusal action; nullopt means refuse.
     std::optional<DocumentInput::InputVersion> boundInput(const QString &path, OperationContext &context,
                                                           EntryRef requested) const;
-    bool startEdit(const QString &path, EditTransform transform, OperationContext &context, EntryRef requested);
-    void startSave(const QString &path, const QString &destination, SaveCompletion completion,
-                   OperationContext &context, EntryRef requested);
+    bool startEdit(const QString &path, EditTransform transform, EditPipeline &pipeline, EntryRef requested);
+    void startSave(const QString &path, const QString &destination, SaveCompletion completion, EditPipeline &pipeline,
+                   EntryRef requested);
     void onSaveFinished(quint64 ticket, const QString &path, SaveResult result, SaveJob::Receipt receipt);
     void reloadSaveImage(quint64 ticket, const QString &path, const QString &changed);
     bool saveRefreshPending(const QString &path) const;
-    // the flight this report still belongs to: found by path, held only while
-    // the ticket matches - null when the report is a stale one
-    EditFlight *flightFor(const QString &path, quint64 ticket);
+    bool deferSaveRefresh(const QString &path);
+    // Save reports must still name this pipeline's active save and ticket.
+    SaveFlight *saveFor(const QString &path, quint64 ticket);
     // One judgment, one spelling: the path's redisplay is spoken for — a save
     // flight still owes the file its refresh, or a reload is in flight. Every
     // frame delivery and every new decode request asks this first; a delivery
