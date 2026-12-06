@@ -148,26 +148,24 @@ void DirectoryPresenter::generateThumbnails(const QList<int> &indexes, int size,
             m_thumbnailer.getThumbnailAsync(m_model->listing().filePathAt(i), size, crop, force);
         return;
     }
+    const QColor iconColor = settings->colorScheme().icons;
     for(int i : indexes) {
         if(isDirRow(i)) {
-            // tmp ------------------------------------------------------------
-            // gen thumb for a directory
-            // TODO: optimize & move dir icon loading to shared res; then overlay
-            // the mini-thumbs on top (similar to dolphin)
-            QSvgRenderer svgRenderer;
-            svgRenderer.load(QString(":/res/icons/common/other/folder32-scalable.svg"));
-            int factor = (size * 0.90f) / svgRenderer.defaultSize().width();
-            QImage *image = new QImage(svgRenderer.defaultSize() * factor, QImage::Format_ARGB32);
-            image->fill(Qt::transparent);
-            QPainter pixPainter(image);
-            svgRenderer.render(&pixPainter);
-            pixPainter.end();
-
-            ImageLib::recolor(*image, settings->colorScheme().icons);
-
-            std::shared_ptr<Thumbnail> thumb(
-                new Thumbnail(m_model->listing().dirNameAt(i), "Folder", size, std::shared_ptr<QImage>(image)));
-            // ^----------------------------------------------------------------
+            if(!m_directoryIcon || m_directoryIconSize != size || m_directoryIconColor != iconColor) {
+                QSvgRenderer svgRenderer;
+                svgRenderer.load(QString(":/res/icons/common/other/folder32-scalable.svg"));
+                int factor = (size * 0.90f) / svgRenderer.defaultSize().width();
+                auto image = std::make_shared<QImage>(svgRenderer.defaultSize() * factor, QImage::Format_ARGB32);
+                image->fill(Qt::transparent);
+                QPainter pixPainter(image.get());
+                svgRenderer.render(&pixPainter);
+                pixPainter.end();
+                ImageLib::recolor(*image, iconColor);
+                m_directoryIcon = std::move(image);
+                m_directoryIconSize = size;
+                m_directoryIconColor = iconColor;
+            }
+            auto thumb = std::make_shared<Thumbnail>(m_model->listing().dirNameAt(i), "Folder", size, m_directoryIcon);
             m_view->setThumbnail(i, thumb);
         } else {
             m_thumbnailer.getThumbnailAsync(m_model->listing().filePathAt(rowToFileIndex(i)), size, crop, force);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QColor>
 #include <QObject>
 #include <QPointer>
 #include <functional>
@@ -109,5 +110,9 @@ class DirectoryPresenter : public QObject {
         quint64 contentRevision = 0;
     };
     QList<ViewEntry> m_rows;
+    // Rows keep their own Thumbnail metadata while sharing one rendered icon.
+    std::shared_ptr<QImage> m_directoryIcon;
+    int m_directoryIconSize = 0;
+    QColor m_directoryIconColor;
     bool m_showDirs;
 };

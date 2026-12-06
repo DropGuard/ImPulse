@@ -1,9 +1,12 @@
 #include "gtest_qt.h"
+#include <cmath>
 #include <utility>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QApplication>
 
 #include "core_test_helpers.h"
+#include "gui/customwidgets/thumbnailmodel.h"
 #include "testhelpers.h"
 #include "core.h"
 #include "settings.h"
@@ -63,6 +66,149 @@ class CountingStripProxy : public ThumbnailStrip {
 };
 
 } // namespace coretest
+
+TEST_F(TestPresenter, directoryThumbnailsShareImageAcrossRowsAndRequests) {
+    const int originalSize = settings->panelPreviewsSize();
+    const auto restoreSize = qScopeGuard([&] {
+        settings->setPanelPreviewsSize(originalSize);
+    });
+    settings->setPanelPreviewsSize(96);
+
+    WorkerPool pool(2);
+    auto model = std::make_shared<DirectoryModel>(pool, EngineBridge::instance());
+    ASSERT_TRUE(model->setDirectory(m_base));
+    ASSERT_TRY_TRUE_TIMEOUT(model->listing().isSettled(), 10000);
+    const int alphaRow = model->listing().indexOfDir(m_alpha);
+    const int betaRow = model->listing().indexOfDir(m_beta);
+    ASSERT_GE(alphaRow, 0);
+    ASSERT_GE(betaRow, 0);
+
+    ThumbnailStrip view;
+    Thumbnailer thumbnailer(pool);
+    DirectoryPresenter presenter(thumbnailer);
+    presenter.setShowDirs(true);
+    presenter.setView(&view);
+    presenter.setModel(model);
+    auto *thumbnails = qobject_cast<ThumbnailModel *>(view.model());
+    ASSERT_NE(thumbnails, nullptr);
+    const int size = static_cast<int>(std::floor(view.thumbnailSize() * qApp->devicePixelRatio()));
+
+    emit view.thumbnailsRequested({alphaRow, betaRow}, size, false, false);
+    const auto alpha = thumbnails->rowAt(alphaRow).thumbnail;
+    const auto beta = thumbnails->rowAt(betaRow).thumbnail;
+    ASSERT_TRUE(alpha);
+    ASSERT_TRUE(beta);
+    ASSERT_TRUE(alpha->image());
+    ASSERT_TRUE(beta->image());
+    ASSERT_FALSE(alpha->image()->isNull());
+    ASSERT_FALSE(beta->image()->isNull());
+    EXPECT_EQ(alpha->name(), QStringLiteral("alpha"));
+    EXPECT_EQ(beta->name(), QStringLiteral("beta"));
+    EXPECT_EQ(alpha->size(), size);
+    EXPECT_EQ(beta->size(), size);
+    EXPECT_NE(alpha, beta);
+    EXPECT_EQ(alpha->image(), beta->image());
+    EXPECT_EQ(alpha->image()->constBits(), beta->image()->constBits());
+
+    emit view.thumbnailsRequested({betaRow}, size, true, true);
+    const auto requestedAgain = thumbnails->rowAt(betaRow).thumbnail;
+    ASSERT_TRUE(requestedAgain);
+    ASSERT_TRUE(requestedAgain->image());
+    EXPECT_NE(requestedAgain, beta);
+    EXPECT_EQ(requestedAgain->name(), QStringLiteral("beta"));
+    EXPECT_EQ(requestedAgain->image(), alpha->image());
+    EXPECT_EQ(requestedAgain->image()->constBits(), alpha->image()->constBits());
+    EXPECT_EQ(thumbnails->rowAt(alphaRow).thumbnail, alpha);
+}
+
+TEST_F(TestPresenter, directoryThumbnailsRefreshImageForSizeAndIconColor) {
+    const int originalSize = settings->panelPreviewsSize();
+    const auto originalColors = settings->colorScheme();
+    const auto restoreSettings = qScopeGuard([&] {
+        settings->setPanelPreviewsSize(originalSize);
+        settings->setColorScheme(originalColors);
+    });
+    settings->setPanelPreviewsSize(96);
+    auto colors = originalColors;
+    colors.icons = QColor(0x27, 0x6f, 0xab);
+    settings->setColorScheme(colors);
+
+    WorkerPool pool(2);
+    auto model = std::make_shared<DirectoryModel>(pool, EngineBridge::instance());
+    ASSERT_TRUE(model->setDirectory(m_base));
+    ASSERT_TRY_TRUE_TIMEOUT(model->listing().isSettled(), 10000);
+    const int alphaRow = model->listing().indexOfDir(m_alpha);
+    const int betaRow = model->listing().indexOfDir(m_beta);
+    ASSERT_GE(alphaRow, 0);
+    ASSERT_GE(betaRow, 0);
+
+    ThumbnailStrip view;
+    Thumbnailer thumbnailer(pool);
+    DirectoryPresenter presenter(thumbnailer);
+    presenter.setShowDirs(true);
+    presenter.setView(&view);
+    presenter.setModel(model);
+    auto *thumbnails = qobject_cast<ThumbnailModel *>(view.model());
+    ASSERT_NE(thumbnails, nullptr);
+    const auto requestedSize = [&] {
+        return static_cast<int>(std::floor(view.thumbnailSize() * qApp->devicePixelRatio()));
+    };
+    const int firstSize = requestedSize();
+    emit view.thumbnailsRequested({alphaRow, betaRow}, firstSize, false, false);
+    const auto firstThumbnail = thumbnails->rowAt(alphaRow).thumbnail;
+    ASSERT_TRUE(firstThumbnail);
+    const auto firstImage = firstThumbnail->image();
+    ASSERT_TRUE(firstImage);
+    ASSERT_FALSE(firstImage->isNull());
+    const QSize firstImageSize = firstImage->size();
+    const QColor firstColor = colors.icons;
+    EXPECT_EQ(firstImage->pixelColor(firstImage->width() / 2, firstImage->height() / 2), firstColor);
+
+    settings->setPanelPreviewsSize(192);
+    view.readSettings();
+    const int largerSize = requestedSize();
+    ASSERT_GT(largerSize, firstSize);
+    emit view.thumbnailsRequested({alphaRow, betaRow}, largerSize, false, false);
+    const auto largerThumbnail = thumbnails->rowAt(alphaRow).thumbnail;
+    const auto largerBeta = thumbnails->rowAt(betaRow).thumbnail;
+    ASSERT_TRUE(largerThumbnail);
+    ASSERT_TRUE(largerBeta);
+    const auto largerImage = largerThumbnail->image();
+    ASSERT_TRUE(largerImage);
+    ASSERT_FALSE(largerImage->isNull());
+    EXPECT_EQ(largerThumbnail->name(), QStringLiteral("alpha"));
+    EXPECT_EQ(largerBeta->name(), QStringLiteral("beta"));
+    EXPECT_EQ(largerThumbnail->size(), largerSize);
+    EXPECT_EQ(largerBeta->size(), largerSize);
+    EXPECT_NE(largerThumbnail, largerBeta);
+    EXPECT_NE(largerImage->constBits(), firstImage->constBits());
+    EXPECT_GT(largerImage->width(), firstImageSize.width());
+    EXPECT_GT(largerImage->height(), firstImageSize.height());
+    EXPECT_EQ(largerImage, largerBeta->image());
+    EXPECT_EQ(largerImage->pixelColor(largerImage->width() / 2, largerImage->height() / 2), firstColor);
+
+    colors.icons = QColor(0xb4, 0x53, 0x2d);
+    settings->setColorScheme(colors);
+    emit view.thumbnailsRequested({alphaRow, betaRow}, largerSize, false, false);
+    const auto recoloredThumbnail = thumbnails->rowAt(alphaRow).thumbnail;
+    const auto recoloredBeta = thumbnails->rowAt(betaRow).thumbnail;
+    ASSERT_TRUE(recoloredThumbnail);
+    ASSERT_TRUE(recoloredBeta);
+    const auto recoloredImage = recoloredThumbnail->image();
+    ASSERT_TRUE(recoloredImage);
+    ASSERT_FALSE(recoloredImage->isNull());
+    EXPECT_EQ(recoloredThumbnail->name(), QStringLiteral("alpha"));
+    EXPECT_EQ(recoloredBeta->name(), QStringLiteral("beta"));
+    EXPECT_EQ(recoloredThumbnail->size(), largerSize);
+    EXPECT_NE(recoloredThumbnail, recoloredBeta);
+    EXPECT_EQ(recoloredImage, recoloredBeta->image());
+    EXPECT_NE(recoloredImage->constBits(), largerImage->constBits());
+    EXPECT_EQ(recoloredImage->size(), largerImage->size());
+    EXPECT_EQ(recoloredImage->pixelColor(recoloredImage->width() / 2, recoloredImage->height() / 2), colors.icons);
+    EXPECT_EQ(firstImage->size(), firstImageSize);
+    EXPECT_EQ(firstImage->pixelColor(firstImage->width() / 2, firstImage->height() / 2), firstColor);
+    EXPECT_EQ(largerImage->pixelColor(largerImage->width() / 2, largerImage->height() / 2), firstColor);
+}
 
 TEST_F(TestPresenter, presenterSetViewTwiceKeepsTheFirstBinding) {
     WorkerPool pool(2);
