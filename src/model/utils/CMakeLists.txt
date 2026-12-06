@@ -1,7 +1,7 @@
 ## SOURCES FOR QIMGV UTILITY CLASSES
 
 target_sources(qimgv_model PRIVATE
-    cmdoptionsrunner.cpp
+    buildoptions.cpp
     filelog.cpp
     folderend.cpp
     imagefactory.cpp

@@ -12,7 +12,7 @@
 #include "settings.h"
 #include "components/actionmanager/actionmanager.h"
 #include "utils/inputmap.h"
-#include "utils/cmdoptionsrunner.h"
+#include "utils/buildoptions.h"
 #include "sharedresources.h"
 #include "proxystyle.h"
 #include "core.h"
@@ -81,6 +81,8 @@ int main(int argc, char *argv[]) {
         {"build-options", QCoreApplication::translate("main", "Show build options.")},
     });
     parser.process(a);
+    if(parser.isSet("build-options"))
+        QCommandLineParser::showMessageAndExit(QCommandLineParser::MessageType::Information, buildOptionsText(), 0);
 
     // use some style workarounds
     a.setStyle(new ProxyStyle);
@@ -123,12 +125,6 @@ int main(int argc, char *argv[]) {
 
     atexit(saveSettings);
     qDebug() << "[probe] message right after install";
-
-    if(parser.isSet("build-options")) {
-        CmdOptionsRunner r;
-        QTimer::singleShot(0, &r, &CmdOptionsRunner::showBuildOptions);
-        return a.exec();
-    }
 
     // -----------------------------------------------------------------------------
 

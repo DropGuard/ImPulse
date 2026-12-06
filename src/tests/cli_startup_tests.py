@@ -24,10 +24,16 @@ class CliStartupTests(unittest.TestCase):
             ('XDG_DATA_HOME', 'data'),
             ('XDG_RUNTIME_DIR', 'runtime'),
             ('QIMGV_CONF_DIR', 'conf'),
+            ('QIMGV_CACHE_DIR', 'app-cache'),
+            ('USERPROFILE', 'home'),
+            ('APPDATA', 'roaming'),
+            ('LOCALAPPDATA', 'local'),
         ):
             path = self.root / directory
-            path.mkdir(mode=0o700)
+            path.mkdir(mode=0o700, exist_ok=True)
             self.environment[variable] = str(path)
+        for variable in ('QIMGV_DEBUG', 'QIMGV_STALL_MS', 'QT_MESSAGE_PATTERN'):
+            self.environment.pop(variable, None)
         self.environment.update(QT_QPA_PLATFORM='offscreen', QT_FATAL_WARNINGS='1',
                                 QT_FORCE_STDERR_LOGGING='1', QT_LOGGING_RULES='')
 
@@ -37,9 +43,9 @@ class CliStartupTests(unittest.TestCase):
         self.assertEqual(result.returncode, exit_code,
                          (arguments, result.stdout, result.stderr))
         self.assertNotIn(b'QThreadStorage', result.stderr)
-        # None of these commands needs to load or save the user's settings.
-        self.assertEqual(list((self.root / 'conf').iterdir()), [])
-        self.assertFalse((self.root / 'config' / 'ImPulse').exists())
+        # Information queries must not initialize settings, logs or cache migration.
+        for directory in ('conf', 'app-cache', 'config', 'cache', 'data', 'roaming', 'local'):
+            self.assertEqual(list((self.root / directory).iterdir()), [], directory)
         if exit_code == 0:
             self.assertEqual(result.stderr, b'')
         else:
@@ -49,7 +55,7 @@ class CliStartupTests(unittest.TestCase):
     def test_version_alias_and_precedence(self):
         version = self.run_cli('--version').stdout
         self.assertRegex(version, rb'^impulse [0-9]+\.[0-9]+\.[0-9]+\r?\n$')
-        for arguments in (('-v',), ('--version', '--help')):
+        for arguments in (('-v',), ('--version', '--help'), ('--version', '--build-options')):
             with self.subTest(arguments=arguments):
                 self.assertEqual(self.run_cli(*arguments).stdout, version)
 
@@ -58,13 +64,18 @@ class CliStartupTests(unittest.TestCase):
         self.assertIn(b'--build-options', help_text)
         self.assertIn(b'File or directory path.', help_text)
         self.assertEqual(self.run_cli('--help', '--help-all').stdout, help_text)
+        self.assertEqual(self.run_cli('--build-options', '--help').stdout, help_text)
         all_help = self.run_cli('--help-all').stdout
         self.assertIn(b'--build-options', all_help)
         self.assertIn(b'-platform', all_help)
         self.assertGreater(len(all_help), len(help_text))
 
+    def test_build_options_exits_without_initializing_application_services(self):
+        result = self.run_cli('--build-options')
+        self.assertRegex(result.stdout, rb'^Enabled build options:\r?\n(?:    (?:USE_[A-Z0-9_]+|--)\r?\n)+$')
+
     def test_invalid_option_precedes_version(self):
-        result = self.run_cli('--version', '--definitely-invalid-impulse-option', exit_code=1)
+        result = self.run_cli('--version', '--build-options', '--definitely-invalid-impulse-option', exit_code=1)
         self.assertIn(b'definitely-invalid-impulse-option', result.stderr)
 
 
