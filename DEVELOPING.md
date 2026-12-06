@@ -426,14 +426,68 @@ The `tsan` preset uses the third-party suppression baseline in
 failure. `cmake --preset miri` followed by the `check-miri` build preset runs
 the Rust pure-layer checks through the same CTest graph.
 
-## AppImage
+## Release packages
 
-The `appimage` job in `.github/workflows/ci.yml` builds the self-contained
-bundle; the workflow file, not this section, is the truth about its container,
-its Qt and its triggers. Everything rides inside: the engine, OpenCV, exiv2 and
-libmpv.
+The `appimage` job in `.github/workflows/ci.yml` builds the Linux bundle,
+including the engine, OpenCV, exiv2, libmpv and the standalone mpv used for
+thumbnail extraction. Translations live beside the bundled executable. The
+workflow declares the container, Qt version and triggers.
 
-A tag push lands a **draft** release with `ImPulse-<version>-x86_64.AppImage`
-and its sha256; the tag must match the version in `src/base/appversion.cpp`.
-Publish the draft only after the bundle has started on a real desktop, the one
-check CI cannot do (`gh release edit <tag> --draft=false`).
+Windows releases are x64 Inno Setup installers. Run
+`ImPulse-<version>-windows-x86_64-setup.exe` to install for the current user;
+the default location is `%LOCALAPPDATA%\Programs\ImPulse` and no administrator
+rights are required. To upgrade, close ImPulse and run the newer installer
+using the same destination. Uninstall through Windows Settings' installed apps
+list. Upgrades and uninstalls preserve settings, cache and drafts beside the
+installed executable (`bin/conf` and `bin/cache`); the installer does not
+register file associations.
+
+Building the installer uses the ordinary clang64 dependencies, plus Qt Tools
+(`windeployqt`), LLVM Tools (`llvm-readobj`), Python and the official Inno Setup
+compiler. Make `ISCC.exe` available on `PATH`, or set `ISCC` to its full Windows
+path. CI resolves a preinstalled compiler, installs `innosetup` with Chocolatey
+if necessary, and passes `ISCC` to the MSYS2 packaging step. In an MSYS2 clang64
+shell:
+
+```bash
+cmake --preset windows-clang64
+cmake --build --preset check-windows-clang64 --parallel 4
+cmake --build --preset package-windows-clang64 --parallel 4
+```
+
+The normal `check-windows-clang64` entry runs the full project gate once.
+`package-windows-clang64` keeps the `windows-package` target and reuses the
+binaries from that build; it does not run `check`, CTest or the lint gate again.
+Packaging creates
+`build/windows-clang64/dist/ImPulse-<version>-windows-x86_64-setup.exe`, its
+`.exe.sha256` checksum and a `.verification.json` report. The `windows-installer`
+CI artifact contains only those release files.
+
+The installed application includes Qt plugins, translations, mpv, dependency
+and license inventories, Rust dependency notices and the source revision.
+Package-provided license files are copied from the installed MSYS2 prefix in
+one batch. Supplemental texts for packages that omit them live in
+`packaging/windows/notices`, with a small package-to-file index. Rust notices
+come from Cargo's locked offline dependency graph and the selected toolchain.
+Packaging does not download source archives, interpret SPDX expressions or
+maintain a second dependency lockfile.
+
+Packaging checks every bundled PE import against the clang64 prefix and an
+explicit list of Windows system libraries. It installs into a fresh path
+containing spaces and runs without the developer toolchain on `PATH`: version,
+image codecs, translations, player DLL loading and actual mpv frame extraction.
+A missing-Qt negative check confirms the runtime test detects an incomplete
+installation. The package verification also exercises upgrade and uninstall.
+`-DQIMGV_PACKAGE_NATIVE_TEST=ON` checks visible Windows startup; this requires a
+desktop and is enabled on the Windows CI runner. Headless builds still run
+all other package checks.
+
+The main CI calls the Windows workflow for pull requests and tags. A tag must
+match `src/base/appversion.cpp`; `scripts/release_version.py` supplies the
+version to both packages. Only after the Linux and Windows gates and packages
+succeed does CI create a **draft** release containing the AppImage and Windows
+installer from `windows-installer`, their checksums and verification evidence,
+and an archive of the exact tagged source. A rerun may update draft assets;
+published release assets are left alone. Publish the draft after checking the
+AppImage and the installed Windows application on real desktops, including
+image navigation and video playback (`gh release edit <tag> --draft=false`).

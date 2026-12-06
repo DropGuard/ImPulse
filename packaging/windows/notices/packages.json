@@ -1,0 +1,180 @@
+{
+  "ffmpeg": {
+    "files": [
+      "common/GPL-3.0-or-later.txt"
+    ]
+  },
+  "fftw": {
+    "files": [
+      "common/GPL-2.0-or-later.txt"
+    ]
+  },
+  "gmp": {
+    "files": [
+      "native/gmp/README",
+      "native/gmp/COPYINGv2",
+      "native/gmp/COPYING",
+      "native/gmp/COPYING.LESSERv3",
+      "native/gmp/COPYINGv3"
+    ],
+    "sources": [
+      "https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz"
+    ]
+  },
+  "gnutls": {
+    "files": [
+      "common/GPL-3.0-or-later.txt",
+      "common/LGPL-2.1-or-later.txt"
+    ]
+  },
+  "icu": {
+    "files": [
+      "common/ICU.txt"
+    ]
+  },
+  "lame": {
+    "files": [
+      "native/lame/LICENSE",
+      "native/lame/README",
+      "native/lame/COPYING"
+    ],
+    "sources": [
+      "https://downloads.sourceforge.net/lame/lame-4.0.tar.gz"
+    ]
+  },
+  "libass": {
+    "files": [
+      "common/ISC.txt"
+    ]
+  },
+  "libcaca": {
+    "files": [
+      "native/libcaca/COPYING.ISC",
+      "native/libcaca/COPYING.GPL",
+      "native/libcaca/COPYING",
+      "native/libcaca/COPYING.LGPL"
+    ],
+    "sources": [
+      "https://github.com/cacalabs/libcaca/releases/download/v0.99.beta20/libcaca-0.99.beta20.tar.gz"
+    ]
+  },
+  "libcdio": {
+    "files": [
+      "common/GPL-3.0-or-later.txt"
+    ]
+  },
+  "libcdio-paranoia": {
+    "files": [
+      "common/GPL-2.0-or-later.txt"
+    ]
+  },
+  "libidn2": {
+    "files": [
+      "common/GPL-2.0-or-later.txt",
+      "common/LGPL-3.0-or-later.txt"
+    ]
+  },
+  "libssh": {
+    "files": [
+      "common/LGPL-2.1-or-later.txt"
+    ]
+  },
+  "libtheora": {
+    "files": [
+      "common/BSD-3-Clause.txt"
+    ]
+  },
+  "libvorbis": {
+    "files": [
+      "native/libvorbis/COPYING"
+    ],
+    "sources": [
+      "https://downloads.xiph.org/releases/vorbis/libvorbis-1.3.7.tar.gz"
+    ]
+  },
+  "libvpx": {
+    "files": [
+      "common/BSD-3-Clause.txt"
+    ]
+  },
+  "libx264": {
+    "files": [
+      "native/libx264/COPYING"
+    ],
+    "sources": [
+      "https://codeload.github.com/mirror/x264/tar.gz/b35605ace3ddf7c1a5d67a2eb553f034aef41d55"
+    ]
+  },
+  "luajit": {
+    "files": [
+      "common/MIT.txt"
+    ]
+  },
+  "lz4": {
+    "files": [
+      "common/BSD-2-Clause.txt",
+      "common/GPL-2.0-or-later.txt"
+    ]
+  },
+  "mpv": {
+    "files": [
+      "common/GPL-2.0-or-later.txt"
+    ]
+  },
+  "nettle": {
+    "files": [
+      "common/GPL-2.0-or-later.txt",
+      "common/LGPL-3.0-or-later.txt"
+    ]
+  },
+  "openal": {
+    "files": [
+      "common/GPL-2.0-or-later.txt"
+    ]
+  },
+  "opencore-amr": {
+    "files": [
+      "native/opencore-amr/LICENSE",
+      "native/opencore-amr/opencore/NOTICE",
+      "native/opencore-amr/opencore/codecs_v2/audio/gsm_amr/patent_disclaimer.txt"
+    ],
+    "sources": [
+      "https://deb.debian.org/debian/pool/main/o/opencore-amr/opencore-amr_0.1.6.orig.tar.gz"
+    ]
+  },
+  "p11-kit": {
+    "files": [
+      "common/BSD-3-Clause.txt"
+    ]
+  },
+  "rtmpdump": {
+    "files": [
+      "common/GPL-2.0-or-later.txt",
+      "common/LGPL-2.1-or-later.txt"
+    ]
+  },
+  "x265": {
+    "files": [
+      "native/x265/source/dynamicHDR10/LICENSE.txt",
+      "native/x265/source/dynamicHDR10/json11/LICENSE.txt",
+      "native/x265/COPYING"
+    ],
+    "sources": [
+      "https://github.com/Multicorewareinc/x265/releases/download/4.3/x265_4.3.tar.gz"
+    ]
+  },
+  "xvidcore": {
+    "files": [
+      "native/xvidcore/LICENSE",
+      "native/xvidcore/vfw/LICENSE"
+    ],
+    "sources": [
+      "https://downloads.xvid.com/downloads/xvidcore-1.3.7.tar.bz2"
+    ]
+  },
+  "zimg": {
+    "files": [
+      "common/WTFPL.txt"
+    ]
+  }
+}

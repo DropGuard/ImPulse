@@ -19,7 +19,6 @@ set(TS_FILES
     "ja_JP.ts"
 )
 list(TRANSFORM TS_FILES PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/res/translations/)
-set_source_files_properties(${TS_FILES} PROPERTIES OUTPUT_LOCATION ${PROJECT_BINARY_DIR}/src/translations)
 
 # ADD EXECUTABLE
 # main.cpp alone: everything else is the layer libraries below, which the test
@@ -27,13 +26,16 @@ set_source_files_properties(${TS_FILES} PROPERTIES OUTPUT_LOCATION ${PROJECT_BIN
 add_executable(qimgv
     main.cpp
     qimgv.rc
-    ${QM_FILES}
 )
 
 # 1. 'qimgv_lupdate' updates the .ts files (run it manually)
 # 2. .ts are compiled to .qm by qt_add_lrelease
 qt_add_lupdate(qimgv TS_FILES ${TS_FILES})
-qt_add_lrelease(qimgv TS_FILES ${TS_FILES})
+qt_add_lrelease(qimgv
+    TS_FILES ${TS_FILES}
+    QM_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/translations"
+    QM_FILES_OUTPUT_VARIABLE QM_FILES
+)
 
 # ADD SOURCES
 # The application is a stack of STATIC libraries, one per layer. Each layer is
@@ -277,10 +279,10 @@ install(FILES distrib/impulse.appdata.xml DESTINATION ${CMAKE_INSTALL_DATAROOTDI
 
 # Install internationalization language files
 if(WIN32)
-    install(DIRECTORY "${PROJECT_BINARY_DIR}/src/translations" DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    install(FILES ${QM_FILES} DESTINATION "${CMAKE_INSTALL_BINDIR}/translations")
 else()
     ADD_DEFINITIONS(-DTRANSLATIONS_PATH="${CMAKE_INSTALL_FULL_DATAROOTDIR}/impulse/translations")
-    install(DIRECTORY "${PROJECT_BINARY_DIR}/src/translations" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/impulse")
+    install(FILES ${QM_FILES} DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/impulse/translations")
 endif()
 
 # uninstall target

@@ -17,8 +17,31 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: validate the application version before building
+        id: version
+        shell: bash
+        run: |
+          args=()
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then args=(--tag "$GITHUB_REF_NAME"); fi
+          version=$(python3 scripts/release_version.py "${args[@]}")
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: version
+    uses: ./.github/workflows/windows-ci.yml
+
   build-test:
+    needs: version
     # The same distribution the tree is developed on. Everything below used to
     # be a workaround for running an older one: Qt from aqtinstall because
     # noble's apt Qt is 6.4, clang-format from LLVM's repo because noble ships
@@ -134,18 +157,12 @@ jobs:
           ctest --preset miri -R '^MIRI$'
 
   appimage:
-    # A self-contained Linux bundle: Qt 6.9, OpenCV, exiv2, libmpv and the
-    # engine are all inside, so the user's distribution does not matter. The
-    # 22.04 base is the glibc floor the bundle inherits (glibc is forward
-    # compatible only) — it covers Debian 12+ and Ubuntu 22.04+.
+    # Build against 22.04; real desktop checks still decide platform support.
+    needs: [version, build-test]
     if: >-
       github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
       startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    permissions:
-      # only the release step below consumes this, and only a tag push reaches
-      # it; job level is the finest scope GitHub offers
-      contents: write
     container:
       image: ubuntu:22.04
     steps:
@@ -177,19 +194,18 @@ jobs:
           cmake --build --preset appimage --parallel "$(nproc)"
       - name: assemble the AppDir
         run: |
-          VERSION=$(grep -oP 'appVersion\(\K[0-9,]+' src/base/appversion.cpp | tr ',' '.')
           APPDIR=AppDir
           mkdir -p "$APPDIR/usr/bin/plugins" \
                    "$APPDIR/usr/share/applications" \
                    "$APPDIR/usr/share/metainfo" \
                    "$APPDIR/usr/share/icons/hicolor/scalable/apps" \
-                   "$APPDIR/usr/share/impulse/translations"
-          cp build/appimage/src/impulse "$APPDIR/usr/bin/"
+                   "$APPDIR/usr/bin/translations"
+          cp build/appimage/src/impulse /usr/bin/mpv "$APPDIR/usr/bin/"
           cp build/appimage/plugins/player_mpv/player_mpv.so "$APPDIR/usr/bin/plugins/"
           cp src/distrib/impulse.desktop "$APPDIR/usr/share/applications/"
           cp src/distrib/impulse.appdata.xml "$APPDIR/usr/share/metainfo/"
           cp src/distrib/hicolor/scalable/apps/impulse.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/"
-          cp build/appimage/src/translations/*.qm "$APPDIR/usr/share/impulse/translations/"
+          cp build/appimage/src/translations/*.qm "$APPDIR/usr/bin/translations/"
       - name: linuxdeploy with the Qt plugin deployer (one 6.10.2 world inside)
         run: |
           curl -sL --retry 5 --retry-all-errors -o linuxdeploy.AppImage \
@@ -214,7 +230,10 @@ jobs:
           # be requested explicitly or the bundle is X11-only and the smoke
           # dies with "Available platform plugins are: xcb"
           export EXTRA_PLATFORM_PLUGINS="libqwayland-egl.so;libqwayland-generic.so;libqoffscreen.so"
-          ./linuxdeploy.AppImage --appdir AppDir --plugin qt
+          sha256sum linuxdeploy.AppImage linuxdeploy-plugin-qt.AppImage appimagetool.AppImage > appimage-build-tools.sha256
+          dpkg-query -W > appimage-build-environment.txt
+          ./linuxdeploy.AppImage --appdir AppDir --plugin qt \
+            --executable AppDir/usr/bin/mpv --library AppDir/usr/bin/plugins/player_mpv.so
           cat AppDir/usr/bin/qt.conf
           # linuxdeploy's --exclude-library matches exact sonames only, so the
           # system-provided libraries ride the closure and are deleted here:
@@ -225,36 +244,69 @@ jobs:
                 AppDir/usr/lib/libstdc++.so*
       - name: pack
         run: |
-          VERSION=$(grep -oP 'appVersion\(\K[0-9,]+' src/base/appversion.cpp | tr ',' '.')
+          VERSION=$(python3 scripts/release_version.py)
           export APPIMAGE_EXTRACT_AND_RUN=1
           ./appimagetool.AppImage --appimage-extract-and-run AppDir "ImPulse-${VERSION}-x86_64.AppImage"
+          sha256sum "ImPulse-${VERSION}-x86_64.AppImage" > "ImPulse-${VERSION}-x86_64.AppImage.sha256"
       - name: smoke (the bundle must survive a headless start)
         run: |
           QT_QPA_PLATFORM=offscreen timeout 8 ./ImPulse-*-x86_64.AppImage --appimage-extract-and-run \
             || [ $? -eq 124 ]
-      - name: gh for the release step (not preinstalled inside the container image)
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          curl -sL --retry 5 --retry-all-errors \
-            https://github.com/cli/cli/releases/download/v2.103.3/gh_2.103.3_linux_amd64.tar.gz \
-            | tar xz --strip-components=1 -C /usr/local
-          gh --version
-      - name: release (a tag lands a draft — publish only after the real-machine check)
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          VERSION=$(grep -oP 'appVersion\(\K[0-9,]+' src/base/appversion.cpp | tr ',' '.')
-          # a tag that disagrees with the shipped version string would publish a lie
-          test "v${VERSION}" = "${GITHUB_REF_NAME}" || {
-              echo "tag ${GITHUB_REF_NAME} does not match appversion v${VERSION}" >&2
-              exit 1
-          }
-          sha256sum "ImPulse-${VERSION}-x86_64.AppImage" > "ImPulse-${VERSION}-x86_64.AppImage.sha256"
-          gh release create "${GITHUB_REF_NAME}" --draft --generate-notes \
-            "ImPulse-${VERSION}-x86_64.AppImage" \
-            "ImPulse-${VERSION}-x86_64.AppImage.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: appimage
-          path: ImPulse-*-x86_64.AppImage
+          if-no-files-found: error
+          path: |
+            ImPulse-*-x86_64.AppImage
+            ImPulse-*-x86_64.AppImage.sha256
+            appimage-build-tools.sha256
+            appimage-build-environment.txt
+
+  release:
+    needs: [version, build-test, windows, appimage]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: appimage
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+          path: release-assets
+      - name: add the exact application source
+        shell: bash
+        run: |
+          VERSION=$(python3 scripts/release_version.py --tag "$GITHUB_REF_NAME")
+          git archive --format=tar.gz --prefix="ImPulse-${VERSION}/" \
+            --output="release-assets/ImPulse-${VERSION}-source.tar.gz" HEAD
+          cd release-assets
+          sha256sum "ImPulse-${VERSION}-source.tar.gz" > "ImPulse-${VERSION}-source.tar.gz.sha256"
+      - name: create or update the draft after both platform gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --json isDraft > release-state.json; then
+            jq -e '.isDraft == true' release-state.json > /dev/null || {
+              echo 'Refusing to replace assets of a published release' >&2
+              exit 1
+            }
+          else
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes
+          fi
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import subprocess
+          assets = sorted(str(path) for path in Path('release-assets').iterdir() if path.is_file())
+          subprocess.run(['gh', 'release', 'upload', os.environ['GITHUB_REF_NAME'],
+                          '--clobber', *assets], check=True)
+          PY

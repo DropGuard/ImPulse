@@ -151,6 +151,9 @@ if(VIDEO_SUPPORT)
     add_subdirectory(plugins/player_mpv)
     add_dependencies(check player_mpv)
 endif()
+if(WIN32)
+    include(cmake/WindowsPackage.cmake)
+endif()
 
 # Run Rust's workspace checks on the same toolchain selected by Corrosion.
 # RUSTC pins the compiler; leading PATH also selects that toolchain's cargo

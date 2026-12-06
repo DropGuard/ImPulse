@@ -105,6 +105,7 @@
     { "name": "windows-clang64", "configurePreset": "windows-clang64" },
     { "name": "check-linux", "configurePreset": "linux", "targets": ["check"] },
     { "name": "check-windows-clang64", "configurePreset": "windows-clang64", "targets": ["check"] },
+    { "name": "package-windows-clang64", "configurePreset": "windows-clang64", "targets": ["windows-package"] },
     { "name": "check-asan", "configurePreset": "asan", "targets": ["check"] },
     { "name": "check-tsan", "configurePreset": "tsan", "targets": ["check"] },
     { "name": "check-miri", "configurePreset": "miri", "targets": ["check"] }

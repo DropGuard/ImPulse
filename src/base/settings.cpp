@@ -299,7 +299,8 @@ QString Settings::mpvBinary() {
 #ifdef _WIN32
         mpvPath = QCoreApplication::applicationDirPath() + "/mpv.exe";
 #elif defined __linux__
-        mpvPath = "/usr/bin/mpv";
+        const auto bundled = qApp->applicationDirPath() + "/mpv";
+        mpvPath = QFile::exists(bundled) ? bundled : QStringLiteral("/usr/bin/mpv");
 #elif defined __FreeBSD__
         mpvPath = "/usr/local/bin/mpv";
 #endif

@@ -15,22 +15,24 @@ name: windows-ci
 #
 # Qt comes from the same CLANG64 package set as every native dependency.
 #
-# Run the same shared check preset as local development, on a fresh checkout.
-# Pushes and manual runs restore a frozen msys2 package cache; the weekly
-# schedule updates the rolling packages without saving them into that cache.
-# This checks package drift without changing the toolchain during a review.
+# The main CI workflow calls this for pushes, pull requests and release tags.
+# Manual and weekly runs use the same gate and produce the same x64 installer.
+# MSYS2 is a rolling distribution; caches speed up setup, not version-lock it.
+# Each successful package includes the actual toolchain and package versions.
 on:
+  workflow_call:
   workflow_dispatch:
-  push:
-    branches: [rustcore]
   schedule:
     - cron: "0 4 * * 1"
-# A newer push makes an older run's verdict irrelevant: cancel it rather than
-# let it finish behind the new one. `github.ref` keeps a tag push and a branch
-# push from cancelling each other.
+
+permissions:
+  contents: read
+
+# A reusable workflow shares github.workflow with its caller. Keep this group
+# separate from the caller's concurrency group so it cannot cancel its parent.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: windows-clang64-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   windows-clang64:
@@ -40,6 +42,15 @@ jobs:
         shell: msys2 {0}
     steps:
       - uses: actions/checkout@v4
+      - name: validate application version and release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            python scripts/release_version.py --tag "$GITHUB_REF_NAME"
+          else
+            python scripts/release_version.py
+          fi
       # Rust comes from pacman, not dtolnay's action: that action writes to the
       # Windows-side PATH (~/.cargo under C:\Users\...), which an msys2 shell
       # does not read — measured, corrosion still said "rustc not found" with
@@ -53,11 +64,6 @@ jobs:
           # The weekly run also bypasses setup caches to exercise fresh downloads.
           update: true
           release: false
-          # the pacman package cache: 230s of the job was downloading and
-          # unpacking the same packages on every run. Off on the schedule:
-          # the sentinel must measure the repos as they are, and a post-update
-          # environment saved into the cache would flow the drift back into
-          # the frozen set every per-push run restores.
           cache: ${{ github.event_name != 'schedule' }}
           install: >-
             git
@@ -148,6 +154,45 @@ jobs:
       - name: configure
         run: |
           ccache --set-config=max_size=2G
-          cmake --preset windows-clang64 -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --preset windows-clang64 -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DQIMGV_PACKAGE_NATIVE_TEST=ON
       - name: build, suites and gates
         run: cmake --build --preset check-windows-clang64 --parallel "$(nproc)"
+      - name: locate or install the Inno Setup compiler
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Find-Iscc {
+            $command = Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue
+            if ($command) { return $command.Source }
+            $roots = @(${env:ProgramFiles(x86)}, $env:ProgramFiles) | Where-Object { $_ }
+            foreach ($root in $roots) {
+              $compiler = Get-ChildItem -Path (Join-Path $root 'Inno Setup *\ISCC.exe') -File -ErrorAction SilentlyContinue |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1
+              if ($compiler) { return $compiler.FullName }
+            }
+            return $null
+          }
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw 'Installing Inno Setup failed' }
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) { throw 'ISCC.exe was not found after installing Inno Setup' }
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+          Write-Host "Inno Setup compiler: $iscc"
+      # The shared check above runs once. Packaging reuses those binaries and
+      # verifies the installed runtime without invoking the project gate again.
+      - name: package and verify the x64 installer
+        run: cmake --build --preset package-windows-clang64 --parallel 4
+      - name: upload the installer and verification evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: |
+            build/windows-clang64/dist/ImPulse-*-windows-x86_64-setup.exe
+            build/windows-clang64/dist/ImPulse-*-windows-x86_64-setup.exe.sha256
+            build/windows-clang64/dist/ImPulse-*-windows-x86_64*.verification.json
+          if-no-files-found: error
