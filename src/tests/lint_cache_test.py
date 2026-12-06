@@ -155,6 +155,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # and the status must survive the cache: run warm, still reported
     lint_env(tmp, '--gate')
     crash_warm = lint_env(tmp, '--gate')
+    check(crash_warm.returncode != 0, 'a cached aborted TU must fail the run')
     check('UNFINISHED clazy' in crash_warm.stdout,
           f'a cached crash must not become a silent zero, got:\n{crash_warm.stdout}')
 

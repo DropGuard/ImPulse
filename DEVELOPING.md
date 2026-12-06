@@ -261,12 +261,30 @@ cmake --build --preset check-linux --parallel 4  # build, then every suite and g
 ctest --preset linux -R CoreNav                  # rerun selected already-built cases
 ```
 
-Every C++ suite is a GoogleTest binary, and every `TEST_F` is its own ctest
-case in its own process. Run one test with GoogleTest's filter:
+Every C++ suite is a GoogleTest binary, and every `TEST_F` is its own CTest
+case in its own process. Suite checks also run through CTest, with the same
+case environment, timeout and selected build configuration as the full check:
 
 ```bash
-build/linux/src/tests/crop_tests --gtest_filter='*cropRatioLocks'
+cmake --build build/linux --target check-crop_tests --parallel 4
+ctest --preset linux --no-tests=error -R '^TestCrop\.cropEntryPreservesFramedView$'
 ```
+
+Wall-clock limits live in `cmake/TestTimeouts.cmake`. Ordinary C++ cases have
+30 seconds, discovery 15 seconds; sanitizer builds multiply only these two
+limits by three. Internal assertion waits should fail and release workers
+before that outer backstop. The watcher reload uses one shared 20-second wait
+for cache publication and repaint, rather than two independent 30-second waits.
+A blocked job's release must also survive an assertion returning early.
+
+Batches have separate limits: rules and formatting 30 seconds, CLI and lint
+cache checks 60, compiler probes 120, Cargo checks 180, the complete lint pass
+1200, and Miri 900. These are per CTest process, not per command inside the
+batch. Cargo's cold-build margin is provisional; Miri's limit allows for its
+two interpreter runs and has not yet been calibrated with a recorded run.
+The CTest inventory gate verifies the actual suite membership, environment and
+case budgets. CTest enforces those time limits for both the shared check and
+single-suite entry points.
 
 Assertions are `EXPECT_*`/`ASSERT_*`; `gtest_qt.h` poisons the QTest macros,
 which would report to a result object that does not exist and stay silently

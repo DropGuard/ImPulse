@@ -12,6 +12,7 @@
 
 #include "core_test_helpers.h"
 #include "testhelpers.h"
+#include "view_thumbnail_test_helpers.h"
 #include "core.h"
 #include "settings.h"
 #include "sharedresources.h"
@@ -209,24 +210,6 @@ TEST_F(TestGrid, dropReportsMimeSourceAndLandingIndex) {
 }
 
 namespace {
-// a thumbnail the view accepts: setThumbnail drops any whose size is not the
-// view's current request size
-std::shared_ptr<Thumbnail> thumbnailFor(FolderGridView &grid, const QString &name) {
-    const int size = static_cast<int>(std::floor(grid.thumbnailSize() * qApp->devicePixelRatio()));
-    return std::make_shared<Thumbnail>(name, QString(), size, std::make_shared<QImage>(16, 16, QImage::Format_RGB32));
-}
-
-// every row named by any thumbnailsRequested the spy saw
-QSet<int> requestedRows(const QSignalSpy &spy) {
-    QSet<int> rows;
-    for(const QList<QVariant> &call : spy) {
-        const QList<int> batch = call.at(0).value<QList<int>>();
-        for(const int row : batch)
-            rows.insert(row);
-    }
-    return rows;
-}
-
 bool anyRequestForced(const QSignalSpy &spy) {
     for(const QList<QVariant> &call : spy)
         if(call.at(3).toBool())
@@ -246,7 +229,7 @@ TEST_F(TestGrid, aListingDiffReRequestsOnlyChangedAndNewRows) {
     grid.populate(4);
     grid.show();
     for(int row = 0; row < 4; ++row)
-        grid.setThumbnail(row, thumbnailFor(grid, QStringLiteral("file%1.png").arg(row)));
+        grid.setThumbnail(row, viewtest::acceptedThumbnail(grid, QStringLiteral("file%1.png").arg(row)));
     grid.select(QList<int>{1, 2});
     QSignalSpy spy(&grid, &FolderGridView::thumbnailsRequested);
     ASSERT_TRUE(spy.isValid());
@@ -258,7 +241,7 @@ TEST_F(TestGrid, aListingDiffReRequestsOnlyChangedAndNewRows) {
     grid.applyRows({{2, {}, true}, {3}, {1, QStringLiteral("renamed.png")}, {-1}});
     grid.loadVisibleThumbnails();
 
-    EXPECT_EQ(requestedRows(spy), (QSet<int>{0, 3}));
+    EXPECT_EQ(viewtest::requestedRows(spy), (QSet<int>{0, 3}));
     EXPECT_TRUE(anyRequestForced(spy)) << "the content-changed row was asked for without force";
     QList<int> selection = grid.selectedRows();
     std::sort(selection.begin(), selection.end());
@@ -361,7 +344,7 @@ TEST_F(TestGrid, aColdPopulateRequestsOnlyTheRowsNearTheViewport) {
     ASSERT_TRUE(spy.isValid());
     grid.populate(big);
     grid.show();
-    const QSet<int> requested = requestedRows(spy);
+    const QSet<int> requested = viewtest::requestedRows(spy);
     ASSERT_TRUE(requested.contains(0)) << "the first row was never asked for; nothing near the viewport loaded";
     // the viewport (~4 rows x 3 cols) plus the preload band on both sides
     EXPECT_LT(requested.size(), 500) << "asked for thumbnails across the whole listing";
@@ -388,15 +371,5 @@ TEST_F(TestGrid, focusingAFarRowScrollsItIntoTheViewportAndKeepsItSelected) {
 TEST_F(TestGrid, aFarRowsDeliveryIsKeptAndNotAskedForAgain) {
     coretest::TestableFolderGridView grid;
     grid.resize(500, 600);
-    grid.populate(15413);
-    grid.show();
-    const int farRow = 15000;
-    grid.setThumbnail(farRow, thumbnailFor(grid, QStringLiteral("far.png")));
-    QSignalSpy spy(&grid, &FolderGridView::thumbnailsRequested);
-    ASSERT_TRUE(spy.isValid());
-    grid.focusOn(farRow);
-    QTest::qWait(250); // past the delayed load
-    const QSet<int> requested = requestedRows(spy);
-    ASSERT_FALSE(requested.isEmpty()) << "nothing near the far row was asked for; the pin below would pass vacuously";
-    EXPECT_FALSE(requested.contains(farRow)) << "the delivered far row was asked for again";
+    viewtest::expectFarDeliveryKept(grid, 15413, 15000);
 }

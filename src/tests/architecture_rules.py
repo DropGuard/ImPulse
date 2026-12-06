@@ -156,30 +156,45 @@ if not any(f.startswith('R5 cannot run') for f in failures):
 # deliberately, the way R2 lists authorized FFI callers: adding a name to this
 # set is the review, and the review has to be read.
 TABLE_KEYS = set()
+table_valid = False
 table_path = os.path.join(SRC, 'base/settings_table.h')
 if os.path.exists(table_path):
-    # The factory NAME is not part of the contract: a row is
-    # `<anything>("key", ...)` assigned into a SettingDesc. Matching a fixed
-    # name list made this rule go blind without saying so when the factories
-    # were renamed off the Win32 BOOL/INT typedef collision (2026-11-18):
-    # twelve of the nineteen rows still parsed (REAL/STR kept their names),
-    # so the "parsed to zero" guard below stayed quiet while 56 keys dropped
-    # out of the set — and an injected raw read of confirmTrash/JPEGSaveQuality
-    # passed green. Match the shape, and hold a floor so the next rename is a
-    # red by name instead of a silent half-scan.
-    TABLE_KEYS = set(re.findall(r'=\s*[A-Za-z_]\w*\(\s*"([^"]+)"', text_of(table_path)))
-R8_KEY_FLOOR = 50  # 63 rows today; the floor is the blindness alarm, not a count
+    table = text_of(table_path)
+    # Independently count declarations, parsed factory rows and the runtime
+    # audit's list. A partial parse or an unlisted row must fail by name; a
+    # numerical floor can stay green while several settings disappear.
+    declaration = r'^\s*inline\s+constexpr\s+SettingDesc\s+(K_\w+)\s*='
+    declared = re.findall(declaration, table, re.M)
+    rows = re.findall(declaration + r'\s*[A-Za-z_]\w*\(\s*"([^"]+)"', table, re.M)
+    row_names = [name for name, _ in rows]
+    keys = [key for _, key in rows]
+    audit = re.search(r'\bkAllSettings\s*\[\s*\]\s*=\s*\{(.*?)\};', table, re.S)
+    listed = re.findall(r'&\s*(K_\w+)', audit.group(1)) if audit else []
+    parsed_all = (bool(declared) and len(declared) == len(set(declared))
+                  and len(row_names) == len(declared) and set(row_names) == set(declared))
+    listed_all = len(listed) == len(declared) and set(listed) == set(declared)
+    unique_keys = len(keys) == len(set(keys))
+    if not parsed_all:
+        failures.append('R8 cannot run: SettingDesc declarations and parsed rows differ; '
+                        f'unparsed={sorted(set(declared) - set(row_names))}')
+    if not listed_all:
+        failures.append('R8 settings audit list differs from declarations: '
+                        f'missing={sorted(set(declared) - set(listed))}, '
+                        f'extra={sorted(set(listed) - set(declared))}, '
+                        f'entries={len(listed)}, declarations={len(declared)}')
+    if not unique_keys:
+        failures.append('R8 duplicate SettingDesc keys')
+    table_valid = parsed_all and listed_all and unique_keys
+    TABLE_KEYS = set(keys)
+else:
+    failures.append('R8 cannot run: settings_table.h is missing')
 RAW_BYPASS = re.compile(r'(?:settingsConf|stateConf|themeConf)->(?:value|setValue)\(\s*"([^"]+)"')
 MAPPING_EXEMPT = {
     'mpvBinary',      # resolves to a fallback binary by file existence
     'panelPosition',  # maps a string to an enum member, else-branch is the default
 }
 settings_path = os.path.join(SRC, 'base/settings.cpp')
-if len(TABLE_KEYS) < R8_KEY_FLOOR:
-    failures.append(f"R8 cannot run: settings_table.h parsed to {len(TABLE_KEYS)} keys "
-                    f"(floor {R8_KEY_FLOOR}) — the row shape changed, fix this rule's parse "
-                    "before trusting the tree; a half-scanned table passes raw reads")
-elif os.path.exists(settings_path):
+if table_valid and os.path.exists(settings_path):
     scanned['R8'] = scanned.get('R8', 0) + 1
     for lineno, line in enumerate(text_of(settings_path).splitlines(), 1):
         for key in RAW_BYPASS.findall(line):

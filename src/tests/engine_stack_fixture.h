@@ -45,14 +45,7 @@
 #include "testhelpers.h"
 #include "qimgv_engine.h"
 
-// Replays a historical publication without racing the live watcher. Rows still
-// enter the mirror only through DirectoryManager's production writer.
-class DirectoryManagerTestPeer {
-  public:
-    static void publish(DirectoryManager &manager, EngineBridge::Snapshot snapshot) {
-        manager.applySnapshot(std::move(snapshot));
-    }
-};
+#include "directorymanager_test_peer.h"
 
 class EngineStackFixture {
   public:
@@ -94,8 +87,7 @@ class EngineStackFixture {
     // never reads (silent green). A fixture that cannot write its own files has
     // no test to report into — stop, loudly, with the path named.
     void makeFile(const QString &name) {
-        if(writeTestFile(m_fixtureDir + "/" + name, "x").isEmpty())
-            qFatal("fixture cannot write %s/%s", qPrintable(m_fixtureDir), qPrintable(name));
+        writeTestFile(m_fixtureDir + "/" + name, "x");
     }
 
     // each slot gets its own directory: the engine holds inotify watches on these

@@ -49,7 +49,7 @@ class TestFileOps : public ::testing::Test, protected EngineStackFixture {
         f.close();
         return path;
     }
-    QByteArray contentOf(const QString &path) {
+    QByteArray readTestFile(const QString &path) {
         QFile f(path);
         if(!f.open(QIODevice::ReadOnly)) {
             qFatal("cannot read %s: %s", qPrintable(path), qPrintable(f.errorString()));
@@ -153,7 +153,7 @@ TEST_F(TestFileOps, openSharedAllowsRenameWhileReaderIsAlive) {
     FileOperations::rename(src, "renamed.bin", false, result);
     ASSERT_EQ(result, FileOpResult::SUCCESS);
     EXPECT_FALSE(QFileInfo::exists(src));
-    EXPECT_EQ(contentOf(dest), bytes);
+    EXPECT_EQ(readTestFile(dest), bytes);
     EXPECT_EQ(holder.readAll(), bytes) << "the live reader must still refer to the renamed file";
     EXPECT_EQ(holder.error(), QFileDevice::NoError);
 }
@@ -223,8 +223,8 @@ TEST_F(TestFileOps, copyFileToCopiesContentKeepsSourceAndRestoresTimestamps) {
 
     EXPECT_EQ(result, FileOpResult::SUCCESS);
     QString dest = destDir + "/a.txt";
-    EXPECT_EQ(contentOf(dest), QByteArray("original")); // content travelled
-    EXPECT_EQ(contentOf(src), QByteArray("original"));  // and the source stayed
+    EXPECT_EQ(readTestFile(dest), QByteArray("original")); // content travelled
+    EXPECT_EQ(readTestFile(src), QByteArray("original"));  // and the source stayed
     EXPECT_EQ(QFileInfo(dest).lastModified(), QFileInfo(src).lastModified());
     EXPECT_TRUE(!QFileInfo(src).isDir());
 }
@@ -259,7 +259,7 @@ TEST_F(TestFileOps, copyFileToReportsCollisionWithoutForceAndOverwritesWithForce
     FileOpResult result = FileOpResult::OTHER_ERROR;
     FileOperations::copyFileTo(src, destDir, false, result);
     EXPECT_EQ(result, FileOpResult::DESTINATION_FILE_EXISTS);
-    EXPECT_EQ(contentOf(destDir + "/a.txt"), QByteArray("old")); // untouched without force
+    EXPECT_EQ(readTestFile(destDir + "/a.txt"), QByteArray("old")); // untouched without force
 
     result = FileOpResult::OTHER_ERROR;
     // the forced overwrite restores the source's timestamp too: the copy is
@@ -267,7 +267,7 @@ TEST_F(TestFileOps, copyFileToReportsCollisionWithoutForceAndOverwritesWithForce
     const QDateTime srcMTime = QFileInfo(src).lastModified();
     FileOperations::copyFileTo(src, destDir, true, result);
     EXPECT_EQ(result, FileOpResult::SUCCESS);
-    EXPECT_EQ(contentOf(destDir + "/a.txt"), QByteArray("new"));
+    EXPECT_EQ(readTestFile(destDir + "/a.txt"), QByteArray("new"));
     EXPECT_EQ(QFileInfo(destDir + "/a.txt").lastModified(), srcMTime);
     // the overwrite moves the old file aside first; the successful copy must
     // have removed it again — no trail left behind
@@ -288,7 +288,7 @@ TEST_F(TestFileOps, copyFileToReportsCollisionWithoutForceAndOverwritesWithForce
     FileOperations::copyFileTo(src, destDir, true, result);
     EXPECT_EQ(result, FileOpResult::SUCCESS);
     EXPECT_TRUE(QFile::exists(legacyName)) << "the overwrite removed a file whose name it does not own";
-    EXPECT_EQ(contentOf(legacyName), QByteArray("someone else's"));
+    EXPECT_EQ(readTestFile(legacyName), QByteArray("someone else's"));
 }
 
 TEST_F(TestFileOps, copyFileToRejectsADirectoryCollision) {
@@ -341,7 +341,7 @@ TEST_F(TestFileOps, moveFileToMovesContentAndRemovesTheSource) {
 
     EXPECT_EQ(result, FileOpResult::SUCCESS);
     EXPECT_TRUE(!QFileInfo::exists(src)); // the source is gone
-    EXPECT_EQ(contentOf(destDir + "/a.txt"), QByteArray("content"));
+    EXPECT_EQ(readTestFile(destDir + "/a.txt"), QByteArray("content"));
     EXPECT_EQ(QFileInfo(destDir + "/a.txt").lastModified(), srcMTime);
 }
 
@@ -394,8 +394,8 @@ TEST_F(TestFileOps, moveFileToReportsASourceItCouldNotRemove) {
     EXPECT_TRUE(QFile::setPermissions(srcDir, QFile::Permissions(0x7755)));
 
     EXPECT_EQ(result, FileOpResult::SOURCE_NOT_REMOVED);
-    EXPECT_EQ(contentOf(destDir + "/a.txt"), QByteArray("new")); // the copy stands
-    EXPECT_EQ(contentOf(src), QByteArray("new"));                // the source is still there
+    EXPECT_EQ(readTestFile(destDir + "/a.txt"), QByteArray("new")); // the copy stands
+    EXPECT_EQ(readTestFile(src), QByteArray("new"));                // the source is still there
     // and nothing else was left in the destination directory
     const QStringList trail = QDir(destDir).entryList(QDir::Files, QDir::Name);
     EXPECT_EQ(trail, QStringList{QStringLiteral("a.txt")});
@@ -422,7 +422,7 @@ TEST_F(TestFileOps, backupAndRestoreUseNoReplaceAndPreserveDanglingLinks) {
     const FileOpResult refused = FileOperations::restoreBackup(backup, source);
     EXPECT_NE(refused, FileOpResult::SUCCESS);
     EXPECT_TRUE(QFileInfo(backup).isSymLink()) << "failed restore must leave the backup untouched";
-    EXPECT_EQ(contentOf(source), QByteArray("new destination")) << "restore must never replace an occupant";
+    EXPECT_EQ(readTestFile(source), QByteArray("new destination")) << "restore must never replace an occupant";
 
     ASSERT_TRUE(QFile::remove(source));
     const FileOpResult restored = FileOperations::restoreBackup(backup, source);
@@ -451,7 +451,7 @@ TEST_F(TestFileOps, backupAndRestoreNeverCopyThroughAnOccupiedDanglingPath) {
     const FileOpResult refused = FileOperations::backupEntry(source, refusedBackup);
     EXPECT_NE(refused, FileOpResult::SUCCESS);
     EXPECT_TRUE(refusedBackup.isEmpty()) << "failed backup must not claim a path it does not own";
-    EXPECT_EQ(contentOf(source), QByteArray("original"));
+    EXPECT_EQ(readTestFile(source), QByteArray("original"));
     EXPECT_TRUE(QFileInfo(occupiedBackup).isSymLink());
     EXPECT_FALSE(QFileInfo::exists(trap)) << "backup must not copy source bytes through a dangling occupant";
 
@@ -461,7 +461,7 @@ TEST_F(TestFileOps, backupAndRestoreNeverCopyThroughAnOccupiedDanglingPath) {
     ASSERT_TRUE(FileOperations::createSymlink(trap, source));
     const FileOpResult restoreRefused = FileOperations::restoreBackup(backup, source);
     EXPECT_NE(restoreRefused, FileOpResult::SUCCESS);
-    EXPECT_EQ(contentOf(backup), QByteArray("original"));
+    EXPECT_EQ(readTestFile(backup), QByteArray("original"));
     EXPECT_TRUE(QFileInfo(source).isSymLink());
     EXPECT_FALSE(QFileInfo::exists(trap)) << "restore must not copy bytes through a dangling occupant";
 
@@ -476,7 +476,7 @@ TEST_F(TestFileOps, backupAndRestoreNeverCopyThroughAnOccupiedDanglingPath) {
     EXPECT_TRUE(QFileInfo(copyDestination).isSymLink());
     FileOperations::copyFileTo(copySource, copyDirectory, true, copyResult);
     EXPECT_EQ(copyResult, FileOpResult::SUCCESS) << qPrintable(copyResult.detail);
-    EXPECT_EQ(contentOf(copyDestination), QByteArray("copy source"));
+    EXPECT_EQ(readTestFile(copyDestination), QByteArray("copy source"));
     EXPECT_FALSE(QFileInfo::exists(trap)) << "legacy copy must displace the dangling link, not write its target";
 }
 
@@ -492,12 +492,12 @@ TEST_F(TestFileOps, restoreEntryTimestampsWorksOnReadOnlyFilesAndReportsInvalidT
     EXPECT_EQ(QFileInfo(path).lastRead(), accessed)
         << QFileInfo(path).lastRead().toString(Qt::ISODateWithMs).toStdString() << " vs "
         << accessed.toString(Qt::ISODateWithMs).toStdString();
-    EXPECT_EQ(contentOf(path), QByteArray("unchanged"));
+    EXPECT_EQ(readTestFile(path), QByteArray("unchanged"));
 
     const FileOpResult invalid = FileOperations::restoreEntryTimestamps(path, {}, accessed);
     EXPECT_NE(invalid, FileOpResult::SUCCESS);
     EXPECT_FALSE(invalid.detail.isEmpty());
-    EXPECT_EQ(contentOf(path), QByteArray("unchanged"));
+    EXPECT_EQ(readTestFile(path), QByteArray("unchanged"));
 }
 
 TEST_F(TestFileOps, renameDirectoryToPathPreservesRootIdentityAndNestedContents) {
@@ -522,8 +522,8 @@ TEST_F(TestFileOps, renameDirectoryToPathPreservesRootIdentityAndNestedContents)
     EXPECT_TRUE(QDir(destination + QStringLiteral("/empty")).isEmpty());
     ASSERT_TRUE(QFileInfo::exists(destination + QStringLiteral("/root.txt")));
     ASSERT_TRUE(QFileInfo::exists(destination + QStringLiteral("/nested/deeper/child.bin")));
-    EXPECT_EQ(contentOf(destination + QStringLiteral("/root.txt")), QByteArray("root bytes"));
-    EXPECT_EQ(contentOf(destination + QStringLiteral("/nested/deeper/child.bin")), QByteArray::fromHex("000a80ff"));
+    EXPECT_EQ(readTestFile(destination + QStringLiteral("/root.txt")), QByteArray("root bytes"));
+    EXPECT_EQ(readTestFile(destination + QStringLiteral("/nested/deeper/child.bin")), QByteArray::fromHex("000a80ff"));
 }
 
 TEST_F(TestFileOps, renameDirectoryToPathRejectsMissingAndRegularFileSources) {
@@ -540,7 +540,7 @@ TEST_F(TestFileOps, renameDirectoryToPathRejectsMissingAndRegularFileSources) {
     EXPECT_FALSE(regularFile.detail.isEmpty());
     EXPECT_FALSE(QFileInfo::exists(destination));
     ASSERT_TRUE(QFileInfo(source).isFile());
-    EXPECT_EQ(contentOf(source), QByteArray("keep file bytes"));
+    EXPECT_EQ(readTestFile(source), QByteArray("keep file bytes"));
 }
 
 TEST_F(TestFileOps, renameDirectoryToPathRefusesDirectorySymlinksWithoutMovingTheirTarget) {
@@ -572,7 +572,7 @@ TEST_F(TestFileOps, renameDirectoryToPathRefusesDirectorySymlinksWithoutMovingTh
     EXPECT_EQ(coretest::entryIdentity(link), linkIdentity);
     EXPECT_EQ(coretest::entryIdentity(target), targetIdentity);
     ASSERT_TRUE(QFileInfo::exists(target + QStringLiteral("/nested/keep.txt")));
-    EXPECT_EQ(contentOf(target + QStringLiteral("/nested/keep.txt")), QByteArray("keep target bytes"));
+    EXPECT_EQ(readTestFile(target + QStringLiteral("/nested/keep.txt")), QByteArray("keep target bytes"));
 }
 
 TEST_F(TestFileOps, renameDirectoryToPathNeverReplacesAnExistingDirectory) {
@@ -610,11 +610,11 @@ TEST_F(TestFileOps, renameDirectoryToPathNeverReplacesAnExistingDirectory) {
         EXPECT_EQ(coretest::entryIdentity(source), sourceIdentity);
         EXPECT_EQ(coretest::entryIdentity(destination), destinationIdentity);
         ASSERT_TRUE(QFileInfo::exists(source + QStringLiteral("/nested/source.txt")));
-        EXPECT_EQ(contentOf(source + QStringLiteral("/nested/source.txt")), QByteArray("source tree bytes"));
+        EXPECT_EQ(readTestFile(source + QStringLiteral("/nested/source.txt")), QByteArray("source tree bytes"));
         EXPECT_FALSE(QFileInfo::exists(destination + QStringLiteral("/nested/source.txt")));
         if(populated) {
             ASSERT_TRUE(QFileInfo::exists(destination + QStringLiteral("/nested/destination.txt")));
-            EXPECT_EQ(contentOf(destination + QStringLiteral("/nested/destination.txt")),
+            EXPECT_EQ(readTestFile(destination + QStringLiteral("/nested/destination.txt")),
                       QByteArray("destination tree bytes"));
             EXPECT_FALSE(QFileInfo::exists(source + QStringLiteral("/nested/destination.txt")));
         } else {
@@ -637,8 +637,8 @@ TEST_F(TestFileOps, transferEntryToPathPreservesTimestampsAndNamesRefusals) {
     EXPECT_EQ(copied, FileOpResult::SUCCESS) << qPrintable(copied.detail);
     EXPECT_EQ(QFileInfo(destination).lastModified(), modified);
     EXPECT_EQ(QFileInfo(destination).lastRead(), accessed);
-    EXPECT_EQ(contentOf(destination), QByteArray("source bytes"));
-    EXPECT_EQ(contentOf(source), QByteArray("source bytes"));
+    EXPECT_EQ(readTestFile(destination), QByteArray("source bytes"));
+    EXPECT_EQ(readTestFile(source), QByteArray("source bytes"));
 
     EXPECT_EQ(FileOperations::transferEntryToPath(source, destination, false, false),
               FileOpResult::DESTINATION_FILE_EXISTS);
@@ -646,8 +646,8 @@ TEST_F(TestFileOps, transferEntryToPathPreservesTimestampsAndNamesRefusals) {
     EXPECT_EQ(FileOperations::transferEntryToPath(source, destination, true, false, &sourceRemoved),
               FileOpResult::DESTINATION_FILE_EXISTS);
     EXPECT_FALSE(sourceRemoved);
-    EXPECT_EQ(contentOf(source), QByteArray("source bytes"));
-    EXPECT_EQ(contentOf(destination), QByteArray("source bytes"));
+    EXPECT_EQ(readTestFile(source), QByteArray("source bytes"));
+    EXPECT_EQ(readTestFile(destination), QByteArray("source bytes"));
     sourceRemoved = true;
     EXPECT_EQ(FileOperations::transferEntryToPath(source, source, true, true, &sourceRemoved),
               FileOpResult::NOTHING_TO_DO);
@@ -663,7 +663,7 @@ TEST_F(TestFileOps, transferEntryToPathPreservesTimestampsAndNamesRefusals) {
     EXPECT_NE(FileOperations::transferEntryToPath(directory, destination, false, true), FileOpResult::SUCCESS);
     EXPECT_NE(FileOperations::transferEntryToPath(directory, destination, true, true), FileOpResult::SUCCESS);
     EXPECT_TRUE(QFileInfo(directory).isDir());
-    EXPECT_EQ(contentOf(destination), QByteArray("source bytes"))
+    EXPECT_EQ(readTestFile(destination), QByteArray("source bytes"))
         << "unsupported source type must be rejected before destination displacement";
 }
 
@@ -683,7 +683,7 @@ TEST_F(TestFileOps, transferEntryToPathRollsBackAnOverwriteWhenSourceCannotBeRea
         GTEST_SKIP() << "host can read a file with all permission bits cleared";
     const FileOpResult failed = FileOperations::transferEntryToPath(source, destination, false, true);
     EXPECT_NE(failed, FileOpResult::SUCCESS);
-    EXPECT_EQ(contentOf(destination), QByteArray("old"));
+    EXPECT_EQ(readTestFile(destination), QByteArray("old"));
     EXPECT_TRUE(QDir(m_fixtureDir).entryList({QStringLiteral("*.impulse-tmp-*")}, QDir::Files).isEmpty());
 }
 
@@ -707,7 +707,7 @@ TEST_F(TestFileOps, transferEntryToPathOnlyFallsBackWhenRenameReportsCrossDevice
     EXPECT_EQ(QFileInfo(destination).lastModified(), modified);
     EXPECT_EQ(QFileInfo(destination).lastRead(), accessed);
     EXPECT_FALSE(QFileInfo::exists(source));
-    EXPECT_EQ(contentOf(destination), QByteArray("new"));
+    EXPECT_EQ(readTestFile(destination), QByteArray("new"));
 }
 
 TEST_F(TestFileOps, transferEntryToPathSameDeviceMovePreservesEntryIdentity) {
@@ -770,7 +770,7 @@ TEST_F(TestFileOps, transferEntryToPathDeniedRenameRestoresADanglingDestination)
     EXPECT_EQ(refused, FileOpResult::OTHER_ERROR);
     EXPECT_EQ(refused.nativeError, expectedError) << qPrintable(refused.detail);
     EXPECT_FALSE(refused.detail.isEmpty());
-    EXPECT_EQ(contentOf(source), QByteArray("source"));
+    EXPECT_EQ(readTestFile(source), QByteArray("source"));
     EXPECT_TRUE(QFileInfo(destination).isSymLink());
     std::error_code error;
     EXPECT_EQ(std::filesystem::read_symlink(coretest::nativePath(destination), error), coretest::nativePath(linkText));
@@ -806,7 +806,7 @@ TEST_F(TestFileOps, transferEntryToPathSameDeviceMoveDoesNotNeedSourceReadPermis
     EXPECT_FALSE(QFileInfo::exists(source));
     EXPECT_EQ(QFile::permissions(destination), QFile::Permissions{});
     ASSERT_TRUE(QFile::setPermissions(destination, permissions));
-    EXPECT_EQ(contentOf(destination), QByteArray("unreadable source"));
+    EXPECT_EQ(readTestFile(destination), QByteArray("unreadable source"));
 }
 
 TEST_F(TestFileOps, transferEntryToPathMovesSymlinkEntriesOnBothDevices) {
@@ -849,8 +849,8 @@ TEST_F(TestFileOps, transferEntryToPathMovesSymlinkEntriesOnBothDevices) {
             previous = destination;
         }
     }
-    EXPECT_EQ(contentOf(target), QByteArray("precious file"));
-    EXPECT_EQ(contentOf(keptChild), QByteArray("precious child"));
+    EXPECT_EQ(readTestFile(target), QByteArray("precious file"));
+    EXPECT_EQ(readTestFile(keptChild), QByteArray("precious child"));
     EXPECT_FALSE(QFileInfo::exists(m_fixtureDir + QStringLiteral("/missing-relative-target")));
 }
 
@@ -878,7 +878,7 @@ TEST_F(TestFileOps, transferEntryToPathCrossDeviceCopyFailureRestoresTheDestinat
     EXPECT_NE(failed, FileOpResult::SUCCESS);
     EXPECT_FALSE(failed.detail.isEmpty());
     EXPECT_TRUE(QFileInfo::exists(source));
-    EXPECT_EQ(contentOf(destination), QByteArray("old destination"));
+    EXPECT_EQ(readTestFile(destination), QByteArray("old destination"));
     EXPECT_TRUE(QDir(crossDevice.directory->path())
                     .entryList({QStringLiteral("*.impulse-tmp-*")}, QDir::Files | QDir::Hidden | QDir::System)
                     .isEmpty());
@@ -893,7 +893,7 @@ TEST_F(TestFileOps, renameMovesTheFileAndRefusesCollisions) {
     FileOperations::rename(src, "c.txt", false, result);
     EXPECT_EQ(result, FileOpResult::SUCCESS);
     EXPECT_TRUE(!QFileInfo::exists(m_fixtureDir + "/a.txt"));
-    EXPECT_EQ(contentOf(m_fixtureDir + "/c.txt"), QByteArray("x"));
+    EXPECT_EQ(readTestFile(m_fixtureDir + "/c.txt"), QByteArray("x"));
 
     // renaming onto an existing file is refused without force, and a
     // directory collision is refused even with it
@@ -921,11 +921,11 @@ TEST_F(TestFileOps, renameMovesTheFileAndRefusesCollisions) {
         result = FileOpResult::OTHER_ERROR;
         FileOperations::rename(m_fixtureDir + "/c.txt", "b.txt", true, result);
         EXPECT_EQ(result, FileOpResult::SUCCESS);
-        EXPECT_EQ(contentOf(m_fixtureDir + "/b.txt"), QByteArray("x")); // the source's bytes won
+        EXPECT_EQ(readTestFile(m_fixtureDir + "/b.txt"), QByteArray("x")); // the source's bytes won
         EXPECT_TRUE(!QFileInfo::exists(m_fixtureDir + "/c.txt"));
         EXPECT_TRUE(QFile::exists(planted))
             << "the rename deleted a file whose name it does not own — the old fixed-md5 backup path";
-        EXPECT_EQ(contentOf(planted), QByteArray("not ours"));
+        EXPECT_EQ(readTestFile(planted), QByteArray("not ours"));
         EXPECT_TRUE(QFile::remove(planted));
         makeFile(m_fixtureDir + "/c.txt", "x"); // restore for the cases below
     }

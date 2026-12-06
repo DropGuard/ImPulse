@@ -247,4 +247,11 @@ inline constexpr const SettingDesc *kAllSettings[] = {
     &K_PanelPosition,
     &K_MpvBinary,
     &K_Language,
+    &K_PanelCenterSelection,
+    &K_FolderViewIconSize,
+    &K_DefaultFitMode,
+    &K_FocusPointIn1to1Mode,
+    &K_DefaultCropAction,
+    &K_DefaultViewMode,
+    &K_QuickCopyDirectory,
 };

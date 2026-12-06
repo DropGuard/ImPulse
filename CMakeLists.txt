@@ -142,6 +142,7 @@ corrosion_import_crate(MANIFEST_PATH ${CMAKE_CURRENT_SOURCE_DIR}/engine/qimgv-en
 # Must be at the top level: enable_testing() only generates a CTestTestfile for
 # the directory it is called in and below, so calling it from src/tests left
 # `ctest` in the build root discovering zero tests.
+include(cmake/TestTimeouts.cmake)
 enable_testing()
 
 add_subdirectory(src)
@@ -167,12 +168,12 @@ set(RUST_TEST_ENV
 add_test(NAME ENGINE_RUST
          COMMAND ${Rust_CARGO_CACHED} test --workspace
          WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(ENGINE_RUST PROPERTIES TIMEOUT 600 ENVIRONMENT "${RUST_TEST_ENV}")
+set_tests_properties(ENGINE_RUST PROPERTIES TIMEOUT ${QIMGV_TEST_CARGO_TIMEOUT} ENVIRONMENT "${RUST_TEST_ENV}")
 
 add_test(NAME RUST_FORMAT
          COMMAND ${Rust_CARGO_CACHED} fmt --all -- --check
          WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(RUST_FORMAT PROPERTIES TIMEOUT 60 ENVIRONMENT "${RUST_TEST_ENV}")
+set_tests_properties(RUST_FORMAT PROPERTIES TIMEOUT ${QIMGV_TEST_RULE_TIMEOUT} ENVIRONMENT "${RUST_TEST_ENV}")
 
 # clippy over the Rust tree, with warnings as errors. A ctest and not only a hook
 # stage, for the reason FORMAT_RULES is one: a hook that skips for a missing tool
@@ -188,7 +189,7 @@ if(SH_EXECUTABLE)
              WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     set_tests_properties(RUST_CLIPPY PROPERTIES
                          ENVIRONMENT "${RUST_TEST_ENV}"
-                         TIMEOUT 600
+                         TIMEOUT ${QIMGV_TEST_CARGO_TIMEOUT}
                          SKIP_RETURN_CODE 77
                          RESOURCE_LOCK cargo_target_dir)
     set_tests_properties(ENGINE_RUST PROPERTIES RESOURCE_LOCK cargo_target_dir)
@@ -208,7 +209,7 @@ if(LINT_TESTS)
     add_test(NAME LINT
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lint.py
                      --gate --show-sites ${CMAKE_CURRENT_BINARY_DIR})
-    set_tests_properties(LINT PROPERTIES LABELS lint TIMEOUT 3600)
+    set_tests_properties(LINT PROPERTIES LABELS lint TIMEOUT ${QIMGV_TEST_LINT_TIMEOUT})
 endif()
 
 # Miri over the Rust pure layer, opt-in for the same reason LINT is: ~8 minutes
@@ -219,5 +220,5 @@ endif()
 option(MIRI_TESTS "Add the Rust pure-layer Miri run to ctest (nightly + miri component required)" OFF)
 if(MIRI_TESTS)
     add_test(NAME MIRI COMMAND sh ${CMAKE_SOURCE_DIR}/scripts/miri.sh)
-    set_tests_properties(MIRI PROPERTIES TIMEOUT 1200)
+    set_tests_properties(MIRI PROPERTIES TIMEOUT ${QIMGV_TEST_MIRI_TIMEOUT})
 endif()

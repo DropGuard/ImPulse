@@ -82,6 +82,7 @@
 #include "gui/viewers/imageviewerv2.h"
 #include "settings.h"
 #include "testhelpers.h"
+#include "view_thumbnail_test_helpers.h"
 #include "utils/fileoperations.h"
 
 // FloatingWidget::setContainerSize is protected; a pin reaches it the way the
@@ -160,6 +161,33 @@ TEST_F(TestGuiWidgets, fixturesRestoreTheProcessStateTheyChange) {
     }
     EXPECT_EQ(QCoreApplication::applicationName(), appBefore);
     EXPECT_TRUE(::settings != nullptr) << "the fixture did not restore the settings pointer";
+
+    IsolatedHome restoreCaller;
+    const char *portablePaths[] = {"QIMGV_CONF_DIR", "QIMGV_CACHE_DIR", "QIMGV_DRAFT_DIR"};
+    const std::optional<QByteArray> callerValues[] = {std::nullopt, QByteArray(""), QByteArray("caller-path")};
+    for(const auto &value : callerValues) {
+        for(const char *name : portablePaths) {
+            if(value)
+                qputenv(name, *value);
+            else
+                qunsetenv(name);
+        }
+        // On Windows setting an empty value unsets the variable. Preserve
+        // the platform's actual state rather than assuming POSIX semantics.
+        const bool wasSet = qEnvironmentVariableIsSet(portablePaths[0]);
+        const QByteArray previous = qgetenv(portablePaths[0]);
+        {
+            IsolatedHome scoped;
+            const QDir root(scoped.path());
+            EXPECT_EQ(qgetenv("QIMGV_CONF_DIR"), root.filePath("conf").toUtf8());
+            EXPECT_EQ(qgetenv("QIMGV_CACHE_DIR"), root.filePath("cache").toUtf8());
+            EXPECT_EQ(qgetenv("QIMGV_DRAFT_DIR"), root.filePath("edit-drafts").toUtf8());
+        }
+        for(const char *name : portablePaths) {
+            EXPECT_EQ(qEnvironmentVariableIsSet(name), wasSet) << name;
+            EXPECT_EQ(qgetenv(name), previous) << name;
+        }
+    }
 }
 
 TEST_F(TestGuiWidgets, connectsToTheAppLifetimeSenderDieWithTheWidget) {
@@ -842,7 +870,7 @@ TEST_F(TestGuiWidgets, themeColorRowsSurviveJunk) {
     EXPECT_EQ(settings->colorScheme().accent, QColor(0xff0000));
 }
 
-TEST_F(TestGuiWidgets, userVisibleTextAssemblySweepsTheStates) {
+TEST(GuiTextAssembly, userVisibleTextAssemblySweepsTheStates) {
     CurrentInfo info{};
     info.index = 1;
     info.fileCount = 3;
@@ -889,7 +917,7 @@ TEST_F(TestGuiWidgets, userVisibleTextAssemblySweepsTheStates) {
               QStringLiteral("ImPulse"));
 }
 
-TEST_F(TestGuiWidgets, wallpaperCommandDispatchesBySession) {
+TEST(WallpaperCommand, wallpaperCommandDispatchesBySession) {
     // plasma
     auto [p, a] = Core::wallpaperCommand("plasma", "/pics/a b.png");
     EXPECT_EQ(p, QStringLiteral("plasma-apply-wallpaperimage"));
@@ -1209,21 +1237,6 @@ TEST_F(TestGuiWidgets, aThumbnailStripShowRequestsItsVisibleThumbnailsWithoutRun
 }
 
 namespace {
-std::shared_ptr<Thumbnail> stripThumbnail(const ThumbnailStrip &strip, const QString &name) {
-    const int size = static_cast<int>(std::floor(strip.thumbnailSize() * qApp->devicePixelRatio()));
-    return std::make_shared<Thumbnail>(name, QString(), size, std::make_shared<QImage>(16, 16, QImage::Format_RGB32));
-}
-
-QSet<int> stripRequestedRows(const QSignalSpy &spy) {
-    QSet<int> rows;
-    for(const QList<QVariant> &call : spy) {
-        const QList<int> batch = call.at(0).value<QList<int>>();
-        for(const int row : batch)
-            rows.insert(row);
-    }
-    return rows;
-}
-
 void sendWheel(QWidget *target, QPoint angle, QPoint pixel = {}, Qt::ScrollPhase phase = Qt::NoScrollPhase) {
     const QPointF pos = target->rect().center();
     QWheelEvent wheel(pos, target->mapToGlobal(pos), pixel, angle, Qt::NoButton, Qt::NoModifier, phase, false);
@@ -1236,17 +1249,7 @@ void sendWheel(QWidget *target, QPoint angle, QPoint pixel = {}, Qt::ScrollPhase
 TEST_F(TestGuiWidgets, aStripKeepsAFarDeliveryAndDoesNotAskForItAgain) {
     ThumbnailStrip strip;
     strip.resize(800, 160);
-    strip.populate(2000);
-    strip.show();
-    const int farRow = 1900;
-    strip.setThumbnail(farRow, stripThumbnail(strip, QStringLiteral("far.png")));
-    QSignalSpy spy(&strip, &ThumbnailStrip::thumbnailsRequested);
-    ASSERT_TRUE(spy.isValid());
-    strip.focusOn(farRow);
-    QTest::qWait(250); // past the delayed load
-    const QSet<int> requested = stripRequestedRows(spy);
-    ASSERT_FALSE(requested.isEmpty()) << "nothing near the far row was asked for; the pin below would pass vacuously";
-    EXPECT_FALSE(requested.contains(farRow)) << "the delivered far row was asked for again";
+    viewtest::expectFarDeliveryKept(strip, 2000, 1900);
 }
 
 // Whole notches without a scroll phase animate, including events that also

@@ -180,7 +180,7 @@ TEST_F(TestCoreFileOps, declinedCollisionLeavesBothFilesWhereTheyWere) {
     const QString clash = dst + QStringLiteral("/same.png");
     writeImage(file);
     writeImage(clash);
-    const QByteArray clashBytes = coretest::contentOf(clash);
+    const QByteArray clashBytes = readTestFile(clash);
 
     m_ui.replaceAnswers << DialogResult{false, false, false} << DialogResult{false, false, false};
     ASSERT_TRUE(core().loadPath(file));
@@ -208,14 +208,14 @@ TEST_F(TestCoreFileOps, declinedCollisionLeavesBothFilesWhereTheyWere) {
     EXPECT_EQ(m_ui.replaceCalls, 2);
     EXPECT_EQ(m_ui.confirmCalls, 0);
     // the destination kept its own bytes: the declined copy never wrote
-    EXPECT_EQ(coretest::contentOf(clash), clashBytes);
+    EXPECT_EQ(readTestFile(clash), clashBytes);
     EXPECT_TRUE(QFileInfo::exists(file));
     EXPECT_EQ(m_overlays.successCalls, successesBefore) << "the skipped copy was reported as successful";
 }
 
 TEST_F(TestCoreFileOps, movingCurrentFileToItsOwnDirectoryRestoresTheImageWithoutSuccess) {
     const QString file = QDir(m_alpha).filePath("a.png");
-    const QByteArray originalBytes = coretest::contentOf(file);
+    const QByteArray originalBytes = readTestFile(file);
     ASSERT_TRUE(core().loadPath(file));
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     const int imagesBefore = m_view.showImageCalls;
@@ -228,7 +228,7 @@ TEST_F(TestCoreFileOps, movingCurrentFileToItsOwnDirectoryRestoresTheImageWithou
 
     EXPECT_EQ(core().currentFilePath(), file);
     ASSERT_TRUE(QFileInfo::exists(file));
-    EXPECT_EQ(coretest::contentOf(file), originalBytes);
+    EXPECT_EQ(readTestFile(file), originalBytes);
     EXPECT_EQ(m_ui.replaceCalls, 0);
     EXPECT_EQ(m_ui.confirmCalls, 0);
     EXPECT_EQ(m_view.closeImageCalls, closesBefore + 1);
@@ -246,7 +246,7 @@ TEST_F(TestCoreFileOps, interactiveCopyPlacesFileWithoutDialogs) {
     ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
 
     EXPECT_EQ(m_ui.replaceCalls, 0); // no collision, nothing to ask
-    EXPECT_EQ(coretest::contentOf(QDir(destDir).filePath("f1.txt")), QByteArray("one"));
+    EXPECT_EQ(readTestFile(QDir(destDir).filePath("f1.txt")), QByteArray("one"));
     EXPECT_TRUE(QFileInfo::exists(src)); // a copy leaves the source alone
 }
 
@@ -302,7 +302,7 @@ TEST_F(TestCoreFileOps, interactiveCopyYesToAllSticksAcrossTheBatch) {
 
     EXPECT_EQ(m_ui.replaceCalls, 1); // the sticky answer suppresses the rest
     for(const char *n : {"f1", "f2", "f3"})
-        EXPECT_EQ(coretest::contentOf(QDir(destDir).filePath(QString(n) + ".txt")), QByteArray(n));
+        EXPECT_EQ(readTestFile(QDir(destDir).filePath(QString(n) + ".txt")), QByteArray(n));
 }
 
 TEST_F(TestCoreFileOps, interactiveCopyNoToAllSkipsTheRestWithoutAsking) {
@@ -320,7 +320,7 @@ TEST_F(TestCoreFileOps, interactiveCopyNoToAllSkipsTheRestWithoutAsking) {
 
     EXPECT_EQ(m_ui.replaceCalls, 1); // asked once for the first collision only
     for(const char *n : {"f1", "f2", "f3"})
-        EXPECT_EQ(coretest::contentOf(QDir(destDir).filePath(QString(n) + ".txt")), QByteArray("old"));
+        EXPECT_EQ(readTestFile(QDir(destDir).filePath(QString(n) + ".txt")), QByteArray("old"));
 }
 
 TEST_F(TestCoreFileOps, interactiveCopyPlainYesAsksAgainForEachCollision) {
@@ -342,7 +342,7 @@ TEST_F(TestCoreFileOps, interactiveCopyPlainYesAsksAgainForEachCollision) {
     for(qsizetype i = 0; i < sources.size(); ++i)
         EXPECT_EQ(m_ui.replaceArgs.at(i).first, sources.at(i));
     for(const char *n : {"f1", "f2", "f3"})
-        EXPECT_EQ(coretest::contentOf(QDir(destDir).filePath(QString(n) + ".txt")), QByteArray(n));
+        EXPECT_EQ(readTestFile(QDir(destDir).filePath(QString(n) + ".txt")), QByteArray(n));
 }
 
 TEST_F(TestCoreFileOps, interactiveCopyCancelStopsTheBatch) {
@@ -360,7 +360,7 @@ TEST_F(TestCoreFileOps, interactiveCopyCancelStopsTheBatch) {
 
     EXPECT_EQ(m_ui.replaceCalls, 1); // the batch unwound at the first collision
     for(const char *n : {"f1", "f2", "f3"})
-        EXPECT_EQ(coretest::contentOf(QDir(destDir).filePath(QString(n) + ".txt")), QByteArray("old"));
+        EXPECT_EQ(readTestFile(QDir(destDir).filePath(QString(n) + ".txt")), QByteArray("old"));
 }
 
 TEST_F(TestCoreFileOps, interactiveCopyOverwritesADirectoryCollisionWhenScriptedYes) {
@@ -376,7 +376,7 @@ TEST_F(TestCoreFileOps, interactiveCopyOverwritesADirectoryCollisionWhenScripted
     ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
 
     EXPECT_EQ(m_ui.replaceCalls, 1);
-    EXPECT_EQ(coretest::contentOf(QDir(destDir).filePath("sdir/inner.txt")), QByteArray("inner"));
+    EXPECT_EQ(readTestFile(QDir(destDir).filePath("sdir/inner.txt")), QByteArray("inner"));
 }
 
 TEST_F(TestCoreFileOps, interactiveCopyDeclinedDirectoryOverwriteKeepsTheFile) {
@@ -392,7 +392,7 @@ TEST_F(TestCoreFileOps, interactiveCopyDeclinedDirectoryOverwriteKeepsTheFile) {
     ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
 
     EXPECT_EQ(m_ui.replaceCalls, 1);
-    EXPECT_EQ(coretest::contentOf(QDir(destDir).filePath("sdir")), QByteArray("old file")); // intact
+    EXPECT_EQ(readTestFile(QDir(destDir).filePath("sdir")), QByteArray("old file")); // intact
     EXPECT_TRUE(!QFileInfo::exists(QDir(destDir).filePath("sdir/inner.txt")));
 }
 
@@ -435,7 +435,7 @@ TEST_F(TestCoreFileOps, interactiveMoveOverwritesADirectoryCollisionWhenScripted
     ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
 
     EXPECT_EQ(m_ui.replaceCalls, 1);
-    EXPECT_EQ(coretest::contentOf(QDir(destDir).filePath("sdir/inner.txt")), QByteArray("inner"));
+    EXPECT_EQ(readTestFile(QDir(destDir).filePath("sdir/inner.txt")), QByteArray("inner"));
     EXPECT_TRUE(!QFileInfo::exists(QDir(m_base).filePath("sdir/inner.txt")))
         << "a move that overwrote a file with a directory left the source behind";
 }
@@ -462,7 +462,7 @@ TEST_F(TestCoreFileOps, interactiveMoveYesToAllSticksAcrossTheBatch) {
 
     EXPECT_EQ(m_ui.replaceCalls, 1);
     for(const char *n : {"m1", "m2", "m3"}) {
-        EXPECT_EQ(coretest::contentOf(QDir(destDir).filePath(QString(n) + ".txt")), QByteArray(n));
+        EXPECT_EQ(readTestFile(QDir(destDir).filePath(QString(n) + ".txt")), QByteArray(n));
         EXPECT_TRUE(!QFileInfo::exists(QDir(m_base).filePath(QString(n) + ".txt")))
             << qPrintable(QString(n) + " survived a move"); // a move removes the source
     }
@@ -748,7 +748,7 @@ TEST_F(TestCoreFileOps, headlessCoreConstructsWithoutAnyWidget) {
     EXPECT_EQ(ui.reportCalls, 1) << "the failed copy never reached the injected interactions";
     EXPECT_FALSE(ui.details.isEmpty());
     EXPECT_TRUE(QFileInfo::exists(img));
-    EXPECT_EQ(coretest::contentOf(invalidDestination), QByteArray("blocked"));
+    EXPECT_EQ(readTestFile(invalidDestination), QByteArray("blocked"));
     EXPECT_EQ(QApplication::allWidgets().size(), widgetsBefore);
 
     subject.enableFolderView();

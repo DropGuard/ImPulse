@@ -64,16 +64,15 @@ class IsolatedHome {
     IsolatedHome() {
         m_dir.setAutoRemove(true);
         Q_ASSERT(m_dir.isValid());
-        // What was there before: restored on destruction, because a fixture that
-        // only writes is a fixture that leaks. Today every use is a suite member
-        // living as long as the process, so the restore never fires in practice
-        // -- which is the other reason to have it: the day someone scopes one of
-        // these to a function (the way FreshSettings is used), the code after it
-        // must not keep running against a directory that was just deleted.
+        // Restore the caller's environment when the case or a nested scope
+        // ends, before the temporary directory disappears.
         m_savedHome = capture("HOME");
         m_savedCache = capture("XDG_CACHE_HOME");
         m_savedConfig = capture("XDG_CONFIG_HOME");
         m_savedData = capture("XDG_DATA_HOME");
+        m_savedPortableConfig = capture("QIMGV_CONF_DIR");
+        m_savedPortableCache = capture("QIMGV_CACHE_DIR");
+        m_savedDrafts = capture("QIMGV_DRAFT_DIR");
         m_savedOrg = QCoreApplication::organizationName();
         m_savedApp = QCoreApplication::applicationName();
         qputenv("HOME", m_dir.path().toUtf8());
@@ -94,6 +93,12 @@ class IsolatedHome {
         const QString dataHome = QDir(m_dir.path()).filePath(".local/share");
         QDir().mkpath(dataHome);
         qputenv("XDG_DATA_HOME", dataHome.toUtf8());
+        // Windows' AppLocalDataLocation ignores HOME/XDG, and portable
+        // settings live beside the executable. Isolate their explicit paths
+        // too, before any singleton or draft store reads the caller's state.
+        qputenv("QIMGV_CONF_DIR", QDir(m_dir.path()).filePath("conf").toUtf8());
+        qputenv("QIMGV_CACHE_DIR", QDir(m_dir.path()).filePath("cache").toUtf8());
+        qputenv("QIMGV_DRAFT_DIR", QDir(m_dir.path()).filePath("edit-drafts").toUtf8());
         QCoreApplication::setOrganizationName("ImPulse");
         QCoreApplication::setApplicationName("impulse");
     }
@@ -103,6 +108,9 @@ class IsolatedHome {
         restore("XDG_CACHE_HOME", m_savedCache);
         restore("XDG_CONFIG_HOME", m_savedConfig);
         restore("XDG_DATA_HOME", m_savedData);
+        restore("QIMGV_CONF_DIR", m_savedPortableConfig);
+        restore("QIMGV_CACHE_DIR", m_savedPortableCache);
+        restore("QIMGV_DRAFT_DIR", m_savedDrafts);
         QCoreApplication::setOrganizationName(m_savedOrg);
         QCoreApplication::setApplicationName(m_savedApp);
     }
@@ -131,6 +139,7 @@ class IsolatedHome {
     }
 
     std::optional<QByteArray> m_savedHome, m_savedCache, m_savedConfig, m_savedData;
+    std::optional<QByteArray> m_savedPortableConfig, m_savedPortableCache, m_savedDrafts;
     QString m_savedOrg, m_savedApp;
     QTemporaryDir m_dir;
 };

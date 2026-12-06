@@ -1,0 +1,18 @@
+# Wall-clock limits belong to the work a CTest process performs. A Qt process
+# runs one case; lint, compiler probes and Cargo checks run a whole batch.
+# Normal Qt cases measured below four seconds on Linux and Windows. Thirty
+# seconds leaves room for their 10/15-second assertions to diagnose a failure
+# and release workers before CTest terminates the process tree.
+set(QIMGV_TEST_CASE_TIMEOUT 30)
+set(QIMGV_TEST_DISCOVERY_TIMEOUT 15)
+if(QIMGV_SANITIZERS)
+    math(EXPR QIMGV_TEST_CASE_TIMEOUT "${QIMGV_TEST_CASE_TIMEOUT} * 3")
+    math(EXPR QIMGV_TEST_DISCOVERY_TIMEOUT "${QIMGV_TEST_DISCOVERY_TIMEOUT} * 3")
+endif()
+
+set(QIMGV_TEST_RULE_TIMEOUT 30)
+set(QIMGV_TEST_TOOL_TIMEOUT 60)
+set(QIMGV_TEST_COMPILE_TIMEOUT 120)
+set(QIMGV_TEST_CARGO_TIMEOUT 180)
+set(QIMGV_TEST_LINT_TIMEOUT 1200)
+set(QIMGV_TEST_MIRI_TIMEOUT 900)

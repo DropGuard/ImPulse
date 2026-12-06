@@ -81,14 +81,15 @@ TEST_F(TestImageOps, monoBitmapPaletteColorsSurviveTheLoad) {
     }
     const QString path = m_fixtureDir + "/palette-mono.bmp";
     QFile out(path);
-    EXPECT_TRUE(out.open(QIODevice::WriteOnly)) << qPrintable(out.errorString());
-    out.write(bmp);
+    ASSERT_TRUE(out.open(QIODevice::WriteOnly)) << qPrintable(out.errorString());
+    ASSERT_EQ(out.write(bmp), bmp.size());
     out.close();
 
     auto img = ImageFactory::createImage(path, false, loadPolicy());
-    EXPECT_TRUE(img.has_value());
+    ASSERT_TRUE(img.has_value());
+    ASSERT_NE(*img, nullptr);
     auto src = (*img)->getImage();
-    EXPECT_TRUE(src != nullptr);
+    ASSERT_NE(src, nullptr);
     EXPECT_TRUE(src->format() != QImage::Format_Mono);
     EXPECT_TRUE(src->format() != QImage::Format_Grayscale8);
     EXPECT_EQ(src->pixelColor(0, 0), QColor(30, 90, 220));
@@ -101,16 +102,18 @@ TEST_F(TestImageOps, originalSizeSurvivesTheScaledTier) {
     big.fill(Qt::red);
     const QString path = m_fixtureDir + "/big.jpg";
     QImageWriter w(path, "jpg");
-    EXPECT_TRUE(w.write(big)) << qPrintable(w.errorString());
+    ASSERT_TRUE(w.write(big)) << qPrintable(w.errorString());
 
     auto scaledImg = ImageFactory::createImage(path, true, loadPolicy());
-    EXPECT_TRUE(scaledImg.has_value());
+    ASSERT_TRUE(scaledImg.has_value());
+    ASSERT_NE(*scaledImg, nullptr);
     EXPECT_TRUE((*scaledImg)->isScaledResult());
     EXPECT_EQ((*scaledImg)->originalSize(), QSize(4000, 3000));
     EXPECT_TRUE((*scaledImg)->size().width() < 4000);
 
     auto fullImg = ImageFactory::createImage(path, false, loadPolicy());
-    EXPECT_TRUE(fullImg.has_value());
+    ASSERT_TRUE(fullImg.has_value());
+    ASSERT_NE(*fullImg, nullptr);
     EXPECT_TRUE(!(*fullImg)->isScaledResult());
     EXPECT_EQ((*fullImg)->size(), QSize(4000, 3000));
     EXPECT_EQ((*fullImg)->originalSize(), QSize(4000, 3000));
@@ -178,6 +181,7 @@ TEST_F(TestImageOps, capturedStaticImageKeepsItsPixelsAndIdentityAfterPathRemova
         auto image = ImageFactory::createImage(std::move(*source), false, policy);
         source.reset(); // no test-owned Source may keep the shared bytes alive
         ASSERT_TRUE(image.has_value());
+        ASSERT_NE(*image, nullptr);
         EXPECT_EQ((*image)->type(), DocumentType::STATIC);
         EXPECT_EQ((*image)->filePath(), capturedPath);
         EXPECT_EQ((*image)->fileSize(), originalBytes);
@@ -309,9 +313,11 @@ TEST_F(TestImageOps, failedSaveToAnotherPathDoesNotTouchTheOriginal) {
         t.write(targetBefore);
     }
 
-    auto image = std::dynamic_pointer_cast<ImageStatic>(
-        *ImageFactory::createImage(m_fixtureDir + "/orig.png", false, loadPolicy()));
+    auto loaded = ImageFactory::createImage(m_fixtureDir + "/orig.png", false, loadPolicy());
+    ASSERT_TRUE(loaded.has_value());
+    auto image = std::dynamic_pointer_cast<ImageStatic>(*loaded);
     ASSERT_NE(image, nullptr);
+    ASSERT_NE(image->getImage(), nullptr);
     const QImage draft = image->getImage()->copy(0, 0, 8, 8);
     ASSERT_TRUE(image->setEditedImage(std::make_unique<const QImage>(draft)));
     EXPECT_TRUE(!image->save(m_fixtureDir + "/target.xyz", 95)); // "xyz" is not encodable
@@ -346,16 +352,19 @@ TEST_F(TestImageOps, imageStaticSaveRoundTripAndQuality) {
     EXPECT_TRUE(img.save(srcPath, "PNG"));
 
     auto loaded = ImageFactory::createImage(srcPath, false, loadPolicy());
-    EXPECT_TRUE(loaded.has_value());
+    ASSERT_TRUE(loaded.has_value());
+    ASSERT_NE(*loaded, nullptr);
     auto imgStatic = std::dynamic_pointer_cast<ImageStatic>(*loaded);
     ASSERT_NE(imgStatic, nullptr);
-    EXPECT_TRUE(imgStatic->getImage() != nullptr);
+    ASSERT_NE(imgStatic->getImage(), nullptr);
 
     EXPECT_TRUE(imgStatic->save(saveDir + "/round.png", 95));
     EXPECT_TRUE(QFile::exists(saveDir + "/round.png"));
     auto savedAgain = ImageFactory::createImage(saveDir + "/round.png", false, loadPolicy());
-    EXPECT_TRUE(savedAgain.has_value());
+    ASSERT_TRUE(savedAgain.has_value());
+    ASSERT_NE(*savedAgain, nullptr);
     auto reloaded = *savedAgain;
+    ASSERT_NE(reloaded->getImage(), nullptr);
     EXPECT_EQ(reloaded->getImage()->size(), img.size());
     EXPECT_EQ(*reloaded->getImage(), img);
     EXPECT_EQ(static_cast<int>(QDir(saveDir).entryList(QDir::Files).size()), 2);
@@ -377,6 +386,7 @@ TEST_F(TestImageOps, imageLibScaledUsesTheCvPaths) {
     auto src = std::make_shared<const QImage>(m_fixtureDir + "/cv-src.png");
     for(auto filter : {QI_FILTER_CV_BILINEAR_SHARPEN, QI_FILTER_CV_CUBIC, QI_FILTER_CV_CUBIC_SHARPEN}) {
         auto dst = ImageLib::scaled(src, QSize(32, 32), filter);
+        ASSERT_NE(dst, nullptr);
         EXPECT_TRUE(!dst->isNull());
         EXPECT_EQ(dst->size(), QSize(32, 32));
     }
@@ -387,6 +397,7 @@ TEST_F(TestImageOps, imageLibScaledUsesTheCvPaths) {
         for(int x = 0; x < 16; ++x)
             indexed.setPixel(x, y, (x + y) % 2);
     auto dst = ImageLib::scaled(std::make_shared<const QImage>(indexed), QSize(8, 8), QI_FILTER_CV_CUBIC);
+    ASSERT_NE(dst, nullptr);
     EXPECT_TRUE(!dst->isNull());
     EXPECT_EQ(dst->size(), QSize(8, 8));
     EXPECT_TRUE(dst->format() == QImage::Format_RGB32 || dst->format() == QImage::Format_ARGB32);
@@ -395,9 +406,11 @@ TEST_F(TestImageOps, imageLibScaledUsesTheCvPaths) {
 TEST_F(TestImageOps, imageStaticDiscardsTheUnsavedEdit) {
     resetFixture();
     EXPECT_TRUE(writeBigImage(m_fixtureDir + "/es.png", "png", QSize(8, 8)));
-    auto img = *ImageFactory::createImage(m_fixtureDir + "/es.png", false, loadPolicy());
-    auto es = std::dynamic_pointer_cast<ImageStatic>(img);
-    EXPECT_TRUE(es != nullptr);
+    auto img = ImageFactory::createImage(m_fixtureDir + "/es.png", false, loadPolicy());
+    ASSERT_TRUE(img.has_value());
+    auto es = std::dynamic_pointer_cast<ImageStatic>(*img);
+    ASSERT_NE(es, nullptr);
+    ASSERT_NE(es->getImage(), nullptr);
     // discarding without an edit reports failure and touches nothing
     EXPECT_TRUE(!es->discardEditedImage());
     EXPECT_TRUE(!es->isEdited());
@@ -485,6 +498,7 @@ TEST_F(TestImageOps, imageStaticLoadsCapturedIcoLayersByWidthAndKeepsTheFirstTie
         auto image = ImageFactory::createImage(std::move(*source), false, policy);
         source.reset();
         ASSERT_TRUE(image.has_value());
+        ASSERT_NE(*image, nullptr);
         EXPECT_EQ((*image)->type(), DocumentType::STATIC);
         EXPECT_EQ((*image)->filePath(), path);
         const QSize expectedSize = testCase.sizes.at(testCase.selected);
@@ -659,6 +673,7 @@ TEST_F(TestImageOps, capturedExifAndPixelsIgnoreAReplacementAndTagsStayCached) {
     auto image = ImageFactory::createImage(std::move(*source), false, policy);
     source.reset();
     ASSERT_TRUE(image.has_value());
+    ASSERT_NE(*image, nullptr);
     EXPECT_EQ((*image)->type(), DocumentType::STATIC);
     EXPECT_EQ((*image)->filePath(), path);
     EXPECT_EQ((*image)->fileSize(), originalBytes);
@@ -722,6 +737,7 @@ TEST_F(TestImageOps, editingAnImageCarriesItsExifXmpAndIptcOntoTheSavedFile) {
     const auto original = std::dynamic_pointer_cast<ImageStatic>(*loaded);
     ASSERT_NE(original, nullptr);
     auto edited = original->editedCopy(source, std::make_shared<QImage>(rotated));
+    ASSERT_NE(edited, nullptr);
     ASSERT_TRUE(edited->save(source, 95));
     EXPECT_FALSE(edited->isEdited());
     {

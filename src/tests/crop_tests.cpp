@@ -235,93 +235,115 @@ TEST_F(TestCrop, cropPanelSurvivesAnEarlyTrigger) {
     EXPECT_TRUE(!core.mainWindow()->crop()->isActive());
 }
 
-TEST_F(TestCrop, cropPanelConnectionsDeliver) {
-    // the overlay pulls its geometry from the viewer, so the fixture is a
-    // real viewer with a 100x100 image at scale 1.0 — imageRect reads
-    // (0,0,100,100), exactly what the old push used to fake
-    ViewerWidget viewer;
-    QPixmap pm(100, 100);
-    pm.fill(Qt::red);
-    viewer.showImage(std::make_unique<QPixmap>(pm));
-    CropOverlay overlay(&viewer);
-    CropPanel panel(&overlay);
-    panel.setImageRealSize(QSize(100, 100));
+namespace {
+struct CropPanelScene {
+    CropPanelScene() {
+        QPixmap image(100, 100);
+        image.fill(Qt::red);
+        viewer.showImage(std::make_unique<QPixmap>(image));
+        overlay = std::make_unique<CropOverlay>(&viewer);
+        panel = std::make_unique<CropPanel>(overlay.get());
+        panel->setImageRealSize(QSize(100, 100));
+    }
 
+    ViewerWidget viewer;
+    std::unique_ptr<CropOverlay> overlay;
+    std::unique_ptr<CropPanel> panel;
+};
+
+enum class CropPanelInput {
+    SelectAll,
+    Cancel,
+    Width,
+    Position,
+    Crop,
+    CropAndSave,
+    Escape,
+    Apply
+};
+struct CropPanelCase {
+    const char *name;
+    CropPanelInput input;
+};
+} // namespace
+
+class CropPanelConnections : public TestCrop, public ::testing::WithParamInterface<CropPanelCase> {};
+
+TEST_P(CropPanelConnections, DeliversOnlyTheRequestedAction) {
+    CropPanelScene scene;
+    auto &panel = *scene.panel;
+    auto &overlay = *scene.overlay;
     auto *cancelBtn = panel.findChild<QPushButton *>("cancelButton");
     auto *cropBtn = panel.findChild<QPushButton *>("cropButton");
     auto *cropSaveBtn = panel.findChild<QPushButton *>("cropSaveButton");
     auto *posX = panel.findChild<QSpinBox *>("posX");
+    auto *posY = panel.findChild<QSpinBox *>("posY");
     auto *width = panel.findChild<QSpinBox *>("width");
     auto *height = panel.findChild<QSpinBox *>("height");
-    ASSERT_TRUE(cancelBtn && cropBtn && cropSaveBtn && posX && width && height);
-
+    ASSERT_TRUE(cancelBtn && cropBtn && cropSaveBtn && posX && posY && width && height);
     QSignalSpy cancel(&panel, &CropPanel::cancel);
     QSignalSpy crop(&panel, &CropPanel::crop);
     QSignalSpy cropSave(&panel, &CropPanel::cropAndSave);
     QSignalSpy selection(&panel, &CropPanel::selectionChanged);
     QSignalSpy overlaySelection(&overlay, &CropOverlay::selectionChanged);
 
-    // CropPanel selectAll -> CropOverlay::selectAll, and the overlay's
-    // selection travels back into the geometry boxes (both directions).
-    // This is what gives the rest of the test a real selection to crop.
+    // Every case gets the same real viewer/overlay geometry and a fresh scene.
     emit panel.selectAll();
-    EXPECT_EQ(overlaySelection.count(), 1);
-    EXPECT_EQ(width->value(), 100);
-    EXPECT_EQ(height->value(), 100);
-
-    // ui->cancelButton clicked -> CropPanel::cancel, nothing else
-    cancelBtn->click();
-    EXPECT_EQ(cancel.count(), 1);
-    EXPECT_EQ(crop.count(), 0);
-    EXPECT_EQ(cropSave.count(), 0);
-
-    // ui->width valueChanged -> onSelectionChange -> selectionChanged
+    ASSERT_EQ(overlaySelection.count(), 1);
+    ASSERT_EQ(width->value(), 100);
+    ASSERT_EQ(height->value(), 100);
+    const auto input = GetParam().input;
+    if(input != CropPanelInput::SelectAll) {
+        width->setValue(50);
+        ASSERT_GT(width->value(), 0);
+        ASSERT_LT(width->value(), 100);
+    }
     selection.clear();
-    width->setValue(50);
-    EXPECT_EQ(selection.count(), 1);
-
-    // ui->cropButton clicked -> doCrop -> crop(rect); cancel stays put.
-    // doCrop builds its target from the live boxes, so that is what the
-    // expectation is read from; the precondition is asserted separately
-    // because the overlay writes its own selection back into the boxes.
-    const QRect target(posX->value(), panel.findChild<QSpinBox *>("posY")->value(), width->value(), height->value());
-    ASSERT_TRUE(target.width() > 0 && target.height() > 0 && target.size() != QSize(100, 100)) << qPrintable(
-        QStringLiteral("precondition broken: selection is ") +
-        QStringLiteral("%1x%2, doCrop would emit cancel instead of crop").arg(target.width()).arg(target.height()));
-    cropBtn->click();
-    EXPECT_EQ(crop.count(), 1);
-    EXPECT_EQ(crop[0][0].toRect(), target);
-    EXPECT_EQ(cancel.count(), 1);
-    EXPECT_EQ(cropSave.count(), 0);
-
-    // ui->cropSaveButton clicked -> doCropSave -> cropAndSave(rect)
-    cropSaveBtn->click();
-    EXPECT_EQ(cropSave.count(), 1);
-    EXPECT_EQ(cropSave[0][0].toRect(), target);
-    EXPECT_EQ(cancel.count(), 1);
-
-    // ui->posX valueChanged -> selectionChanged
-    selection.clear();
-    posX->setValue(7);
-    EXPECT_EQ(selection.count(), 1);
-
-    // overlay escPressed -> cancel only: a connection to either crop
-    // action would move crop/cropSave and leave cancel at zero
-    cancel.clear();
-    emit overlay.escPressed();
-    EXPECT_EQ(cancel.count(), 1);
-    EXPECT_EQ(crop.count(), 1);
-    EXPECT_EQ(cropSave.count(), 1);
-
-    // overlay cropApply -> doCrop -> crop(rect), deterministic now: the
-    // keyboard's apply is always the in-memory crop, whatever the
-    // default-action setting emphasizes for the buttons
-    cancel.clear();
-    emit overlay.cropApply();
-    EXPECT_EQ(crop.count(), 2);
-    EXPECT_EQ(cropSave.count(), 1);
-    EXPECT_EQ(cancel.count(), 0);
+    const QRect target(posX->value(), posY->value(), width->value(), height->value());
+    switch(input) {
+    case CropPanelInput::SelectAll: break;
+    case CropPanelInput::Cancel: cancelBtn->click(); break;
+    case CropPanelInput::Width:
+        width->setValue(40);
+        EXPECT_EQ(selection.count(), 1);
+        break;
+    case CropPanelInput::Position:
+        posX->setValue(7);
+        EXPECT_EQ(selection.count(), 1);
+        break;
+    case CropPanelInput::Crop: cropBtn->click(); break;
+    case CropPanelInput::CropAndSave: cropSaveBtn->click(); break;
+    case CropPanelInput::Escape: emit overlay.escPressed(); break;
+    case CropPanelInput::Apply: emit overlay.cropApply(); break;
+    }
+    const bool cancels = input == CropPanelInput::Cancel || input == CropPanelInput::Escape;
+    const bool crops = input == CropPanelInput::Crop || input == CropPanelInput::Apply;
+    const bool saves = input == CropPanelInput::CropAndSave;
+    EXPECT_EQ(cancel.count(), cancels ? 1 : 0);
+    ASSERT_EQ(crop.count(), crops ? 1 : 0);
+    ASSERT_EQ(cropSave.count(), saves ? 1 : 0);
+    if(crops) {
+        ASSERT_EQ(crop.at(0).size(), 1);
+        EXPECT_EQ(crop.at(0).at(0).toRect(), target);
+    }
+    if(saves) {
+        ASSERT_EQ(cropSave.at(0).size(), 1);
+        EXPECT_EQ(cropSave.at(0).at(0).toRect(), target);
+    }
 }
+
+INSTANTIATE_TEST_SUITE_P(Inputs, CropPanelConnections,
+                         ::testing::Values(CropPanelCase{"SelectAll", CropPanelInput::SelectAll},
+                                           CropPanelCase{"CancelButton", CropPanelInput::Cancel},
+                                           CropPanelCase{"WidthBox", CropPanelInput::Width},
+                                           CropPanelCase{"PositionBox", CropPanelInput::Position},
+                                           CropPanelCase{"CropButton", CropPanelInput::Crop},
+                                           CropPanelCase{"CropAndSaveButton", CropPanelInput::CropAndSave},
+                                           CropPanelCase{"Escape", CropPanelInput::Escape},
+                                           CropPanelCase{"Apply", CropPanelInput::Apply}),
+                         [](const ::testing::TestParamInfo<CropPanelCase> &caseInfo) {
+                             return caseInfo.param.name;
+                         });
 
 // The AR resize, characterized case by case before its "split this up"
 // refactor: with the aspect locked to 16:9 and the selection at the full
@@ -364,6 +386,7 @@ TEST_P(ArResizeTest, arResizeKeepsTheRatioAndTheAnchor) {
     QSignalSpy selection(&overlay, &CropOverlay::selectionChanged);
     overlay.selectAll();
     ASSERT_GE(selection.count(), 1);
+    ASSERT_EQ(selection.last().size(), 1);
     const QRect pre = selection.last().at(0).toRect();
     ASSERT_EQ(pre, QRect(0, 0, 480, 300)) << "selectAll selected the whole image";
 
@@ -394,6 +417,7 @@ TEST_P(ArResizeTest, arResizeKeepsTheRatioAndTheAnchor) {
     QApplication::sendEvent(&overlay, &moveEvent);
 
     ASSERT_GT(selection.count(), 1) << scenario.what << ": the drag produced no selection";
+    ASSERT_EQ(selection.last().size(), 1);
     const QRect post = selection.last().at(0).toRect();
     EXPECT_NE(post.size(), pre.size()) << scenario.what << ": the drag did nothing";
     // the ratio survives KeepAspectRatio followed by toSize() rounding

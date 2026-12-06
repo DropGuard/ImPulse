@@ -14,11 +14,6 @@
 // enforcement: the build would happily moc a hundred classes collected here.
 #pragma once
 
-#ifndef _WIN32
-#include <sys/resource.h>
-#include <sys/time.h>
-#endif
-
 #include <QtTest/QTest>
 #include <gmock/gmock.h>
 #include <QApplication>
@@ -50,9 +45,6 @@
 #include "shortcutbuilder.h"
 #include "utils/inputmap.h"
 #include <QPainter>
-#include "gui/ioverlayhost.h"
-#include "gui/icoreview.h"
-#include "utils/inputmap.h"
 
 namespace coretest {
 
@@ -204,16 +196,6 @@ class RecordingView : public ICoreView {
         scalingResults++;
     }
 };
-
-// A file's bytes, with a test failure (not a silent empty array) when it cannot
-// be read.
-inline QByteArray contentOf(const QString &path) {
-    QFile f(path);
-    if(!f.open(QIODevice::ReadOnly)) {
-        qFatal("cannot read %s", qPrintable(path));
-    }
-    return f.readAll();
-}
 
 // The widget census: every live QWidget class and its count. `allWidgets` is
 // Qt's own registry, so this sees children a destructor forgot.

@@ -101,12 +101,13 @@ function(qimgv_gtest_discover target)
     endif()
     # Use the suite's own parameter names; raw aggregate pretty values contain
     # process addresses and differ between CMake versions.
-    gtest_discover_tests(${target} DISCOVERY_TIMEOUT 60 NO_PRETTY_VALUES
-        PROPERTIES ENVIRONMENT "${env}" TIMEOUT 300)
+    gtest_discover_tests(${target} DISCOVERY_TIMEOUT ${QIMGV_TEST_DISCOVERY_TIMEOUT} NO_PRETTY_VALUES
+        PROPERTIES ENVIRONMENT "${env}" TIMEOUT ${QIMGV_TEST_CASE_TIMEOUT}
+                   LABELS "suite_${target}")
 endfunction()
 
 add_test(NAME ENGINE_CONTRACT COMMAND engine_contract_tests)
-set_tests_properties(ENGINE_CONTRACT PROPERTIES ENVIRONMENT "${TEST_ENV}" TIMEOUT 300)
+set_tests_properties(ENGINE_CONTRACT PROPERTIES LABELS suite_engine_contract_tests ENVIRONMENT "${TEST_ENV}" TIMEOUT ${QIMGV_TEST_CASE_TIMEOUT})
 
 # Engine stack integration: EngineBridge pump + DirectoryManager async wiring.
 # Links qimgv_model (and the layers below it) — the same objects the executable
@@ -165,7 +166,7 @@ qimgv_gtest_discover(core_nav_tests)
 # self-check over a trail no gtest case had.
 add_test(NAME SCHED_LOG_REACHES_OUTPUT
          COMMAND core_nav_tests --gtest_filter=TestCoreNav.theFullResUpgradeWaitsForTheDwell)
-set_tests_properties(SCHED_LOG_REACHES_OUTPUT PROPERTIES ENVIRONMENT "${TEST_ENV}" TIMEOUT 300
+set_tests_properties(SCHED_LOG_REACHES_OUTPUT PROPERTIES LABELS suite_core_nav_tests ENVIRONMENT "${TEST_ENV}" TIMEOUT ${QIMGV_TEST_CASE_TIMEOUT}
     PASS_REGULAR_EXPRESSION "qimgv\\.sched\\.nav: dwell scheduled"
     FAIL_REGULAR_EXPRESSION "\\[  FAILED  \\]")
 
@@ -199,7 +200,8 @@ set(CPP_TEST_TARGETS
 
 set(QIMGV_TEST_JOBS 4 CACHE STRING "Parallel CTest processes used by the check target")
 add_custom_target(check
-    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure -j${QIMGV_TEST_JOBS}
+    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure --no-tests=error
+            -C "$<CONFIG>" -j${QIMGV_TEST_JOBS}
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
     DEPENDS ${CPP_TEST_TARGETS}
     USES_TERMINAL)
@@ -213,12 +215,15 @@ foreach(layer base engine_access animation_decode model widgets controllers app)
     add_dependencies(check layer_link_${layer})
 endforeach()
 
+# Single-suite checks use the same CTest registrations as the complete check.
 foreach(t IN LISTS CPP_TEST_TARGETS)
     add_custom_target(check-${t}
-        COMMAND ${t}
+        COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure --no-tests=error
+                -C "$<CONFIG>" -j${QIMGV_TEST_JOBS} -L "^suite_${t}$"
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
         DEPENDS ${t}
-        USES_TERMINAL)
+        USES_TERMINAL
+        VERBATIM)
 endforeach()
 
 # The shortcut suites are one concern each: the resolver's tables, the
@@ -300,13 +305,13 @@ set(PY_TEST_ENV "PYTHONPATH=;PYTHONWARNDEFAULTENCODING=1;PYTHONWARNINGS=error::E
 # destructors, so in-process parser tests cannot catch startup cleanup warnings.
 add_test(NAME CLI_STARTUP
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/cli_startup_tests.py $<TARGET_FILE:qimgv>)
-set_tests_properties(CLI_STARTUP PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 90)
+set_tests_properties(CLI_STARTUP PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT ${QIMGV_TEST_TOOL_TIMEOUT})
 
 # executable architecture rules (ArchUnit-style) that are about text: the FFI
 # vocabulary, settings derefs off the UI thread, key doors, owners
 add_test(NAME ARCH_RULES
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/architecture_rules.py)
-set_tests_properties(ARCH_RULES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 300)
+set_tests_properties(ARCH_RULES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT ${QIMGV_TEST_RULE_TIMEOUT})
 
 # Include direction between the layers: each layer is a directory and an
 # include root, so what a layer can include is its set of include directories
@@ -325,14 +330,14 @@ file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/layer_roots-$<CONFIG>.txt CONTENT "${_l
 add_test(NAME LAYER_ROOTS
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/layer_roots.py
                  ${CMAKE_BINARY_DIR}/layer_roots-$<CONFIG>.txt ${CMAKE_BINARY_DIR})
-set_tests_properties(LAYER_ROOTS PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 300)
+set_tests_properties(LAYER_ROOTS PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT ${QIMGV_TEST_RULE_TIMEOUT})
 # Also compile temporary translation units using each production target's real
 # command. This catches implicit/compiler-added search roots the manifest does
 # not contain, with both successful includes and forbidden-header probes.
 add_test(NAME LAYER_COMPILE
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/layer_compile.py
                  ${CMAKE_BINARY_DIR} $<CONFIG>)
-set_tests_properties(LAYER_COMPILE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 300)
+set_tests_properties(LAYER_COMPILE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT ${QIMGV_TEST_COMPILE_TIMEOUT})
 
 # The harness proving itself: that a timed-out wait is a real failure and that
 # QTest's assertion macros are unusable in a gtest translation unit. Without
@@ -348,35 +353,36 @@ qimgv_gtest_discover(harness_sanity_tests)
 # run and a pass here covers the whole tree, not the staged subset.
 add_test(NAME FORMAT_RULES
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/format_rules.py)
-set_tests_properties(FORMAT_RULES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT 300)
+set_tests_properties(FORMAT_RULES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT ${QIMGV_TEST_RULE_TIMEOUT})
 
 # lint cache contract: cold==warm, header fan-out, include shadowing. Skips
 # (77) where the lint tools are not installed — the gate itself needs them,
 # but a bare configure-and-test should not fail on their absence.
 add_test(NAME LINT_CACHE
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/lint_cache_test.py)
-set_tests_properties(LINT_CACHE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT 300)
+set_tests_properties(LINT_CACHE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT ${QIMGV_TEST_TOOL_TIMEOUT})
 
 # lint worker count: LINT_JOBS and free memory reach every pass, and every
 # pool in lint.py is sized by lint_workers(). Pure arithmetic plus a source
 # scan, no tools — it never skips.
 add_test(NAME LINT_JOBS
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/lint_jobs_test.py)
-set_tests_properties(LINT_JOBS PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 60)
+set_tests_properties(LINT_JOBS PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT ${QIMGV_TEST_RULE_TIMEOUT})
 
 # every text-mode I/O call in the tree's Python names its encoding, checked on
 # the AST so a Windows-only or /proc-only branch is seen from Linux too. No
 # tools: it never skips.
 add_test(NAME ENCODING_RULES
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/encoding_rules.py)
-set_tests_properties(ENCODING_RULES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 60)
+set_tests_properties(ENCODING_RULES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT ${QIMGV_TEST_RULE_TIMEOUT})
 
 # every registered case received TEST_ENV whole: read from ctest's own record
 # of each case, not from either registration path (test_env_rules.py says why)
 add_test(NAME TEST_ENV_REACHES_EVERY_CASE
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/test_env_rules.py ${CMAKE_CTEST_COMMAND}
+                 ${QIMGV_TEST_CASE_TIMEOUT} ${CPP_TEST_TARGETS} --config=$<CONFIG>
          WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
-set_tests_properties(TEST_ENV_REACHES_EVERY_CASE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 60)
+set_tests_properties(TEST_ENV_REACHES_EVERY_CASE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT ${QIMGV_TEST_RULE_TIMEOUT})
 
 # The flip-flight instrument: manual measurement, never a gate. Drives real
 # navigation over a large-image directory at keyboard rate and prints

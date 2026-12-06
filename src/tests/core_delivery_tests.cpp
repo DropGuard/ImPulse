@@ -19,6 +19,7 @@
 #include <QtTest/qtestcase.h>
 #include "gtest_qt.h"
 #include <QApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -215,7 +216,7 @@ TEST_F(TestCoreDelivery, renameCurrentSelectionForcesAfterScriptedConfirmation) 
     // the collision the rename will hit: renamed.png already exists
     const QString colliding = QDir(m_alpha).filePath("renamed.png");
     writeImage(colliding);
-    const QByteArray original = coretest::contentOf(QDir(m_alpha).filePath("a.png"));
+    const QByteArray original = readTestFile(QDir(m_alpha).filePath("a.png"));
 
     core().fileOps().renameCurrentSelection("renamed.png");
 
@@ -223,7 +224,7 @@ TEST_F(TestCoreDelivery, renameCurrentSelectionForcesAfterScriptedConfirmation) 
     EXPECT_TRUE(QFileInfo::exists(colliding));
     // a forced rename moves the bytes, so the colliding name now holds
     // exactly what the old name held
-    EXPECT_EQ(coretest::contentOf(colliding), original);
+    EXPECT_EQ(readTestFile(colliding), original);
     EXPECT_EQ(m_ui.confirmCalls, 1); // the overwrite question was asked and scripted yes
 }
 
@@ -239,9 +240,8 @@ TEST_F(TestCoreDelivery, renamingTheCurrentFileConvergesTheListingAndLandsOnTheN
 
     core().fileOps().renameCurrentSelection("renamed.png");
 
-    // isSettled() cannot wait for this: it asks about pending model work,
-    // not about whether the watch events arrived, and it is already true
-    // the moment the rename returns. Wait on the facts themselves.
+    // The operation finishing does not promise that watch events have arrived.
+    // Wait for the listing and landing before checking that loading has settled.
     EXPECT_TRY_TRUE_TIMEOUT(core().directoryModel()->listing().containsFile(to), 10000);
     EXPECT_TRUE(!core().directoryModel()->listing().containsFile(from));
     EXPECT_EQ(core().directoryModel()->listing().fileCount(), 2); // lossless: nothing dropped
@@ -292,8 +292,8 @@ TEST_F(TestCoreDelivery, externalModificationFollowsTheDiskButNeverClobbersEdits
     const QString dir = uniqueDir("watchmod");
     const QString file = QDir(dir).filePath("watched.png");
     writeImage(file);
-    EXPECT_TRUE(core().loadPath(file));
-    EXPECT_TRY_EQ_TIMEOUT(core().currentFilePath(), file, 10000);
+    ASSERT_TRUE(core().loadPath(file));
+    ASSERT_TRY_EQ_TIMEOUT(core().currentFilePath(), file, 10000);
     // the first frame must be on screen before the disk changes: navigation is
     // asynchronous, and a rewrite that lands before the first decode reads the
     // file is simply the first frame, not an external modification
@@ -303,6 +303,7 @@ TEST_F(TestCoreDelivery, externalModificationFollowsTheDiskButNeverClobbersEdits
     // noise; what the test asserts is that the watcher path below adds nothing
     const int messageBaseline = m_overlays.messageCalls;
     auto *model = core().directoryModel().get();
+    ASSERT_NE(model, nullptr);
     const int syncBeforeExternalReload = UiDecodePermit::unpermittedDecodes();
 
     // (a) unedited, through the real watcher: an external rewrite is
@@ -312,17 +313,14 @@ TEST_F(TestCoreDelivery, externalModificationFollowsTheDiskButNeverClobbersEdits
     // milliseconds (QTRY exits early).
     QImage bigger(20, 10, QImage::Format_RGB32);
     bigger.fill(Qt::blue);
-    EXPECT_TRUE(bigger.save(file, "png"));
-    {
-        EXPECT_TRY_TRUE_TIMEOUT(model->cachedImage(file) && model->cachedImage(file)->size() == QSize(20, 10), 30000);
-        const auto image = model->cachedImage(file);
-        ASSERT_TRUE(image);
-        EXPECT_EQ(image->size(), QSize(20, 10));
-    }
+    ASSERT_TRUE(bigger.save(file, "png"));
+    // Cache publication and repaint are the same event chain. Share one bound
+    // and stop on failure, so independent waits cannot accumulate a minute.
+    ASSERT_TRY_TRUE_TIMEOUT(model->cachedImage(file) && model->cachedImage(file)->size() == QSize(20, 10) &&
+                                m_view.showImageCalls >= 2,
+                            20000);
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), syncBeforeExternalReload)
         << "the watcher reload decoded on the UI thread";
-    EXPECT_TRY_TRUE_TIMEOUT(m_view.showImageCalls >= 2, 30000); // the repaint rode itemUpdated, same event
-    // (and the flip below must not race it)
     EXPECT_EQ(m_overlays.messageCalls, messageBaseline); // silent: nothing held
 
     // (b) edited, driven at the model slot itself (invoked by name): flip
@@ -339,11 +337,20 @@ TEST_F(TestCoreDelivery, externalModificationFollowsTheDiskButNeverClobbersEdits
     const int showCallsBefore = m_view.showImageCalls;
     QImage other(4, 4, QImage::Format_RGB32);
     other.fill(Qt::green);
-    // separate the two stamps: a coarse-jiffy filesystem stamps same-tick
-    // saves identically, and the mtime IS the change signal here
-    QTest::qWait(150);
-    EXPECT_TRUE(other.save(file, "png"));
-    EXPECT_TRUE(QMetaObject::invokeMethod(core().directoryModel().get(), "onFileModified", Q_ARG(QString, file)));
+    // Set and read back a distinct whole-second stamp: waiting on the wall
+    // clock cannot establish the edge on a filesystem with coarse mtimes.
+    const QDateTime previousModified = QFileInfo(file).lastModified();
+    ASSERT_TRUE(previousModified.isValid());
+    const QDateTime modified = QDateTime::fromSecsSinceEpoch(previousModified.toSecsSinceEpoch() + 10);
+    ASSERT_TRUE(other.save(file, "png"));
+    {
+        QFile changed(file);
+        ASSERT_TRUE(changed.open(QIODevice::ReadWrite));
+        ASSERT_TRUE(changed.setFileTime(modified, QFileDevice::FileModificationTime));
+    }
+    ASSERT_EQ(QFileInfo(file).lastModified(), modified);
+    ASSERT_NE(QFileInfo(file).lastModified(), edited->lastModified());
+    ASSERT_TRUE(QMetaObject::invokeMethod(core().directoryModel().get(), "onFileModified", Q_ARG(QString, file)));
 
     EXPECT_EQ(m_overlays.messageCalls, messageBaseline + 1);
     const auto stillEdited = core().directoryModel()->cachedImage(file);

@@ -44,16 +44,22 @@ expect(lint_workers(ceiling=8, per_worker_mib=450, env={'LINT_JOBS': '6'}, cpus=
 # and lint.py asks it: every pool's size comes from lint_workers, none from a
 # literal or a private reading of the environment. Structural, because the
 # original drift was exactly a second pool that never asked.
-import re  # noqa: E402
+import ast  # noqa: E402
 LINT_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'scripts', 'lint.py')
 with open(LINT_PY, encoding='utf-8') as f:
     src = f.read()
-pools = re.findall(r'ThreadPoolExecutor\(\s*max_workers=(.*?)\)\s*as ex', src, re.S)
+pools = [node for node in ast.walk(ast.parse(src, filename=LINT_PY))
+         if isinstance(node, ast.Call)
+         and ((isinstance(node.func, ast.Name) and node.func.id == 'ThreadPoolExecutor')
+              or (isinstance(node.func, ast.Attribute)
+                  and node.func.attr == 'ThreadPoolExecutor'))]
 if not pools:
-    failures.append('lint.py: no ThreadPoolExecutor found (the pattern rotted)')
-for size in pools:
-    if not size.strip().startswith('lint_workers('):
-        failures.append(f'lint.py: a pool sized {size.strip()!r}, not by lint_workers()')
+    failures.append('lint.py: no ThreadPoolExecutor found')
+for pool in pools:
+    size = next((arg.value for arg in pool.keywords if arg.arg == 'max_workers'), None)
+    if not (isinstance(size, ast.Call) and isinstance(size.func, ast.Name)
+            and size.func.id == 'lint_workers'):
+        failures.append(f'lint.py:{pool.lineno}: a pool must be sized by lint_workers()')
 
 for f in failures:
     print('FAIL', f)
