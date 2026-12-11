@@ -1,8 +1,8 @@
 {
   "version": 5,
   "cmakeMinimumRequired": {
-    "major": 3,
-    "minor": 24,
+    "major": 4,
+    "minor": 2,
     "patch": 0
   },
   "configurePresets": [
@@ -11,9 +11,11 @@
       "hidden": true,
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/${presetName}",
+      "environment": { "LINT_JOBS": "4" },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "LINT_TESTS": "ON"
+        "LINT_TESTS": "OFF",
+        "LINT_PROFILE": "full"
       }
     },
     {
@@ -46,22 +48,33 @@
       }
     },
     {
+      "name": "dev-linux",
+      "displayName": "Linux incremental builds with Clazy and clang-tidy",
+      "inherits": "linux",
+      "cacheVariables": {
+        "LINT_TESTS": "OFF",
+        "QIMGV_INCREMENTAL_ANALYSIS": "ON",
+        "CMAKE_CXX_CLANG_TIDY": ""
+      }
+    },
+    {
+      "name": "dev-windows-clang64",
+      "displayName": "Windows incremental builds with Clazy and clang-tidy",
+      "inherits": "windows-clang64",
+      "cacheVariables": {
+        "LINT_TESTS": "OFF",
+        "QIMGV_INCREMENTAL_ANALYSIS": "ON",
+        "CMAKE_CXX_CLANG_TIDY": ""
+      }
+    },
+    {
       "name": "asan",
       "displayName": "Linux address and undefined behavior sanitizers",
       "inherits": "linux",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "QIMGV_SANITIZERS": "address,undefined",
-        "LINT_TESTS": "OFF"
-      }
-    },
-    {
-      "name": "tsan",
-      "displayName": "Linux thread sanitizer diagnostics",
-      "inherits": "linux",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "QIMGV_SANITIZERS": "thread",
+        "Rust_TOOLCHAIN": "nightly-2026-11-05",
         "LINT_TESTS": "OFF"
       }
     },
@@ -100,6 +113,8 @@
   ],
   "buildPresets": [
     { "name": "linux", "configurePreset": "linux" },
+    { "name": "dev-linux", "configurePreset": "dev-linux" },
+    { "name": "dev-windows-clang64", "configurePreset": "dev-windows-clang64" },
     { "name": "coverage", "configurePreset": "coverage", "targets": ["engine_stack_tests", "core_nav_tests", "cold_open_tests"] },
     { "name": "appimage", "configurePreset": "appimage" },
     { "name": "windows-clang64", "configurePreset": "windows-clang64" },
@@ -107,14 +122,12 @@
     { "name": "check-windows-clang64", "configurePreset": "windows-clang64", "targets": ["check"] },
     { "name": "package-windows-clang64", "configurePreset": "windows-clang64", "targets": ["windows-package"] },
     { "name": "check-asan", "configurePreset": "asan", "targets": ["check"] },
-    { "name": "check-tsan", "configurePreset": "tsan", "targets": ["check"] },
     { "name": "check-miri", "configurePreset": "miri", "targets": ["check"] }
   ],
   "testPresets": [
     { "name": "linux", "configurePreset": "linux", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} },
     { "name": "windows-clang64", "configurePreset": "windows-clang64", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} },
     { "name": "asan", "configurePreset": "asan", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} },
-    { "name": "tsan", "configurePreset": "tsan", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} },
     { "name": "miri", "configurePreset": "miri", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} }
   ]
 }

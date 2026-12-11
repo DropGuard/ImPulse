@@ -1,41 +1,42 @@
-//! The sanitizer runs' arming test.
+//! Armed control for the sanitizer runtime.
 //!
-//! A green run says nothing about an instrument that is not pointed at
-//! anything — so the runs that are supposed to see races get one planted
-//! deliberately. This test contains a textbook data race (two threads
-//! incrementing one non-atomic counter); a correct sanitizer run MUST report
-//! it at `COUNTER += 1`'s own line. It is `#[ignore]`d because its expected
-//! result IS the report — a passing execution would mean the instrument is
-//! dead, and the assert below is deliberately beside the point.
-//!
-//! Run explicitly:
-//!   cargo +nightly miri test --test race_arm -- --ignored
-//! (expected: "Data race detected" naming this file; nonzero exit IS the pass)
-//!
-//! History: the mixed-tree TSan run was armed the same way (deliberately
-//! unsynchronised counter, reported at its own source line) before the tree
-//! was demoted; see the QIMGV_SANITIZERS block in the root CMakeLists.txt.
+//! The deliberately racy test is ignored during ordinary runs. Miri runs it
+//! explicitly and requires a data-race diagnostic.
 
-// The unsynchronised access below is the test's whole point, not a defect: a
-// SAFETY comment claiming soundness here would be false by construction.
+// The unsynchronised access is the test's purpose, not a sound unsafe operation.
 #![allow(clippy::undocumented_unsafe_blocks)]
+
+use std::sync::{Arc, Barrier};
+
+static mut COUNTER: u64 = 0;
+
+#[inline(never)]
+fn first_counter_write() {
+    for _ in 0..1000 {
+        unsafe { COUNTER += 1 };
+    }
+}
+
+#[inline(never)]
+fn second_counter_write() {
+    for _ in 0..1000 {
+        unsafe { COUNTER += 2 };
+    }
+}
 
 #[test]
 #[ignore = "its expected result IS a sanitizer report — run explicitly, see module docs"]
 fn a_deliberately_unsynchronised_counter_is_reported() {
-    static mut COUNTER: u64 = 0;
-    let h1 = std::thread::spawn(|| {
-        for _ in 0..1000 {
-            unsafe { COUNTER += 1 };
-        }
+    let start = Arc::new(Barrier::new(2));
+    let other_start = Arc::clone(&start);
+    let h1 = std::thread::spawn(move || {
+        other_start.wait();
+        first_counter_write();
     });
-    let h2 = std::thread::spawn(|| {
-        for _ in 0..1000 {
-            unsafe { COUNTER += 1 };
-        }
+    let h2 = std::thread::spawn(move || {
+        start.wait();
+        second_counter_write();
     });
     h1.join().unwrap();
     h2.join().unwrap();
-    // the value is beside the point; the race report is the deliverable
-    assert!(unsafe { COUNTER } >= 1000);
 }

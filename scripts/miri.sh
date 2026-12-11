@@ -1,14 +1,8 @@
 #!/bin/sh
-# The Rust pure layer's Miri check, machine-absorbed. Two parts, both must hold:
-#   1. the semantics layer (watcher/apply, model, meta, property) interprets clean;
-#   2. the armed race test FAILS with the expected "Data race detected" report —
-#      a passing armed run means the instrument is dead, and any other failure
-#      mode means it is broken; both are red here.
-# Excluded by design, not skipped quietly: engine_tests drives
-# the real fd machinery (inotify FFI) whole-file; watcher_live_tests'
-# engine-spawning tests carry #[cfg_attr(miri, ignore)] in place, so the skip
-# is visible in the run output. Reach and the fd-machinery named gap:
-# QIMGV_SANITIZERS block in the root CMakeLists.txt.
+# Check the pure Rust semantics under Miri, then verify the race instrument
+# still reports its deliberately armed data race.
+# The explicit selection below excludes engine_tests and watcher_live_tests,
+# which exercise OS file watching and synchronization outside Miri's scope.
 # Requires: rustup toolchain nightly with the miri component.
 set -u
 cd "$(dirname "$0")/../engine/qimgv-engine" || exit 2

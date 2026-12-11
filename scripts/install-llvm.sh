@@ -60,20 +60,19 @@ done
     printf 'export IMPULSE_LLVM_ROOT=%q\n' "$root"
     printf 'export PATH=%q/bin:"$PATH"\n' "$root"
     printf 'export CC=clang-24 CXX=clang++-24\n'
-    printf 'export ASAN_SYMBOLIZER_PATH=%q TSAN_SYMBOLIZER_PATH=%q\n' \
-        "$root/bin/llvm-symbolizer" "$root/bin/llvm-symbolizer"
+    printf 'export ASAN_SYMBOLIZER_PATH=%q\n' "$root/bin/llvm-symbolizer"
 } > "$root/env.sh"
 
 compiler="$root/bin/clang++-24"
 resource=$("$compiler" -print-resource-dir)
-runtime=$("$compiler" -print-file-name=libclang_rt.tsan-x86_64.a)
+runtime=$("$compiler" -print-file-name=libclang_rt.asan-x86_64.a)
 [[ $resource == "$root/"* && $runtime == "$resource/"* && -f $runtime ]]
 {
     printf 'LLVM package version: 1:%s\nCompiler: %s\n' "$version" "$compiler"
     "$compiler" --version
     printf 'Symbolizer: %s\n' "$root/bin/llvm-symbolizer"
     "$root/bin/llvm-symbolizer" --version
-    printf 'Resource directory: %s\nTSan runtime: %s\n' "$resource" "$runtime"
+    printf 'Resource directory: %s\nASan runtime: %s\n' "$resource" "$runtime"
     sha256sum "$runtime"
     printf 'Environment: source %q\n' "$root/env.sh"
 } | tee "$root/toolchain-evidence.txt"
