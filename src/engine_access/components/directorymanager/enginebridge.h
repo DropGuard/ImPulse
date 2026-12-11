@@ -91,11 +91,8 @@ class EngineBridge : public QObject {
         std::vector<EngineEntry> files, dirs;
     };
 
-    static EngineBridge &instance();
-    // Construction is public: the class is instance-safe (each object owns its
-    // engine), and tests need isolated bridges — the
-    // global instance's watch state would otherwise force every test into
-    // unique-directory workarounds. Production keeps using instance().
+    // Each bridge owns its engine and joins its threads on destruction. Its
+    // owner must destroy it before QApplication begins teardown.
     explicit EngineBridge(QObject *parent = nullptr);
     ~EngineBridge() override;
 
@@ -170,11 +167,9 @@ class EngineBridge : public QObject {
     static std::optional<Probe> probe(const QString &path);
 
     // The event-path trace, on when QIMGV_ENGINE_TRACE is set to anything but
-    // "0". The engine reads the same variable name on its side, so a line
-    // printed here and a line printed there are the same run; the seq in
-    // qimgv_event is what lets the two halves be matched up. Shared rather than
-    // duplicated because a switch that has to be turned on twice is a switch
-    // that gets turned on once.
+    // "0". The engine reads the same variable name on its side. C++ currently
+    // logs kind/session/revision; mutation seq remains available in the ABI for
+    // diagnostics but is not printed by this mirror trace.
     static bool traceEnabled();
     void stopWatch();
 

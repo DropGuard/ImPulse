@@ -82,7 +82,11 @@ void Loader::reloadAsync(const QString &path, bool scaled, const LoadPolicy &pol
     }
     auto job = std::make_unique<LoaderRunnable>(path, scaled, policy, currentGeneration(path));
     // This continuation belongs to the request, even after a later invalidation.
-    connect(job.get(), &LoaderRunnable::finished, this, std::move(completion));
+    connect(job.get(), &LoaderRunnable::finished, this,
+            [path, completion = std::move(completion), result = job->result()]() mutable {
+                auto loaded = result.get();
+                completion(std::move(loaded.image), path, loaded.scaled);
+            });
     m_pool.submit(PoolOwner::SaveReload, 2, std::move(job));
 }
 
@@ -101,8 +105,8 @@ void Loader::loadWindow(const QString &target, const QSet<QString> &window, cons
             kept.emplace_back(static_cast<LoaderRunnable *>(job.release()));
         // else: outside the window, dies with the vector
     }
-    qCDebug(lcSchedLoader, ) << "flip window" << target << "kept" << kept.size() << "promoted" << bool(promote)
-                             << "dropped" << (dropped.size() - kept.size() - (promote ? 1 : 0));
+    qCDebug(lcSchedLoader) << "flip window" << target << "kept" << kept.size() << "promoted" << bool(promote)
+                           << "dropped" << (dropped.size() - kept.size() - (promote ? 1 : 0));
     // the target goes last: its 2 outranks whatever the flight left queued,
     // and submission order cannot weaken that
     for(auto &job : kept)
@@ -121,23 +125,22 @@ void Loader::resubmit(std::unique_ptr<LoaderRunnable> job, int priority) {
 
 void Loader::doLoadAsync(const QString &path, int priority, bool scaled, const LoadPolicy &policy) {
     if(isLoading(path)) {
-        qCDebug(lcSchedLoader, ) << "already loading" << path << (scaled ? "tier-1" : "full");
+        qCDebug(lcSchedLoader) << "already loading" << path << (scaled ? "tier-1" : "full");
         return;
     }
 
     const auto generation = currentGeneration(path);
     auto job = std::make_unique<LoaderRunnable>(path, scaled, policy, generation);
-    // Capture only the immutable token: the pool destroys the sender before
-    // this UI-thread delivery may run. Promotion retains this one connection.
-    connect(
-        job.get(), &LoaderRunnable::finished, this,
-        [this, generation](std::optional<std::shared_ptr<Image>> image, const QString &loadPath, bool resultScaled) {
-            if(generation == currentGeneration(loadPath))
-                onLoadFinished(std::move(image), loadPath, resultScaled);
-            else
-                qCDebug(lcSchedLoader, ) << "stale result dropped" << loadPath << "generation" << generation
-                                         << "current" << currentGeneration(loadPath);
-        });
+    // The future outlives the sender, which the pool destroys on the worker.
+    // Promotion retains this one connection and its original generation.
+    connect(job.get(), &LoaderRunnable::finished, this, [this, path, generation, result = job->result()]() mutable {
+        auto loaded = result.get();
+        if(generation == currentGeneration(path))
+            onLoadFinished(std::move(loaded.image), path, loaded.scaled);
+        else
+            qCDebug(lcSchedLoader) << "stale result dropped" << path << "generation" << generation << "current"
+                                   << currentGeneration(path);
+    });
     resubmit(std::move(job), priority);
 }
 

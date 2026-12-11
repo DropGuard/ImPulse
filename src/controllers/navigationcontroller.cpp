@@ -1053,10 +1053,10 @@ void NavigationController::publishPresentation(PresentationCommit commit) {
     // view for the dwell. A row change, including away-and-back to this path,
     // retires the old timer before it can submit unnecessary decode work.
     if(commit.scaled) {
-        qCDebug(lcSchedNav, ) << "dwell scheduled" << commit.stamp.path << UpgradeDwellMs << "ms";
+        qCDebug(lcSchedNav) << "dwell scheduled" << commit.stamp.path << UpgradeDwellMs << "ms";
         m_scheduler.after(UpgradeDwellMs, this, [this, stamp = commit.stamp] {
             const bool holds = isPresentationCurrent(stamp);
-            qCDebug(lcSchedNav, ) << "dwell fired" << stamp.path << (holds ? "upgrade" : "superseded");
+            qCDebug(lcSchedNav) << "dwell fired" << stamp.path << (holds ? "upgrade" : "superseded");
             if(holds)
                 m_model->upgradeToFull(stamp.path);
         });

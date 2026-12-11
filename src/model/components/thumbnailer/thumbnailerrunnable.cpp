@@ -7,6 +7,7 @@
 #include <QCoreApplication>
 #include <QDeadlineTimer>
 #include <QFileInfo>
+#include <QUuid>
 #include <utility>
 
 namespace {
@@ -27,26 +28,17 @@ ThumbnailerRunnable::ThumbnailerRunnable(ThumbnailCache *_cache, QString _path, 
 }
 
 void ThumbnailerRunnable::run() {
-    // Past the pop there is no checkpoint: a job that reached run() was
-    // unmarked when the worker took it, so it decodes and delivers — an empty
-    // picture would overwrite a good thumbnail on the view, and nothing in the
-    // owner is waiting on a report (the pool's own queued/running record is
-    // the dedup's source of truth).
+    // Running cancellations still produce a well-formed report. Thumbnailer
+    // filters obsolete batches on its own thread before handing them to views.
     std::shared_ptr<Thumbnail> thumbnail = generate(m_cache, m_path, m_size, m_crop, m_force, m_policy, &cancelToken());
     emit taskEnd(thumbnail, m_path, m_crop);
 }
 
 QString ThumbnailerRunnable::videoFrameTempPath(const QString &tmpDir, const QString &path, int size, bool crop) {
-    // Two clips named clip.mp4 in different folders used to be handed the same
-    // temp file: one worker read (and then removed) the other's frame and cached
-    // it under its own correct md5(path+size) id, which makes the wrong
-    // thumbnail permanent until the cache is cleared. The basename stays in the
-    // name only to keep a crashed run's leftovers recognisable. Size, crop and
-    // pid are what keeps two concurrent extractions of the SAME clip from
-    // sharing one file: the grid and the strip each run their own thumbnailer,
-    // and so do two app instances.
+    // Include an extraction identity: a canceled job and its replacement can
+    // have the exact same request triple and run concurrently in this process.
     return tmpDir + QFileInfo(path).fileName() + "-" + QString::number(QCoreApplication::applicationPid()) + "-" +
-           tempIdFor(path, size, crop) + ".png";
+           tempIdFor(path, size, crop) + "-" + QUuid::createUuid().toString(QUuid::Id128) + ".png";
 }
 
 QString ThumbnailerRunnable::tempIdFor(const QString &path, int size, bool crop) {
@@ -77,9 +69,9 @@ std::unique_ptr<QImage> ThumbnailerRunnable::fitForDisplay(const QImage &source,
 std::shared_ptr<Thumbnail> ThumbnailerRunnable::generate(ThumbnailCache *cache, const QString &path, int size,
                                                          bool crop, bool force, const LoadPolicy &policy,
                                                          const CancelToken *cancel) {
-    // Fast path: ONE file open (header probe) for format/animation/orientation.
-    // DocumentInfo (mime sniff + per-format probes, 3-5 opens) is only used for
-    // videos and formats the header parser doesn't know.
+    // Fast path: one path-based header probe for format/animation/orientation.
+    // DocumentInfo is the Qt MIME/video-policy fallback for formats this probe
+    // cannot classify; it consumes captured bytes rather than reopening per format.
     QFileInfo fileInfo(path);
     std::unique_ptr<DocumentInfo> imgInfo;
     DocumentType type;
@@ -168,7 +160,7 @@ std::shared_ptr<Thumbnail> ThumbnailerRunnable::generate(ThumbnailCache *cache, 
     // to the display — the conversion to the paint device happens where the
     // thumbnail is consumed, on the GUI thread
     std::shared_ptr<QImage> imagePtr(image.release());
-    imagePtr->setDevicePixelRatio(qGuiApp->devicePixelRatio());
+    imagePtr->setDevicePixelRatio(policy.devicePixelRatio);
 
     // The label reports the SOURCE's dimensions, and on a cache hit nothing in
     // the store reliably knows them: Thumb::Image::Width/Height are optional in

@@ -18,7 +18,7 @@ class ImageFactory {
     // between here and the loader all have to name the case they are in, which
     // is the one thing a nullable pointer cannot ask of a compiler. The policy
     // is carried, never looked up: dispatch sites capture it on the UI thread
-    // (LoadPolicy::fromSettings) and the pool receives values.
+    // and the pool receives values.
     static std::optional<std::shared_ptr<Image>> createImage(const QString &path, bool scaled,
                                                              const LoadPolicy &policy);
     // Classification, metadata, static pixels and animated playback use the

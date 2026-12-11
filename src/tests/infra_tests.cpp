@@ -1,6 +1,8 @@
 #include "gtest_qt.h"
 #include "utils/stallwatch.h"
+#include <QPointer>
 #include <QThread>
+#include <memory>
 #include "engine_stack_fixture.h"
 
 // the seams the test suite itself stands on: bridge instance isolation and the
@@ -44,15 +46,17 @@ TEST_F(TestInfra, bridgeInstancesAreIsolated) {
 
 TEST_F(TestInfra, aBridgeCanBeDestroyedWhileItsEngineIsBusy) {
     resetFixture();
-    {
-        EngineBridge bridge;
-        EXPECT_TRUE(bridge.openDir(m_fixtureDir, 0, false));
-        // leave the watcher mid-churn: files created after the watch is
-        // installed arrive as mutations, and nothing drains them before
-        // the object goes out of scope
-        for(int i = 0; i < 20; ++i)
-            makeFile(QStringLiteral("busy%1.jpg").arg(i));
-    } // ~EngineBridge -> ~EngineHandle -> qimgv_engine_free (joins)
+    auto bridge = std::make_unique<EngineBridge>();
+    const QPointer<EngineBridge> alive(bridge.get());
+    openListed(*bridge, m_fixtureDir);
+    // Delete the sender from its own notice while the installed watcher is
+    // receiving mutations. drainEvents must not touch the bridge after emit.
+    QObject::connect(bridge.get(), &EngineBridge::listingChanged, bridge.get(), [&bridge] {
+        bridge.reset(); // ~EngineHandle -> qimgv_engine_free (joins)
+    });
+    for(int i = 0; i < 20; ++i)
+        makeFile(QStringLiteral("busy%1.jpg").arg(i));
+    ASSERT_TRY_TRUE_TIMEOUT(alive.isNull(), 10000);
     // reaching here without a crash or a hang is the assertion; a second
     // bridge must still work, which proves the free did not poison state
     EngineBridge after;

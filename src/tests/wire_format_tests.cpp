@@ -7,6 +7,7 @@ class TestWireFormat : public ::testing::Test, protected EngineStackFixture {
   protected:
     TestWireFormat() : EngineStackFixture("wire-format") {
     }
+    EngineBridge m_bridge;
 };
 
 // model.rs::write_listing is the only producer and EngineBridge::parseListing
@@ -23,7 +24,7 @@ TEST_F(TestWireFormat, listingArenaRoundTripsThroughTheCppParser) {
     makeFile(wide);
     makeFile(QString(120, QChar('x')) + QStringLiteral(".jpg")); // past any fixed buffer
 
-    auto &bridge = EngineBridge::instance();
+    auto &bridge = m_bridge;
     openListed(bridge, m_fixtureDir, 0, false);
 
     EXPECT_EQ(bridge.fileCount(), 6);
@@ -77,7 +78,7 @@ TEST_F(TestWireFormat, listingArenaRoundTripsThroughTheCppParser) {
 
 TEST_F(TestWireFormat, truncatedArenaStopsAtARecordBoundary) {
     resetFixture();
-    auto &bridge = EngineBridge::instance();
+    auto &bridge = m_bridge;
     openListed(bridge, m_fixtureDir, 0, false);
 
     EXPECT_EQ(bridge.fileCount(), 3);
@@ -97,6 +98,8 @@ TEST_F(TestWireFormat, truncatedArenaStopsAtARecordBoundary) {
     // install it as such (missing entries in the view, in the counts and in
     // end-of-folder navigation, with nothing crashed to point at).
     EngineBridge::Snapshot snapshot;
+    EXPECT_FALSE(EngineBridge::parseListing(QByteArray(), snapshot));
+    EXPECT_FALSE(EngineBridge::parseListing(arena.left(7), snapshot));
     EXPECT_TRUE(!EngineBridge::parseListing(arena.left(arena.size() - 3), snapshot));
     EXPECT_TRUE(snapshot.files.empty());
     EXPECT_TRUE(snapshot.dirs.empty());
@@ -108,36 +111,11 @@ TEST_F(TestWireFormat, truncatedArenaStopsAtARecordBoundary) {
     EXPECT_TRUE(!EngineBridge::parseListing(lyingHeader, snapshot));
     EXPECT_TRUE(snapshot.files.empty());
     EXPECT_TRUE(snapshot.dirs.empty());
+    lyingHeader.replace(0, 4, QByteArray(4, char(0xff)));
+    EXPECT_FALSE(EngineBridge::parseListing(lyingHeader, snapshot));
 }
 
-TEST_F(TestWireFormat, headerCountsDisagreeingWithTheArenaAreRejected) {
-    // the failure mode when producer and consumer drift: a header promising
-    // entries the bytes do not contain. Must not allocate for them, must not
-    // report success with a silently empty listing
-    QByteArray arena(32, '\0');
-    auto *h = reinterpret_cast<unsigned char *>(arena.data());
-    for(int i = 0; i < 4; ++i)
-        h[i] = 0xff; // file_count = 0xffffffff
-    // dir_count stays 0
-
-    EngineBridge::Snapshot snapshot;
-    EXPECT_TRUE(!EngineBridge::parseListing(arena, snapshot));
-    EXPECT_TRUE(snapshot.files.empty());
-    EXPECT_TRUE(snapshot.dirs.empty());
-
-    // an arena shorter than the header is not a listing at all
-    EXPECT_TRUE(!EngineBridge::parseListing(QByteArray(), snapshot));
-    EXPECT_TRUE(!EngineBridge::parseListing(arena.left(7), snapshot));
-
-    // header with zero counts IS a complete empty listing
-    // (the 32-byte header, an empty directory, the 8-byte opened section and
-    // the 12-byte sibling section)
-    const QByteArray empty(52, '\0');
-    EXPECT_TRUE(EngineBridge::parseListing(empty, snapshot));
-    EXPECT_TRUE(snapshot.files.empty());
-}
-
-TEST_F(TestWireFormat, aSiblingSectionTheArenaDoesNotHoldIsRejected) {
+TEST(TestWireParser, aSiblingSectionTheArenaDoesNotHoldIsRejected) {
     // the sibling section follows the directory and the opened section: u32
     // known, u32 prev_len, u32 next_len. A length past the bytes, or a flag
     // that is neither 0 nor 1, is a drifted producer, not an empty answer
@@ -152,7 +130,7 @@ TEST_F(TestWireFormat, aSiblingSectionTheArenaDoesNotHoldIsRejected) {
     EXPECT_TRUE(!EngineBridge::parseListing(arena.left(32), snapshot));
 }
 
-TEST_F(TestWireFormat, openedSectionVariantsAreClosed) {
+TEST(TestWireParser, openedSectionVariantsAreClosed) {
     // 52 zero bytes: a complete empty listing opened as a folder (header 32,
     // no directory bytes, opened_as DIR + named_len 0, the 12-byte sibling
     // section). The two variants are closed — a file open names its file, a
@@ -160,6 +138,8 @@ TEST_F(TestWireFormat, openedSectionVariantsAreClosed) {
     // framing, not a listing with an odd extra field.
     EngineBridge::Snapshot snapshot;
     EXPECT_TRUE(EngineBridge::parseListing(QByteArray(52, '\0'), snapshot));
+    EXPECT_TRUE(snapshot.files.empty());
+    EXPECT_TRUE(snapshot.dirs.empty());
 
     QByteArray fileWithoutName(52, '\0');
     fileWithoutName[32] = char(QIMGV_OPENED_FILE);
@@ -186,7 +166,7 @@ TEST_F(TestWireFormat, openedSectionVariantsAreClosed) {
 // looks plausible. The behavior behind each code is pinned from the Rust
 // side (ffi_contract.rs::sort_codes_map_to_the_documented_orders).
 
-TEST_F(TestWireFormat, sortModeMappingMatchesTheWireCodes) {
+TEST(TestWireParser, sortModeMappingMatchesTheWireCodes) {
     // the codes are a documented wire format: pin the values themselves, the
     // same way test_engine_contract.cpp pins struct layouts
     EXPECT_EQ(QIMGV_SORT_NAME, 0);

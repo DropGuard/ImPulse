@@ -28,12 +28,7 @@ struct ListingFileChanges {
 class DirectoryManager : public QObject {
     Q_OBJECT
   public:
-    // Which engine this instance mirrors. Required, not defaulted: a manager
-    // that quietly picks the process-wide bridge cannot be pointed at another
-    // one, and the ambiguity is not hypothetical — a test that spies on one
-    // bridge while its manager talks to a different one sees no events at all and
-    // reports that as the design's fault. Production passes
-    // EngineBridge::instance() at the construction site, where it is visible.
+    // Mirror the explicitly supplied engine. The bridge must outlive this manager.
     explicit DirectoryManager(EngineBridge &bridge);
     // Re-opens unconditionally — even the directory already open: the previous
     // session's listing answer is superseded, and armed whenListed actions for

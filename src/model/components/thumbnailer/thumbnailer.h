@@ -30,12 +30,15 @@ class Thumbnailer : public QObject {
     void scheduleSweep(int idleDays, qint64 byteCap, Thumbnailer::SweepObserver beforePurge = {});
 
   private:
+    // Fixtures inject a gated runnable through the production delivery connection.
+    friend class TestThumbnailer;
+    friend class TestPresenter;
+    void submitThumbnailJob(std::unique_ptr<ThumbnailerRunnable> job);
+    // Accessed only on this QObject's thread, including queued result delivery.
+    quint64 m_batch = 0;
     WorkerPool &m_pool;
     std::shared_ptr<ThumbnailCache> m_cache;
     void startThumbnailerThread(QString filePath, int size, bool crop, bool force);
-
-  private slots:
-    void onTaskEnd(const std::shared_ptr<Thumbnail> &thumbnail, const QString &filePath);
 
   signals:
     void thumbnailReady(std::shared_ptr<Thumbnail> thumbnail, QString filePath);

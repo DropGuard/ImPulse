@@ -171,11 +171,13 @@ TEST_F(TestCoreNav, theDisplayedFileFollowsItsOwnRenameWhenAnOldNameIsReused) {
     const QString movedOther = QDir(m_alpha).filePath("c.png");
     writeImage(other);
 
-    Core core;
+    EngineBridge bridge;
+    Core::Deps deps;
+    deps.bridge = &bridge;
+    Core core(deps);
     ASSERT_TRUE(core.loadPath(original));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && core.currentFilePath() == original, 10000);
 
-    auto &bridge = EngineBridge::instance();
     const auto awaitNamesWithoutPumpingQt = [&bridge](const QStringList &expected) {
         QElapsedTimer deadline;
         deadline.start();
@@ -316,8 +318,10 @@ TEST_F(TestCoreNav, cropSurfaceHintsItsKeys) {
                     0u);
     QApplication::sendEvent(overlay, &ctrlS);
     EXPECT_EQ(applied2.count(), 1); // the chord commits the pending crop...
-    EXPECT_TRY_EQ_TIMEOUT(QImage(QDir(m_base).filePath("cropkeys.png")).size(),
-                          QSize(originalWidth - 2, originalHeight - 2), 10000); // ...and writes it
+    // Wait for the save before opening the replacement target on Windows.
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(QImage(QDir(m_base).filePath("cropkeys.png")).size(),
+              QSize(originalWidth - 2, originalHeight - 2)); // ...and writes it
     EXPECT_TRUE(core.mainWindow()->crop()->isActive())
         << "the write went through the global save action, which does not own the surface — Esc is the only exit";
 }
@@ -645,11 +649,13 @@ TEST_F(TestCoreNav, aWatcherRenameKeepsTheStepsWaitingForSiblingFolders) {
     const QString lastBeta = QDir(m_beta).filePath("z.png");
     writeImage(lastBeta);
 
-    Core core;
+    EngineBridge bridge;
+    Core::Deps deps;
+    deps.bridge = &bridge;
+    Core core(deps);
     ASSERT_TRUE(core.loadPath(firstAlpha));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     auto &listing = core.directoryModel()->listing();
-    auto &bridge = EngineBridge::instance();
     QSignalBlocker notifications(&bridge);
     EngineBridge::Snapshot snapshot;
     ASSERT_TRUE(bridge.readSnapshot(snapshot));
@@ -731,11 +737,13 @@ TEST_F(TestCoreNav, anExplicitOpenRetiresAnAlreadyDispatchedSiblingCommand) {
     const QString chosenAlpha = QDir(m_alpha).filePath("z.png");
     writeImage(chosenAlpha);
 
-    Core core;
+    EngineBridge bridge;
+    Core::Deps deps;
+    deps.bridge = &bridge;
+    Core core(deps);
     ASSERT_TRUE(core.loadPath(firstAlpha));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     auto &listing = core.directoryModel()->listing();
-    auto &bridge = EngineBridge::instance();
     QSignalBlocker notifications(&bridge);
     EngineBridge::Snapshot snapshot;
     ASSERT_TRUE(bridge.readSnapshot(snapshot));
@@ -770,13 +778,14 @@ TEST_F(TestCoreNav, aSlideshowTickDoesNotQueueARowStepWhileSiblingNavigationIsPe
     const QString firstBeta = QDir(m_beta).filePath("b.png");
     writeImage(QDir(m_beta).filePath("z.png"));
     ManualScheduler scheduler;
+    EngineBridge bridge;
     Core::Deps deps;
+    deps.bridge = &bridge;
     deps.scheduler = &scheduler;
     Core core(deps);
     ASSERT_TRUE(core.loadPath(firstAlpha));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     auto &listing = core.directoryModel()->listing();
-    auto &bridge = EngineBridge::instance();
     QSignalBlocker notifications(&bridge);
     EngineBridge::Snapshot snapshot;
     ASSERT_TRUE(bridge.readSnapshot(snapshot));
@@ -829,8 +838,11 @@ TEST_F(TestCoreNav, noActionAtFolderEndStaysInThisFolder) {
     settings->setFolderEndAction(FOLDER_END_NO_ACTION);
     EXPECT_TRUE(settings->folderEndAction() == FOLDER_END_NO_ACTION);
 
-    QSignalSpy listed(&EngineBridge::instance(), &EngineBridge::dirListed);
-    Core core;
+    EngineBridge bridge;
+    QSignalSpy listed(&bridge, &EngineBridge::dirListed);
+    Core::Deps deps;
+    deps.bridge = &bridge;
+    Core core(deps);
     EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
     EXPECT_TRY_TRUE_TIMEOUT(sawDir(listed, m_alpha), 10000);
 
@@ -1430,12 +1442,15 @@ TEST_F(TestCoreNav, destroyingCoreFromTheViewRetiresItsOverlayAndExifEffects) {
     const QString second = QDir(m_alpha).filePath("b.png");
     writeImage(second);
     WorkerPool pool(2);
+    // The retained model below outlives Core, so it must borrow this bridge.
+    EngineBridge bridge;
     ManualScheduler scheduler;
     coretest::FakeInteractions ui;
     ReentrantPresentationView view;
     ReentrantPresentationOverlays overlays;
     Core::Deps deps;
     deps.pool = &pool;
+    deps.bridge = &bridge;
     deps.scheduler = &scheduler;
     deps.headless = true;
     deps.ui = &ui;
@@ -1648,7 +1663,7 @@ TEST_F(TestCoreNav, savingOverASiblingCanDestroyTheLastModelOwnerDuringItsFirstR
 // navigation's.
 TEST_F(TestCoreNav, navigationControllerConstructsAndWalksStandalone) {
     WorkerPool pool(2);
-    EngineBridge &bridge = EngineBridge::instance();
+    EngineBridge bridge;
     Thumbnailer thumbnailer(pool);
     DirectoryPresenter thumbPresenter(thumbnailer);
     DirectoryPresenter folderPresenter(thumbnailer);
@@ -1722,7 +1737,7 @@ TEST_F(TestCoreNav, navigationControllerConstructsAndWalksStandalone) {
 
 TEST_F(TestCoreNav, destroyingTheControllerDuringSiblingDispatchRetiresItsCallback) {
     WorkerPool pool(2);
-    auto &bridge = EngineBridge::instance();
+    EngineBridge bridge;
     Thumbnailer thumbnailer(pool);
     DirectoryPresenter thumbPresenter(thumbnailer);
     DirectoryPresenter folderPresenter(thumbnailer);
@@ -1770,7 +1785,7 @@ TEST_F(TestCoreNav, destroyingTheControllerDuringSiblingDispatchRetiresItsCallba
 
 TEST_F(TestCoreNav, destroyingTheControllerDuringARowStepRetiresTheCommandLoop) {
     WorkerPool pool(2);
-    auto &bridge = EngineBridge::instance();
+    EngineBridge bridge;
     Thumbnailer thumbnailer(pool);
     DirectoryPresenter thumbPresenter(thumbnailer);
     DirectoryPresenter folderPresenter(thumbnailer);
@@ -1808,7 +1823,7 @@ TEST_F(TestCoreNav, destroyingTheControllerDuringARowStepRetiresTheCommandLoop) 
 TEST_F(TestCoreNav, destroyingTheControllerDuringACachedFrameRetiresTheLeafDelivery) {
     settings->setUsePreloader(true);
     WorkerPool pool(2);
-    auto &bridge = EngineBridge::instance();
+    EngineBridge bridge;
     Thumbnailer thumbnailer(pool);
     DirectoryPresenter thumbPresenter(thumbnailer);
     DirectoryPresenter folderPresenter(thumbnailer);
@@ -1850,7 +1865,7 @@ TEST_F(TestCoreNav, destroyingTheControllerDuringACachedFrameRetiresTheLeafDeliv
 TEST_F(TestCoreNav, anExplicitOpenFromACachedFrameKeepsItsOwnPendingReveal) {
     settings->setUsePreloader(true);
     WorkerPool pool(2);
-    auto &bridge = EngineBridge::instance();
+    EngineBridge bridge;
     Thumbnailer thumbnailer(pool);
     DirectoryPresenter thumbPresenter(thumbnailer);
     DirectoryPresenter folderPresenter(thumbnailer);
@@ -1890,7 +1905,7 @@ TEST_F(TestCoreNav, anExplicitOpenFromACachedFrameKeepsItsOwnPendingReveal) {
 TEST_F(TestCoreNav, returningToTheSamePathWithinAnIntentRetiresTheEarlierFrameEffects) {
     settings->setUsePreloader(true);
     WorkerPool pool(2);
-    auto &bridge = EngineBridge::instance();
+    EngineBridge bridge;
     Thumbnailer thumbnailer(pool);
     DirectoryPresenter thumbPresenter(thumbnailer);
     DirectoryPresenter folderPresenter(thumbnailer);
@@ -1932,7 +1947,7 @@ TEST_F(TestCoreNav, returningToTheSamePathWithinAnIntentRetiresTheEarlierFrameEf
 
 TEST_F(TestCoreNav, destroyingTheControllerDuringADirectoryLandingRetiresItsQueuedSteps) {
     WorkerPool pool(2);
-    auto &bridge = EngineBridge::instance();
+    EngineBridge bridge;
     Thumbnailer thumbnailer(pool);
     DirectoryPresenter thumbPresenter(thumbnailer);
     DirectoryPresenter folderPresenter(thumbnailer);
@@ -1970,7 +1985,7 @@ TEST_F(TestCoreNav, destroyingTheControllerDuringADirectoryLandingRetiresItsQueu
 
 TEST_F(TestCoreNav, anExplicitOpenFromARefusedLandingKeepsItsOwnQueuedStep) {
     WorkerPool pool(2);
-    auto &bridge = EngineBridge::instance();
+    EngineBridge bridge;
     Thumbnailer thumbnailer(pool);
     DirectoryPresenter thumbPresenter(thumbnailer);
     DirectoryPresenter folderPresenter(thumbnailer);

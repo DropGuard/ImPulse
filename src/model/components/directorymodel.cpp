@@ -1,3 +1,4 @@
+#include "components/loadpolicycapture.h"
 #include "directorymodel.h"
 #include "utils/schedlog.h"
 
@@ -26,7 +27,6 @@ DirectoryModel::DirectoryModel(WorkerPool &pool, EngineBridge &bridge, QObject *
                                                         [this](const QString &p) {
                                                             return m_cache.get(p);
                                                         }}) {
-    qRegisterMetaType<SaveJob::Receipt>("SaveJob::Receipt");
     qRegisterMetaType<ImageExportJob::Artifact>("ImageExportJob::Artifact");
     connect(&m_dirManager, &DirectoryManager::loaded, this, &DirectoryModel::onListingOpened);
     connect(&m_dirManager, &DirectoryManager::filesChanged, this, &DirectoryModel::onFilesChanged);
@@ -117,11 +117,11 @@ bool DirectoryModel::loaderBusy() const {
 
 void DirectoryModel::onImageReady(std::shared_ptr<Image> img, const QString &path, bool scaled) {
     if(redisplayHeld(path)) {
-        qCDebug(lcSchedModel, ) << "frame withheld: a save or reload owns" << path;
+        qCDebug(lcSchedModel) << "frame withheld: a save or reload owns" << path;
         return;
     }
     if(!publishImage(img, path, scaled))
-        m_loader.reloadAsync(path, scaled, LoadPolicy::fromSettings());
+        m_loader.reloadAsync(path, scaled, captureLoadPolicy());
 }
 
 bool DirectoryModel::publishImage(const std::shared_ptr<Image> &img, const QString &path, bool scaled) {
@@ -140,8 +140,8 @@ bool DirectoryModel::publishImage(const std::shared_ptr<Image> &img, const QStri
     const QDateTime onDisk = m_dirManager.lastModified(path);
     if(onDisk.isValid() && onDisk != img->lastModified() && m_staleRetried.value(path) != onDisk) {
         m_staleRetried.insert(path, onDisk);
-        qCDebug(lcSchedModel, ) << "stale frame, one retry" << path << "decoded" << img->lastModified() << "disk"
-                                << onDisk;
+        qCDebug(lcSchedModel) << "stale frame, one retry" << path << "decoded" << img->lastModified() << "disk"
+                              << onDisk;
         return false;
     }
     m_staleRetried.remove(path);
@@ -203,10 +203,11 @@ void DirectoryModel::startSave(const QString &path, const QString &destination, 
     SaveFlight flight{{++m_nextEditTicket},    *input,
                       request.replacingSource, destination,
                       std::move(completion),   SaveWriting{id, request.pixels, {}}};
-    auto job = std::make_unique<SaveJob>(flight.ticket.value, std::move(request));
+    auto job = std::make_unique<SaveJob>(std::move(request));
     connect(job.get(), &SaveJob::finished, this,
-            [this, path](quint64 ticket, SaveResult result, SaveJob::Receipt receipt) {
-                onSaveFinished(ticket, path, result, std::move(receipt));
+            [this, path, ticket = flight.ticket.value, result = job->result()]() mutable {
+                auto completion = result.get();
+                onSaveFinished(ticket, path, completion.result, std::move(completion.receipt));
             });
     pipeline.active = std::move(flight);
     m_pool.submit(PoolOwner::Saver, 2, std::move(job));
@@ -291,7 +292,7 @@ bool DirectoryModel::redisplayHeld(const QString &path) const {
 void DirectoryModel::reloadSaveImage(quint64 ticket, const QString &path, const QString &changed) {
     // The save owns redisplay now; a preceding F5 cannot publish over it.
     m_reloads.remove(changed);
-    m_loader.reloadAsync(changed, false, LoadPolicy::fromSettings(),
+    m_loader.reloadAsync(changed, false, captureLoadPolicy(),
                          [this, ticket, path, changed](auto image, const QString &, bool) {
                              SaveFlight *flight = saveFor(path, ticket);
                              const auto *refresh = flight ? std::get_if<SaveRefreshing>(&flight->phase) : nullptr;
@@ -636,7 +637,7 @@ bool DirectoryModel::startEdit(const QString &path, EditTransform transform, Edi
     }
     EditFlight flight{{++m_nextEditTicket}, *input, firstEdit};
     auto job = std::make_unique<EditJob>(flight.ticket.value, path, firstEdit, std::move(source), sourceStamp,
-                                         LoadPolicy::fromSettings(), std::move(transform));
+                                         captureLoadPolicy(), std::move(transform));
     connect(job.get(), &EditJob::finished, this, &DirectoryModel::onEditFinished);
     pipeline.active = std::move(flight);
     m_pool.submit(PoolOwner::Editor, 2, std::move(job));
@@ -812,7 +813,7 @@ void DirectoryModel::load(const QString &filePath, bool asyncHint) {
         if(!asyncHint)
             startReload(filePath); // full quality, but never on the UI thread
         else if(!m_loader.isLoading(filePath))
-            m_loader.loadAsyncPriority(filePath, LoadPolicy::fromSettings());
+            m_loader.loadAsyncPriority(filePath, captureLoadPolicy());
     } else {
         // instant display from cache. The upgrade of a tier-1 cached image is
         // NOT submitted here: the delivery below carries the scaled flag, and
@@ -847,33 +848,32 @@ void DirectoryModel::startReload(const QString &path) {
 }
 
 void DirectoryModel::reloadImage(quint64 ticket, const QString &path) {
-    m_loader.reloadAsync(
-        path, false, LoadPolicy::fromSettings(), [this, ticket, path](auto image, const QString &, bool) {
-            auto it = m_reloads.constFind(path);
-            if(it == m_reloads.cend() || it->ticket != ticket)
-                return;
-            if(m_dirManager.fileEntryAt(m_dirManager.indexOfFile(path)).id != it->entryId || saveRefreshPending(path)) {
-                m_reloads.remove(path);
-                return;
-            }
-            QPointer<DirectoryModel> self(this);
-            bool published = true;
-            if(auto edited = editedImageAt(path))
-                emit imageReady(edited, path, false);
-            else
-                published = publishImage(image.value_or(nullptr), path, false);
-            if(!self)
-                return;
-            if(!published) {
-                reloadImage(ticket, path);
-                return;
-            }
-            // Publishing can synchronously start other work. Retire only this
-            // request, after the view has received its result (or failure).
-            it = m_reloads.constFind(path);
-            if(it != m_reloads.cend() && it->ticket == ticket)
-                m_reloads.remove(path);
-        });
+    m_loader.reloadAsync(path, false, captureLoadPolicy(), [this, ticket, path](auto image, const QString &, bool) {
+        auto it = m_reloads.constFind(path);
+        if(it == m_reloads.cend() || it->ticket != ticket)
+            return;
+        if(m_dirManager.fileEntryAt(m_dirManager.indexOfFile(path)).id != it->entryId || saveRefreshPending(path)) {
+            m_reloads.remove(path);
+            return;
+        }
+        QPointer<DirectoryModel> self(this);
+        bool published = true;
+        if(auto edited = editedImageAt(path))
+            emit imageReady(edited, path, false);
+        else
+            published = publishImage(image.value_or(nullptr), path, false);
+        if(!self)
+            return;
+        if(!published) {
+            reloadImage(ticket, path);
+            return;
+        }
+        // Publishing can synchronously start other work. Retire only this
+        // request, after the view has received its result (or failure).
+        it = m_reloads.constFind(path);
+        if(it != m_reloads.cend() && it->ticket == ticket)
+            m_reloads.remove(path);
+    });
 }
 
 void DirectoryModel::loadFocused(const QString &filePath, bool forward, bool withPreload) {
@@ -911,7 +911,7 @@ void DirectoryModel::loadPathImpl(const QString &filePath, bool forward, bool wi
     // are already held; a cached target takes no fresh tier-1 decode, whose
     // delivery would replace the held pixels with scaled ones and force a
     // full re-decode through the upgrade leg
-    m_loader.loadWindow(filePath, window, LoadPolicy::fromSettings(), !m_cache.contains(filePath));
+    m_loader.loadWindow(filePath, window, captureLoadPolicy(), !m_cache.contains(filePath));
     // the direction neighbor no earlier flip submitted
     if(!neighbor.isEmpty())
         preload(neighbor);
@@ -931,7 +931,7 @@ void DirectoryModel::loadPathImpl(const QString &filePath, bool forward, bool wi
 
 void DirectoryModel::preload(const QString &filePath) {
     if(m_dirManager.containsFile(filePath) && !m_cache.contains(filePath) && !redisplayHeld(filePath))
-        m_loader.loadAsync(filePath, LoadPolicy::fromSettings()); // tier-1 scaled
+        m_loader.loadAsync(filePath, captureLoadPolicy()); // tier-1 scaled
 }
 
 bool DirectoryModel::scaledCacheHolds(const QString &filePath) const {
@@ -945,8 +945,8 @@ void DirectoryModel::upgradeToFull(const QString &filePath) {
     const bool loading = listed && m_loader.isLoading(filePath);
     const bool scaledCached = m_scaledCache.contains(filePath);
     if(listed && !loading && scaledCached)
-        m_loader.loadAsyncFull(filePath, LoadPolicy::fromSettings());
+        m_loader.loadAsyncFull(filePath, captureLoadPolicy());
     else
-        qCDebug(lcSchedModel, ) << "upgrade refused" << filePath << "listed" << listed << "loading" << loading
-                                << "scaledCached" << scaledCached;
+        qCDebug(lcSchedModel) << "upgrade refused" << filePath << "listed" << listed << "loading" << loading
+                              << "scaledCached" << scaledCached;
 }

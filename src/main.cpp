@@ -113,6 +113,10 @@ int main(int argc, char *argv[]) {
     // globals
     inputMap = InputMap::getInstance();
     settings = Settings::getInstance();
+    // Qt stores this in a plain process-global int, even when called through
+    // a reader instance. Set it before any decode workers start; settings
+    // changes take effect at the next launch, never during a decode.
+    QImageReader::setAllocationLimit(settings->memoryAllocationLimit());
     // Migration, not a property of being constructed. It used to live in the
     // Settings constructor, which made every `new Settings()` — tests included —
     // a potential deletion of the user's files, with an implicit contract that

@@ -30,7 +30,7 @@
 
 #include "documentinput.h"
 #include "fullpixelsjob.h"
-#include "workerpool/workerpool.h"
+#include "components/workerpool/workerpool.h"
 
 class Image;
 class ImageStatic;

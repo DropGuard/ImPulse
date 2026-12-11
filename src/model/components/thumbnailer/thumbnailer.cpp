@@ -1,3 +1,4 @@
+#include "components/loadpolicycapture.h"
 #include "thumbnailer.h"
 
 #include <atomic>
@@ -77,38 +78,40 @@ Thumbnailer::~Thumbnailer() {
 }
 
 void Thumbnailer::clearTasks() {
-    // Invalidate the batch: queued jobs are drained (destroyed without ever
-    // running) and running ones are marked — those past their pop decode to
-    // completion and deliver, and any not yet popped is discarded at the pop
-    // checkpoint instead of decoding. Nothing else is bookkeeping —
-    // the pool is the only record of what is pending, so there is no index
-    // here that a later report could corrupt.
+    Q_ASSERT(QThread::currentThread() == thread());
+    // Invalidate even results already queued for delivery before cancel/drain.
+    // The generation check and clear run serially on this object's thread.
+    ++m_batch;
     m_pool.drain(PoolOwner::Thumbnailer); // the queued jobs die with the returned vector
     m_pool.cancel(PoolOwner::Thumbnailer);
 }
 
 void Thumbnailer::getThumbnailAsync(const QString &path, int size, bool crop, bool force) {
-    // Dedup asked of the pool, not of an index beside it: the pool already
-    // tracks both states a request can be in (queued, inside run()), and a
-    // caller-side copy has to be corrected on every exit — completion, drain,
-    // cancel, and a report arriving after the next wave already re-requested.
-    // Each missed exit was a duplicate decode or a file that could never be
-    // requested again (2026-11-19).
+    Q_ASSERT(QThread::currentThread() == thread());
+    // Deduplicate against the pool's queued and running jobs. A canceled job
+    // remains tracked until run() retires, but cannot satisfy a new request.
     if(m_pool.hasQueuedOrRunning<ThumbnailerRunnable>(PoolOwner::Thumbnailer, [&](const ThumbnailerRunnable &job) {
-           return job.requestedPath() == path && job.requestedSize() == size && job.requestedCrop() == crop;
+           return !job.cancelRequested() && job.requestedPath() == path && job.requestedSize() == size &&
+                  job.requestedCrop() == crop;
        }))
         return;
     startThumbnailerThread(path, size, crop, force);
 }
 
 void Thumbnailer::startThumbnailerThread(QString filePath, int size, bool crop, bool force) {
-    auto job =
-        std::make_unique<ThumbnailerRunnable>(settings->useThumbnailCache() ? m_cache.get() : nullptr,
-                                              std::move(filePath), size, crop, force, LoadPolicy::fromSettings());
-    connect(job.get(), &ThumbnailerRunnable::taskEnd, this, &Thumbnailer::onTaskEnd);
-    m_pool.submit(PoolOwner::Thumbnailer, 0, std::move(job));
+    auto job = std::make_unique<ThumbnailerRunnable>(settings->useThumbnailCache() ? m_cache.get() : nullptr,
+                                                     std::move(filePath), size, crop, force, captureLoadPolicy());
+    submitThumbnailJob(std::move(job));
 }
 
-void Thumbnailer::onTaskEnd(const std::shared_ptr<Thumbnail> &thumbnail, const QString &filePath) {
-    emit thumbnailReady(thumbnail, filePath);
+void Thumbnailer::submitThumbnailJob(std::unique_ptr<ThumbnailerRunnable> job) {
+    Q_ASSERT(QThread::currentThread() == thread());
+    connect(
+        job.get(), &ThumbnailerRunnable::taskEnd, this,
+        [this, batch = m_batch](const std::shared_ptr<Thumbnail> &thumbnail, const QString &filePath) {
+            if(batch == m_batch)
+                emit thumbnailReady(thumbnail, filePath);
+        },
+        Qt::QueuedConnection);
+    m_pool.submit(PoolOwner::Thumbnailer, 0, std::move(job));
 }

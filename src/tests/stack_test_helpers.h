@@ -67,7 +67,11 @@ class AppSingletons {
   public:
     AppSingletons() {
         inputMap = InputMap::getInstance();
-        settings = Settings::getInstance();
+        if(!settings) {
+            settings = Settings::getInstance();
+            // Mirror main's startup-only Qt decoder configuration.
+            QImageReader::setAllocationLimit(settings->memoryAllocationLimit());
+        }
         scriptManager = ScriptManager::getInstance();
         actionManager = ActionManager::getInstance();
         shrRes = SharedResources::getInstance();
@@ -142,7 +146,7 @@ inline std::optional<std::pair<quint64, quint64>> entryIdentity(const QString &p
     CloseHandle(handle);
     if(!ok)
         return std::nullopt;
-    const quint64 index = (quint64(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+    const quint64 index = (quint64(info.nFileIndexHigh) << 32u) | info.nFileIndexLow;
     return std::pair<quint64, quint64>{info.dwVolumeSerialNumber, index};
 #else
     struct stat info{};

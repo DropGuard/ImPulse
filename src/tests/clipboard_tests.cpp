@@ -497,7 +497,10 @@ TEST_F(TestClipboard, aCopySupersededDuringClipboardInstallationDoesNotAnnounceO
 
 TEST_F(TestClipboard, destroyingCoreDuringClipboardInstallationDoesNotUseTheOldReceiver) {
     WorkerPool pool(1);
-    auto core = std::make_unique<Core>(headlessDeps(pool));
+    EngineBridge bridge;
+    auto deps = headlessDeps(pool);
+    deps.bridge = &bridge;
+    auto core = std::make_unique<Core>(deps);
     const QString file = QDir(m_alpha).filePath("a.png");
     ASSERT_TRUE(core->loadPath(file));
     ASSERT_TRUE(waitLoaded(*core));
@@ -820,7 +823,10 @@ TEST_F(TestClipboard, changingDirectoryOrClosingRetiresPendingClipboardResults) 
 
 TEST_F(TestClipboard, destroyingTheCopyReceiverDiscardsAnAlreadyPostedPixelResult) {
     WorkerPool pool(1);
-    auto core = std::make_unique<Core>(headlessDeps(pool));
+    EngineBridge bridge;
+    auto deps = headlessDeps(pool);
+    deps.bridge = &bridge;
+    auto core = std::make_unique<Core>(deps);
     const QString file = QDir(m_alpha).filePath("a.png");
     ASSERT_TRUE(core->loadPath(file));
     ASSERT_TRUE(waitLoaded(*core));

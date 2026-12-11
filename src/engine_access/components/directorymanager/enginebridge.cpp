@@ -1,6 +1,7 @@
 #include "enginebridge.h"
 
 #include <QDebug>
+#include <QPointer>
 #include <QtEndian>
 #include <algorithm>
 #include <cerrno>
@@ -44,11 +45,6 @@ void EngineBridge::notifyCb(void *user) {
             bridge->drainEvents();
         },
         Qt::QueuedConnection);
-}
-
-EngineBridge &EngineBridge::instance() {
-    static EngineBridge bridge;
-    return bridge;
 }
 
 EngineBridge::EngineBridge(QObject *parent) : QObject(parent) {
@@ -365,13 +361,14 @@ void EngineBridge::drainEvents() {
     }
     if(listed)
         m_listedDir = dir;
+    const QPointer<EngineBridge> alive(this);
     if(changed)
         emit listingChanged();
-    if(m_sessionEpoch != session)
+    if(!alive || m_sessionEpoch != session)
         return;
     if(listed)
         emit dirListed(dir);
-    if(failure != QIMGV_OK && m_sessionEpoch == session)
+    if(alive && failure != QIMGV_OK && m_sessionEpoch == session)
         emit openFailed(dir, failure);
 }
 

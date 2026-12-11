@@ -4527,7 +4527,7 @@
                     <item>
                      <widget class="QLabel" name="memoryLimitLabel">
                       <property name="text">
-                       <string>Memory allocation limit per image, MB:</string>
+                       <string>Memory allocation limit per image, MB (requires restart):</string>
                       </property>
                      </widget>
                     </item>

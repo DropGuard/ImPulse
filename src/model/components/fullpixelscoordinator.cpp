@@ -1,3 +1,4 @@
+#include "components/loadpolicycapture.h"
 #include "fullpixelscoordinator.h"
 
 #include "sourcecontainers/imagestatic.h"
@@ -111,7 +112,7 @@ void FullPixelsCoordinator::submitFullPixels(quint64 ticket) {
     // The receipt-bound request decodes what the disk holds: the binding's
     // stamp-and-row guards accepted the save's observation on the UI thread,
     // and the read itself is the same one any load takes.
-    auto job = std::make_unique<FullPixelsJob>(ticket, input.path, LoadPolicy::fromSettings());
+    auto job = std::make_unique<FullPixelsJob>(ticket, input.path, captureLoadPolicy());
     connect(
         job.get(), &FullPixelsJob::finished, this,
         [this](quint64 completedTicket, PixelResult completed) {

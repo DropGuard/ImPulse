@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <future>
 #include <optional>
 #include "components/workerpool/workerpool.h"
 #include "utils/imagefactory.h"
@@ -8,7 +9,14 @@
 class LoaderRunnable : public QObject, public PoolJob {
     Q_OBJECT
   public:
+    struct Result {
+        std::optional<std::shared_ptr<Image>> image;
+        bool scaled = false;
+    };
     LoaderRunnable(QString _path, bool _scaled, const LoadPolicy &policy, quint64 generation = 0);
+    std::future<Result> result() {
+        return m_result.get_future();
+    }
     // the key the owner tracks this job by in its task table
     const QString &loadPath() const {
         return m_path;
@@ -21,8 +29,9 @@ class LoaderRunnable : public QObject, public PoolJob {
   private:
     QString m_path;
     bool m_scaled;
-    LoadPolicy m_policy;
+    const LoadPolicy m_policy;
     const quint64 m_generation;
+    std::promise<Result> m_result;
   signals:
-    void finished(std::optional<std::shared_ptr<Image>>, QString, bool scaled);
+    void finished();
 };

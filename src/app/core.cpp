@@ -50,8 +50,10 @@ Core::Core(const Deps &deps)
       // app always sized it. The unique_ptr is declared before the reference so
       // the member it points at outlives the reference's users.
       m_ownedPool(deps.pool ? nullptr : std::make_unique<WorkerPool>(workerPoolThreadCount())),
-      m_pool(deps.pool ? *deps.pool : *m_ownedPool), m_bridge(deps.bridge ? *deps.bridge : EngineBridge::instance()),
-      m_thumbnailer(m_pool), m_thumbPanelPresenter(m_thumbnailer), m_folderViewPresenter(m_thumbnailer) {
+      m_pool(deps.pool ? *deps.pool : *m_ownedPool),
+      m_ownedBridge(deps.bridge ? nullptr : std::make_unique<EngineBridge>()),
+      m_bridge(deps.bridge ? *deps.bridge : *m_ownedBridge), m_thumbnailer(m_pool),
+      m_thumbPanelPresenter(m_thumbnailer), m_folderViewPresenter(m_thumbnailer) {
     loadTranslation();
     if(deps.headless) {
         // no window tree at all: the three seams are the whole surface. Their
@@ -79,12 +81,19 @@ Core::Core(const Deps &deps)
     m_applyWallpaper = deps.applyWallpaper;
     // the navigation object: both branches have set the seams it drives, so
     // it is constructed here, once — the listing arrives later, via attachModel
-    m_nav = new NavigationController(&m_state, this, m_view, m_overlays, m_thumbPanelPresenter, m_folderViewPresenter,
-                                     deps.scheduler ? *deps.scheduler : QtScheduler::instance(), this);
-    m_fileOps = new FileOpsController(m_state, m_selection, this, m_view, m_dialogs, m_ui, m_overlays, m_pool, this);
-    m_transfer = new TransferController(m_selection, *m_nav, *m_fileOps, m_dialogs, m_overlays, this);
-    m_editing =
-        new EditController(m_state, m_selection, *m_nav, this, m_dialogs, m_overlays, m_crop, m_mw != nullptr, this);
+    m_ownedComponents->navigation = std::make_unique<NavigationController>(
+        &m_state, this, m_view, m_overlays, m_thumbPanelPresenter, m_folderViewPresenter,
+        deps.scheduler ? *deps.scheduler : QtScheduler::instance(), this);
+    m_nav = m_ownedComponents->navigation.get();
+    m_ownedComponents->fileOps = std::make_unique<FileOpsController>(m_state, m_selection, this, m_view, m_dialogs,
+                                                                     m_ui, m_overlays, m_pool, this);
+    m_fileOps = m_ownedComponents->fileOps.get();
+    m_ownedComponents->transfer =
+        std::make_unique<TransferController>(m_selection, *m_nav, *m_fileOps, m_dialogs, m_overlays, this);
+    m_transfer = m_ownedComponents->transfer.get();
+    m_ownedComponents->editing = std::make_unique<EditController>(m_state, m_selection, *m_nav, this, m_dialogs,
+                                                                  m_overlays, m_crop, m_mw != nullptr, this);
+    m_editing = m_ownedComponents->editing.get();
     // the seam census — deliberately NOT Q_ASSERT, which compiles out of the
     // Release build this tree ships. A seam wired in one construction branch
     // only (nav_, in its day) must stay loud in every build shape, and the
@@ -125,17 +134,13 @@ Core::~Core() {
     ++m_printToken;
     m_printBusy = false;
     m_transfer->stopClipboard();
-    // FileOpsService drains jobs through the pool during destruction. QObject
-    // children otherwise outlive the owned pool, which is a Core member.
-    delete m_fileOps;
+    // Retire the ownership graph as a unit while all borrowed Core members
+    // are alive. OwnedComponents' member lifetimes order its internal edges.
+    m_ownedComponents.reset();
+    m_editing = nullptr;
+    m_transfer = nullptr;
+    m_nav = nullptr;
     m_fileOps = nullptr;
-    // the window tree is Core's to tear down — the single-owner rule puts the
-    // top-level window here, and this delete is the first full destruction in
-    // the app's history (until the ownership unification, MW was never freed
-    // and every Core instance leaked one). Presenters hold raw views into the
-    // tree but run no code after this point; their own destruction follows as
-    // ordinary member teardown.
-    delete m_mw;
     m_mw = nullptr;
     // the translator lives on the application's translator list, so it has to
     // come off that list before it is freed — and it had no parent and no
@@ -199,7 +204,8 @@ void Core::showGui() {
 
 // create MainWindow and all widgets
 void Core::initGui() {
-    m_mw = new MW(&m_state);
+    m_ownedComponents->window = std::make_unique<MW>(&m_state);
+    m_mw = m_ownedComponents->window.get();
     m_mw->hide();
 }
 

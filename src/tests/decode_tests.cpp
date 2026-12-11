@@ -1,3 +1,4 @@
+#include "components/loadpolicycapture.h"
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
 #include "pool_hold.h"
@@ -5,15 +6,21 @@
 #include <atomic>
 #include "components/workerpool/workerpool.h"
 #include "components/loader/loader.h"
+#include "components/thumbnailer/thumbnailerrunnable.h"
 #include "utils/imagefactory.h"
 #include <QSignalSpy>
 #include <QSignalBlocker>
+#include <QScopeGuard>
 #include <QDateTime>
 #include <QFile>
 #include <QThread>
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QTimer>
+#include <thread>
+#if defined(Q_OS_UNIX)
+#include <sys/resource.h>
+#endif
 #include "components/directorymanager/enginebridge.h"
 #include "components/directorymodel.h"
 
@@ -53,7 +60,76 @@ class TestDecode : public ::testing::Test, protected EngineStackFixture {
   protected:
     TestDecode() : EngineStackFixture("decode") {
     }
+    EngineBridge m_bridge;
 };
+
+TEST(LoadPolicyBoundaryTests, captureRejectsWorkerThread) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+#if defined(Q_OS_UNIX)
+    const rlimit noCoreDump{0, 0};
+    ASSERT_EQ(setrlimit(RLIMIT_CORE, &noCoreDump), 0);
+#endif
+    ASSERT_DEATH(([] {
+                     std::thread worker([] {
+                         (void)captureLoadPolicy();
+                     });
+                     worker.join();
+                 }()),
+                 "captureLoadPolicy\\(\\) must run on the GUI thread");
+}
+
+TEST_F(TestDecode, concurrentDecodesUseCapturedDisplayPolicyAndKeepTheStartupAllocationLimit) {
+    resetFixture();
+    const QString path = m_fixtureDir + "/carried-display.jpg";
+    ASSERT_TRUE(writeBigImage(path, "jpg", QSize(1024, 768)));
+    const int startupLimit = QImageReader::allocationLimit();
+    const int configuredLimit = settings->memoryAllocationLimit();
+    settings->setMemoryAllocationLimit(configuredLimit == 512 ? 1024 : 512);
+    const auto restoreSetting = qScopeGuard([&] {
+        settings->setMemoryAllocationLimit(configuredLimit);
+    });
+
+    struct Result {
+        QSize decodedSize;
+        std::shared_ptr<Thumbnail> thumbnail;
+    };
+    class DecodeJob : public PoolJob {
+      public:
+        DecodeJob(QString path, LoadPolicy policy, Result &result)
+            : m_path(std::move(path)), m_policy(std::move(policy)), m_result(result) {
+        }
+        void run() override {
+            if(auto image = ImageFactory::createImage(m_path, true, m_policy))
+                m_result.decodedSize = (*image)->size();
+            m_result.thumbnail = ThumbnailerRunnable::generate(nullptr, m_path, 64, false, true, m_policy);
+        }
+
+      private:
+        QString m_path;
+        LoadPolicy m_policy;
+        Result &m_result;
+    };
+
+    LoadPolicy first = loadPolicy();
+    first.scaledDecodeSize = QSize(128, 96);
+    first.devicePixelRatio = 2.0;
+    LoadPolicy second = first;
+    second.scaledDecodeSize = QSize(256, 192);
+    second.devicePixelRatio = 1.25;
+    Result firstResult, secondResult;
+    WorkerPool pool(2);
+    pool.submit(PoolOwner::Loader, 0, std::make_unique<DecodeJob>(path, first, firstResult));
+    pool.submit(PoolOwner::Loader, 0, std::make_unique<DecodeJob>(path, second, secondResult));
+    pool.waitForOwner(PoolOwner::Loader);
+
+    EXPECT_EQ(firstResult.decodedSize, first.scaledDecodeSize);
+    EXPECT_EQ(secondResult.decodedSize, second.scaledDecodeSize);
+    ASSERT_TRUE(firstResult.thumbnail && firstResult.thumbnail->image());
+    ASSERT_TRUE(secondResult.thumbnail && secondResult.thumbnail->image());
+    EXPECT_EQ(firstResult.thumbnail->image()->devicePixelRatio(), first.devicePixelRatio);
+    EXPECT_EQ(secondResult.thumbnail->image()->devicePixelRatio(), second.devicePixelRatio);
+    EXPECT_EQ(QImageReader::allocationLimit(), startupLimit);
+}
 
 TEST_F(TestDecode, jpegTwoTierDecodesScaledThenUpgradesToFull) {
     resetFixture();
@@ -62,7 +138,7 @@ TEST_F(TestDecode, jpegTwoTierDecodesScaledThenUpgradesToFull) {
     EXPECT_TRUE(writeBigImage(m_fixtureDir + "/big.jpg", "jpg", orig));
 
     WorkerPool pool(2);
-    DirectoryModel model(pool, EngineBridge::instance());
+    DirectoryModel model(pool, m_bridge);
     QSignalSpy ready(&model, &DirectoryModel::imageReady);
     EXPECT_TRUE(ready.isValid());
     EXPECT_TRUE(model.setDirectory(m_fixtureDir));
@@ -89,7 +165,7 @@ TEST_F(TestDecode, pngDecodesFullQualityInOneTier) {
     EXPECT_TRUE(writeBigImage(m_fixtureDir + "/big.png", "png", orig));
 
     WorkerPool pool(2);
-    DirectoryModel model(pool, EngineBridge::instance());
+    DirectoryModel model(pool, m_bridge);
     QSignalSpy ready(&model, &DirectoryModel::imageReady);
     EXPECT_TRUE(model.setDirectory(m_fixtureDir));
     ASSERT_TRY_EQ_TIMEOUT(model.listing().fileCount(), 4, 10000);
@@ -116,7 +192,7 @@ TEST_F(TestDecode, theUiDecodeGuardCountsOnlyUnpermittedGuiThreadDecodes) {
     const int start = UiDecodePermit::unpermittedDecodes();
     {
         UiDecodePermit permit("test: the permitted leg");
-        EXPECT_TRUE(ImageFactory::createImage(path, false, LoadPolicy::fromSettings()).has_value());
+        EXPECT_TRUE(ImageFactory::createImage(path, false, captureLoadPolicy()).has_value());
     }
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), start) << "a permitted decode was counted";
     EXPECT_FALSE(UiDecodePermit::held()) << "the permit outlived its scope";
@@ -124,14 +200,14 @@ TEST_F(TestDecode, theUiDecodeGuardCountsOnlyUnpermittedGuiThreadDecodes) {
     WorkerPool pool(2);
     Loader loader(pool);
     QSignalSpy finished(&loader, &Loader::loadFinished);
-    loader.loadAsyncFull(path, LoadPolicy::fromSettings());
+    loader.loadAsyncFull(path, captureLoadPolicy());
     ASSERT_TRY_EQ_TIMEOUT(finished.count(), 1, 10000);
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), start) << "a pool decode was counted";
 
     // last: under QT_FATAL_WARNINGS=1 this leg is the abort, by design
     if(qEnvironmentVariableIsSet("QT_FATAL_WARNINGS"))
         GTEST_SKIP() << "the unpermitted leg warns, and fatal warnings abort on it by design";
-    EXPECT_TRUE(ImageFactory::createImage(path, false, LoadPolicy::fromSettings()).has_value());
+    EXPECT_TRUE(ImageFactory::createImage(path, false, captureLoadPolicy()).has_value());
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), start + 1) << "an unpermitted GUI-thread decode went uncounted";
 }
 
@@ -219,7 +295,7 @@ TEST_F(TestDecode, aFrameOlderThanTheDiskIsNeverPublished) {
         ASSERT_TRUE(old.save(path, "PNG"));
     }
     WorkerPool pool(2);
-    DirectoryModel model(pool, EngineBridge::instance());
+    DirectoryModel model(pool, m_bridge);
     QSignalSpy ready(&model, &DirectoryModel::imageReady);
     ASSERT_TRUE(model.setDirectory(m_fixtureDir));
     ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(path), 10000);
@@ -263,7 +339,7 @@ TEST_F(TestDecode, aNamedLoadPublishesWithoutWaitingForTheListing) {
     ASSERT_TRUE(writeBigImage(path, "png", QSize(16, 8)));
 
     WorkerPool pool(2);
-    DirectoryModel model(pool, EngineBridge::instance());
+    DirectoryModel model(pool, m_bridge);
     QSignalSpy ready(&model, &DirectoryModel::imageReady);
     EXPECT_TRUE(model.listing().directoryPath().isEmpty());
 
@@ -284,7 +360,7 @@ TEST_F(TestDecode, fullQualityLoadRunsOnThePoolAndSettlesAfterDelivery) {
     ASSERT_TRUE(writeBigImage(m_fixtureDir + "/big.jpg", "jpg", orig));
 
     WorkerPool pool(1);
-    DirectoryModel model(pool, EngineBridge::instance());
+    DirectoryModel model(pool, m_bridge);
     QSignalSpy ready(&model, &DirectoryModel::imageReady);
     ASSERT_TRUE(model.setDirectory(m_fixtureDir));
     ASSERT_TRY_EQ_TIMEOUT(model.listing().fileCount(), 4, 10000);
@@ -312,7 +388,7 @@ TEST_F(TestDecode, aFullReloadInvalidatesOlderSuccessAndFailureDeliveries) {
     resetFixture();
     const QString good = m_fixtureDir + "/refresh.jpg";
     ASSERT_TRUE(writeBigImage(good, "jpg", offscreenScreenPixels() * 2));
-    const auto policy = LoadPolicy::fromSettings();
+    const auto policy = captureLoadPolicy();
     for(bool oldPosted : {false, true}) {
         for(const QString &path : {good, m_fixtureDir + "/missing.jpg"}) {
             SCOPED_TRACE(qPrintable(path));
@@ -359,10 +435,10 @@ TEST_F(TestDecode, aDirectoryEpochInvalidatesAlreadyPostedLoaderResults) {
     QSignalSpy finished(&loader, &Loader::loadFinished);
     // Exercise a path-specific token before clearing: the new default epoch
     // must not accidentally equal an older path's generation.
-    loader.reloadAsync(path, false, LoadPolicy::fromSettings());
+    loader.reloadAsync(path, false, captureLoadPolicy());
     pool.waitForOwner(PoolOwner::Loader);
     loader.invalidate();
-    loader.loadAsync(path, LoadPolicy::fromSettings());
+    loader.loadAsync(path, captureLoadPolicy());
     pool.waitForOwner(PoolOwner::Loader);
     ASSERT_TRY_EQ_TIMEOUT(finished.count(), 1, 10000);
     EXPECT_EQ(finished.at(0).at(1).toString(), path);
@@ -374,7 +450,7 @@ TEST_F(TestDecode, cachedFullImageReflipsWithoutRedecoding) {
     EXPECT_TRUE(writeBigImage(m_fixtureDir + "/big.jpg", "jpg", screen * 2));
 
     WorkerPool pool(2);
-    DirectoryModel model(pool, EngineBridge::instance());
+    DirectoryModel model(pool, m_bridge);
     QSignalSpy ready(&model, &DirectoryModel::imageReady);
     EXPECT_TRUE(model.setDirectory(m_fixtureDir));
     ASSERT_TRY_EQ_TIMEOUT(model.listing().fileCount(), 4, 10000);
@@ -416,7 +492,7 @@ TEST_F(TestDecode, aCacheRevisitThroughLoadFocusedKeepsTheFullPixelsAndSubmitsNo
     ASSERT_TRUE(writeBigImage(path, "jpg", offscreenScreenPixels() * 2));
 
     WorkerPool pool(1);
-    DirectoryModel model(pool, EngineBridge::instance());
+    DirectoryModel model(pool, m_bridge);
     QSignalSpy ready(&model, &DirectoryModel::imageReady);
     EXPECT_TRUE(model.setDirectory(m_fixtureDir));
     ASSERT_TRY_EQ_TIMEOUT(model.listing().fileCount(), 4, 10000);
@@ -445,7 +521,7 @@ TEST_F(TestDecode, upgradeToFullRefusesWhatWasNeverScaled) {
     EXPECT_TRUE(writeBigImage(m_fixtureDir + "/big.png", "png", offscreenScreenPixels() * 2));
 
     WorkerPool pool(2);
-    DirectoryModel model(pool, EngineBridge::instance());
+    DirectoryModel model(pool, m_bridge);
     QSignalSpy ready(&model, &DirectoryModel::imageReady);
     EXPECT_TRUE(model.setDirectory(m_fixtureDir));
     ASSERT_TRY_EQ_TIMEOUT(model.listing().fileCount(), 4, 10000);
@@ -489,7 +565,7 @@ TEST_F(TestDecode, theFlipWindowPromotesTheStopPointAndDropsThePassedFiles) {
     pool.submit(PoolOwner::Scaler, 0, std::make_unique<DecodeHoldJob>(&gate, &holds));
     ASSERT_TRY_EQ_TIMEOUT(holds.load(), 1, 10000);
 
-    DirectoryModel model(pool, EngineBridge::instance());
+    DirectoryModel model(pool, m_bridge);
     QSignalSpy ready(&model, &DirectoryModel::imageReady);
     EXPECT_TRUE(ready.isValid());
     EXPECT_TRUE(model.setDirectory(m_fixtureDir));

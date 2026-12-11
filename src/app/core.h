@@ -56,8 +56,8 @@ class Core : public QObject, public INavigationHost {
     struct Deps {
         // null -> a pool sized from the settings, as production does
         WorkerPool *pool = nullptr;
-        // null -> EngineBridge::instance(), the process-wide one. A test that
-        // passes its own gets an isolated engine, watch state included.
+        // null -> an engine owned by Core. A supplied bridge is borrowed and
+        // must outlive Core and any retained model, watch state included.
         EngineBridge *bridge = nullptr;
         // null -> the one MainWindow builds. Supplying one detaches Core from
         // the widget tree for every path that only talks to the overlays.
@@ -222,7 +222,7 @@ class Core : public QObject, public INavigationHost {
     void onFirstRun();
 
     // ui stuff
-    MW *m_mw = nullptr; // null in a headless Core; every read is guarded
+    MW *m_mw = nullptr; // alias of OwnedComponents::window; null headless
 
     // The one executor Loader/Scaler/Thumbnailer run on, injected into every
     // component that needs it.
@@ -234,10 +234,9 @@ class Core : public QObject, public INavigationHost {
     // of them has drained and waited.
     std::unique_ptr<WorkerPool> m_ownedPool;
     WorkerPool &m_pool;
-    // the engine Core drives everything through: borrowed from Deps, or the
-    // process-wide instance. Stored so the model is built on the same one the
-    // thumbnailer got -- the two must not disagree about which engine they
-    // answer to.
+    // Like the pool, the engine is borrowed from Deps or owned here. Its users
+    // are destroyed first, and its threads join before QApplication teardown.
+    std::unique_ptr<EngineBridge> m_ownedBridge;
     EngineBridge &m_bridge;
 
     // the dialog answers, through the interface MW implements; tests inject a
@@ -273,17 +272,11 @@ class Core : public QObject, public INavigationHost {
     // A newer frame of the same target retires an in-progress UI publication.
     quint64 m_guiPublication = 0;
 
-    // the navigation object: owns the slideshow clock, the shuffle randomizer
-    // and the folder-end policy; writes the navigation slice of State
-    // (see navigationcontroller.h). QObject-child of Core — destroyed by the
-    // tree, so member order does not matter here.
+    // Non-owning aliases for wiring and command dispatch. OwnedComponents below
+    // owns the graph; QObject parenting only supplies connections/context.
     NavigationController *m_nav = nullptr;
-    // the file operations: delete, trash, rename, copy, move, reveal. Same
-    // ownership as the navigation object — a QObject child of Core.
     FileOpsController *m_fileOps = nullptr;
-    // the clipboard and drag-and-drop: the same ownership again
     TransferController *m_transfer = nullptr;
-    // the edits and the save contract: the same ownership again
     EditController *m_editing = nullptr;
 
     // the slideshow→player loop relay, bound once in the constructor: every
@@ -307,6 +300,20 @@ class Core : public QObject, public INavigationHost {
     DirectoryPresenter m_thumbPanelPresenter, m_folderViewPresenter;
     // reads State and the folder presenter; declared after both
     SelectionQuery m_selection{m_state, m_folderViewPresenter};
+
+    // Dependencies precede their borrowers. Destruction is automatically
+    // editing -> transfer -> navigation -> fileOps (drain) -> window.
+    // Keep the graph after Core's borrowed state/components: it also unwinds
+    // safely if construction throws. Core releases it as one unit before its
+    // own members and the owned pool can be destroyed.
+    struct OwnedComponents {
+        std::unique_ptr<MW> window;
+        std::unique_ptr<FileOpsController> fileOps;
+        std::unique_ptr<NavigationController> navigation;
+        std::unique_ptr<TransferController> transfer;
+        std::unique_ptr<EditController> editing;
+    };
+    std::unique_ptr<OwnedComponents> m_ownedComponents = std::make_unique<OwnedComponents>();
 
     QTranslator *m_translator = nullptr;
 

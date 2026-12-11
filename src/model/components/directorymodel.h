@@ -13,7 +13,7 @@
 #include "documentinput.h"
 #include "editdraftstore.h"
 #include "fullpixelscoordinator.h"
-#include "imageexportjob.h"
+#include "components/imageexportjob.h"
 #include "savejob.h"
 #include "scaler/scaler.h"
 #include "loader/loader.h"

@@ -1,9 +1,9 @@
+#include "components/loadpolicycapture.h"
 #include "gtest_qt.h"
 #include <utility>
 #include <QSignalSpy>
 #include <QApplication>
 #include <QFile>
-#include <QThread>
 #include <QTimer>
 #include <atomic>
 #include <QBuffer>
@@ -406,48 +406,6 @@ TEST_F(TestEditSave, folderViewSelectionIsNeverEdited) {
     }
 }
 
-// The edit pipeline runs on the pool. These pins need the pool's timing under
-// the test's control, so a hold job occupies a single-thread pool the test
-// owns: everything submitted behind it waits until the test opens the gate.
-// The gate is shared, not borrowed: the hold may still be polling it while the
-// test body unwinds, and the PoolHold is declared after the Core so its
-// destructor opens the gate before Core's teardown waits on the pool.
-namespace {
-class EditHoldJob : public PoolJob {
-  public:
-    EditHoldJob(std::shared_ptr<std::atomic_bool> gate, std::shared_ptr<std::atomic_int> started)
-        : m_gate(std::move(gate)), m_started(std::move(started)) {
-    }
-    void run() override {
-        m_started->fetch_add(1);
-        while(!m_gate->load())
-            QThread::msleep(1);
-    }
-
-  private:
-    std::shared_ptr<std::atomic_bool> m_gate;
-    std::shared_ptr<std::atomic_int> m_started;
-};
-
-struct PoolHold {
-    std::shared_ptr<std::atomic_bool> gate = std::make_shared<std::atomic_bool>(false);
-    std::shared_ptr<std::atomic_int> started = std::make_shared<std::atomic_int>(0);
-    // Maintenance: no settle question asks about that owner, so the hold
-    // itself cannot make a Core look busy
-    void hold(WorkerPool &pool) {
-        gate = std::make_shared<std::atomic_bool>(false);
-        started->store(0);
-        pool.submit(PoolOwner::Maintenance, 100, std::make_unique<EditHoldJob>(gate, started));
-    }
-    void release() {
-        gate->store(true);
-    }
-    ~PoolHold() {
-        release();
-    }
-};
-} // namespace
-
 // An edit used to decode the file again on the UI thread, whether or not the
 // cache already held its full-resolution pixels, and then ran the transform
 // there too. The pixels come from the cache when it holds them, and otherwise
@@ -528,15 +486,14 @@ TEST_F(TestEditSave, anEditInFlightHoldsNavigationAndSettlesOnlyWhenItLands) {
     Core::Deps deps = headlessDeps();
     deps.pool = &pool;
     Core core(deps);
-    PoolHold hold;
 
     ASSERT_TRUE(core.loadPath(a));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     const auto &model = core.directoryModel();
 
     // (1) in flight: unsettled, and navigation refused
-    hold.hold(pool);
-    ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+    testpool::PoolHold editHold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(editHold.started(), 5000);
     ASSERT_TRUE(core.isSettled()) << "the hold alone unsettled the core: the probe below would be vacuous";
     core.editing().flipH();
     EXPECT_FALSE(core.isSettled()) << "an edit still in flight reported settled";
@@ -546,18 +503,18 @@ TEST_F(TestEditSave, anEditInFlightHoldsNavigationAndSettlesOnlyWhenItLands) {
     EXPECT_EQ(m_overlays.messageCalls, messages + 1);
     EXPECT_TRUE(m_overlays.lastMessage.contains(QStringLiteral("Commit or discard")))
         << qPrintable(m_overlays.lastMessage);
-    hold.release();
+    editHold.release();
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(a), 10000);
     const auto edited = model->cachedImage(a);
     ASSERT_TRUE(edited);
     EXPECT_EQ(edited->getImage()->pixelColor(0, 0), QColor(Qt::blue));
 
     // (2) a discard while an edit is in flight drops it too
-    hold.hold(pool);
-    ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+    testpool::PoolHold discardHold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(discardHold.started(), 5000);
     core.editing().flipH();
     core.editing().discardEdits();
-    hold.release();
+    discardHold.release();
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     EXPECT_FALSE(model->hasEdit(a)) << "the in-flight edit landed after the discard";
     ASSERT_TRY_TRUE_TIMEOUT(model->cachedImage(a) != nullptr, 10000);
@@ -566,11 +523,11 @@ TEST_F(TestEditSave, anEditInFlightHoldsNavigationAndSettlesOnlyWhenItLands) {
     EXPECT_EQ(original->getImage()->pixelColor(0, 0), QColor(Qt::red));
 
     // (3) a save while an edit is in flight writes the edit, not the original
-    hold.hold(pool);
-    ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+    testpool::PoolHold saveHold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(saveHold.started(), 5000);
     core.editing().flipH();
     core.editing().saveCurrentFile();
-    hold.release();
+    saveHold.release();
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !model->hasEdit(a), 10000);
     EXPECT_EQ(QImage(a).pixelColor(0, 0), QColor(Qt::blue)) << "the save wrote the original, not the edit";
     EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
@@ -599,7 +556,6 @@ TEST_F(TestEditSave, aRewriteBeforeTheEditRunsIsWhatTheEditApplies) {
         Core::Deps deps = headlessDeps();
         deps.pool = &pool;
         Core core(deps);
-        PoolHold hold;
 
         ASSERT_TRUE(core.loadPath(img));
         ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
@@ -613,8 +569,8 @@ TEST_F(TestEditSave, aRewriteBeforeTheEditRunsIsWhatTheEditApplies) {
             ASSERT_FALSE(model->isLoaded(img));
         }
 
-        hold.hold(pool);
-        ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+        testpool::PoolHold hold(pool);
+        ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
         core.editing().flipH();
         ASSERT_TRUE(model->editPending(img)) << "the flip did not wait behind the hold";
         QImage rewritten(4, 2, QImage::Format_RGB32);
@@ -650,7 +606,6 @@ TEST_F(TestEditSave, aSaveInFlightKeepsTheUiResponsiveAndDeniesNavigation) {
     Core::Deps deps = headlessDeps();
     deps.pool = &pool;
     Core core(deps);
-    PoolHold hold;
     ASSERT_TRUE(core.loadPath(a));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     const auto &model = core.directoryModel();
@@ -660,8 +615,8 @@ TEST_F(TestEditSave, aSaveInFlightKeepsTheUiResponsiveAndDeniesNavigation) {
             core.editing().flipH();
             ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(a), 10000);
         }
-        hold.hold(pool);
-        ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+        testpool::PoolHold hold(pool);
+        ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
         ASSERT_TRUE(core.isSettled());
         const QByteArray before = readTestFile(a);
         const int decodes = UiDecodePermit::unpermittedDecodes();
@@ -709,14 +664,13 @@ TEST_F(TestEditSave, anEditQueuedDuringSaveSurvivesTheSaveCompletion) {
     Core::Deps deps = headlessDeps();
     deps.pool = &pool;
     Core core(deps);
-    PoolHold hold;
     ASSERT_TRUE(core.loadPath(img));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     const auto &model = core.directoryModel();
     core.editing().flipH();
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
-    hold.hold(pool);
-    ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
     const int decodes = UiDecodePermit::unpermittedDecodes();
     core.editing().saveCurrentFile();
     ASSERT_TRUE(model->savePending(img));
@@ -742,14 +696,13 @@ TEST_F(TestEditSave, saveAsDoesNotDiscardAnEditQueuedDuringItsSave) {
     Core::Deps deps = headlessDeps();
     deps.pool = &pool;
     Core core(deps);
-    PoolHold hold;
     ASSERT_TRUE(core.loadPath(a));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     const auto &model = core.directoryModel();
     core.editing().flipH();
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(a), 10000);
-    hold.hold(pool);
-    ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
     core.editing().saveCurrentFileAs(b);
     ASSERT_TRUE(model->savePending(a));
     core.editing().rotateRight();
@@ -772,14 +725,13 @@ TEST_F(TestEditSave, savesEditsAndDiscardQueuedDuringSaveStayInOrder) {
     Core::Deps deps = headlessDeps();
     deps.pool = &pool;
     Core core(deps);
-    PoolHold hold;
     ASSERT_TRUE(core.loadPath(img));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     const auto &model = core.directoryModel();
     core.editing().flipH();
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
-    hold.hold(pool);
-    ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
     const int decodes = UiDecodePermit::unpermittedDecodes();
     core.editing().saveCurrentFile();
     core.editing().saveCurrentFile();
@@ -928,7 +880,7 @@ TEST_F(TestEditSave, editedSavesKeepMetadataOnUnicodePaths) {
         // Only fixture authoring uses Exiv2's filename API. Both real save
         // paths and the read-back below must work without its narrow paths.
         auto metadata = Exiv2::ImageFactory::open(fixture.toStdString());
-        ASSERT_NE(metadata, nullptr);
+        ASSERT_NE(metadata.get(), nullptr);
         metadata->readMetadata();
         metadata->exifData()["Exif.Image.Make"] = "Save Snapshot Camera";
         metadata->exifData()["Exif.Image.Orientation"] = uint16_t(6);
@@ -978,7 +930,7 @@ TEST_F(TestEditSave, editedSavesKeepMetadataOnUnicodePaths) {
         const QByteArray bytes = readTestFile(output);
         auto metadata =
             Exiv2::ImageFactory::open(reinterpret_cast<const Exiv2::byte *>(bytes.constData()), bytes.size());
-        ASSERT_NE(metadata, nullptr);
+        ASSERT_NE(metadata.get(), nullptr);
         metadata->readMetadata();
         const auto &exif = metadata->exifData();
         const auto make = exif.findKey(Exiv2::ExifKey("Exif.Image.Make"));
@@ -1014,15 +966,14 @@ TEST_F(TestEditSave, aSourceRewriteBeforeSaveRunsKeepsTheDraftForANewPng) {
     Core::Deps deps = headlessDeps();
     deps.pool = &pool;
     Core core(deps);
-    PoolHold hold;
     ASSERT_TRUE(core.loadPath(img));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     const auto &model = core.directoryModel();
     core.editing().flipH();
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
     const int decodes = UiDecodePermit::unpermittedDecodes();
-    hold.hold(pool);
-    ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
     core.editing().saveCurrentFile();
     ASSERT_TRUE(model->savePending(img));
     QImage replacement(4, 2, QImage::Format_RGB32);
@@ -1062,7 +1013,6 @@ TEST_F(TestEditSave, aSaveRedisplayIgnoresOlderLoaderDeliveries) {
     Core::Deps deps = headlessDeps();
     deps.pool = &pool;
     Core core(deps);
-    PoolHold hold;
     ASSERT_TRUE(core.loadPath(img));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     const auto &model = core.directoryModel();
@@ -1082,8 +1032,8 @@ TEST_F(TestEditSave, aSaveRedisplayIgnoresOlderLoaderDeliveries) {
                                                   Q_ARG(std::shared_ptr<Image>, oldFrame), Q_ARG(QString, img),
                                                   Q_ARG(bool, false)));
     });
-    hold.hold(pool);
-    ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
     core.editing().saveCurrentFile();
     core.editing().saveCurrentFile();
     hold.release();
@@ -1106,11 +1056,10 @@ TEST_F(TestEditSave, aSaveReloadSurvivesLoaderWindowPruning) {
     coretest::writeRectImage(other);
     WorkerPool pool(1);
     Loader loader(pool);
-    PoolHold hold;
-    hold.hold(pool);
-    ASSERT_TRY_TRUE_TIMEOUT(hold.started->load() == 1, 5000);
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
     bool delivered = false;
-    const auto policy = LoadPolicy::fromSettings();
+    const auto policy = captureLoadPolicy();
     loader.reloadAsync(img, false, policy, [&](auto image, const QString &path, bool scaled) {
         delivered = true;
         EXPECT_EQ(path, img);

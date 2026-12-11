@@ -49,6 +49,6 @@ class EditJob : public QObject, public PoolJob {
     bool m_firstEdit;
     std::shared_ptr<ImageStatic> m_source;
     QDateTime m_sourceStamp;
-    LoadPolicy m_policy;
+    const LoadPolicy m_policy;
     Transform m_transform;
 };

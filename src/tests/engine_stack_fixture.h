@@ -6,12 +6,11 @@
 // Qt-side integration -- async delivery through the event loop, signal ordering,
 // rescan convergence.
 //
-// One class per domain, one binary. Each class gets its own fixture subdirectory
-// because the engine holds inotify watches on those paths for the whole process:
-// a class that deleted another class's directory would be deleting a live watch,
-// which is how the listing used to die mid-scan with EBADF.
+// Suites that use an engine own their bridge. Temporary slots survive resets
+// and are removed with the isolated home after bridges and worker pools stop.
 #pragma once
 
+#include "components/loadpolicycapture.h"
 #include <cstring>
 #include <utility>
 
@@ -49,37 +48,11 @@
 
 class EngineStackFixture {
   public:
-    explicit EngineStackFixture(const QString &domain)
-        // the pid is in the path because two instances of this binary can run at
-        // once (a manual run beside a ctest run), and a shared tree means one
-        // process deletes directories the other is still watching
-        : m_fixtureBase(QStandardPaths::writableLocation(QStandardPaths::TempLocation) +
-                        "/qimgv-engine-stack-test/pid" + QString::number(QCoreApplication::applicationPid()) + "/" +
-                        domain) {
-        // Initialization lives in the constructor, not in an init() every suite
-        // has to remember to call. Eleven classes inherited this fixture and each
-        // opened its initTestCase with a bare `init();` -- a call that can be
-        // omitted, and whose omission leaves a suite running against half a
-        // fixture. That is the same failure shape as the AppSingletons change:
-        // the hazard is "a line someone can forget", and the cure is to make
-        // there be no such line.
-        //
-        // Upstream registers these two metatypes; a probe says the suite passes
-        // without them (a pointer-to-member connection carries its argument types
-        // from the declaration, so registration is only load-bearing for a
-        // payload that must live in a QVariant). Kept because removing someone
-        // else's safety net on an unfinished theory is not a win.
+    explicit EngineStackFixture(const QString &domain) : m_fixtureBase(QDir(m_home.path()).filePath(domain)) {
+        if(!QDir().mkpath(m_fixtureBase))
+            qFatal("cannot create the fixture root: %s", qPrintable(m_fixtureBase));
         qRegisterMetaType<std::shared_ptr<Image>>("std::shared_ptr<Image>");
         qRegisterMetaType<ScalerRequest>("ScalerRequest");
-        // no removeRecursively here: the engine keeps inotify watches on these
-        // paths for the life of the process, and deleting a watched directory out
-        // from under it is how a later listing dies with EBADF. main() sweeps
-        // this process's own tree, before any fixture has opened anything.
-        //
-        // Recorded rather than QVERIFY'd: this runs while the enclosing suite is
-        // still being constructed, where QTest has no result to attach a failure
-        // to. resetFixture() reports it, where every test goes through.
-        m_fixtureReady = QDir().mkpath(m_fixtureBase);
     }
 
     // qFatal, not an assertion macro: this fixture is compiled into suites on
@@ -90,30 +63,16 @@ class EngineStackFixture {
         writeTestFile(m_fixtureDir + "/" + name, "x");
     }
 
-    // each slot gets its own directory: the engine holds inotify watches on these
-    // paths for the whole process, so a watched dir must never be deleted and
-    // recreated behind its back
+    // Each slot gets a fresh directory without deleting and recreating a path
+    // that this fixture's bridge may still be watching.
     void resetFixture() {
-        // The constructor records whether the fixture root could be created;
-        // this is where that becomes a test failure. It lives here rather than
-        // in a separate assertReady() the suites call from initTestCase because
-        // this is the entry point every fixture-using test already goes through:
-        // a test cannot use the fixture without passing the check, so there is
-        // no pair of lines that can drift apart. The failure it names -- an
-        // uncreatable /tmp root -- would otherwise surface far away, as whatever
-        // write happened to fail first.
-        if(!m_fixtureReady)
-            qFatal("cannot create the fixture root: %s", qPrintable(m_fixtureBase));
-        if(m_home.path() == nullptr)
-            qFatal("fixture has no isolated home");
-        // process-wide, not a member: gtest builds a fresh fixture object for
-        // every TEST_F, so a member would restart at slot1 and hand each test a
-        // directory an earlier test's engine still holds a watch on
-        static int slotSeq = 0;
-        ++slotSeq;
-        m_fixtureDir = m_fixtureBase + QString("/slot%1").arg(slotSeq);
-        if(!QDir().mkpath(m_fixtureDir))
-            qFatal("fixture cannot create %s", qPrintable(m_fixtureDir));
+        QTemporaryDir slot(m_fixtureBase + "/slot-XXXXXX");
+        if(!slot.isValid())
+            qFatal("fixture cannot create a directory under %s", qPrintable(m_fixtureBase));
+        m_fixtureDir = slot.path();
+        // Keep old slots while a watcher may still use them; m_home removes
+        // the entire tree after the suite's bridges and worker pools stop.
+        slot.setAutoRemove(false);
         makeFile("img1.jpg");
         makeFile("img2.jpg");
         makeFile("img10.jpg");
@@ -125,7 +84,7 @@ class EngineStackFixture {
     // the load environment for factory calls: tests run on their own thread,
     // so capturing from settings here is the legal side of R4's line
     LoadPolicy loadPolicy() const {
-        return LoadPolicy::fromSettings();
+        return captureLoadPolicy();
     }
 
     QSize offscreenScreenPixels() {
@@ -142,12 +101,10 @@ class EngineStackFixture {
         return spy.at(row).at(0).value<std::shared_ptr<Image>>();
     }
 
-    // Open and wait until the listing the bridge reports belongs to THIS
-    // directory. Waiting on a count cannot do that: the engine keeps serving the
-    // previous listing until its scan swaps the new one in, so a count can be
-    // satisfied by another test's directory — which is how file names from a
-    // previous slot turned up in a round-trip assertion, passing whenever the
-    // machine happened to be fast enough to finish the scan first.
+    // Open and wait until the listing the bridge reports belongs to this
+    // directory. The engine keeps serving its previous listing until the new
+    // scan lands, so a count alone can be satisfied by an earlier open on the
+    // same bridge.
     void openListed(EngineBridge &bridge, const QString &dir, int sortMode = 0, bool hidden = false) {
         QSignalSpy listed(&bridge, &EngineBridge::dirListed);
         if(!bridge.openDir(dir, sortMode, hidden))
@@ -201,9 +158,9 @@ class EngineStackFixture {
     // two reads makes the numbers differ, which reads as "not settled yet" and
     // lets the caller's retry loop wait — there is no window to guess about and
     // no need to compare two exports byte for byte.
-    static bool mirrorMatchesEngineExport(DirectoryManager &dm, QString &diff) {
+    bool mirrorMatchesEngineExport(EngineBridge &bridge, DirectoryManager &dm, QString &diff) {
         EngineBridge::Snapshot snapshot;
-        if(!EngineBridge::instance().readSnapshot(snapshot)) {
+        if(!bridge.readSnapshot(snapshot)) {
             diff = QStringLiteral("snapshot export failed");
             return false;
         }
@@ -260,13 +217,13 @@ class EngineStackFixture {
     // produce some event needs that wait to mean anything, and a mirror that stops
     // projecting the engine still fails, after the deadline, with both listings in
     // the message.
-    void assertMirrorMatchesEngineExport(DirectoryManager &dm) {
+    void assertMirrorMatchesEngineExport(EngineBridge &bridge, DirectoryManager &dm) {
         QString diff;
-        bool agrees = mirrorMatchesEngineExport(dm, diff);
+        bool agrees = mirrorMatchesEngineExport(bridge, dm, diff);
         QDeadlineTimer deadline(10000);
         while(!agrees && !deadline.hasExpired()) {
             QTest::qWait(20);
-            agrees = mirrorMatchesEngineExport(dm, diff);
+            agrees = mirrorMatchesEngineExport(bridge, dm, diff);
         }
         if(!agrees)
             qFatal("mirror disagrees with the engine listing:\n%s", qPrintable(diff));
@@ -277,5 +234,4 @@ class EngineStackFixture {
     coretest::AppSingletons m_singletons;
     QString m_fixtureBase;
     QString m_fixtureDir;
-    bool m_fixtureReady = false;
 };
