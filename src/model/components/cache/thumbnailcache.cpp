@@ -5,7 +5,6 @@
 #include <QFile>
 #include <QHash>
 #include <QImageReader>
-#include <QtEndian>
 #include <QImageWriter>
 #include <QSaveFile>
 #include <QStandardPaths>
@@ -14,7 +13,7 @@
 
 #include <algorithm>
 
-#include <zlib.h>
+#include "utils/pngtext.h"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -42,104 +41,6 @@ bool ensureDir(const QString &path) {
         return false;
     ::chmod(path.toLocal8Bit().constData(), dirMode);
     return true;
-}
-
-// A PNG text value, inflated when the chunk stored it compressed. zlib's
-// uncompress() rather than qUncompress(): the latter expects Qt's own 4-byte
-// length prefix, and a zTXt payload is a bare zlib stream — feeding one to it
-// fails with "Input data is corrupted", which is how this was found.
-QString inflateText(const QByteArray &packed) {
-    if(packed.isEmpty())
-        return QString();
-    // a thumbnail key is a URI or a small number; this bound only stops a
-    // malformed stream from allocating without limit
-    constexpr uLongf maxText = 64 * 1024;
-    QByteArray out(int(maxText), Qt::Uninitialized);
-    uLongf outLen = maxText;
-    if(::uncompress(reinterpret_cast<Bytef *>(out.data()), &outLen, reinterpret_cast<const Bytef *>(packed.constData()),
-                    uLong(packed.size())) != Z_OK)
-        return QString();
-    out.truncate(int(outLen));
-    return QString::fromUtf8(out);
-}
-
-// The text of one chunk, given where its keyword ends. Returns a null QString
-// when the chunk's layout does not describe a readable value, which the caller
-// treats as "this key is not present" — the sweep only ever acts on what it
-// could actually read.
-QString textValueOf(const QByteArray &type, const QByteArray &body, int keywordEnd) {
-    if(type == "tEXt")
-        return QString::fromUtf8(body.mid(keywordEnd + 1));
-
-    if(type == "zTXt") {
-        // keyword NUL, compression method byte (only 0 is defined), then the
-        // zlib stream
-        return inflateText(body.mid(keywordEnd + 2));
-    }
-
-    if(type != "iTXt")
-        return QString();
-
-    // keyword NUL, compression flag, method, language tag NUL, translated
-    // keyword NUL, then the text. Thumbnail keys are ASCII, so the
-    // language/translation fields are consumed and discarded.
-    const int method = keywordEnd + 1;
-    if(body.size() <= method + 2)
-        return QString();
-    const bool compressed = body.at(method) != 0;
-    const int language = body.indexOf('\0', method + 2);
-    if(language < 0)
-        return QString();
-    const int translated = body.indexOf('\0', language + 1);
-    if(translated < 0)
-        return QString();
-    const QByteArray text = body.mid(translated + 1);
-    return compressed ? inflateText(text) : QString::fromUtf8(text);
-}
-
-// The text keys of a PNG, read by walking chunks up to IDAT and never decoding
-// pixels: the sweep runs over every entry, so it may cost one open and a few
-// hundred bytes, not a decode.
-//
-// All three chunk types have to be handled, and that is not a detail: libpng
-// stores a value COMPRESSED once it is long enough, and Qt reads that path
-// back transparently, so a writer that only looks at tEXt sees a file missing
-// the very key it is looking for — measured here as a thumbnail whose
-// Thumb::URI sits in zTXt while its mtime sits in tEXt, which made the whole
-// entry look foreign. Anything that still cannot be read is skipped; both
-// callers treat "cannot read it" as "leave the file alone".
-QHash<QString, QString> pngTextKeys(const QString &path) {
-    QHash<QString, QString> keys;
-    QFile file(path);
-    if(!file.open(QIODevice::ReadOnly))
-        return keys;
-    if(file.read(8) != QByteArrayLiteral("\x89PNG\r\n\x1a\n"))
-        return keys;
-    for(;;) {
-        const QByteArray header = file.read(8); // length + type
-        if(header.size() != 8)
-            break;
-        const quint32 length = qFromBigEndian<quint32>(reinterpret_cast<const uchar *>(header.constData()));
-        const QByteArray type = header.mid(4);
-        if(type == "IDAT" || type == "IEND")
-            break;
-        // A thumbnail's text chunks are a few hundred bytes; this bound keeps a
-        // malformed length field from making the sweep read a huge file.
-        constexpr quint32 maxChunk = 64 * 1024;
-        if(length > maxChunk)
-            break;
-        const QByteArray body = file.read(length);
-        file.seek(file.pos() + 4); // CRC
-        if(body.size() != int(length))
-            break;
-        const int nul = body.indexOf('\0');
-        if(nul <= 0)
-            continue;
-        const QString value = textValueOf(type, body, nul);
-        if(!value.isNull())
-            keys.insert(QString::fromLatin1(body.left(nul)), value);
-    }
-    return keys;
 }
 
 // Ownership is decided by the Software key, because the store is shared: the
