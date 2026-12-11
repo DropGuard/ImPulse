@@ -41,9 +41,8 @@ To build from source instead, see [DEVELOPING.md](DEVELOPING.md).
 
 ## For developers and contributors
 
-The platform contract (Linux and Windows/msys2), the architecture behind the
-three points above, the build instructions, the test suites (ctest,
-ASan/UBSan, TSan, Miri) and the static-analysis gate are documented in
+Platform contracts, architecture boundaries, build and test instructions,
+sanitizers, optional Miri diagnostics and the static-analysis gate are in
 [DEVELOPING.md](DEVELOPING.md).
 
 ## License

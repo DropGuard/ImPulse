@@ -15,7 +15,8 @@ and the development contract rather than maintaining a second rule list here.
 
 ## Validation
 
-Prepare the toolchain described in `DEVELOPING.md`, then use the shared gate:
+Prepare the toolchain described in `DEVELOPING.md`. During iteration, use related
+checks; before a PR, use the shared build and functional gate:
 
 ```bash
 cmake --preset linux
@@ -23,8 +24,14 @@ cmake --build --preset check-linux --parallel 4
 ```
 
 On Windows, use `windows-clang64` and `check-windows-clang64` from an MSYS2
-CLANG64 shell. Targeted tests and the ASan, TSan and Miri configurations are
-documented in `DEVELOPING.md`. Machine-specific paths and preferences belong
+CLANG64 shell. Local presets omit whole-tree static analysis. Linux and Windows
+merge/release gates run the full profile; scheduled/manual ASan and Miri checks
+are separate. Use
+`python3 scripts/lint.py build/linux --profile full --gate --show-sites` for an
+explicit local analysis gate. The `dev-*` presets enable native incremental
+full Clazy/tidy feedback. Targeted tests, combined Clazy/tidy analysis, ASan
+and Miri are documented in `DEVELOPING.md`.
+Machine-specific paths and preferences belong
 in ignored `CMakeUserPresets.json` or command-line options.
 
 ## Editing discipline
