@@ -4,7 +4,7 @@
 
 use std::io::Write;
 
-use qimgv_engine::meta::{ImageFormat, probe};
+use qimgv_engine::meta::{ImageFormat, MetaInfo, probe, probe_bytes};
 
 fn tmp_with(name: &str, bytes: &[u8]) -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
@@ -12,6 +12,18 @@ fn tmp_with(name: &str, bytes: &[u8]) -> (tempfile::TempDir, std::path::PathBuf)
     let mut f = std::fs::File::create(&path).unwrap();
     f.write_all(bytes).unwrap();
     (dir, path)
+}
+
+fn probe_both(name: &str, bytes: &[u8]) -> MetaInfo {
+    let (_directory, path) = tmp_with(name, bytes);
+    let from_path = probe(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let captured = probe_bytes(bytes);
+    assert_eq!(
+        captured, from_path,
+        "{name}: captured and path results differ"
+    );
+    captured
 }
 
 fn png_chunk(tag: &[u8; 4], data: &[u8]) -> Vec<u8> {
@@ -39,14 +51,12 @@ fn png_bytes(w: u32, h: u32, apng: bool) -> Vec<u8> {
 
 #[test]
 fn png_dimensions_and_apng_flag() {
-    let (_d, p) = tmp_with("still.png", &png_bytes(64, 32, false));
-    let info = probe(&p).unwrap();
+    let info = probe_both("still.png", &png_bytes(64, 32, false));
     assert_eq!(info.format, ImageFormat::Png);
     assert_eq!((info.width, info.height), (64, 32));
     assert!(!info.animated);
 
-    let (_d, p) = tmp_with("anim.png", &png_bytes(64, 32, true));
-    let info = probe(&p).unwrap();
+    let info = probe_both("anim.png", &png_bytes(64, 32, true));
     assert_eq!(info.format, ImageFormat::Png);
     assert!(info.animated, "acTL chunk must mark APNG");
 }
@@ -55,8 +65,7 @@ fn png_dimensions_and_apng_flag() {
 fn gif_is_always_animated() {
     // GIF89a + logical screen descriptor: w=20 h=10 LE
     let bytes = b"GIF89a\x14\x00\x0a\x00\x00\x00\x00";
-    let (_d, p) = tmp_with("a.gif", bytes);
-    let info = probe(&p).unwrap();
+    let info = probe_both("a.gif", bytes);
     assert_eq!(info.format, ImageFormat::Gif);
     assert!(info.animated);
     assert_eq!((info.width, info.height), (20, 10));
@@ -75,13 +84,11 @@ fn webp_bytes(animated: bool) -> Vec<u8> {
 
 #[test]
 fn webp_animation_bit() {
-    let (_d, p) = tmp_with("still.webp", &webp_bytes(false));
-    let info = probe(&p).unwrap();
+    let info = probe_both("still.webp", &webp_bytes(false));
     assert_eq!(info.format, ImageFormat::WebP);
     assert!(!info.animated);
 
-    let (_d, p) = tmp_with("anim.webp", &webp_bytes(true));
-    let info = probe(&p).unwrap();
+    let info = probe_both("anim.webp", &webp_bytes(true));
     assert_eq!(info.format, ImageFormat::WebP);
     assert!(info.animated, "VP8X animation flag must be detected");
 }
@@ -90,15 +97,13 @@ fn webp_animation_bit() {
 fn avif_brand_decides_animation() {
     let mut still = b"\x00\x00\x00\x18ftypavif\x00\x00\x00\x00".to_vec();
     still.extend_from_slice(&[0u8; 8]);
-    let (_d, p) = tmp_with("a.avif", &still);
-    let info = probe(&p).unwrap();
+    let info = probe_both("a.avif", &still);
     assert_eq!(info.format, ImageFormat::Avif);
     assert!(!info.animated);
 
     let mut anim = b"\x00\x00\x00\x18ftypavis\x00\x00\x00\x00".to_vec();
     anim.extend_from_slice(&[0u8; 8]);
-    let (_d, p) = tmp_with("b.avif", &anim);
-    let info = probe(&p).unwrap();
+    let info = probe_both("b.avif", &anim);
     assert_eq!(info.format, ImageFormat::Avif);
     assert!(info.animated);
 }
@@ -130,8 +135,7 @@ fn jpeg_bytes(orientation: u16) -> Vec<u8> {
 
 #[test]
 fn jpeg_orientation_and_dimensions() {
-    let (_d, p) = tmp_with("rot.jpg", &jpeg_bytes(6));
-    let info = probe(&p).unwrap();
+    let info = probe_both("rot.jpg", &jpeg_bytes(6));
     assert_eq!(info.format, ImageFormat::Jpeg);
     assert_eq!(
         info.orientation, 6,
@@ -139,8 +143,7 @@ fn jpeg_orientation_and_dimensions() {
     );
     assert_eq!((info.width, info.height), (32, 16));
 
-    let (_d, p) = tmp_with("plain.jpg", &jpeg_bytes(1));
-    let info = probe(&p).unwrap();
+    let info = probe_both("plain.jpg", &jpeg_bytes(1));
     assert_eq!(info.orientation, 1);
 }
 
@@ -154,16 +157,14 @@ fn bmp_magic_and_dims() {
     b.extend_from_slice(&10u32.to_le_bytes());
     b.extend_from_slice(&20u32.to_le_bytes());
     b.extend_from_slice(&[1, 0, 24, 0]);
-    let (_d, p) = tmp_with("a.bmp", &b);
-    let info = probe(&p).unwrap();
+    let info = probe_both("a.bmp", &b);
     assert_eq!(info.format, ImageFormat::Bmp);
     assert_eq!((info.width, info.height), (10, 20));
 }
 
 #[test]
 fn unknown_bytes_are_ok_not_error() {
-    let (_d, p) = tmp_with("blob.bin", b"hello world, definitely not an image");
-    let info = probe(&p).unwrap();
+    let info = probe_both("blob.bin", b"hello world, definitely not an image");
     assert_eq!(info.format, ImageFormat::Unknown);
     assert_eq!((info.width, info.height), (0, 0));
     assert_eq!(info.orientation, 1);
@@ -176,4 +177,13 @@ fn missing_file_is_io_error() {
         probe(p),
         Err(qimgv_engine::EngineError::Io { .. })
     ));
+}
+
+#[test]
+fn tiff_orientation_and_empty_capture() {
+    let tiff = b"II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00";
+    let info = probe_both("orientation.tiff", tiff);
+    assert_eq!(info.format, ImageFormat::Tiff);
+    assert_eq!(info.orientation, 6);
+    assert_eq!(probe_both("empty", &[]), MetaInfo::default());
 }

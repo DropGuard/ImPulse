@@ -25,9 +25,10 @@ mod fd;
 mod fd_windows;
 mod pair;
 
+pub use crate::protocol::{RawWatchEvent, RawWatchKind};
 pub use apply::{
-    Applied, IgnoreReason, Prestat, RawWatchEvent, RawWatchKind, WatchAction, apply_event,
-    apply_event_with_stats, classify, event_is_live, is_dir_mask, mtime_ms, subject_path,
+    Applied, IgnoreReason, Prestat, WatchAction, apply_event, apply_event_with_stats, classify,
+    event_is_live, is_dir_mask, mtime_ms, subject_path,
 };
 pub use pair::{DropReason, Out, Pairer, Record};
 
@@ -36,9 +37,11 @@ pub(crate) use fd::WatcherHandle;
 #[cfg(windows)]
 pub(crate) use fd_windows::WatcherHandle;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crossbeam_channel::Sender;
+
+pub(crate) use crate::protocol::{WatchCmd, WatchMessage};
 
 // --- the platform-neutral glue both shells share -----------------------------
 //
@@ -54,41 +57,6 @@ use crossbeam_channel::Sender;
 /// be able to fall into a gap where it was in neither the snapshot nor any
 /// event — not unnoticed, but undetectable. `epoch`/`dispatch` ride along so
 /// the result can be attributed to the request it answers.
-pub(crate) enum WatchCmd {
-    /// Enumerate a folder — optionally (re)installing the subscription first.
-    /// An open asks with `install`, so the subscription and the baseline are
-    /// taken in one order on one thread; the engine's own rescans ask without,
-    /// the folder already being watched (a declared loss: the kernel queue
-    /// overflowed, the folder vanished, or a caller asked). The two were
-    /// separate arms that were structurally identical but for that flag.
-    Enumerate {
-        path: PathBuf,
-        epoch: u64,
-        dispatch: u64,
-        install: bool,
-    },
-    /// Drop the current watch. Explicit, because the previous implementation
-    /// of "stop watching" was to add a watch on an empty path and rely on it
-    /// failing.
-    Unwatch,
-    Stop,
-}
-
-pub(crate) enum WatchMessage {
-    Scan(crate::engine::ScanDone),
-    /// The current folder's neighbours, read after its baseline
-    /// (`siblings_and_report`). Empty when the parent has none or cannot be read.
-    Siblings {
-        epoch: u64,
-        dir: PathBuf,
-        entries: Vec<crate::model::EntryData>,
-    },
-    Change {
-        session: u64,
-        raw: RawWatchEvent,
-    },
-}
-
 /// Sends one raw event. False means the consumer is gone and the watcher
 /// thread has nothing left to do.
 fn send(ev_tx: &Sender<WatchMessage>, session: u64, raw: RawWatchEvent) -> bool {
@@ -172,7 +140,7 @@ fn enumerate_and_report(
             source: std::io::Error::other("scan worker panicked"),
         })
     });
-    let _ = ev_tx.send(WatchMessage::Scan(crate::engine::ScanDone {
+    let _ = ev_tx.send(WatchMessage::Scan(crate::protocol::ScanDone {
         epoch,
         dispatch,
         path: path.to_path_buf(),

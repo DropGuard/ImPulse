@@ -12,6 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::filter::NameFilter;
 use crate::model::DirectoryState;
+use crate::protocol::{RawWatchEvent, RawWatchKind};
+use crate::time;
 
 /// The filesystem facts one event's application will need, taken before the
 /// state's write lock. The engine pre-statss the event's subject path — for a
@@ -65,49 +67,6 @@ impl Prestat {
             None => fs::metadata(key),
         }
     }
-}
-
-/// One parsed inotify event, before it touches the engine state.
-///
-/// `dir` is the directory the *watch that produced this event* was added for,
-/// resolved by the watcher thread — not by the consumer. An event that carries
-/// only a name forces the receiver to supply the directory from its own state,
-/// and a stale event then gets a live directory bolted onto it: deleting
-/// `/A/img1.jpg` would remove `/B/img1.jpg`, which is a file that still exists.
-/// With the subject inside the message, that deletion simply does not resolve.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RawWatchEvent {
-    /// The kernel's watch descriptor. Only `Overflow` events have no watch
-    /// (`wd == -1`); everything else was produced by exactly one directory.
-    pub wd: i32,
-    pub dir: PathBuf,
-    /// The name the record names. For a paired move this is the DESTINATION —
-    /// the source rides inside [`RawWatchKind::Renamed`], because a rename that
-    /// could be described by one name is not a rename.
-    pub name: Option<String>,
-    pub is_dir: bool,
-    pub kind: RawWatchKind,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RawWatchKind {
-    Created,
-    Modified,
-    Deleted,
-    MovedFrom,
-    MovedTo,
-    /// The two halves of one move, linked by the cookie the kernel gave them.
-    /// Emitted only when the watcher thread saw a MOVED_TO whose cookie matched
-    /// the MOVED_FROM directly before it; `name` is the destination and `from`
-    /// the source. Everything else about a rename is decided by `apply_event`,
-    /// which is the half that can see the listing.
-    Renamed {
-        from: String,
-    },
-    /// Kernel dropped events (queue full) — full rescan required.
-    Overflow,
-    /// The watched directory itself went away.
-    WatchGone,
 }
 
 // Raw inotify masks (inotify(7)). The kernel's record header is parsed by the
@@ -438,7 +397,7 @@ fn admit(
             path: path_str,
             is_dir,
             size,
-            mtime_ms: if is_dir { 0 } else { mtime_ms(mtime) },
+            mtime_ms: if is_dir { 0 } else { time::mtime_ms(mtime) },
             index,
         }
     } else {
@@ -519,7 +478,7 @@ fn restat(state: &mut DirectoryState, path: String, stats: &Prestat) -> WatchAct
         path,
         is_dir: false,
         size,
-        mtime_ms: mtime_ms(mtime),
+        mtime_ms: time::mtime_ms(mtime),
         index,
     }
 }
@@ -573,7 +532,7 @@ fn rename(
                 path: to_str,
                 is_dir: ev.is_dir,
                 size,
-                mtime_ms: if ev.is_dir { 0 } else { mtime_ms(mtime) },
+                mtime_ms: if ev.is_dir { 0 } else { time::mtime_ms(mtime) },
                 index,
             }
         }
@@ -589,8 +548,7 @@ fn rename(
     }
 }
 
+/* Timestamp conversion belongs to the shared data layer, not the watcher. */
 pub fn mtime_ms(t: SystemTime) -> i64 {
-    t.duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    time::mtime_ms(t)
 }

@@ -3,7 +3,7 @@ name = "qimgv-engine"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0"
-description = "UI-agnostic directory model / scheduler core for qimgv"
+description = "UI-agnostic filesystem engine and metadata utilities for qimgv"
 
 [dependencies]
 crossbeam-channel = { workspace = true }
@@ -11,6 +11,7 @@ thiserror = { workspace = true }
 log = { workspace = true }
 imagesize = { workspace = true }
 kamadak-exif = { workspace = true }
+flate2 = { workspace = true }
 
 # The watcher's syscall shells are platform-shaped: inotify (+libc) on Linux,
 # declared kernel32 entry points on Windows (watcher/fd_windows.rs carries its

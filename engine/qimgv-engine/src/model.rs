@@ -3,6 +3,7 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::sort::natural;
 use crate::sort::{SortMode, sort_key};
 
 #[derive(Debug, Clone)]
@@ -63,6 +64,29 @@ fn cmp_rows(mode: SortMode, a: &Row, b: &Row) -> std::cmp::Ordering {
             .size
             .cmp(&a.entry.size)
             .then_with(|| a.sort_key.cmp(&b.sort_key)),
+    }
+}
+
+impl SortMode {
+    /// The natural()-based comparator: the model sorts by cached keys
+    /// (`sort_key`) instead of calling this per comparison, but the property
+    /// tests keep it as the semantic oracle. Keeping the implementation beside
+    /// `EntryData` avoids a dependency cycle between the model and sort modules.
+    pub fn compare(self, a: &EntryData, b: &EntryData) -> std::cmp::Ordering {
+        match self {
+            Self::Name => natural(&a.name, &b.name),
+            Self::NameDesc => natural(&b.name, &a.name),
+            Self::Time => a
+                .mtime
+                .cmp(&b.mtime)
+                .then_with(|| natural(&a.name, &b.name)),
+            Self::TimeDesc => b
+                .mtime
+                .cmp(&a.mtime)
+                .then_with(|| natural(&a.name, &b.name)),
+            Self::Size => a.size.cmp(&b.size).then_with(|| natural(&a.name, &b.name)),
+            Self::SizeDesc => b.size.cmp(&a.size).then_with(|| natural(&a.name, &b.name)),
+        }
     }
 }
 
@@ -481,7 +505,7 @@ impl DirectoryState {
             put(&e.id.to_le_bytes());
             put(&e.content_revision.to_le_bytes());
             put(&e.size.to_le_bytes());
-            put(&crate::watcher::mtime_ms(e.mtime).to_le_bytes());
+            put(&crate::time::mtime_ms(e.mtime).to_le_bytes());
             put(&(e.name.len() as u32).to_le_bytes());
             put(&(e.path.len() as u32).to_le_bytes());
             put(e.name.as_bytes());

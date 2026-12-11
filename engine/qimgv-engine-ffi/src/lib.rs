@@ -5,7 +5,8 @@
 //!   `catch_unwind` and folds panics into `QIMGV_ERR_PANIC`.
 //! - Strings cross as NUL-terminated UTF-8 into caller-provided buffers;
 //!   `QIMGV_ERR_TRUNCATED` signals an undersized buffer.
-//! - All calls must come from a single thread (the Qt main thread).
+//! - Engine-instance calls come from the Qt main thread; stateless utilities
+//!   can run on workers without an engine instance.
 //!
 //! The normative safety contract for every exported function is
 //! `include/qimgv_engine.h` (read by the C++ consumer); it is intentionally
@@ -35,6 +36,16 @@ pub const QIMGV_ERR_TRUNCATED: c_int = 6;
 pub const QIMGV_ERR_BAD_SORT: c_int = 7;
 pub const QIMGV_ERR_BAD_UTF8: c_int = 8;
 
+/// PNG metadata callback. Pointers are borrowed until the callback returns;
+/// neither string is NUL terminated, so embedded NUL bytes remain lossless.
+pub type QimgvPngTextFn = extern "C" fn(
+    user: *mut c_void,
+    key: *const u8,
+    key_len: usize,
+    value: *const u8,
+    value_len: usize,
+);
+
 // --- event kinds ------------------------------------------------------------
 pub const QIMGV_EVENT_NONE: c_int = 0;
 pub const QIMGV_EVENT_DIR_LISTED: c_int = 1;
@@ -60,15 +71,30 @@ pub const QIMGV_MUT_REMOVED: c_int = 3;
 pub const QIMGV_MUT_RENAMED: c_int = 4;
 
 // --- image formats (mirror meta::ImageFormat) -------------------------------
-pub const QIMGV_FMT_UNKNOWN: c_int = 0;
-pub const QIMGV_FMT_JPEG: c_int = 1;
-pub const QIMGV_FMT_PNG: c_int = 2;
-pub const QIMGV_FMT_GIF: c_int = 3;
-pub const QIMGV_FMT_WEBP: c_int = 4;
-pub const QIMGV_FMT_AVIF: c_int = 5;
-pub const QIMGV_FMT_JXL: c_int = 6;
-pub const QIMGV_FMT_BMP: c_int = 7;
-pub const QIMGV_FMT_TIFF: c_int = 8;
+pub const QIMGV_FMT_UNKNOWN: c_int = qimgv_engine::meta::ImageFormat::Unknown as c_int;
+pub const QIMGV_FMT_JPEG: c_int = qimgv_engine::meta::ImageFormat::Jpeg as c_int;
+pub const QIMGV_FMT_PNG: c_int = qimgv_engine::meta::ImageFormat::Png as c_int;
+pub const QIMGV_FMT_GIF: c_int = qimgv_engine::meta::ImageFormat::Gif as c_int;
+pub const QIMGV_FMT_WEBP: c_int = qimgv_engine::meta::ImageFormat::WebP as c_int;
+pub const QIMGV_FMT_AVIF: c_int = qimgv_engine::meta::ImageFormat::Avif as c_int;
+pub const QIMGV_FMT_JXL: c_int = qimgv_engine::meta::ImageFormat::Jxl as c_int;
+pub const QIMGV_FMT_BMP: c_int = qimgv_engine::meta::ImageFormat::Bmp as c_int;
+pub const QIMGV_FMT_TIFF: c_int = qimgv_engine::meta::ImageFormat::Tiff as c_int;
+
+// The public C header pins the same FileOpResult values. The C++ adapter also
+// pins its enum against these names; keeping the Rust backend values explicit
+// here makes accidental discriminant drift a compile-time failure.
+pub const QIMGV_FILE_RESULT_SUCCESS: c_int = 0;
+pub const QIMGV_FILE_RESULT_DESTINATION_FILE_EXISTS: c_int = 1;
+pub const QIMGV_FILE_RESULT_DESTINATION_DIR_EXISTS: c_int = 2;
+pub const QIMGV_FILE_RESULT_SOURCE_NOT_WRITABLE: c_int = 3;
+pub const QIMGV_FILE_RESULT_DESTINATION_NOT_WRITABLE: c_int = 4;
+pub const QIMGV_FILE_RESULT_SOURCE_DOES_NOT_EXIST: c_int = 5;
+pub const QIMGV_FILE_RESULT_DESTINATION_DOES_NOT_EXIST: c_int = 6;
+pub const QIMGV_FILE_RESULT_DIRECTORY_NOT_EMPTY: c_int = 7;
+pub const QIMGV_FILE_RESULT_NOTHING_TO_DO: c_int = 8;
+pub const QIMGV_FILE_RESULT_SOURCE_NOT_REMOVED: c_int = 9;
+pub const QIMGV_FILE_RESULT_OTHER_ERROR: c_int = 10;
 
 thread_local! {
     static LAST_ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
@@ -129,6 +155,16 @@ pub struct QimgvProbeResult {
     pub orientation: c_int, // EXIF 1..=8; 1 = normal/unknown
     pub width: c_int,       // 0 = unknown
     pub height: c_int,
+}
+
+fn probe_result(info: qimgv_engine::MetaInfo) -> QimgvProbeResult {
+    QimgvProbeResult {
+        format: info.format as c_int,
+        animated: info.animated as c_int,
+        orientation: info.orientation as c_int,
+        width: info.width as c_int,
+        height: info.height as c_int,
+    }
 }
 
 #[repr(C)]
@@ -707,48 +743,8 @@ pub unsafe extern "C" fn qimgv_engine_export_listing(
     }
 }
 
-// --- header probe -----------------------------------------------------------
-
-/// Pure function (thread-safe, does not touch the engine instance): one file
-/// open, header-only parse. Parse failures are QIMGV_OK with FMT_UNKNOWN and
-/// zero dimensions; only an unreadable file is ERR_IO.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn qimgv_engine_probe(
-    path: *const c_char,
-    out: *mut QimgvProbeResult,
-) -> c_int {
-    let attempt = || -> Result<c_int, c_int> {
-        if out.is_null() {
-            return Err(QIMGV_ERR_INVALID);
-        }
-        let p = read_path(path)?;
-        let info = qimgv_engine::meta::probe(&p).map_err(|e| map_engine_error(&e))?;
-        // SAFETY: `out` was checked non-null at the top of this closure; the
-        // caller guarantees it is valid and writable for one QimgvProbeResult
-        // (a repr(C) struct of c_int fields).
-        unsafe {
-            *out = QimgvProbeResult {
-                format: info.format as c_int,
-                animated: info.animated as c_int,
-                orientation: info.orientation as c_int,
-                width: info.width as c_int,
-                height: info.height as c_int,
-            };
-        }
-        Ok(QIMGV_OK)
-    };
-    match catch_unwind(AssertUnwindSafe(attempt)) {
-        Ok(Ok(code)) => code,
-        Ok(Err(code)) => {
-            set_last_error_by_code(code);
-            code
-        }
-        Err(_) => {
-            set_last_error("panic in qimgv_engine_probe");
-            QIMGV_ERR_PANIC
-        }
-    }
-}
+mod media;
+pub use media::{qimgv_engine_probe, qimgv_engine_probe_bytes, qimgv_png_text_keys};
 
 // --- watcher ----------------------------------------------------------------
 
@@ -982,3 +978,6 @@ pub unsafe extern "C" fn qimgv_engine_take_event(
         }
     }
 }
+
+mod file_ops;
+pub use file_ops::{qimgv_file_displace, qimgv_file_restore_timestamps, qimgv_file_transfer};

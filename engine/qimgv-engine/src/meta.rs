@@ -1,14 +1,10 @@
-//! Single-pass header probe: format + dimensions + animation flag + EXIF
-//! orientation from ONE file open. Replaces qimgv's DocumentInfo behavior,
-//! which reopens the file 3-5 times per image (mime sniff, per-format
-//! animation detection, EXIF orientation each with its own handle).
-//!
-//! `probe` is a pure function — thread-safe by construction, no engine state.
-//! Parse failures are NOT errors: they yield `ImageFormat::Unknown` / zero
-//! dimensions so callers can fall back to the full decode path.
+//! Stateless format, dimensions, animation and raw EXIF header probing.
+//! Path and captured-byte entry points share parsing; the path entry opens once.
+//! Qt retains MIME/video policy, codec-specific admission and transformations.
+//! Parse failures yield Unknown/zero dimensions for the caller's decode fallback.
 
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::error::EngineError;
@@ -79,33 +75,56 @@ pub fn probe(path: &Path) -> Result<MetaInfo, EngineError> {
     }
     let head = &head[..filled];
 
-    let mut info = MetaInfo {
-        format: detect_format(head),
-        ..Default::default()
-    };
+    Ok(finish_probe(probe_head(head), head, BufReader::new(&file)))
+}
+
+/// Probe an already captured file without reopening its path. Only the
+/// bounded header is inspected for format and animation; size and EXIF
+/// orientation may consult the rest of this in-memory capture as needed.
+/// Malformed or unsupported input is a successful `Unknown` result, matching
+/// [`probe`].
+pub fn probe_bytes(bytes: &[u8]) -> MetaInfo {
+    let head = &bytes[..bytes.len().min(HEAD_LEN)];
+    finish_probe(probe_head(head), head, Cursor::new(bytes))
+}
+
+fn finish_probe(
+    mut info: MetaInfo,
+    head: &[u8],
+    mut reader: impl std::io::BufRead + Seek,
+) -> MetaInfo {
     if info.format == ImageFormat::Unknown {
-        return Ok(info);
+        return info;
     }
 
-    info.animated = detect_animated(info.format, head);
-    info.orientation = detect_orientation(info.format, &file).unwrap_or(1);
+    let _ = reader.seek(SeekFrom::Start(0));
+    info.orientation = detect_orientation(info.format, &mut reader).unwrap_or(1);
 
     match imagesize::blob_size(head) {
-        Ok(sz) => {
-            info.width = sz.width as u32;
-            info.height = sz.height as u32;
+        Ok(size) => {
+            info.width = size.width as u32;
+            info.height = size.height as u32;
         }
         Err(_) => {
-            // header partially beyond our snapshot — retry with the real file
-            let mut br = BufReader::new(&file);
-            let _ = br.seek(SeekFrom::Start(0));
-            if let Ok(sz) = imagesize::reader_size(&mut br) {
-                info.width = sz.width as u32;
-                info.height = sz.height as u32;
+            // The bounded prefix may not contain a size marker; retry against
+            // the same input from the beginning (file or captured bytes).
+            let _ = reader.seek(SeekFrom::Start(0));
+            if let Ok(size) = imagesize::reader_size(&mut reader) {
+                info.width = size.width as u32;
+                info.height = size.height as u32;
             }
         }
     }
-    Ok(info)
+    info
+}
+
+fn probe_head(head: &[u8]) -> MetaInfo {
+    let format = detect_format(head);
+    MetaInfo {
+        format,
+        animated: detect_animated(format, head),
+        ..Default::default()
+    }
 }
 
 /// How much of the head `sniff` reads: the longest signature `detect_format`
@@ -173,19 +192,20 @@ fn detect_animated(format: ImageFormat, head: &[u8]) -> bool {
         // VP8X payload flags at head[20]; bit 1 = animation (same offsets as
         // documentinfo.cpp detectAnimatedWebP)
         ImageFormat::WebP => head.len() >= 21 && &head[12..16] == b"VP8X" && head[20] & 0x02 != 0,
-        // "avis" brand = animated AVIF (documentinfo.cpp detectAnimatedAvif)
+        // "avis" brand = animated AVIF; Qt owns MIME admission at the caller.
         ImageFormat::Avif => head.len() >= 12 && &head[8..12] == b"avis",
         // TODO: animated JXL (needs ISOBMFF walk; rare — full decode decides)
         _ => false,
     }
 }
 
-fn detect_orientation(format: ImageFormat, file: &File) -> Option<u32> {
+fn detect_orientation<R: std::io::BufRead + Seek>(
+    format: ImageFormat,
+    reader: &mut R,
+) -> Option<u32> {
     match format {
         ImageFormat::Jpeg | ImageFormat::Tiff => {
-            let mut br = BufReader::new(file);
-            let _ = br.seek(SeekFrom::Start(0));
-            let exif = exif::Reader::new().read_from_container(&mut br).ok()?;
+            let exif = exif::Reader::new().read_from_container(reader).ok()?;
             let field = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY)?;
             field.value.get_uint(0)
         }

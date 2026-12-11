@@ -1,7 +1,5 @@
 use std::cmp::Ordering;
 
-use crate::model::EntryData;
-
 /// Mirrors qimgv's `SortingMode` (settings.h). The C++ bridge maps values
 /// explicitly, so the numbering here is the FFI contract (see qimgv_engine.h).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,27 +200,4 @@ pub fn sort_key(name: &str) -> Vec<u8> {
     key.push(0); // the natural part ends here; the raw bytes are the tiebreak
     key.extend_from_slice(name.as_bytes());
     key
-}
-
-impl SortMode {
-    /// The natural()-based comparator: the model sorts by cached keys
-    /// (sort_key) instead of calling this per comparison, but the property
-    /// tests keep it as the semantic oracle — model order built from keys
-    /// must match this order everywhere, and a divergence fails by name.
-    pub fn compare(self, a: &EntryData, b: &EntryData) -> Ordering {
-        match self {
-            Self::Name => natural(&a.name, &b.name),
-            Self::NameDesc => natural(&b.name, &a.name),
-            Self::Time => a
-                .mtime
-                .cmp(&b.mtime)
-                .then_with(|| natural(&a.name, &b.name)),
-            Self::TimeDesc => b
-                .mtime
-                .cmp(&a.mtime)
-                .then_with(|| natural(&a.name, &b.name)),
-            Self::Size => a.size.cmp(&b.size).then_with(|| natural(&a.name, &b.name)),
-            Self::SizeDesc => b.size.cmp(&a.size).then_with(|| natural(&a.name, &b.name)),
-        }
-    }
 }

@@ -19,6 +19,46 @@ use std::time::{Duration, Instant};
 
 use qimgv_engine_ffi::*;
 
+#[derive(Default)]
+struct FileResult {
+    code: c_int,
+    native_error: c_int,
+    detail: Vec<u8>,
+    path: Vec<u8>,
+    source_removed: c_int,
+}
+
+extern "C" fn collect_png_text(
+    user: *mut c_void,
+    key: *const u8,
+    key_len: usize,
+    value: *const u8,
+    value_len: usize,
+) {
+    let values = unsafe { &mut *(user as *mut Vec<(Vec<u8>, Vec<u8>)>) };
+    let key = unsafe { std::slice::from_raw_parts(key, key_len) };
+    let value = unsafe { std::slice::from_raw_parts(value, value_len) };
+    values.push((key.to_vec(), value.to_vec()));
+}
+
+extern "C" fn collect_file_result(
+    user: *mut c_void,
+    code: c_int,
+    native_error: c_int,
+    detail: *const u8,
+    detail_len: usize,
+    path: *const u8,
+    path_len: usize,
+    source_removed: c_int,
+) {
+    let result = unsafe { &mut *(user as *mut FileResult) };
+    result.code = code;
+    result.native_error = native_error;
+    result.detail = unsafe { std::slice::from_raw_parts(detail, detail_len) }.to_vec();
+    result.path = unsafe { std::slice::from_raw_parts(path, path_len) }.to_vec();
+    result.source_removed = source_removed;
+}
+
 extern "C" fn set_flag(user: *mut c_void) {
     let flag = unsafe { &*(user as *const AtomicBool) };
     flag.store(true, Ordering::SeqCst);
@@ -154,6 +194,226 @@ fn bad_utf8_path_rejected() {
         );
         qimgv_engine_free(engine);
     }
+}
+
+#[test]
+fn png_text_ffi_reports_borrowed_metadata_and_rejects_nulls() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("meta.png");
+    let body = b"Software\0ImPulse";
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    png.extend_from_slice(b"tEXt");
+    png.extend_from_slice(body);
+    png.extend_from_slice(&[0; 4]);
+    png.extend_from_slice(&0_u32.to_be_bytes());
+    png.extend_from_slice(b"IEND");
+    png.extend_from_slice(&[0; 4]);
+    std::fs::write(&path, png).unwrap();
+    let path_c = CString::new(path.to_str().unwrap()).unwrap();
+    let mut values: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    unsafe {
+        assert_eq!(
+            qimgv_png_text_keys(
+                path_c.as_ptr(),
+                Some(collect_png_text),
+                &mut values as *mut _ as *mut c_void
+            ),
+            QIMGV_OK
+        );
+        assert_eq!(
+            qimgv_png_text_keys(
+                std::ptr::null(),
+                Some(collect_png_text),
+                std::ptr::null_mut()
+            ),
+            QIMGV_ERR_INVALID
+        );
+        assert_eq!(
+            qimgv_png_text_keys(path_c.as_ptr(), None, std::ptr::null_mut()),
+            QIMGV_ERR_INVALID
+        );
+    }
+    assert_eq!(values, vec![(b"Software".to_vec(), b"ImPulse".to_vec())]);
+}
+
+#[test]
+fn file_transfer_ffi_copies_and_reports_the_stable_result_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.bin");
+    let destination = dir.path().join("destination.bin");
+    std::fs::write(&source, b"payload").unwrap();
+    let source_c = CString::new(source.to_str().unwrap()).unwrap();
+    let destination_c = CString::new(destination.to_str().unwrap()).unwrap();
+    let mut result = FileResult::default();
+    unsafe {
+        assert_eq!(
+            qimgv_file_transfer(
+                source_c.as_ptr(),
+                destination_c.as_ptr(),
+                qimgv_engine::file_ops::TransferOperation::Copy as c_int,
+                0,
+                Some(collect_file_result),
+                &mut result as *mut _ as *mut c_void,
+            ),
+            QIMGV_OK
+        );
+    }
+    assert_eq!(result.code, 0);
+    assert_eq!(result.native_error, 0);
+    assert!(result.detail.is_empty());
+    assert!(result.path.is_empty());
+    assert_eq!(result.source_removed, 0);
+    assert_eq!(std::fs::read(destination).unwrap(), b"payload");
+
+    let mut collision = FileResult::default();
+    unsafe {
+        assert_eq!(
+            qimgv_file_transfer(
+                source_c.as_ptr(),
+                destination_c.as_ptr(),
+                qimgv_engine::file_ops::TransferOperation::Copy as c_int,
+                0,
+                Some(collect_file_result),
+                &mut collision as *mut _ as *mut c_void,
+            ),
+            QIMGV_OK
+        );
+    }
+    assert_eq!(
+        collision.code,
+        qimgv_engine::file_ops::DESTINATION_FILE_EXISTS
+    );
+    assert_eq!(collision.native_error, 0);
+}
+
+#[test]
+fn file_transfer_ffi_rejects_unknown_operation_codes() {
+    let source = CString::new("source").unwrap();
+    let destination = CString::new("destination").unwrap();
+    let mut result = FileResult {
+        code: -1,
+        ..FileResult::default()
+    };
+    let status = unsafe {
+        qimgv_file_transfer(
+            source.as_ptr(),
+            destination.as_ptr(),
+            99,
+            0,
+            Some(collect_file_result),
+            &mut result as *mut _ as *mut c_void,
+        )
+    };
+    assert_eq!(status, QIMGV_ERR_INVALID);
+    assert_eq!(
+        result.code, -1,
+        "invalid calls must not invoke the result callback"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_transfer_ffi_preserves_sharing_errors_recovery_and_case_only_rename() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("Mixed-Source.bin");
+    let destination = dir.path().join("destination.bin");
+    std::fs::write(&source, b"new bytes").unwrap();
+    std::fs::write(&destination, b"old bytes").unwrap();
+    let source_c = CString::new(source.to_str().unwrap()).unwrap();
+    let destination_c = CString::new(destination.to_str().unwrap()).unwrap();
+    // Refuse read sharing so the copy fails after displacing the destination.
+    let holder = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&source)
+        .unwrap();
+    let mut result = FileResult::default();
+    let status = unsafe {
+        qimgv_file_transfer(
+            source_c.as_ptr(),
+            destination_c.as_ptr(),
+            qimgv_engine::file_ops::TransferOperation::Copy as c_int,
+            1,
+            Some(collect_file_result),
+            &mut result as *mut _ as *mut c_void,
+        )
+    };
+    assert_eq!(status, QIMGV_OK);
+    assert_eq!(result.code, qimgv_engine::file_ops::OTHER_ERROR);
+    assert_eq!(result.native_error, 32); // ERROR_SHARING_VIOLATION
+    assert!(!result.detail.is_empty());
+    assert_eq!(result.source_removed, 0);
+    assert_eq!(std::fs::read(&destination).unwrap(), b"old bytes");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    drop(holder);
+
+    let renamed = dir.path().join("mixed-source.bin");
+    let renamed_c = CString::new(renamed.to_str().unwrap()).unwrap();
+    let status = unsafe {
+        qimgv_file_transfer(
+            source_c.as_ptr(),
+            renamed_c.as_ptr(),
+            qimgv_engine::file_ops::TransferOperation::Rename as c_int,
+            0,
+            Some(collect_file_result),
+            &mut result as *mut _ as *mut c_void,
+        )
+    };
+    assert_eq!(status, QIMGV_OK);
+    assert_eq!(result.code, qimgv_engine::file_ops::SUCCESS);
+    assert_eq!(result.native_error, 0);
+    assert!(result.detail.is_empty());
+    assert_eq!(result.source_removed, 1);
+    assert!(
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .any(|entry| { entry.unwrap().file_name() == "mixed-source.bin" })
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_file_copy_ffi_follows_a_source_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target");
+    let source = dir.path().join("source-link");
+    let destination = dir.path().join("destination");
+    std::fs::write(&target, b"target bytes").unwrap();
+    std::os::unix::fs::symlink("target", &source).unwrap();
+    let source_c = CString::new(source.to_str().unwrap()).unwrap();
+    let destination_c = CString::new(destination.to_str().unwrap()).unwrap();
+    let mut result = FileResult::default();
+
+    unsafe {
+        assert_eq!(
+            qimgv_file_transfer(
+                source_c.as_ptr(),
+                destination_c.as_ptr(),
+                qimgv_engine::file_ops::TransferOperation::LegacyCopyToDirectory as c_int,
+                0,
+                Some(collect_file_result),
+                &mut result as *mut _ as *mut c_void,
+            ),
+            QIMGV_OK
+        );
+    }
+    assert_eq!(result.code, 0);
+    assert!(
+        std::fs::symlink_metadata(&source)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(
+        !std::fs::symlink_metadata(&destination)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(std::fs::read(destination).unwrap(), b"target bytes");
 }
 
 #[test]
@@ -298,6 +558,43 @@ fn probe_via_ffi() {
         assert_eq!((out.width, out.height), (64, 32));
         assert_eq!(out.animated, 0);
         assert!(out.orientation >= 1 && out.orientation <= 8);
+
+        let path_result = (
+            out.format,
+            out.animated,
+            out.orientation,
+            out.width,
+            out.height,
+        );
+        assert_eq!(
+            qimgv_engine_probe_bytes(png.as_ptr(), png.len(), &mut out),
+            QIMGV_OK
+        );
+        assert_eq!(
+            (
+                out.format,
+                out.animated,
+                out.orientation,
+                out.width,
+                out.height
+            ),
+            path_result,
+            "path and captured-byte probes must share the same parser"
+        );
+        assert_eq!(
+            qimgv_engine_probe_bytes(png.as_ptr(), png.len(), std::ptr::null_mut()),
+            QIMGV_ERR_INVALID
+        );
+        assert_eq!(
+            qimgv_engine_probe_bytes(std::ptr::null(), 1, &mut out),
+            QIMGV_ERR_INVALID
+        );
+        assert_eq!(
+            qimgv_engine_probe_bytes(std::ptr::null(), 0, &mut out),
+            QIMGV_OK
+        );
+        assert_eq!(out.format, QIMGV_FMT_UNKNOWN);
+        assert_eq!((out.width, out.height), (0, 0));
 
         assert_eq!(
             qimgv_engine_probe(path_c.as_ptr(), std::ptr::null_mut()),
@@ -780,4 +1077,61 @@ fn export_listing_header_and_row_identity() {
         assert_eq!(ids.len(), (fc + dc) as usize, "ids are unique");
         qimgv_engine_free(engine);
     }
+}
+
+#[test]
+fn timestamps_ffi_distinguishes_argument_errors_from_native_outcomes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("entry");
+    std::fs::write(&path, b"unchanged").unwrap();
+    let encoded = CString::new(path.to_str().unwrap()).unwrap();
+    let mut result = FileResult::default();
+    unsafe {
+        assert_eq!(
+            qimgv_file_restore_timestamps(
+                encoded.as_ptr(),
+                1234,
+                5678,
+                Some(collect_file_result),
+                &mut result as *mut _ as *mut c_void
+            ),
+            QIMGV_OK
+        );
+        assert_eq!(result.code, 0);
+        assert_eq!(result.native_error, 0);
+        assert!(result.detail.is_empty());
+        assert_eq!(result.source_removed, 0);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            std::time::UNIX_EPOCH + Duration::from_millis(1234)
+        );
+        assert_eq!(
+            qimgv_file_restore_timestamps(
+                std::ptr::null(),
+                0,
+                0,
+                Some(collect_file_result),
+                &mut result as *mut _ as *mut c_void
+            ),
+            QIMGV_ERR_INVALID
+        );
+        assert_eq!(
+            qimgv_file_restore_timestamps(encoded.as_ptr(), 0, 0, None, std::ptr::null_mut()),
+            QIMGV_ERR_INVALID
+        );
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(
+            qimgv_file_restore_timestamps(
+                encoded.as_ptr(),
+                0,
+                0,
+                Some(collect_file_result),
+                &mut result as *mut _ as *mut c_void
+            ),
+            QIMGV_OK
+        );
+    }
+    assert_eq!(result.code, qimgv_engine::file_ops::OTHER_ERROR);
+    assert_ne!(result.native_error, 0);
+    assert!(!result.detail.is_empty());
 }

@@ -1,7 +1,9 @@
 /* C ABI for qimgv-engine. Mirrors engine/qimgv-engine-ffi/src/lib.rs.
  *
  * Contract:
- *  - All calls must come from a single thread (the Qt main thread).
+ *  - Engine-instance calls come from a single thread (the Qt main thread).
+ *    Stateless probe, comparison, PNG metadata and displacement calls are
+ *    worker-safe and do not borrow an engine instance.
  *  - No panic ever crosses this boundary; failures return negative/enum codes
  *    and qimgv_last_error() yields a thread-local diagnostic message valid
  *    until the next engine call on the same thread.
@@ -124,6 +126,10 @@ typedef struct qimgv_probe_result {
 } qimgv_probe_result;
 
 typedef void (*qimgv_notify_fn)(void *user);
+/* PNG metadata callback. key/value are borrowed byte spans valid only during
+ * the callback; they are not NUL terminated. Malformed chunks are skipped. */
+typedef void (*qimgv_png_text_fn)(void *user, const uint8_t *key, size_t key_len,
+                                  const uint8_t *value, size_t value_len);
 
 /* Compile-time layout pinning. These five structs cross by value, so their
  * layout IS the ABI — and unlike a symbol name, a layout mismatch does not fail
@@ -250,6 +256,61 @@ int qimgv_engine_export_listing(qimgv_engine *engine, unsigned char *buf, size_t
  * open, header-only parse. Parse failures are QIMGV_OK with FMT_UNKNOWN and
  * zero dimensions; only an unreadable file is ERR_IO. */
 int qimgv_engine_probe(const char *path_utf8, qimgv_probe_result *out);
+/* Same probe over an already captured byte span; it never opens a path. data
+ * is borrowed for this call and must reference len readable bytes. NULL data
+ * is accepted only when len is zero. Malformed/unsupported bytes return
+ * QIMGV_OK with FMT_UNKNOWN and zero dimensions. */
+int qimgv_engine_probe_bytes(const uint8_t *data, size_t len, qimgv_probe_result *out);
+
+/* Walk readable PNG tEXt/zTXt/iTXt chunks through IDAT/IEND. A malformed
+ * image is a successful empty result; only an unreadable path returns IO.
+ * The callback owns no memory, must not throw/unwind, and returns synchronously. */
+int qimgv_png_text_keys(const char *path_utf8, qimgv_png_text_fn callback, void *user);
+
+/* Stateless worker-safe displacement. Use qimgv_file_displace_operation.
+ * Backup ignores destination. QIMGV_OK means the callback ran;
+ * its code is FileOpResult's stable code (0 success, 2 directory refusal,
+ * 5 missing source, 10 platform failure). Borrowed byte spans last only during
+ * the callback; it must not throw/unwind. No result-resize retry can repeat an
+ * operation. Backup names and recovery are owned by Rust. */
+typedef void (*qimgv_file_result_fn)(void *user, int code, int native_error,
+    const uint8_t *detail, size_t detail_len, const uint8_t *path, size_t path_len, int source_removed);
+/* Stable FileOpResult code table shared by the Rust transaction and Qt UI. */
+enum qimgv_file_result_code {
+    QIMGV_FILE_RESULT_SUCCESS = 0,
+    QIMGV_FILE_RESULT_DESTINATION_FILE_EXISTS = 1,
+    QIMGV_FILE_RESULT_DESTINATION_DIR_EXISTS = 2,
+    QIMGV_FILE_RESULT_SOURCE_NOT_WRITABLE = 3,
+    QIMGV_FILE_RESULT_DESTINATION_NOT_WRITABLE = 4,
+    QIMGV_FILE_RESULT_SOURCE_DOES_NOT_EXIST = 5,
+    QIMGV_FILE_RESULT_DESTINATION_DOES_NOT_EXIST = 6,
+    QIMGV_FILE_RESULT_DIRECTORY_NOT_EMPTY = 7,
+    QIMGV_FILE_RESULT_NOTHING_TO_DO = 8,
+    QIMGV_FILE_RESULT_SOURCE_NOT_REMOVED = 9,
+    QIMGV_FILE_RESULT_OTHER_ERROR = 10
+};
+enum qimgv_file_displace_operation {
+    QIMGV_FILE_DISPLACE_RENAME_NO_REPLACE = 0,
+    QIMGV_FILE_DISPLACE_BACKUP = 1,
+    QIMGV_FILE_DISPLACE_RESTORE = 2
+};
+int qimgv_file_displace(int operation, const char *source_utf8, const char *destination_utf8,
+    qimgv_file_result_fn callback, void *user);
+/* One-entry transaction using qimgv_file_transfer_operation. Directory trees
+ * are planned by the caller. */
+enum qimgv_file_transfer_operation {
+    QIMGV_FILE_TRANSFER_COPY = 0,
+    QIMGV_FILE_TRANSFER_MOVE = 1,
+    QIMGV_FILE_TRANSFER_RENAME = 2,
+    QIMGV_FILE_TRANSFER_LEGACY_COPY_REMOVE_MOVE = 3,
+    QIMGV_FILE_TRANSFER_LEGACY_COPY_TO_DIRECTORY = 4
+};
+int qimgv_file_transfer(const char *source_utf8, const char *destination_utf8, int operation, int overwrite,
+    qimgv_file_result_fn callback, void *user);
+
+/* Restore entry timestamps without following symlinks. Signed Unix milliseconds. */
+int qimgv_file_restore_timestamps(const char *path_utf8, int64_t modified_ms, int64_t accessed_ms,
+    qimgv_file_result_fn callback, void *user);
 
 /* Name order, as the engine sorts listings: <0, 0 or >0 like strcmp.
  * sort_mode must be QIMGV_SORT_NAME or QIMGV_SORT_NAME_DESC (the size and time

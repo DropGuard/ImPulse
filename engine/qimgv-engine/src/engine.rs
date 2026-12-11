@@ -11,11 +11,12 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use crate::error::EngineError;
 use crate::filter::NameFilter;
 use crate::model::DirectoryState;
-use crate::scan::{ScanOptions, ScanOutput};
+use crate::protocol::{ScanJob, WatchCmd, WatchMessage};
+use crate::scan::ScanOptions;
 use crate::sort::SortMode;
+use crate::watcher;
 #[cfg(any(target_os = "linux", windows))]
 use crate::watcher::WatcherHandle;
-use crate::watcher::{self, WatchMessage};
 
 /// Called (from an engine thread) after an event was queued. The FFI layer
 /// supplies an eventfd writer; tests supply a channel send. Foreign code may
@@ -180,19 +181,6 @@ impl ListingRequest {
     }
 }
 
-pub(crate) struct ScanJob {
-    epoch: u64,
-    dispatch: u64,
-    path: PathBuf,
-}
-pub(crate) struct ScanDone {
-    pub(crate) epoch: u64,
-    pub(crate) dispatch: u64,
-    pub(crate) path: PathBuf,
-    pub(crate) result: Result<ScanOutput, EngineError>,
-    pub(crate) scan_ms: u128,
-}
-
 pub struct Engine {
     cmd_tx: Sender<Command>,
     events: Receiver<Event>,
@@ -305,7 +293,7 @@ impl Engine {
                                     listing = Some(req);
                                     #[cfg(any(target_os = "linux", windows))]
                                     if let Some(w) = &watcher {
-                                        w.send(watcher::WatchCmd::Enumerate {
+                                        w.send(WatchCmd::Enumerate {
                                             path: job.path,
                                             epoch: job.epoch,
                                             dispatch: job.dispatch,
@@ -325,7 +313,7 @@ impl Engine {
                                     if let Some(job) = job
                                         && let Some(w) = &watcher
                                     {
-                                        w.send(watcher::WatchCmd::Enumerate {
+                                        w.send(WatchCmd::Enumerate {
                                             path: job.path,
                                             epoch: job.epoch,
                                             dispatch: job.dispatch,
@@ -352,7 +340,7 @@ impl Engine {
                                     listing = None;
                                     #[cfg(any(target_os = "linux", windows))]
                                     if let Some(w) = &watcher {
-                                        w.send(watcher::WatchCmd::Unwatch);
+                                        w.send(WatchCmd::Unwatch);
                                     }
                                 }
                             }
