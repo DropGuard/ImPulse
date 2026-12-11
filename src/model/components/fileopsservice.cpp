@@ -1,12 +1,13 @@
 #include "fileopsservice.h"
 
-#include "workerpool/workerpool.h"
+#include "components/workerpool/workerpool.h"
 
 #include <QDirIterator>
 #include <QMetaObject>
 #include <QPointer>
 #include <QThread>
 #include <algorithm>
+#include <atomic>
 #include <deque>
 #include <filesystem>
 #include <map>
@@ -157,7 +158,7 @@ int conflictKind(const FileOpsService::Conflict &conflict) {
 } // namespace
 
 struct FileOpsService::Report {
-    OperationId operationId = 0;
+    std::atomic_bool ready{false};
     quint64 total = 0; // zero until the scan has finished
     QString currentPath;
     std::vector<ItemResult> items;
@@ -576,6 +577,9 @@ struct FileOpsService::WorkerState {
         const EntryKind destinationKind = entryKind(destination);
         const bool merge = mode != Mode::Rename && node.kind == Directory && destinationKind == Directory;
         const bool collision = destinationKind != Missing && !merge && !caseOnlyRename;
+        // This preflight decides whether to ask the user and applies their
+        // answer. The filesystem can change while that answer is pending, so
+        // Rust rechecks the entry immediately before its single-entry commit.
         if(collision) {
             if(options.skipExisting || (confirmedNode == task.node && confirmedKind == int(destinationKind) &&
                                         resolution == Resolution::Skip)) {
@@ -793,28 +797,21 @@ struct FileOpsService::Operation {
 
 class FileOpsJob final : public PoolJob {
   public:
-    FileOpsJob(FileOpsService *service, FileOpsService::OperationId id,
-               std::shared_ptr<FileOpsService::WorkerState> state, bool stopping,
+    FileOpsJob(FileOpsService *service, std::shared_ptr<FileOpsService::WorkerState> state, bool stopping,
                std::optional<FileOpsService::Resolution> answer, QString newName,
                std::shared_ptr<FileOpsService::Report> report)
-        : m_service(service), m_id(id), m_state(std::move(state)), m_stopping(stopping), m_answer(answer),
+        : m_service(service), m_state(std::move(state)), m_stopping(stopping), m_answer(answer),
           m_newName(std::move(newName)), m_report(std::move(report)) {
     }
     void run() override {
-        m_report->operationId = m_id;
         // A job past the pool's pop MUST report even when already cancelled.
         m_state->step(*m_report, cancelToken(), m_stopping, m_answer, m_newName);
-        QMetaObject::invokeMethod(
-            m_service,
-            [service = m_service, report = m_report] {
-                service->acceptReport(report);
-            },
-            Qt::QueuedConnection);
+        m_report->ready.store(true, std::memory_order_release);
+        QMetaObject::invokeMethod(m_service, "acceptReport", Qt::QueuedConnection);
     }
 
   private:
     FileOpsService *m_service;
-    FileOpsService::OperationId m_id;
     std::shared_ptr<FileOpsService::WorkerState> m_state;
     bool m_stopping;
     std::optional<FileOpsService::Resolution> m_answer;
@@ -855,9 +852,9 @@ FileOpsService::~FileOpsService() {
             // Close the iterator and retain/report backups on a worker. Consume the
             // report directly after the barrier, without UI callbacks in a destructor.
             auto finalReport = std::make_shared<Report>();
-            m_pool.submit(PoolOwner::FileOps, -1,
-                          std::make_unique<FileOpsJob>(this, m_operation->id, m_operation->state, true, std::nullopt,
-                                                       QString(), finalReport));
+            m_pool.submit(
+                PoolOwner::FileOps, -1,
+                std::make_unique<FileOpsJob>(this, m_operation->state, true, std::nullopt, QString(), finalReport));
             m_pool.waitForOwner(PoolOwner::FileOps);
             logReport(finalReport);
         }
@@ -918,8 +915,8 @@ void FileOpsService::submitNext() {
     const QString newName = std::exchange(m_operation->newName, {});
     m_operation->pendingReport = std::make_shared<Report>();
     m_pool.submit(PoolOwner::FileOps, -1,
-                  std::make_unique<FileOpsJob>(this, m_operation->id, m_operation->state, m_operation->cancelled,
-                                               answer, newName, m_operation->pendingReport));
+                  std::make_unique<FileOpsJob>(this, m_operation->state, m_operation->cancelled, answer, newName,
+                                               m_operation->pendingReport));
 }
 
 void FileOpsService::cancel(OperationId operationId) {
@@ -965,16 +962,18 @@ void FileOpsService::resolve(OperationId operationId, quint64 conflictId, Resolu
     submitNext();
 }
 
-void FileOpsService::acceptReport(const std::shared_ptr<Report> &report) {
-    if(m_closing || !m_operation || m_operation->id != report->operationId)
+void FileOpsService::acceptReport() {
+    if(m_closing || !m_operation)
+        return;
+    const auto report = m_operation->pendingReport;
+    if(!report || !report->ready.load(std::memory_order_acquire))
         return;
     QPointer<FileOpsService> guard(this);
     const OperationId id = m_operation->id;
     m_operation->pending = false;
     m_operation->total = report->total;
     m_operation->deliveringReport = report;
-    if(m_operation->pendingReport == report)
-        m_operation->pendingReport.reset();
+    m_operation->pendingReport.reset();
     for(const auto &item : report->items) {
         Summary &summary = m_operation->summary;
         ++summary.completed;

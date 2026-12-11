@@ -336,6 +336,9 @@ void FileOpsController::onFileOperationProgress(FileOpsService::OperationId oper
                                                 quint64 total, const QString &currentPath) {
     if(!m_activeUiOperation || m_activeUiOperation->id != operationId || !m_ui)
         return;
+    // Removal reports its outcome through overlays, without a progress dialog.
+    if(std::holds_alternative<Removal>(m_activeUiOperation->kind))
+        return;
     const int done = int(std::min<quint64>(completed, quint64(std::numeric_limits<int>::max())));
     const int count = int(std::min<quint64>(total, quint64(std::numeric_limits<int>::max())));
     const QString title = m_activeUiOperation->title;

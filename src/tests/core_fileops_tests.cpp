@@ -17,15 +17,19 @@
 #include <QThread>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <utility>
+#include <vector>
 
 #include "components/directorymanager/enginebridge.h"
 #include "components/workerpool/workerpool.h"
 #include "core.h"
 #include "core_test_helpers.h"
+#include "gui/folderview/folderview.h"
 #include "headless_core_fixture.h"
 #include "settings.h"
 #include "engine_stack_fixture.h"
@@ -74,6 +78,86 @@ class FileOpsPoolGate {
   private:
     WorkerPool &m_pool;
 };
+
+struct CoreShutdownProbeState {
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool started = false;
+    bool cancelled = false;
+    bool finished = false;
+    std::vector<std::string> destroyed;
+    std::vector<std::string> atPoolShutdown;
+    int liveDependencyChecks = 0;
+};
+
+class CoreShutdownProbeJob final : public PoolJob {
+  public:
+    explicit CoreShutdownProbeJob(std::shared_ptr<CoreShutdownProbeState> state) : m_state(std::move(state)) {
+    }
+
+    void run() override {
+        std::unique_lock lock(m_state->mutex);
+        m_state->started = true;
+        m_state->changed.notify_all();
+        m_state->changed.wait(lock, [this] {
+            return m_state->cancelled;
+        });
+        m_state->finished = true;
+    }
+
+  protected:
+    void onCancelLocked() override {
+        {
+            std::lock_guard lock(m_state->mutex);
+            m_state->atPoolShutdown = m_state->destroyed;
+            m_state->cancelled = true;
+        }
+        m_state->changed.notify_all();
+    }
+
+  private:
+    std::shared_ptr<CoreShutdownProbeState> m_state;
+};
+
+std::shared_ptr<CoreShutdownProbeState> traceCoreShutdown(std::unique_ptr<Core> subject) {
+    auto state = std::make_shared<CoreShutdownProbeState>();
+    QObject context;
+    Core *core = subject.get();
+    const auto observe = [state, core, &context](QObject *object, const char *name) {
+        QObject::connect(object, &QObject::destroyed, &context, [state, core, name = std::string(name)] {
+            // Every graph object must retire while the borrowed model, State,
+            // selection and presenters can still be read. ASan also checks
+            // these accesses, rather than only observing QObject signal order.
+            EXPECT_NE(core->directoryModel(), nullptr);
+            (void)core->viewState().slideshow.value();
+            (void)core->selection().currentSelection();
+            std::lock_guard lock(state->mutex);
+            state->destroyed.push_back(name);
+            ++state->liveDependencyChecks;
+        });
+    };
+    observe(&subject->editing(), "editing");
+    observe(&subject->transfer(), "transfer");
+    observe(&subject->fileOps(), "fileOps");
+    // Navigation has no Core accessor; its QObject child is found by its
+    // concrete type while the assembly is alive.
+    for(QObject *child : subject->children())
+        if(auto *navigation = dynamic_cast<NavigationController *>(child))
+            observe(navigation, "navigation");
+    if(subject->mainWindow())
+        observe(subject->mainWindow(), "window");
+
+    subject->executor().submitSerial(PoolOwner::Animation, std::make_unique<CoreShutdownProbeJob>(state));
+    {
+        std::unique_lock lock(state->mutex);
+        if(!state->changed.wait_for(lock, std::chrono::seconds(10), [&] {
+               return state->started;
+           }))
+            qFatal("Core shutdown probe did not start");
+    }
+    subject.reset();
+    return state;
+}
 
 class RemovalView : public coretest::RecordingView {
   public:
@@ -253,6 +337,8 @@ TEST_F(TestCoreFileOps, moveCurrentFileRelandsOnDiskAndCopyKeepsTheOriginal) {
 
     core().fileOps().copyCurrentFile(copyDst);
     ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
+    EXPECT_GT(m_ui.progressCalls, 0);
+    const int copyProgressCalls = m_ui.progressCalls;
     EXPECT_TRUE(QFileInfo::exists(copyDst + QStringLiteral("/moving.png")))
         << "copy did not produce the file at the destination";
     EXPECT_TRUE(QFileInfo::exists(file)) << "copy consumed the original";
@@ -261,10 +347,19 @@ TEST_F(TestCoreFileOps, moveCurrentFileRelandsOnDiskAndCopyKeepsTheOriginal) {
     // decisions are covered by the scripted tests below.
     core().fileOps().moveCurrentFile(moveDst);
     ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
+    EXPECT_GT(m_ui.progressCalls, copyProgressCalls);
     EXPECT_TRY_TRUE_TIMEOUT(!QFileInfo::exists(file), 10000) << "move left the original behind";
     EXPECT_TRUE(QFileInfo::exists(moveDst + QStringLiteral("/moving.png")));
     EXPECT_EQ(m_ui.replaceCalls, 0); // no collision on this path
     EXPECT_EQ(m_ui.confirmCalls, 0);
+
+    ASSERT_TRUE(core().loadPath(moveDst + QStringLiteral("/moving.png")));
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    const int moveProgressCalls = m_ui.progressCalls;
+    core().fileOps().renameCurrentSelection(QStringLiteral("renamed.png"));
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
+    EXPECT_GT(m_ui.progressCalls, moveProgressCalls);
+    EXPECT_TRUE(QFileInfo::exists(moveDst + QStringLiteral("/renamed.png")));
 }
 
 TEST_F(TestCoreFileOps, declinedCollisionLeavesBothFilesWhereTheyWere) {
@@ -556,6 +651,109 @@ TEST_F(TestCoreFileOps, removePermanentDeletesAfterScriptedConfirmation) {
     EXPECT_EQ(m_ui.confirmCalls, 1);
 }
 
+TEST_F(TestCoreFileOps, singleAndBatchRemovalNeverShowProgressAndReportTheirOutcome) {
+    for(const bool trash : {false, true}) {
+        for(const int count : {1, 2}) {
+            SCOPED_TRACE(::testing::Message() << "trash=" << trash << " count=" << count);
+            const QString dir = uniqueDir(QStringLiteral("removal-%1-%2").arg(trash).arg(count));
+            writeImage(QDir(dir).filePath("a.png"));
+            if(count == 2)
+                writeImage(QDir(dir).filePath("b.png"));
+            coretest::FakeInteractions ui;
+            coretest::FakeOverlayHost overlays;
+            Core::Deps deps;
+            deps.ui = &ui;
+            deps.overlays = &overlays;
+            Core subject(deps);
+            subject.setUserInteractions(&ui);
+            ASSERT_TRUE(subject.loadPath(QDir(dir).filePath("a.png")));
+            ASSERT_TRY_TRUE_TIMEOUT(subject.isSettled(), 10000);
+            if(count == 2) {
+                subject.enableFolderView();
+                subject.mainWindow()->getFolderView()->select(QList<int>{0, 1});
+                ASSERT_EQ(subject.selection().currentSelection().size(), 2);
+            }
+
+            if(trash)
+                subject.fileOps().moveToTrash();
+            else
+                subject.fileOps().removePermanent();
+            EXPECT_EQ(ui.progressCalls, 0);
+            ASSERT_TRY_TRUE_TIMEOUT(!subject.fileOps().fileOperationBusy(), 10000);
+            EXPECT_EQ(ui.progressCalls, 0);
+            int removed = !QFileInfo::exists(QDir(dir).filePath("a.png"));
+            if(count == 2)
+                removed += !QFileInfo::exists(QDir(dir).filePath("b.png"));
+            if(!trash)
+                EXPECT_EQ(removed, count);
+            if(removed == count) {
+                EXPECT_EQ(overlays.successCalls, 1);
+                EXPECT_EQ(overlays.lastSuccess,
+                          count == 1 ? (trash ? QStringLiteral("Moved to trash") : QStringLiteral("File removed"))
+                                     : (trash ? QStringLiteral("Moved to trash: 2 files")
+                                              : QStringLiteral("Removed: 2 files")));
+            } else {
+                // A host without a usable trash still exercises production failure delivery.
+                EXPECT_EQ(overlays.errorCalls, 1);
+                EXPECT_FALSE(overlays.lastError.isEmpty());
+                EXPECT_EQ(overlays.successCalls, 0);
+            }
+        }
+    }
+}
+
+TEST_F(TestCoreFileOps, failedRemovalReportsAnOverlayWithoutProgress) {
+    // Confirmation removes the source synchronously, before the service starts:
+    // no watcher delivery or worker scheduling is needed to induce the failure.
+    struct VanishingSourceUi : coretest::FakeInteractions {
+        QStringList sources;
+        bool showConfirmation(const QString &, const QString &) override {
+            for(const auto &source : std::as_const(sources))
+                EXPECT_TRUE(QFile::remove(source));
+            return true;
+        }
+    };
+    settings->setConfirmTrash(true);
+    for(const bool trash : {false, true}) {
+        for(const int count : {1, 2}) {
+            SCOPED_TRACE(::testing::Message() << "trash=" << trash << " count=" << count);
+            const QString dir = uniqueDir(QStringLiteral("failed-removal-%1-%2").arg(trash).arg(count));
+            VanishingSourceUi ui;
+            ui.sources << QDir(dir).filePath("a.png");
+            if(count == 2)
+                ui.sources << QDir(dir).filePath("b.png");
+            for(const auto &source : std::as_const(ui.sources))
+                writeImage(source);
+            coretest::FakeOverlayHost overlays;
+            Core::Deps deps;
+            deps.ui = &ui;
+            deps.overlays = &overlays;
+            Core subject(deps);
+            subject.setUserInteractions(&ui);
+            ASSERT_TRUE(subject.loadPath(ui.sources.constFirst()));
+            ASSERT_TRY_TRUE_TIMEOUT(subject.isSettled(), 10000);
+            if(count == 2) {
+                subject.enableFolderView();
+                subject.mainWindow()->getFolderView()->select(QList<int>{0, 1});
+                ASSERT_EQ(subject.selection().currentSelection().size(), 2);
+            }
+            if(trash)
+                subject.fileOps().moveToTrash();
+            else
+                subject.fileOps().removePermanent();
+            ASSERT_TRY_TRUE_TIMEOUT(!subject.fileOps().fileOperationBusy(), 10000);
+            EXPECT_EQ(ui.progressCalls, 0);
+            EXPECT_EQ(overlays.errorCalls, 1);
+            if(count == 1)
+                EXPECT_TRUE(overlays.lastError.contains(ui.sources.constFirst()));
+            else
+                EXPECT_EQ(overlays.lastError, trash ? QStringLiteral("Moved to trash: 0 files, 2 failed")
+                                                    : QStringLiteral("Removed: 0 files, 2 failed"));
+            EXPECT_EQ(overlays.successCalls, 0);
+        }
+    }
+}
+
 TEST_F(TestCoreFileOps, cancellingQueuedRemovalRestoresTheCurrentAnimation) {
     const QString animation = QDir(m_alpha).filePath("queued.gif");
     writeAnimation(animation);
@@ -589,6 +787,9 @@ TEST_F(TestCoreFileOps, cancellingQueuedRemovalRestoresTheCurrentAnimation) {
     EXPECT_EQ(subject.currentFilePath(), animation);
     EXPECT_EQ(view.showAnimationCalls, 2) << "cancellation left the current animation closed";
     EXPECT_EQ(view.updateChanges, QList<bool>({false, true}));
+    EXPECT_EQ(m_ui.progressCalls, 0);
+    EXPECT_EQ(m_overlays.lastMessage,
+              QStringLiteral("Deletion cancelled. Removed: 0 entries; completed deletions cannot be undone."));
 }
 
 TEST_F(TestCoreFileOps, cancellingTrashFromTheViewSetupLeavesTheCurrentAnimationOpen) {
@@ -618,6 +819,8 @@ TEST_F(TestCoreFileOps, cancellingTrashFromTheViewSetupLeavesTheCurrentAnimation
     EXPECT_EQ(view.updateChanges, QList<bool>({false, true}));
     EXPECT_EQ(view.showAnimationCalls, 1) << "setup cancellation restored media that was never closed";
     EXPECT_EQ(view.closeImageCalls, closesBefore) << "setup continued after synchronous cancellation";
+    EXPECT_EQ(m_ui.progressCalls, 0);
+    EXPECT_EQ(m_overlays.lastMessage, QStringLiteral("Move to trash cancelled. Moved to trash: 0 items."));
 }
 
 TEST_F(TestCoreFileOps, cancellingRemovalFromTheCloseCallbackRestoresTheReleasedAnimation) {
@@ -762,24 +965,26 @@ TEST_F(TestCoreFileOps, removingAnimationThroughADirectoryAliasDoesNotRestoreThe
     EXPECT_EQ(m_view.showAnimationCalls, 1) << "the successful aliased removal restored cached deleted media";
 }
 
-TEST_F(TestCoreFileOps, destroyingCoreDeletesFileOperationsBeforeItsOwnedPool) {
-    auto state = std::make_shared<FileOpsGateState>();
-    bool controllerDestroyed = false;
-    auto subject = std::make_unique<Core>(headlessDeps());
-    QObject::connect(&subject->fileOps(), &QObject::destroyed, [&, state] {
-        controllerDestroyed = true;
-        state->released.store(true);
-    });
-    // With no injected executor, this job belongs to Core's own pool. A pool
-    // destroyed before the controller must hit the bounded deadline instead
-    // of observing the controller's destruction signal while still running.
-    subject->executor().submit(PoolOwner::Maintenance, 2, std::make_unique<FileOpsGateJob>(state));
-    ASSERT_TRY_TRUE_TIMEOUT(state->started.load(), 1000);
+TEST_F(TestCoreFileOps, destroyingCoreRetiresControllersBeforeMembersInBothConstructionModes) {
+    const std::vector<std::string> headlessOrder{"editing", "transfer", "navigation", "fileOps"};
+    auto headless = traceCoreShutdown(std::make_unique<Core>(headlessDeps()));
+    {
+        std::lock_guard lock(headless->mutex);
+        EXPECT_EQ(headless->atPoolShutdown, headlessOrder);
+        EXPECT_EQ(headless->destroyed, headlessOrder);
+        EXPECT_EQ(headless->liveDependencyChecks, 4);
+        EXPECT_TRUE(headless->finished) << "Core returned before its worker finished";
+    }
 
-    subject.reset();
-
-    EXPECT_TRUE(controllerDestroyed);
-    EXPECT_TRUE(state->finishedAfterRelease.load()) << "the owned pool joined its worker before deleting FileOps";
+    const std::vector<std::string> windowedOrder{"editing", "transfer", "navigation", "fileOps", "window"};
+    auto windowed = traceCoreShutdown(std::make_unique<Core>());
+    {
+        std::lock_guard lock(windowed->mutex);
+        EXPECT_EQ(windowed->atPoolShutdown, windowedOrder);
+        EXPECT_EQ(windowed->destroyed, windowedOrder);
+        EXPECT_EQ(windowed->liveDependencyChecks, 5);
+        EXPECT_TRUE(windowed->finished) << "Core returned before its worker finished";
+    }
 }
 
 // Removing the file on screen used to fetch the full image to decide whether it
@@ -876,7 +1081,10 @@ TEST_F(TestCoreFileOps, saveRequestTravelingTheInjectedHostWritesTheEdit) {
     m_overlays.saveOverlayHides = 0;
 
     emit m_overlays.saveRequested();
-    EXPECT_TRY_EQ_TIMEOUT(QImage(img).size(), QSize(6, 8), 10000);
+    // Opening the destination while saving can block its replacement on Windows.
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
+    EXPECT_EQ(QImage(img).size(), QSize(6, 8));
     EXPECT_EQ(m_overlays.saveOverlayShows, 0); // the request leg saves; it never opens the prompt
 }
 

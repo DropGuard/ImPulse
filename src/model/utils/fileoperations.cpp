@@ -1,9 +1,24 @@
 #include "fileoperations.h"
 
 #include "utils/stuff.h"
+#include "utils/fileprimitives.h"
+
+static_assert(int(FileOpResult::SUCCESS) == int(EngineFilePrimitives::ResultCode::Success));
+static_assert(int(FileOpResult::DESTINATION_FILE_EXISTS) ==
+              int(EngineFilePrimitives::ResultCode::DestinationFileExists));
+static_assert(int(FileOpResult::DESTINATION_DIR_EXISTS) == int(EngineFilePrimitives::ResultCode::DestinationDirExists));
+static_assert(int(FileOpResult::SOURCE_NOT_WRITABLE) == int(EngineFilePrimitives::ResultCode::SourceNotWritable));
+static_assert(int(FileOpResult::DESTINATION_NOT_WRITABLE) ==
+              int(EngineFilePrimitives::ResultCode::DestinationNotWritable));
+static_assert(int(FileOpResult::SOURCE_DOES_NOT_EXIST) == int(EngineFilePrimitives::ResultCode::SourceDoesNotExist));
+static_assert(int(FileOpResult::DESTINATION_DOES_NOT_EXIST) ==
+              int(EngineFilePrimitives::ResultCode::DestinationDoesNotExist));
+static_assert(int(FileOpResult::DIRECTORY_NOT_EMPTY) == int(EngineFilePrimitives::ResultCode::DirectoryNotEmpty));
+static_assert(int(FileOpResult::NOTHING_TO_DO) == int(EngineFilePrimitives::ResultCode::NothingToDo));
+static_assert(int(FileOpResult::SOURCE_NOT_REMOVED) == int(EngineFilePrimitives::ResultCode::SourceNotRemoved));
+static_assert(int(FileOpResult::OTHER_ERROR) == int(EngineFilePrimitives::ResultCode::OtherError));
 
 #include <QBuffer>
-#include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -23,62 +38,31 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
-#ifdef Q_OS_LINUX
-#include <linux/fs.h>
-#include <sys/syscall.h>
-#endif
-
 #ifdef USE_EXIV2
 #include <exiv2/exiv2.hpp>
 #endif
 
-#include <atomic>
 #include <cerrno>
-#include <filesystem>
 #include <limits>
 #include <utility>
 
-// A sibling path that belongs to THIS process. Used for the temporary a
-// forced overwrite moves the old file to, before the new one is written under
-// the real name.
-//
-// The pid is the point. The hash alone is a pure function of the destination,
-// so two processes overwriting the same file used the same path: one removed
-// the other's backup, and whichever lost that race could restore the wrong
-// contents — or find its restore already consumed. A counter separates two
-// operations inside one process, which is what a batch copy of the same file
-// name into two directories can otherwise reduce to if the path is reused
-// quickly.
-QString siblingTempPath(const QString &destPath) {
-    static std::atomic<quint64> seq{0};
-    return destPath + QStringLiteral(".impulse-tmp-") + QString::number(QCoreApplication::applicationPid()) +
-           QLatin1Char('-') + QString::number(seq.fetch_add(1, std::memory_order_relaxed));
+namespace {
+FileOpResult transactionResult(const EngineFilePrimitives::Result &native, bool *sourceRemoved = nullptr,
+                               QString *resultPath = nullptr) {
+    FileOpResult result(static_cast<FileOpResult::Code>(native.code));
+    result.nativeError = native.nativeError;
+    result.detail = native.detail;
+    if(sourceRemoved)
+        *sourceRemoved = native.sourceRemoved;
+    if(resultPath)
+        *resultPath = native.path;
+    return result;
+}
 }
 
-// Move one directory entry without ever replacing an existing destination.
-// There is deliberately no check-then-rename or QFile fallback: either races
-// with another creator or may copy through a dangling symlink on some Qt paths.
 FileOpResult renameNoReplace(const QString &source, const QString &destination) {
-#ifdef Q_OS_WIN
-    const QString from = QDir::toNativeSeparators(source);
-    const QString to = QDir::toNativeSeparators(destination);
-    if(MoveFileExW(reinterpret_cast<LPCWSTR>(from.utf16()), reinterpret_cast<LPCWSTR>(to.utf16()),
-                   MOVEFILE_WRITE_THROUGH))
-        return FileOpResult::SUCCESS;
-    return FileOpResult::fromWin32(GetLastError());
-#elif defined(Q_OS_LINUX) && defined(SYS_renameat2)
-    const QByteArray from = QFile::encodeName(source);
-    const QByteArray to = QFile::encodeName(destination);
-    if(::syscall(SYS_renameat2, AT_FDCWD, from.constData(), AT_FDCWD, to.constData(), RENAME_NOREPLACE) == 0)
-        return FileOpResult::SUCCESS;
-    return FileOpResult::fromErrno(errno);
-#else
-    Q_UNUSED(source);
-    Q_UNUSED(destination);
-    FileOpResult result;
-    result.detail = QStringLiteral("No-replace rename is unsupported on this platform.");
-    return result;
-#endif
+    return transactionResult(
+        EngineFilePrimitives::displace(EngineFilePrimitives::DisplaceOperation::RenameNoReplace, source, destination));
 }
 
 FileOpResult FileOpResult::fromErrno(int error) {
@@ -280,85 +264,6 @@ QString FileOperations::describe(FileOpResult::Code code) {
     return {};
 }
 
-// ---- the copy-shaped front refusals, spelled once --------------------------
-// copyFileTo and moveFileTo answer the same refusals in the same order; each
-// helper returns true when it has set result. They are split source-side from
-// destination-side so moveFileTo can slot its Win32 source-writability probe
-// between them, exactly where it has always sat.
-
-static bool refusedSourceSide(const QFileInfo &srcFile, const QString &destDirPath, FileOpResult &result) {
-    if(destDirPath == srcFile.absolutePath()) {
-        result = FileOpResult::NOTHING_TO_DO;
-        return true;
-    }
-    if(!srcFile.exists()) {
-        result = FileOpResult::SOURCE_DOES_NOT_EXIST;
-        return true;
-    }
-    return false;
-}
-
-static bool refusedDestinationSide(const QFileInfo &destDir, FileOpResult &result) {
-    if(!destDir.exists()) {
-        result = FileOpResult::DESTINATION_DOES_NOT_EXIST;
-        return true;
-    }
-    if(!destDir.isWritable()) {
-        result = FileOpResult::DESTINATION_NOT_WRITABLE;
-        return true;
-    }
-    return false;
-}
-
-// The destination collision: Win32's writability probe, the directory
-// refusal, the force gate and — with force — the displacement of the old
-// file under a sibling temp name. A backup is claimed only after the
-// displacement succeeded: it exists only while the temp does.
-static bool refusedCollisionOrDisplaced(const QFileInfo &destFile, bool force, QString &tmpPath, bool &backedUp,
-                                        FileOpResult &result) {
-    // exists() follows links; retain a dangling link as a collision so force
-    // displaces the link itself instead of letting a copy open its target.
-    if(!destFile.exists() && !destFile.isSymLink())
-        return false;
-#ifdef Q_OS_WIN32
-    if(destFile.exists() && !destFile.isWritable()) {
-        result = FileOpResult::DESTINATION_NOT_WRITABLE;
-        return true;
-    }
-#endif
-    if(destFile.isDir()) {
-        result = FileOpResult::DESTINATION_DIR_EXISTS;
-        return true;
-    }
-    if(!force) {
-        result = FileOpResult::DESTINATION_FILE_EXISTS;
-        return true;
-    }
-    result = FileOperations::backupEntry(destFile.absoluteFilePath(), tmpPath);
-    if(result != FileOpResult::SUCCESS)
-        return true;
-    backedUp = true;
-    return false;
-}
-
-// The copy both shapes share. The stamps ride out because a move restores
-// them only after its source removal has succeeded — by then the source is
-// gone, so reading it there would answer nothing. Scoped QFile: the
-// instance's errorString is what a failure reports, and no handle of it
-// outlives the copy into a move's source removal.
-static FileOpResult copyOnto(const QFileInfo &srcFile, const QFileInfo &destFile, QDateTime &srcModTime,
-                             QDateTime &srcReadTime) {
-    srcModTime = srcFile.lastModified();
-    srcReadTime = srcFile.lastRead();
-    FileOpResult copied;
-    {
-        QFile source(srcFile.absoluteFilePath());
-        copied = source.copy(destFile.absoluteFilePath()) ? FileOpResult(FileOpResult::SUCCESS)
-                                                          : FileOpResult::fromQt(source);
-    }
-    return copied;
-}
-
 FileOpResult FileOperations::restoreEntryTimestamps(const QString &path, const QDateTime &modified,
                                                     const QDateTime &accessed) {
     if(!modified.isValid() || !accessed.isValid()) {
@@ -366,205 +271,36 @@ FileOpResult FileOperations::restoreEntryTimestamps(const QString &path, const Q
         result.detail = QStringLiteral("Cannot restore invalid timestamps: ") + path;
         return result;
     }
-#ifdef Q_OS_WIN
-    constexpr qint64 epochMillis = 11644473600000LL;
-    constexpr qint64 lastMillis = qint64(std::numeric_limits<quint64>::max() / 10000) - epochMillis;
-    const auto fileTime = [](qint64 millis) {
-        ULARGE_INTEGER ticks;
-        ticks.QuadPart = quint64(millis + epochMillis) * 10000;
-        return FILETIME{ticks.LowPart, ticks.HighPart};
-    };
-    const qint64 modifiedMillis = modified.toMSecsSinceEpoch();
-    const qint64 accessedMillis = accessed.toMSecsSinceEpoch();
-    if(modifiedMillis < -epochMillis || modifiedMillis > lastMillis || accessedMillis < -epochMillis ||
-       accessedMillis > lastMillis)
-        return FileOpResult::fromWin32(ERROR_INVALID_PARAMETER);
-    const QString native = QDir::toNativeSeparators(path);
-    const HANDLE handle = CreateFileW(reinterpret_cast<LPCWSTR>(native.utf16()), FILE_WRITE_ATTRIBUTES,
-                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                                      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if(handle == INVALID_HANDLE_VALUE)
-        return FileOpResult::fromWin32(GetLastError());
-    const auto closeHandle = qScopeGuard([handle] {
-        CloseHandle(handle);
-    });
-    const FILETIME writeTime = fileTime(modifiedMillis);
-    const FILETIME accessTime = fileTime(accessedMillis);
-    if(!SetFileTime(handle, nullptr, &accessTime, &writeTime))
-        return FileOpResult::fromWin32(GetLastError());
-#elif defined(Q_OS_UNIX)
-    const auto timespecFor = [](const QDateTime &time) {
-        const qint64 millis = time.toMSecsSinceEpoch();
-        const qint64 seconds = time.toSecsSinceEpoch();
-        return timespec{time_t(seconds), long((millis - seconds * 1000) * 1000000)};
-    };
-    const timespec times[2] = {timespecFor(accessed), timespecFor(modified)};
-    const QByteArray native = QFile::encodeName(path);
-    if(::utimensat(AT_FDCWD, native.constData(), times, AT_SYMLINK_NOFOLLOW) != 0)
-        return FileOpResult::fromErrno(errno);
-#else
-    FileOpResult result;
-    result.detail = QStringLiteral("Restoring timestamps is unsupported on this platform: ") + path;
-    return result;
-#endif
-    return FileOpResult::SUCCESS;
+    return transactionResult(
+        EngineFilePrimitives::restoreTimestamps(path, modified.toMSecsSinceEpoch(), accessed.toMSecsSinceEpoch()));
 }
 
-// The bytes already landed: a metadata failure is a warning attached to that
-// outcome, never a failure claiming that the destination was not written.
-static void retainTimestampWarning(FileOpResult &result, const QString &path, const QDateTime &modified,
-                                   const QDateTime &accessed) {
-    const FileOpResult stamped = FileOperations::restoreEntryTimestamps(path, modified, accessed);
-    if(stamped != FileOpResult::SUCCESS) {
-        if(!result.detail.isEmpty())
-            result.detail += QStringLiteral("; ");
-        result.detail +=
-            QStringLiteral("Could not restore timestamps for ") + path + QStringLiteral(": ") + stamped.detail;
-    }
-}
-
-// the failed copy's tail: the destination never changed, so the backup goes
-// back. A revert that itself fails means the previous file only exists as
-// the backup — that fact rides with the copy's error, not in a log alone.
-static void restoreDisplacedOrReport(const QString &tmpPath, const QFileInfo &destFile, bool backedUp,
-                                     FileOpResult &result) {
-    if(!backedUp)
-        return;
-    const FileOpResult restored = FileOperations::restoreBackup(tmpPath, destFile.absoluteFilePath());
-    if(restored != FileOpResult::SUCCESS) {
-        result.detail += QStringLiteral("; ") + restored.detail;
-        qCritical() << "[FileOperations] copy failed and the backup could not be restored to"
-                    << destFile.absoluteFilePath() << "— it is still in" << tmpPath;
-    }
-}
-
+// The legacy directory-model entry points preserve their copy/remove semantics,
+// while the filesystem transaction itself is owned by the Rust backend.
 void FileOperations::copyFileTo(const QString &srcFilePath, const QString &destDirPath, bool force,
                                 FileOpResult &result) {
-    QFileInfo srcFile(srcFilePath);
-    QString tmpPath;
-    bool backedUp = false;
-    if(refusedSourceSide(srcFile, destDirPath, result))
-        return;
-    QFileInfo destDir(destDirPath);
-    if(refusedDestinationSide(destDir, result))
-        return;
-    QFileInfo destFile(destDirPath + "/" + srcFile.fileName());
-    if(refusedCollisionOrDisplaced(destFile, force, tmpPath, backedUp, result))
-        return;
-    QDateTime srcModTime, srcReadTime;
-    const FileOpResult copied = copyOnto(srcFile, destFile, srcModTime, srcReadTime);
-    if(copied != FileOpResult::SUCCESS) {
-        result = copied;
-        restoreDisplacedOrReport(tmpPath, destFile, backedUp, result);
-        return;
-    }
-    result = FileOpResult::SUCCESS;
-    retainTimestampWarning(result, destFile.absoluteFilePath(), srcModTime, srcReadTime);
-    if(backedUp) {
-        const FileOpResult removed = FileOperations::removeEntry(tmpPath);
-        if(removed != FileOpResult::SUCCESS)
-            result.detail += QStringLiteral("; the previous destination is preserved at ") + tmpPath +
-                             QStringLiteral(": ") + removed.detail;
-    }
+    const QFileInfo source(srcFilePath);
+    const QString destination = QDir(destDirPath).filePath(source.fileName());
+    result = transactionResult(EngineFilePrimitives::transfer(
+        srcFilePath, destination, EngineFilePrimitives::TransferOperation::LegacyCopyToDirectory, force));
 }
 
 void FileOperations::moveFileTo(const QString &srcFilePath, const QString &destDirPath, bool force,
                                 FileOpResult &result) {
-    QFileInfo srcFile(srcFilePath);
-    QString tmpPath;
-    bool backedUp = false;
-    if(refusedSourceSide(srcFile, destDirPath, result))
-        return;
-#ifdef Q_OS_WIN32
-    // a read-only source cannot be deleted once the copy has landed, so the
-    // refusal comes before any byte moves
-    if(!srcFile.isWritable()) {
-        result = FileOpResult::SOURCE_NOT_WRITABLE;
-        return;
-    }
-#endif
-    QFileInfo destDir(destDirPath);
-    if(refusedDestinationSide(destDir, result))
-        return;
-    QFileInfo destFile(destDirPath + "/" + srcFile.fileName());
-    if(refusedCollisionOrDisplaced(destFile, force, tmpPath, backedUp, result))
-        return;
-    QDateTime srcModTime, srcReadTime;
-    const FileOpResult copied = copyOnto(srcFile, destFile, srcModTime, srcReadTime);
-    if(copied != FileOpResult::SUCCESS) {
-        result = copied;
-        restoreDisplacedOrReport(tmpPath, destFile, backedUp, result);
-        return;
-    }
-    // The destination now holds the file. Whether the SOURCE can be removed
-    // is a separate fact, and it is reported as one: the move is done at
-    // the destination either way, and the old contract — undo the copy,
-    // put the old destination back — threw away work the user can see
-    // succeeded and answered with a generic error. A user told "moved to
-    // X, but the original could not be deleted" knows exactly what is left
-    // to do; a user told "Other error" after the file visibly appeared at
-    // the destination knows nothing.
-    FileOpResult removeResult;
-    removeFile(srcFile.absoluteFilePath(), removeResult);
-    if(removeResult == FileOpResult::SUCCESS) {
-        result = FileOpResult::SUCCESS;
-        retainTimestampWarning(result, destFile.absoluteFilePath(), srcModTime, srcReadTime);
-        if(backedUp) {
-            const FileOpResult removed = FileOperations::removeEntry(tmpPath);
-            if(removed != FileOpResult::SUCCESS)
-                result.detail += QStringLiteral("; the previous destination is preserved at ") + tmpPath +
-                                 QStringLiteral(": ") + removed.detail;
-        }
-        return;
-    }
-    // The copy stands; only source removal failed. Timestamp errors remain
-    // warnings on the factual SOURCE_NOT_REMOVED outcome.
-    result = removeResult;
-    result.code = FileOpResult::SOURCE_NOT_REMOVED;
-    retainTimestampWarning(result, destFile.absoluteFilePath(), srcModTime, srcReadTime);
-    if(backedUp) {
-        const FileOpResult removed = FileOperations::removeEntry(tmpPath);
-        if(removed != FileOpResult::SUCCESS)
-            result.detail += QStringLiteral("; the previous destination is preserved at ") + tmpPath +
-                             QStringLiteral(": ") + removed.detail;
-    }
+    const QFileInfo source(srcFilePath);
+    const QString destination = QDir(destDirPath).filePath(source.fileName());
+    result = transactionResult(EngineFilePrimitives::transfer(
+        srcFilePath, destination, EngineFilePrimitives::TransferOperation::LegacyCopyRemoveMove, force));
 }
 
 FileOpResult FileOperations::backupEntry(const QString &path, QString &backupPath) {
-    backupPath.clear();
-    const QFileInfo info(path);
-    if(!info.exists() && !info.isSymLink())
-        return FileOpResult::SOURCE_DOES_NOT_EXIST;
-    if(info.isDir() && !info.isSymLink())
-        return FileOpResult::DESTINATION_DIR_EXISTS;
-    if(!info.isSymLink() && !info.isFile()) {
-        FileOpResult result;
-        result.detail = QStringLiteral("Unsupported entry type cannot be backed up: ") + path;
-        return result;
-    }
-    const QString candidate = siblingTempPath(path);
-    const FileOpResult renamed = renameNoReplace(path, candidate);
-    if(renamed != FileOpResult::SUCCESS)
-        return renamed;
-    backupPath = candidate;
-    return FileOpResult::SUCCESS;
+    const auto native = EngineFilePrimitives::displace(EngineFilePrimitives::DisplaceOperation::Backup, path);
+    return transactionResult(native, nullptr, &backupPath);
 }
 
 FileOpResult FileOperations::restoreBackup(const QString &backupPath, const QString &path) {
-    const QFileInfo info(backupPath);
-    if(!info.exists() && !info.isSymLink())
-        return FileOpResult::SOURCE_DOES_NOT_EXIST;
-    if(info.isDir() && !info.isSymLink())
-        return FileOpResult::DESTINATION_DIR_EXISTS;
-    if(!info.isSymLink() && !info.isFile()) {
-        FileOpResult result;
-        result.detail = QStringLiteral("Unsupported entry type cannot be restored: ") + backupPath;
-        return result;
-    }
-    FileOpResult result = renameNoReplace(backupPath, path);
-    if(result != FileOpResult::SUCCESS)
-        result.detail += QStringLiteral("; the original destination is preserved at ") + backupPath;
-    return result;
+    return transactionResult(
+        EngineFilePrimitives::displace(EngineFilePrimitives::DisplaceOperation::Restore, backupPath, path));
 }
 
 FileOpResult FileOperations::removeEntry(const QString &path, bool retryReadOnly) {
@@ -633,132 +369,14 @@ FileOpResult FileOperations::renameEntryToPath(const QString &sourcePath, const 
 
 FileOpResult FileOperations::transferEntry(const QString &sourcePath, const QString &destinationPath,
                                            EntryOperation operation, bool overwrite, bool *sourceRemoved) {
-    const bool move = operation != EntryOperation::Copy;
-    const bool renameOnly = operation == EntryOperation::Rename;
-    if(sourceRemoved)
-        *sourceRemoved = false;
-    const QFileInfo source(sourcePath);
-    const QFileInfo destination(destinationPath);
-    if(!source.exists() && !source.isSymLink())
-        return FileOpResult::SOURCE_DOES_NOT_EXIST;
-    if(!source.isSymLink() && !source.isFile() && !(renameOnly && source.isDir())) {
-        FileOpResult result;
-        result.detail = source.isDir() ? QStringLiteral("A directory requires the file-operation service.")
-                                       : QStringLiteral("Unsupported source entry type: ") + sourcePath;
-        return result;
+    auto transferOperation = EngineFilePrimitives::TransferOperation::Copy;
+    switch(operation) {
+    case EntryOperation::Copy: transferOperation = EngineFilePrimitives::TransferOperation::Copy; break;
+    case EntryOperation::Move: transferOperation = EngineFilePrimitives::TransferOperation::Move; break;
+    case EntryOperation::Rename: transferOperation = EngineFilePrimitives::TransferOperation::Rename; break;
     }
-    // Existing copy/move-to-directory calls treat any transfer back into the
-    // source directory as a no-op. Compare real files' resolved identities too,
-    // but never follow a symlink as the copied entry.
-    bool caseOnlyRename = false;
-#ifdef Q_OS_WIN
-    caseOnlyRename = renameOnly && source.absoluteFilePath() != destination.absoluteFilePath() &&
-                     source.absoluteFilePath().compare(destination.absoluteFilePath(), Qt::CaseInsensitive) == 0;
-#endif
-    if(source.absoluteFilePath() == destination.absoluteFilePath() ||
-       (!caseOnlyRename && !source.isSymLink() && !destination.isSymLink() && destination.exists() &&
-        source.canonicalFilePath() == destination.canonicalFilePath()))
-        return FileOpResult::NOTHING_TO_DO;
-#ifdef Q_OS_WIN32
-    if(move && !source.isSymLink() && !source.isWritable())
-        return FileOpResult::SOURCE_NOT_WRITABLE;
-#endif
-    const QFileInfo parent(destination.absolutePath());
-    if(!parent.exists() || !parent.isDir())
-        return FileOpResult::DESTINATION_DOES_NOT_EXIST;
-    if(!parent.isWritable())
-        return FileOpResult::DESTINATION_NOT_WRITABLE;
-
-    const bool destinationEntryExists = !caseOnlyRename && (destination.exists() || destination.isSymLink());
-    if(destinationEntryExists) {
-#ifdef Q_OS_WIN32
-        if(destination.exists() && !destination.isWritable())
-            return FileOpResult::DESTINATION_NOT_WRITABLE;
-#endif
-        if(destination.isDir() && !destination.isSymLink())
-            return FileOpResult::DESTINATION_DIR_EXISTS;
-        if(!overwrite)
-            return FileOpResult::DESTINATION_FILE_EXISTS;
-    }
-
-    QString backupPath;
-    if(destinationEntryExists) {
-        const FileOpResult displaced = backupEntry(destinationPath, backupPath);
-        if(displaced != FileOpResult::SUCCESS)
-            return displaced;
-    }
-
-    FileOpResult transferred(FileOpResult::SUCCESS);
-    if(move)
-        transferred = renameNoReplace(sourcePath, destinationPath);
-    const bool renamed = move && transferred == FileOpResult::SUCCESS;
-    if(renamed && sourceRemoved)
-        *sourceRemoved = true;
-    const bool crossDevice = isCrossDeviceError(transferred);
-    QDateTime modified, accessed;
-    // A denied or unsupported rename is final. In particular, copying after a
-    // sharing/permission failure could leave a second copy the user never asked
-    // for. Only a different device requires copy/remove semantics.
-    if(!move || (crossDevice && !renameOnly)) {
-        if(source.isSymLink()) {
-            // copy_symlink preserves a relative link verbatim. symLinkTarget()
-            // expands it to an absolute path and would change a copied tree.
-#ifdef Q_OS_WIN
-            const std::filesystem::path from(sourcePath.toStdWString());
-            const std::filesystem::path to(destinationPath.toStdWString());
-#else
-            const std::filesystem::path from(sourcePath.toUtf8().constData());
-            const std::filesystem::path to(destinationPath.toUtf8().constData());
-#endif
-            std::error_code error;
-            std::filesystem::copy_symlink(from, to, error);
-#ifdef Q_OS_WIN
-            transferred = error ? FileOpResult::fromWin32(error.value()) : FileOpResult(FileOpResult::SUCCESS);
-#else
-            transferred = error ? FileOpResult::fromErrno(error.value()) : FileOpResult(FileOpResult::SUCCESS);
-#endif
-        } else {
-            transferred = copyOnto(source, destination, modified, accessed);
-        }
-    }
-
-    if(transferred != FileOpResult::SUCCESS) {
-        if(!backupPath.isEmpty()) {
-            const FileOpResult restored = restoreBackup(backupPath, destinationPath);
-            if(restored != FileOpResult::SUCCESS)
-                transferred.detail += QStringLiteral("; ") + restored.detail;
-        }
-        return transferred;
-    }
-
-    FileOpResult result(FileOpResult::SUCCESS);
-    if(!renamed && !source.isSymLink())
-        retainTimestampWarning(result, destinationPath, modified, accessed);
-    if(move && !renamed) {
-        const FileOpResult removed = removeEntry(sourcePath);
-        if(removed == FileOpResult::SUCCESS && sourceRemoved)
-            *sourceRemoved = true;
-        if(removed != FileOpResult::SUCCESS) {
-            result.code = FileOpResult::SOURCE_NOT_REMOVED;
-            if(!removed.detail.isEmpty()) {
-                if(!result.detail.isEmpty())
-                    result.detail.prepend(QStringLiteral("; "));
-                result.detail.prepend(removed.detail);
-            }
-        }
-    }
-    if(!backupPath.isEmpty()) {
-        const FileOpResult removed = removeEntry(backupPath);
-        if(removed != FileOpResult::SUCCESS) {
-            if(result == FileOpResult::SUCCESS)
-                result.code = FileOpResult::OTHER_ERROR;
-            if(!result.detail.isEmpty())
-                result.detail += QStringLiteral("; ");
-            result.detail += QStringLiteral("The previous destination is preserved at ") + backupPath +
-                             QStringLiteral(": ") + removed.detail;
-        }
-    }
-    return result;
+    return transactionResult(EngineFilePrimitives::transfer(sourcePath, destinationPath, transferOperation, overwrite),
+                             sourceRemoved);
 }
 
 void FileOperations::moveToTrash(const QString &filePath, FileOpResult &result) {
