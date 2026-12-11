@@ -2,12 +2,15 @@
 #include "engine_stack_fixture.h"
 
 #include "components/editdraftstore.h"
+#include "components/editdraftpersistence.h"
 #include "components/workerpool/workerpool.h"
 
 #include <QDir>
 #include <QFile>
 #include <QImage>
 #include <QSignalSpy>
+#include <future>
+#include <chrono>
 
 // EditDraftStore is the crash-recovery half of editing: an edit lives in
 // memory against a path, and a draft on disk lets the next launch offer it
@@ -139,28 +142,79 @@ TEST_F(TestEditDraftStore, anUnwritableDirectoryReportsAFailure) {
     ASSERT_TRY_EQ_TIMEOUT(failed.count(), 1, 10000);
 }
 
-// exportNew is the save-as path: it refuses to clobber, refuses a non-PNG
-// suffix, and strips the draft metadata key so the exported file does not
-// claim to be a recovery draft.
-TEST_F(TestEditDraftStore, exportNewRefusesToClobberAndStripsTheDraftKey) {
-    const QString dest = m_fixtureDir + "/exported.png";
-    // the pixels arrive as a draft carries them: the standard Description
-    // chunk holds the marker this store reads back
-    QImage draft = sample(8);
-    draft.setText(QStringLiteral("Description"), QStringLiteral("impulse-draft:/some/photo.jpg"));
-    EXPECT_TRUE(EditDraftStore::exportNew(draft, dest));
-    EXPECT_TRUE(QFile::exists(dest));
+TEST_F(TestEditDraftStore, pendingRemoveThenWriteFollowsAnAlreadyAppliedVersion) {
+    WorkerPool pool(1);
+    EditDraftStore store(pool, m_draftDir);
+    const auto id = QUuid::createUuid();
+    auto applied = std::make_shared<std::promise<void>>();
+    std::promise<void> release;
+    const auto released = release.get_future().share();
+    auto appliedFuture = applied->get_future();
+    // The Writer drops this snapshot after apply(), outside its state lock.
+    // Bound the gate so assertion failure cannot strand teardown.
+    auto old = std::shared_ptr<const QImage>(new QImage(sample(1)), [applied, released](const QImage *image) {
+        applied->set_value();
+        released.wait_for(std::chrono::seconds(5));
+        delete image;
+    });
+    store.write(id, "/old.jpg", std::move(old));
+    ASSERT_EQ(appliedFuture.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+    store.remove(id);
+    store.write(id, "/new.jpg", std::make_shared<const QImage>(sample(2)));
+    release.set_value();
+    ASSERT_TRUE(store.flush());
+    EXPECT_EQ(store.read(id), sample(2));
+    ASSERT_EQ(store.recoverable().size(), 1);
+    EXPECT_EQ(store.recoverable().constFirst().sourcePath, "/new.jpg");
+}
 
-    // The store rides PNG's standard Description chunk (a custom key is
-    // dropped by the writer — see editdraftstore.cpp). An exported file must
-    // not carry the draft marker, so a later launch does not offer it back.
-    const QImage back(dest, "png");
-    ASSERT_FALSE(back.isNull());
-    EXPECT_FALSE(back.text(QStringLiteral("Description")).startsWith(QStringLiteral("impulse-draft:")))
-        << "the exported file carries the draft marker";
+TEST_F(TestEditDraftStore, retryClearsOnlyThisStoresFailureAndDestructorFinishesPendingWrites) {
+    WorkerPool pool(2);
+    const auto id = QUuid::createUuid();
+    QFile blocker(m_draftDir);
+    ASSERT_TRUE(blocker.open(QIODevice::WriteOnly));
+    blocker.close();
+    EditDraftStore failed(pool, m_draftDir);
+    failed.write(id, "/source.jpg", std::make_shared<const QImage>(sample(1)));
+    EXPECT_FALSE(failed.flush());
+    {
+        EditDraftStore other(pool, m_fixtureDir + "/other");
+        other.write(id, "/other.jpg", std::make_shared<const QImage>(sample(3)));
+        EXPECT_TRUE(other.flush());
+        EXPECT_FALSE(failed.flush());
+    }
+    ASSERT_TRUE(QFile::remove(m_draftDir));
+    failed.write(id, "/source.jpg", std::make_shared<const QImage>(sample(2)));
+    EXPECT_TRUE(failed.flush());
+    const QString finalDirectory = m_fixtureDir + "/final";
+    {
+        EditDraftStore finalStore(pool, finalDirectory);
+        finalStore.write(id, "/final.jpg", std::make_shared<const QImage>(sample(4)));
+    }
+    EXPECT_EQ(EditDraftPersistence(finalDirectory).read(id), sample(4));
+}
 
-    // an existing destination is refused rather than replaced
-    EXPECT_FALSE(EditDraftStore::exportNew(sample(9), dest));
-    // and so is a suffix that is not png
-    EXPECT_FALSE(EditDraftStore::exportNew(sample(8), m_fixtureDir + "/exported.jpg"));
+TEST_F(TestEditDraftStore, flushDoesNotWaitForAnotherStoresWriter) {
+    WorkerPool pool(2);
+    EditDraftStore first(pool, m_draftDir), second(pool, m_fixtureDir + "/second");
+    auto applied = std::make_shared<std::promise<void>>();
+    std::promise<void> release;
+    const auto released = release.get_future().share();
+    auto appliedFuture = applied->get_future();
+    auto image = std::shared_ptr<const QImage>(new QImage(sample(1)), [applied, released](const QImage *pixels) {
+        applied->set_value();
+        released.wait_for(std::chrono::seconds(5));
+        delete pixels;
+    });
+    first.write(QUuid::createUuid(), "/first.jpg", std::move(image));
+    ASSERT_EQ(appliedFuture.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+    second.write(QUuid::createUuid(), "/second.jpg", std::make_shared<const QImage>(sample(2)));
+    auto flushed = std::async(std::launch::async, [&] {
+        return second.flush();
+    });
+    const auto status = flushed.wait_for(std::chrono::seconds(1));
+    release.set_value();
+    EXPECT_EQ(status, std::future_status::ready);
+    EXPECT_TRUE(flushed.get());
+    EXPECT_TRUE(first.flush());
 }

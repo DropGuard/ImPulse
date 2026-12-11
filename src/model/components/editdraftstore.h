@@ -1,5 +1,6 @@
 #pragma once
 
+#include "components/editdraftpersistence.h"
 #include <QHash>
 #include <QImage>
 #include <QObject>
@@ -7,18 +8,15 @@
 #include <QUuid>
 #include <memory>
 #include <mutex>
+#include <condition_variable>
 
 class WorkerPool;
-
-struct RecoverableEdit {
-    QUuid id;
-    QString sourcePath;
-};
 
 class EditDraftStore : public QObject {
     Q_OBJECT
   public:
     explicit EditDraftStore(WorkerPool &pool);
+    EditDraftStore(WorkerPool &pool, QString directory);
     ~EditDraftStore() override;
 
     void write(const QUuid &id, const QString &sourcePath, std::shared_ptr<const QImage> pixels);
@@ -28,7 +26,6 @@ class EditDraftStore : public QObject {
     QImage read(const QUuid &id) const;
     // Capture a recovery read without decoding on the caller's thread.
     QString pathOf(const QUuid &id) const;
-    static bool exportNew(const QImage &pixels, const QString &destPath);
 
   signals:
     void writeFailed();
@@ -42,12 +39,13 @@ class EditDraftStore : public QObject {
 
     void enqueue(const QUuid &id, Change change);
     void drain();
-    bool apply(const QUuid &id, const Change &change) const;
 
     WorkerPool &m_pool;
-    const QString m_dir;
+    const EditDraftPersistence m_storage;
     std::mutex m_mutex;
+    std::condition_variable m_idle;
     QHash<QUuid, Change> m_pending;
     QSet<QUuid> m_failed;
     bool m_writing = false;
+    int m_writers = 0;
 };

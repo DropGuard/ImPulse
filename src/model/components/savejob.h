@@ -2,10 +2,10 @@
 
 #include <QByteArray>
 #include <QDateTime>
-#include <QMetaType>
 #include <QImage>
 #include <QObject>
 #include <QString>
+#include <future>
 #include <memory>
 #include "components/workerpool/workerpool.h"
 
@@ -43,15 +43,21 @@ class SaveJob : public QObject, public PoolJob {
         bool copyFile = false;
     };
 
-    SaveJob(quint64 ticket, Request request);
+    struct Completion {
+        Result result = Result::Failed;
+        Receipt receipt;
+    };
+
+    explicit SaveJob(Request request);
     void run() override;
+    std::future<Completion> result() {
+        return m_result.get_future();
+    }
 
   signals:
-    void finished(quint64 ticket, SaveJob::Result result, SaveJob::Receipt receipt);
+    void finished();
 
   private:
-    quint64 m_ticket;
     Request m_request;
+    std::promise<Completion> m_result;
 };
-
-Q_DECLARE_METATYPE(SaveJob::Receipt)

@@ -14,6 +14,7 @@
  */
 
 #include "transfercontroller.h"
+#include "utils/pngoutput.h"
 #include <utility>
 
 #include "selectionquery.h"
@@ -290,7 +291,7 @@ QMimeData *TransferController::mimeDataForDrag(std::shared_ptr<Image> img) {
     const auto pixels = img->type() == STATIC && img->isEdited() ? img->getImage() : nullptr;
     ImageExportJob::Artifact artifact;
     if(pixels) {
-        artifact = ImageExportJob::temporaryPng(*pixels, settings->tmpDir(), 80);
+        artifact = PngOutput::temporaryPng(*pixels, settings->tmpDir(), 80);
         if(!artifact)
             return nullptr;
     }

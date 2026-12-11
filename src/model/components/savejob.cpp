@@ -4,11 +4,11 @@
 #include <QFile>
 #include <QFileInfo>
 #include <utility>
-#include "editdraftstore.h"
+#include "utils/pngoutput.h"
 #include "editjob.h"
 #include "utils/fileoperations.h"
 
-SaveJob::SaveJob(quint64 ticket, Request request) : m_ticket(ticket), m_request(std::move(request)) {
+SaveJob::SaveJob(Request request) : m_request(std::move(request)) {
 }
 
 void SaveJob::run() {
@@ -27,7 +27,8 @@ void SaveJob::run() {
                 receipt.size = after.size();
             }
         }
-        emit finished(m_ticket, result, std::move(receipt));
+        m_result.set_value({result, std::move(receipt)});
+        emit finished();
     };
     // An animation is its file: keep every frame, and keep QFile::copy's
     // refusal to overwrite an existing destination (including the source).
@@ -69,7 +70,7 @@ void SaveJob::run() {
     } else {
         // Detached pixels may only become a new PNG, never replace a file
         // or carry metadata from bytes they no longer describe.
-        saved = EditDraftStore::exportNew(*m_request.pixels, m_request.destination);
+        saved = bool(PngOutput::newPng(*m_request.pixels, m_request.destination));
         if(!saved)
             return report(Result::SourceChanged);
     }

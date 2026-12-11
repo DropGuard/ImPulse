@@ -1,25 +1,12 @@
 #include "editdraftstore.h"
 
-#include "workerpool/workerpool.h"
+#include "components/workerpool/workerpool.h"
 
 #include <QDir>
-#include <QImageReader>
-#include <QImageWriter>
-#include <QSaveFile>
 #include <QStandardPaths>
-#include <QTemporaryFile>
 #include <utility>
 
 namespace {
-// PNG text chunks carry only the keys Qt maps onto the standard PNG ones —
-// Description, Title, Author and friends. A custom key is accepted by the
-// writer and then silently absent from the file: measured, setText("ImPulse
-// draft source", path) round-trips as an empty string while the same call on
-// "Description" returns the value. So the draft rides Description, and the
-// store's own key is a prefix inside the value rather than the key itself.
-constexpr char kDraftTextKey[] = "Description";
-constexpr char kDraftPrefix[] = "impulse-draft:";
-
 QString draftDirectory() {
     const QString override = qEnvironmentVariable("QIMGV_DRAFT_DIR");
     if(!override.isEmpty())
@@ -33,6 +20,11 @@ class EditDraftStore::Writer : public PoolJob {
   public:
     explicit Writer(EditDraftStore &store) : m_store(store) {
     }
+    ~Writer() override {
+        std::lock_guard lock(m_store.m_mutex);
+        --m_store.m_writers;
+        m_store.m_idle.notify_all();
+    }
     void run() override {
         m_store.drain();
     }
@@ -41,15 +33,18 @@ class EditDraftStore::Writer : public PoolJob {
     EditDraftStore &m_store;
 };
 
-EditDraftStore::EditDraftStore(WorkerPool &pool) : m_pool(pool), m_dir(draftDirectory()) {
+EditDraftStore::EditDraftStore(WorkerPool &pool) : EditDraftStore(pool, draftDirectory()) {
+}
+
+EditDraftStore::EditDraftStore(WorkerPool &pool, QString directory) : m_pool(pool), m_storage(std::move(directory)) {
 }
 
 EditDraftStore::~EditDraftStore() {
-    m_pool.waitForOwner(PoolOwner::EditDrafts);
+    flush();
 }
 
 QString EditDraftStore::pathOf(const QUuid &id) const {
-    return QDir(m_dir).filePath(id.toString(QUuid::WithoutBraces) + QStringLiteral(".png"));
+    return m_storage.pathOf(id);
 }
 
 void EditDraftStore::write(const QUuid &id, const QString &sourcePath, std::shared_ptr<const QImage> pixels) {
@@ -65,6 +60,7 @@ void EditDraftStore::enqueue(const QUuid &id, Change change) {
     m_pending.insert(id, std::move(change));
     if(!m_writing) {
         m_writing = true;
+        ++m_writers;
         m_pool.submit(PoolOwner::EditDrafts, 0, std::make_unique<Writer>(*this));
     }
 }
@@ -84,7 +80,8 @@ void EditDraftStore::drain() {
             change = std::move(next.value());
             m_pending.erase(next);
         }
-        const bool success = apply(id, change);
+        const bool success =
+            change.pixels ? m_storage.write(id, change.sourcePath, *change.pixels) : m_storage.remove(id);
         {
             std::lock_guard lock(m_mutex);
             if(success)
@@ -97,66 +94,18 @@ void EditDraftStore::drain() {
     }
 }
 
-bool EditDraftStore::apply(const QUuid &id, const Change &change) const {
-    if(m_dir.isEmpty())
-        return false;
-    const QString path = pathOf(id);
-    if(!change.pixels)
-        return !QFile::exists(path) || QFile::remove(path);
-    if(!QDir().mkpath(m_dir))
-        return false;
-    QSaveFile file(path);
-    if(!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
-        return false;
-    QImageWriter writer(&file, "png");
-    writer.setText(QString::fromLatin1(kDraftTextKey), QString::fromLatin1(kDraftPrefix) + change.sourcePath);
-    return writer.write(*change.pixels) && file.commit();
-}
-
 bool EditDraftStore::flush() {
-    m_pool.waitForOwner(PoolOwner::EditDrafts);
-    std::lock_guard lock(m_mutex);
+    std::unique_lock lock(m_mutex);
+    m_idle.wait(lock, [this] {
+        return m_writers == 0;
+    });
     return m_failed.isEmpty();
 }
 
 QList<RecoverableEdit> EditDraftStore::recoverable() const {
-    QList<RecoverableEdit> result;
-    if(m_dir.isEmpty())
-        return result;
-    const auto files = QDir(m_dir).entryInfoList({QStringLiteral("*.png")}, QDir::Files | QDir::NoSymLinks);
-    for(const auto &file : files) {
-        const QUuid id = QUuid::fromString(file.completeBaseName());
-        if(!id.isNull()) {
-            QImageReader reader(file.absoluteFilePath(), "png");
-            const QString text = reader.text(QString::fromLatin1(kDraftTextKey));
-            // a Description this store did not write is not a draft: the PNG
-            // may carry someone else's comment, and offering that as a
-            // recoverable source path would be a lie
-            if(text.startsWith(QString::fromLatin1(kDraftPrefix)))
-                result.append({id, text.mid(int(sizeof(kDraftPrefix) - 1))});
-        }
-    }
-    return result;
+    return m_storage.list();
 }
 
 QImage EditDraftStore::read(const QUuid &id) const {
-    return m_dir.isEmpty() || id.isNull() ? QImage() : QImage(pathOf(id), "png");
-}
-
-bool EditDraftStore::exportNew(const QImage &pixels, const QString &destPath) {
-    const QFileInfo dest(destPath);
-    if(dest.suffix().compare(QStringLiteral("png"), Qt::CaseInsensitive) != 0 || dest.exists() || dest.isSymLink())
-        return false;
-    QTemporaryFile file(dest.absoluteDir().filePath(QStringLiteral(".impulse-edit-XXXXXX")));
-    if(!file.open())
-        return false;
-    QImage exported = pixels;
-    exported.setText(QString::fromLatin1(kDraftTextKey), QString());
-    if(!exported.save(&file, "png") || !file.flush())
-        return false;
-    file.close();
-    if(!file.rename(dest.absoluteFilePath()))
-        return false;
-    file.setAutoRemove(false);
-    return true;
+    return m_storage.read(id);
 }
