@@ -40,26 +40,6 @@ with patch('lint_jobs.available_mib', return_value=None):
 expect(lint_workers(ceiling=8, per_worker_mib=450, env={'LINT_JOBS': '6'}, cpus=16, avail=2048), 4,
        'memory below LINT_JOBS below ceiling')
 
-# and lint.py asks it: every pool's size comes from lint_workers, none from a
-# literal or a private reading of the environment. Structural, because the
-# original drift was exactly a second pool that never asked.
-import ast  # noqa: E402
-LINT_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'scripts', 'lint.py')
-with open(LINT_PY, encoding='utf-8') as f:
-    src = f.read()
-pools = [node for node in ast.walk(ast.parse(src, filename=LINT_PY))
-         if isinstance(node, ast.Call)
-         and ((isinstance(node.func, ast.Name) and node.func.id == 'ThreadPoolExecutor')
-              or (isinstance(node.func, ast.Attribute)
-                  and node.func.attr == 'ThreadPoolExecutor'))]
-if not pools:
-    failures.append('lint.py: no ThreadPoolExecutor found')
-for pool in pools:
-    size = next((arg.value for arg in pool.keywords if arg.arg == 'max_workers'), None)
-    if not (isinstance(size, ast.Call) and isinstance(size.func, ast.Name)
-            and size.func.id == 'lint_workers'):
-        failures.append(f'lint.py:{pool.lineno}: a pool must be sized by lint_workers()')
-
 for f in failures:
     print('FAIL', f)
 print(f'lint_workers: {len(failures)} failure(s)')

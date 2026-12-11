@@ -1,0 +1,126 @@
+# Native build dependencies decide which translation units need local feedback.
+# The independent CI gate still analyzes the complete database with full rules.
+option(QIMGV_INCREMENTAL_ANALYSIS "Run full Clazy/clang-tidy during incremental builds" OFF)
+find_program(QIMGV_CLAZY_STANDALONE NAMES clazy-standalone)
+if(QIMGV_CLAZY_STANDALONE)
+    get_filename_component(_clazy_bin "${QIMGV_CLAZY_STANDALONE}" DIRECTORY)
+    find_file(QIMGV_CLAZY_TIDY_PLUGIN
+        NAMES ClazyClangTidy.so ClazyClangTidy.dll ClazyClangTidy.dylib
+        HINTS "${_clazy_bin}" "${_clazy_bin}/../lib"
+              "${_clazy_bin}/../lib/${CMAKE_LIBRARY_ARCHITECTURE}")
+endif()
+mark_as_advanced(QIMGV_CLAZY_STANDALONE QIMGV_CLAZY_TIDY_PLUGIN)
+
+if(QIMGV_INCREMENTAL_ANALYSIS)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    find_program(QIMGV_CLANG_TIDY NAMES clang-tidy REQUIRED)
+    if(NOT QIMGV_CLAZY_STANDALONE)
+        message(FATAL_ERROR "Incremental analysis requires clazy-standalone")
+    endif()
+    set(_bundle "${CMAKE_SOURCE_DIR}/scripts/clang_bundle.py")
+    set(_bundle_status 1)
+    set(_bundle_error "ClazyClangTidy is not installed")
+    set(_analysis_inputs "${CMAKE_SOURCE_DIR}/.clang-tidy" "${_bundle}"
+                         "${QIMGV_CLANG_TIDY}" "${QIMGV_CLAZY_STANDALONE}")
+    if(QIMGV_CLAZY_TIDY_PLUGIN)
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}" "${_bundle}"
+                    --clazy "${QIMGV_CLAZY_STANDALONE}"
+                    --tidy "${QIMGV_CLANG_TIDY}" --plugin "${QIMGV_CLAZY_TIDY_PLUGIN}"
+            RESULT_VARIABLE _bundle_status OUTPUT_VARIABLE _clazy_checks
+            ERROR_VARIABLE _bundle_error OUTPUT_STRIP_TRAILING_WHITESPACE)
+        list(APPEND _analysis_inputs "${QIMGV_CLAZY_TIDY_PLUGIN}")
+    endif()
+    if(_bundle_status EQUAL 0)
+        set(CMAKE_CXX_CLANG_TIDY
+            "${QIMGV_CLANG_TIDY};--load=${QIMGV_CLAZY_TIDY_PLUGIN};--config-file=${CMAKE_SOURCE_DIR}/.clang-tidy;--checks=${_clazy_checks};--extra-arg=-Wno-error;--quiet")
+        set(_identity "combined:${_clazy_checks}")
+        message(STATUS "Incremental analysis: combined full clang-tidy + Clazy level0/1")
+    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND
+           NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        # Some Windows packages statically link a private tidy module registry.
+        # Use Clazy's official compiler plugin without adding a standalone pass.
+        find_file(QIMGV_CLAZY_COMPILER_PLUGIN
+            NAMES ClazyPlugin.dll ClazyPlugin.so ClazyPlugin.dylib
+            HINTS "${_clazy_bin}" "${_clazy_bin}/../lib"
+                  "${_clazy_bin}/../lib/${CMAKE_LIBRARY_ARCHITECTURE}" REQUIRED)
+        mark_as_advanced(QIMGV_CLAZY_COMPILER_PLUGIN)
+        set(_plugin_args -Xclang -load -Xclang "${QIMGV_CLAZY_COMPILER_PLUGIN}"
+                         -Xclang -add-plugin -Xclang clazy
+                         -Xclang -plugin-arg-clazy -Xclang level0,level1)
+        set(_probe "${CMAKE_BINARY_DIR}/CMakeFiles/clazy-probe.cpp")
+        file(WRITE "${_probe}" [=[
+#include <QObject>
+class Sender : public QObject { Q_OBJECT signals: void changed(); };
+class Derived : public Sender { Q_OBJECT signals: void changed(); };
+]=])
+        set(_qt_includes)
+        foreach(_include IN LISTS Qt6Core_INCLUDE_DIRS)
+            list(APPEND _qt_includes -isystem "${_include}")
+        endforeach()
+        execute_process(
+            COMMAND "${CMAKE_COMMAND}" -E env CLAZY_NO_WERROR=1
+                    "${CMAKE_CXX_COMPILER}" -std=c++20 -fPIC -fsyntax-only -Werror
+                    ${_plugin_args} ${_qt_includes} ${Qt6Core_DEFINITIONS} "${_probe}"
+            RESULT_VARIABLE _plugin_status OUTPUT_VARIABLE _plugin_output
+            ERROR_VARIABLE _plugin_error)
+        if(NOT _plugin_status EQUAL 0 OR NOT _plugin_error MATCHES "clazy-overridden-signal")
+            message(FATAL_ERROR "Cannot enable Clazy level0/1: ${_bundle_error}\n"
+                                "Compiler plugin probe failed: ${_plugin_output}${_plugin_error}")
+        endif()
+        # Clazy feedback must not weaken the compiler's own -Werror policy.
+        # Preserve an existing launcher (for example ccache) after the environment.
+        set(CMAKE_CXX_COMPILER_LAUNCHER "${CMAKE_COMMAND}" -E env CLAZY_NO_WERROR=1
+            ${CMAKE_CXX_COMPILER_LAUNCHER})
+        # Apply source options after all exclusions have been declared. Source
+        # options preserve repeated -Xclang tokens without target deduplication.
+        function(_qimgv_enable_clazy_sources directory)
+            get_property(_targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)
+            foreach(_target IN LISTS _targets)
+                get_target_property(_sources "${_target}" SOURCES)
+                get_target_property(_source_dir "${_target}" SOURCE_DIR)
+                foreach(_source IN LISTS _sources)
+                    if(NOT _source MATCHES "\\.(cc|cpp|cxx)$" OR _source MATCHES "\\$<")
+                        continue()
+                    endif()
+                    cmake_path(ABSOLUTE_PATH _source BASE_DIRECTORY "${_source_dir}" NORMALIZE)
+                    cmake_path(IS_PREFIX CMAKE_SOURCE_DIR "${_source}" NORMALIZE _owned)
+                    get_source_file_property(_skip "${_source}" TARGET_DIRECTORY "${_target}" SKIP_LINTING)
+                    get_source_file_property(_generated "${_source}" TARGET_DIRECTORY "${_target}" GENERATED)
+                    get_source_file_property(_enabled "${_source}" TARGET_DIRECTORY "${_target}" _QIMGV_CLAZY_ENABLED)
+                    if(_owned AND NOT _skip AND NOT _generated AND NOT _enabled)
+                        set_property(SOURCE "${_source}" TARGET_DIRECTORY "${_target}"
+                            APPEND PROPERTY COMPILE_OPTIONS ${_plugin_args})
+                        set_property(SOURCE "${_source}" TARGET_DIRECTORY "${_target}"
+                            PROPERTY _QIMGV_CLAZY_ENABLED TRUE)
+                    endif()
+                endforeach()
+            endforeach()
+            get_property(_subdirectories DIRECTORY "${directory}" PROPERTY SUBDIRECTORIES)
+            foreach(_subdirectory IN LISTS _subdirectories)
+                _qimgv_enable_clazy_sources("${_subdirectory}")
+            endforeach()
+        endfunction()
+        cmake_language(DEFER CALL _qimgv_enable_clazy_sources "${CMAKE_SOURCE_DIR}")
+        set(CMAKE_CXX_CLANG_TIDY
+            "${QIMGV_CLANG_TIDY};--config-file=${CMAKE_SOURCE_DIR}/.clang-tidy;--extra-arg=-Wno-error;--quiet")
+        set(_identity "compiler-plugin:level0,level1:CLAZY_NO_WERROR=1")
+        list(APPEND _analysis_inputs "${CMAKE_CXX_COMPILER}" "${QIMGV_CLAZY_COMPILER_PLUGIN}")
+        string(STRIP "${_bundle_error}" _bundle_error)
+        message(STATUS "Clazy clang-tidy module unavailable: ${_bundle_error}")
+        message(STATUS "Incremental analysis: full clang-tidy + Clazy level0/1 compiler plugin")
+    else()
+        message(FATAL_ERROR "Cannot enable complete Clazy level0/1 module: ${_bundle_error}")
+    endif()
+
+    # Changing policy, selected executables or module must change Ninja's command,
+    # even if no source changed. CMake owns the per-object export-fixes paths.
+    foreach(_input IN LISTS _analysis_inputs)
+        get_filename_component(_real_input "${_input}" REALPATH)
+        file(SHA256 "${_real_input}" _hash)
+        string(APPEND _identity "\n${_real_input}:${_hash}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_real_input}" "${_input}")
+    endforeach()
+    string(SHA256 _policy_hash "${_identity}")
+    set(CMAKE_CXX_CLANG_TIDY_EXPORT_FIXES_DIR "${CMAKE_BINARY_DIR}/analysis/${_policy_hash}")
+endif()

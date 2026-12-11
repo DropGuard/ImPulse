@@ -6,13 +6,13 @@
 # same commit that fixed it, so the history says which commit bought the change.
 # An id that is not listed here at all is a new kind of finding and fails too.
 #
-# Families at zero are NOT baselined: they are -Werror in the build itself
-# (Wsign-compare, Wuse-after-free, Wunused-parameter), which is where they
-# belong.
+# Compiler warnings are enforced by the normal -Werror build, including
+# old-style-cast and suggest-override; there is no separate compiler sweep.
+# review and full use distinct instrument identities. review checks naming,
+# Clazy and Cppcheck; it cannot retire full's bugprone debt. See DEVELOPING.md.
 #
 # Deliberately NOT scanned, not just not fixed (owner decision, do not
-# re-litigate; the filters live in scripts/lint.py — FROZEN for cppcheck,
-# REPORT for gcc):
+# re-litigate; scripts/lint.py FROZEN and the build's enabled warnings apply):
 #   conversion / float-conversion — the bulk is GUI coordinate math
 #   (qreal -> int for pixel positions); the truncation is the intent,
 #   not a bug. Adding casts is noise. The directorymodel/manager
@@ -76,7 +76,8 @@ instrument c6395492fe177ecd
 # the scanned set) is recorded without ceremony. It still gets recorded, for
 # the day a row returns.
 
-# The fingerprint is the scanned (file, command) set from compile_commands.json
+# The fingerprint is the scanned (file, effective command) set from compile_commands.json.
+# `arguments` takes precedence over `command`, matching what the analyzers execute.
 # PLUS the --version output of every tool that judged it (the compilers named in
 # the commands, clazy-standalone, clang-tidy, cppcheck): the baseline counts are only
 # meaningful for the instrument that measured them. A local act run re-configures
@@ -126,7 +127,7 @@ instrument c6395492fe177ecd
 # The Windows toolchain (msys2 clang64, LLVM 22.1.8, newer cppcheck) scanned
 # the tree for the first time; the table stays empty, with dispositions made
 # with the owner and the rationale beside the filters in scripts/lint.py:
-#   gcc variadic-macro-arguments-omitted - GCC_FROZEN: Qt's
+#   gcc variadic-macro-arguments-omitted - now disabled in CMake: Qt's
 #     qCDebug(category) streaming form omits the macro's variadic slot by
 #     design; clang names the invocation site, the contract is Qt's.
 #   tidy bugprone-unchecked-optional-access / -string-to-number-conversion /

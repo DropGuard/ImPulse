@@ -1,27 +1,23 @@
 #!/usr/bin/env python3
 """Every registered test receives the whole shared test environment.
 
-TEST_ENV (src/tests/CMakeLists.txt) is a list, and it reaches a test through
-two registration paths: add_test + set_tests_properties, which keeps the list,
-and gtest_discover_tests, whose PROPERTIES serialization on this tree's Linux
-CMake (4.2) kept only the first element and turned the rest into stray
-"properties" named after them. Nothing failed: the discovered cases simply ran
-without the environment, and a self-check registered through add_test passed
-over it. So this reads ctest's own record of every case instead of trusting
-either path.
+Explicit Qt registrations carry TEST_ENV in their ENVIRONMENT property.
+GoogleTest discovery and cases use the same cmake -E env launcher, since test
+properties cannot reach discovery. Compare against the explicit architecture
+registration, removing its Python-only prefix.
 
-TEST_ENV's last element is the sentinel QIMGV_TEST_ENV=1, so a case that has
-it received the list through to its end. A property whose NAME contains "="
-is the flattening's signature and fails on its own.
-
-The same inventory checks the suite labels used by check-<binary> and the
-case timeout. A missing label would silently omit a case from that entry point.
+TEST_ENV's last element is QIMGV_TEST_ENV=1. A property whose NAME contains "="
+is the old flattening's signature and fails on its own. Read CTest's own command
+and properties for every case, rather than trusting a single registration path.
+The same inventory checks suite labels and case timeouts so check-<binary>
+cannot silently omit cases.
 
 usage: test_env_rules.py <ctest> <case-seconds> <targets...> [--config=...]
 Run from the build directory.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -35,21 +31,29 @@ EXEMPT = {'ENGINE_RUST', 'RUST_CLIPPY', 'RUST_FORMAT', 'MIRI', 'LINT'}
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('ctest')
-    parser.add_argument('case_timeout', type=int)
-    parser.add_argument('targets', nargs='+')
+    parser.add_argument('case_timeout', type=int, nargs='?')
+    parser.add_argument('targets', nargs='*')
     parser.add_argument('--config', default='')
     args = parser.parse_args()
+    if args.case_timeout is None or not args.targets:
+        parser.error('the full inventory requires case_timeout and targets')
     out = subprocess.run([args.ctest, '--show-only=json-v1', '-C', args.config],
                          capture_output=True, check=True).stdout
     record = json.loads(out.decode('utf-8'))
     tests = record['tests']
+    failures = []
+    reference = next(t for t in tests if t['name'] == 'ARCH_RULES')
+    reference_props = {p['name']: p['value'] for p in reference.get('properties', [])}
+    reference_env = [entry for entry in reference_props.get('ENVIRONMENT', [])
+                     if not entry.startswith('PYTHON')]
     suites = dict.fromkeys(args.targets, 0)
     discovered = 0
-    failures = []
     for test in tests:
-        # Discovered add_test calls do not have backtraces on every CMake
-        # version. Their filtered commands remain visible in CTest's record.
-        if any(arg.startswith('--gtest_filter=') for arg in test.get('command', [])):
+        # Discovered add_test calls lack source backtraces. Their filtered
+        # commands remain visible in CTest's record.
+        command = test.get('command', [])
+        is_gtest = any(arg.startswith('--gtest_filter=') for arg in command)
+        if is_gtest:
             discovered += 1
         name = test['name']
         props = test.get('properties', [])
@@ -60,9 +64,39 @@ def main():
         timeout = values.get('TIMEOUT', 0)
         if not isinstance(timeout, (int, float)) or timeout <= 0:
             failures.append(f'{name}: missing a positive wall-clock timeout')
-        command = test.get('command', [])
-        program = Path(command[0]).name if command else ''
-        target = program[:-4] if program.lower().endswith('.exe') else program
+        launch_env = None
+        if is_gtest:
+            if (len(command) >= 5 and Path(command[0]).name.lower().removesuffix('.exe') == 'cmake'
+                    and command[1:3] == ['-E', 'env'] and '--' in command[3:]):
+                separator = command.index('--', 3)
+                launch_env = command[3:separator]
+                # CMake's Windows launcher normalizes PATH through CreateProcess;
+                # MSYS may expand it with inherited entries even when the same
+                # configured value is present in CTest's ENVIRONMENT property.
+                # Compare every controlled variable exactly and require the
+                # launcher PATH to retain the configured toolchain prefix.
+                comparable_launch = [entry for entry in launch_env if not entry.startswith('PATH=')]
+                comparable_reference = [entry for entry in reference_env if not entry.startswith('PATH=')]
+                launch_path = next((entry[5:] for entry in launch_env if entry.startswith('PATH=')), '')
+                reference_path = next((entry[5:] for entry in reference_env if entry.startswith('PATH=')), '')
+                path_matches = launch_path == reference_path or (
+                    os.name == 'nt' and launch_path.startswith(reference_path + ';'))
+                if comparable_launch != comparable_reference or not path_matches:
+                    failures.append(f'{name}: launcher and shared environments differ')
+                command = command[separator + 1:]
+            else:
+                failures.append(f'{name}: discovery does not use the shared environment launcher')
+        # CMake writes suite executables as absolute paths, including behind a
+        # TEST_LAUNCHER. Bare positional target names passed to this inventory
+        # are not executable paths.
+        if is_gtest:
+            filter_index = next(i for i, arg in enumerate(command) if arg.startswith('--gtest_filter='))
+            executable_args = command[:filter_index]
+        else:
+            executable_args = command
+        programs = [Path(arg).name.lower().removesuffix('.exe')
+                    for i, arg in enumerate(executable_args) if i == 0 or Path(arg).is_absolute()]
+        target = '' if name in EXEMPT else next((program for program in programs if program in suites), '')
         labels = [label for label in values.get('LABELS', []) if label.startswith('suite_')]
         if target in suites:
             suites[target] += 1
@@ -70,11 +104,11 @@ def main():
                 failures.append(f'{name}: wrong suite selector {labels} for {target}')
             if timeout != args.case_timeout:
                 failures.append(f'{name}: timeout {timeout}, expected {args.case_timeout}')
-        elif labels or any(arg.startswith('--gtest_filter=') for arg in command):
+        elif labels or is_gtest:
             failures.append(f'{name}: unregistered suite target {target!r} ({labels})')
+        env = launch_env if launch_env is not None else values.get('ENVIRONMENT', [])
         if name in EXEMPT:
             continue
-        env = values.get('ENVIRONMENT', [])
         if SENTINEL not in env:
             failures.append(f'{name}: TEST_ENV did not arrive whole (ENVIRONMENT={env})')
         if 'QT_FORCE_STDERR_LOGGING=1' not in env:

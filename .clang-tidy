@@ -11,15 +11,24 @@
 # this tree has snake_case members in the mpv plugin (m_mpv_gl, beside
 # handle_mpv_event) and camelBack everywhere else, and a Case rule would
 # rewrite one of them into the other's style for no benefit.
-Checks: '-*,readability-identifier-naming'
+Checks: >-
+  -*,bugprone-*,readability-identifier-naming,
+  -bugprone-narrowing-conversions,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-integer-division,
+  -bugprone-parent-virtual-call,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-derived-method-shadowing-base-method
+# Qt widgets intentionally wrap inherited slots such as show/hide and setGeometry;
+# this check cannot distinguish those wrappers from accidental name hiding.
 # HeaderFilterRegex lives HERE, not on lint.py's command line, so the rule holds
 # for a bare `clang-tidy foo.cpp` too — an editor, a one-off probe, a future
 # CI job that never heard of scripts/lint.py. clang-tidy's default suppresses
 # every diagnostic located in a header, which is where a member declaration
 # lives; a check whose subject is members is silently blind without this.
-# The pattern is a path suffix, not an absolute path, so it survives a clone
-# somewhere else.
-HeaderFilterRegex: '(^|/)qimgv/'
+# Match owned source directories on both platforms, independently of the
+# checkout name. Third-party and generated code is filtered by the driver.
+HeaderFilterRegex: '(^|[\\/])(src|plugins)[\\/]'
 CheckOptions:
   - key: readability-identifier-naming.PrivateMemberPrefix
     value: 'm_'

@@ -13,6 +13,9 @@ math(EXPR QIMGV_TEST_DISCOVERY_TIMEOUT "15 * ${QIMGV_TEST_TIMEOUT_MULTIPLIER}")
 set(QIMGV_TEST_RULE_TIMEOUT 30)
 set(QIMGV_TEST_TOOL_TIMEOUT 60)
 set(QIMGV_TEST_COMPILE_TIMEOUT 120)
+# Three real Qt analysis passes compare split, automatic and explicit modes.
+set(QIMGV_TEST_BUNDLE_TIMEOUT 180)
 set(QIMGV_TEST_CARGO_TIMEOUT 180)
-set(QIMGV_TEST_LINT_TIMEOUT 1200)
+# Complete uncached scans also run on memory-limited machines with two workers.
+set(QIMGV_TEST_LINT_TIMEOUT 3600)
 set(QIMGV_TEST_MIRI_TIMEOUT 900)
