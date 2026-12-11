@@ -7,7 +7,6 @@ target_sources(qimgv_model PRIVATE
     imagefactory.cpp
     imagelib.cpp
     randomizer.cpp
-    schedlog.cpp
     sleep.cpp
     stallwatch.cpp
     stuff.cpp

@@ -19,6 +19,7 @@
 #include "utils/script.h"
 #include "themestore.h"
 #include "settings_table.h"
+#include "scalingfilter.h"
 
 enum SortingMode {
     SORT_NAME,
@@ -43,14 +44,6 @@ enum PanelPosition {
     PANEL_BOTTOM,
     PANEL_LEFT,
     PANEL_RIGHT
-};
-
-enum ScalingFilter {
-    QI_FILTER_NEAREST,
-    QI_FILTER_BILINEAR,
-    QI_FILTER_CV_BILINEAR_SHARPEN,
-    QI_FILTER_CV_CUBIC,
-    QI_FILTER_CV_CUBIC_SHARPEN
 };
 
 enum ZoomIndicatorMode {

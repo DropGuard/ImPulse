@@ -1,5 +1,7 @@
 #include "clickzoneoverlay.h"
 
+#include "settings.h"
+
 ClickZoneOverlay::ClickZoneOverlay(FloatingWidgetContainer *parent) : FloatingWidget(parent) {
     // this is just for painting, we are handling mouse events elsewhere
     setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -39,7 +41,7 @@ QPixmap ClickZoneOverlay::loadPixmap(QString path) {
         pixmap = QPixmap(path);
         m_pixmapDrawScale = m_dpr;
     }
-    ImageLib::recolor(pixmap, QColor(255, 255, 255));
+    PixmapUtils::recolor(pixmap, QColor(255, 255, 255));
     if(pixmap.isNull())
         return QPixmap();
     return pixmap;

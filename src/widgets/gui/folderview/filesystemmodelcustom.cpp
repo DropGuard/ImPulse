@@ -6,11 +6,11 @@ FileSystemModelCustom::FileSystemModelCustom(QObject *parent) : QFileSystemModel
     if(dpr >= (1.0 + 0.001))
         iconPath.replace(".", "@2x.");
     m_folderIcon.load(iconPath);
-    ImageLib::recolor(this->m_folderIcon, settings->colorScheme().icons);
+    PixmapUtils::recolor(this->m_folderIcon, settings->colorScheme().icons);
 
     // `settings` outlives every object, so bind the connection to this one
     connect(settings, &Settings::settingsChanged, this, [this]() {
-        ImageLib::recolor(this->m_folderIcon, settings->colorScheme().icons);
+        PixmapUtils::recolor(this->m_folderIcon, settings->colorScheme().icons);
     });
 }
 

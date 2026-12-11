@@ -84,7 +84,7 @@ void IconWidget::setColor(QColor _color) {
 void IconWidget::applyColor() {
     if(!m_pixmap || m_pixmap->isNull() || m_colorMode == ICON_COLOR_SOURCE)
         return;
-    ImageLib::recolor(*m_pixmap, m_color);
+    PixmapUtils::recolor(*m_pixmap, m_color);
 }
 
 void IconWidget::paintEvent(QPaintEvent *event) {

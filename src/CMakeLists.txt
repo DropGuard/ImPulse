@@ -42,8 +42,8 @@ qt_add_lrelease(qimgv
 # a directory under src/, and that directory is the layer's include root:
 #   qimgv_base           base/: settings, themes, shared resources, shortcuts,
 #                        input map, scripts, the version
-#   qimgv_engine_access  engine_access/: EngineBridge, the one translation unit
-#                        that sees the engine's C ABI
+#   qimgv_engine_access  engine_access/: QObject/Settings bridge and engine ABI
+#   qimgv_engine_adapters engine_adapters/: stateless media/file FFI adapters
 #   qimgv_model          model/: listing, decode, caches, the pool, file ops
 #   qimgv_widgets_api    widgets_api/: the seams the controllers drive the
 #                        window through (headers only, an INTERFACE library)
@@ -69,8 +69,8 @@ qt_add_lrelease(qimgv
 #                ($<LINK_ONLY>): it calls DialogHost, but no header of the
 #                widget tree, gui/mainwindow.h among them, is on its path,
 #                and neither is app/ (R17).
-#              - the FFI include directory is PRIVATE to qimgv_engine_access,
-#                so no other layer compiles against qimgv_engine.h.
+#              - the FFI include directory is PRIVATE to the two engine adapter
+#                targets, so application/model layers cannot include qimgv_engine.h.
 # A quoted include also searches the including file's own directory first;
 # that lookup cannot cross a layer, because a layer's files share only their
 # own directory.
@@ -100,10 +100,7 @@ target_link_libraries(qimgv_base PUBLIC
     Qt6::Svg
     Qt6::PrintSupport
     Qt6::DBus
-    qimgv_sanitizers
-    # the thumbnail store's key reader inflates zTXt/iTXt payloads itself:
-    # qUncompress wants Qt's own length prefix, which a PNG chunk does not carry
-    ZLIB::ZLIB)
+    qimgv_sanitizers)
 if(EXIV2)
     # PUBLIC, not PRIVATE: this macro is a property of "is Exiv2 available",
     # and every consumer that compiles a TU including exiv2 headers (the test
@@ -126,11 +123,20 @@ endif()
 
 add_library(qimgv_engine_access STATIC engine_access/components/directorymanager/enginebridge.cpp)
 target_include_directories(qimgv_engine_access PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../engine/qimgv-engine-ffi/include)
-# PRIVATE: the engine's symbols still reach every executable's link line (a
-# static library's private links are carried as link-only), but no consumer
-# compiles against the ABI by inheriting it.
-target_link_libraries(qimgv_engine_access PUBLIC qimgv_base PRIVATE qimgv_engine_ffi)
-target_include_directories(qimgv_engine_access PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/engine_access)
+target_link_libraries(qimgv_engine_access PUBLIC Qt6::Core Qt6::Gui PRIVATE qimgv_base qimgv_engine_ffi)
+target_include_directories(qimgv_engine_access PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/engine_access ${CMAKE_CURRENT_SOURCE_DIR}/base)
+
+# Stateless adapters keep utility calls out of the QObject bridge. Their public
+# headers use QtCore value types only; both the C header and Rust archive remain
+# private implementation dependencies.
+add_library(qimgv_engine_adapters STATIC
+    engine_adapters/utils/metaprobe.cpp
+    engine_adapters/utils/pngtext.cpp
+    engine_adapters/utils/fileprimitives.cpp)
+target_include_directories(qimgv_engine_adapters
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../engine/qimgv-engine-ffi/include
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/engine_adapters)
+target_link_libraries(qimgv_engine_adapters PUBLIC Qt6::Core PRIVATE qimgv_engine_ffi qimgv_sanitizers)
 
 # Codec objects never leave this private, independently linked backend. Only
 # model sees its narrow API; neither GUI usage requirements nor Qt's plugin
@@ -141,6 +147,18 @@ target_include_directories(qimgv_animation_decode
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/animation_decode)
 target_link_libraries(qimgv_animation_decode PRIVATE qimgv_base)
 
+# Complete output-job backend: no base, model, Settings or QtWidgets usage
+# requirements. QObject job moc belongs to this archive alone.
+add_library(qimgv_image_backend STATIC
+    image_backend/components/imageexportjob.cpp
+    image_backend/components/editdraftpersistence.cpp
+    image_backend/components/workerpool/workerpool.cpp
+    image_backend/utils/pngoutput.cpp
+    image_backend/utils/schedlog.cpp
+)
+target_include_directories(qimgv_image_backend PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/image_backend)
+target_link_libraries(qimgv_image_backend PUBLIC Qt6::Core Qt6::Gui qimgv_sanitizers)
+
 add_library(qimgv_model STATIC
     model/components/documentinput.cpp
     model/components/fullpixelsjob.cpp
@@ -149,7 +167,8 @@ add_library(qimgv_model STATIC
 target_include_directories(qimgv_model PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/model)
 # PRIVATE: see above. The archive still reaches every link line (a static
 # library's private links are carried link-only).
-target_link_libraries(qimgv_model PUBLIC qimgv_base PRIVATE qimgv_engine_access qimgv_animation_decode)
+target_link_libraries(qimgv_model PUBLIC qimgv_base qimgv_image_backend
+    PRIVATE qimgv_engine_access qimgv_engine_adapters qimgv_animation_decode)
 
 add_library(qimgv_widgets_api INTERFACE)
 target_include_directories(qimgv_widgets_api INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/widgets_api)
@@ -192,7 +211,7 @@ target_link_libraries(qimgv_resources PRIVATE Qt6::Core qimgv_sanitizers)
 
 # The private feature macros every production TU compiled with before the
 # split (qimgv_nongui and qimgv_gui both set them PRIVATE): unchanged in scope.
-foreach(layer qimgv_base qimgv_engine_access qimgv_model qimgv_widgets qimgv_controllers qimgv_app)
+foreach(layer qimgv_base qimgv_engine_access qimgv_engine_adapters qimgv_model qimgv_widgets qimgv_controllers qimgv_app)
     if(KDE_SUPPORT)
         target_compile_definitions(${layer} PRIVATE USE_KDE_BLUR)
     endif()

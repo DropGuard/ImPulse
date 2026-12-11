@@ -28,20 +28,23 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 
 FFI = 'engine/qimgv-engine-ffi/include'
 # Layer -> the repository directories it compiles against. The stack, plus the
-# three narrowings src/CMakeLists.txt explains: the widget tree does not see
+# narrowings src/CMakeLists.txt explains: the widget tree does not see
 # engine_access (R1), the controllers see widgets_api but neither widgets nor
-# app (R17), and only engine_access sees the FFI header.
+# app (R17), and only the engine bridge/adapter targets see the FFI header.
 ALLOWED = {
+    'image_backend': {'src/image_backend'},
     'base':          {'src/base'},
     'engine_access': {'src/engine_access', 'src/base', FFI},
+    'engine_adapters': {'src/engine_adapters', FFI},
     'animation_decode': {'src/animation_decode', 'src/animation_decode_api', 'src/base'},
-    'model':         {'src/model', 'src/engine_access', 'src/animation_decode_api', 'src/base'},
-    'widgets':       {'src/widgets', 'src/widgets_api', 'src/model', 'src/base'},
-    'controllers':   {'src/controllers', 'src/widgets_api', 'src/model', 'src/engine_access', 'src/base'},
-    'app':           {'src/app', 'src/controllers', 'src/widgets', 'src/widgets_api', 'src/model',
+    'model':         {'src/image_backend', 'src/model', 'src/engine_access', 'src/engine_adapters',
+                      'src/animation_decode_api', 'src/base'},
+    'widgets':       {'src/image_backend', 'src/widgets', 'src/widgets_api', 'src/model', 'src/base'},
+    'controllers':   {'src/image_backend', 'src/controllers', 'src/widgets_api', 'src/model', 'src/engine_access', 'src/base'},
+    'app':           {'src/image_backend', 'src/app', 'src/controllers', 'src/widgets', 'src/widgets_api', 'src/model',
                       'src/engine_access', 'src/base'},
     'exe':           {'src/app', 'src/controllers', 'src/widgets', 'src/widgets_api', 'src/model',
-                      'src/engine_access', 'src/base'},
+                      'src/engine_access', 'src/base', 'src/image_backend'},
 }
 
 

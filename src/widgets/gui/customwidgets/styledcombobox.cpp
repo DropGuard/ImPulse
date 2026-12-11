@@ -7,7 +7,7 @@ StyledComboBox::StyledComboBox(QWidget *parent) : QComboBox(parent), m_hiResPixm
     // `settings` outlives every widget, so the connection has to be bound to
     // this widget: the four-argument form disconnects it when `this` dies.
     connect(settings, &Settings::settingsChanged, this, [this]() {
-        ImageLib::recolor(this->m_downArrow, settings->colorScheme().icons);
+        PixmapUtils::recolor(this->m_downArrow, settings->colorScheme().icons);
     });
 }
 
@@ -26,7 +26,7 @@ void StyledComboBox::setIconPath(QString path) {
         m_downArrow.load(path);
         m_pixmapDrawScale = m_dpr;
     }
-    ImageLib::recolor(m_downArrow, settings->colorScheme().icons);
+    PixmapUtils::recolor(m_downArrow, settings->colorScheme().icons);
     update();
 }
 

@@ -2,12 +2,12 @@
 
 target_sources(qimgv_model PRIVATE
     animationsession.cpp
+    loadpolicycapture.cpp
     directorymodel.cpp
     directorypresenter.cpp
     editdraftstore.cpp
     editjob.cpp
     fullpixelscoordinator.cpp
-    imageexportjob.cpp
     fileopsservice.cpp
     savejob.cpp
 
@@ -27,7 +27,6 @@ target_sources(qimgv_model PRIVATE
     thumbnailer/thumbnailer.cpp
     thumbnailer/thumbnailerrunnable.cpp
 
-    workerpool/workerpool.cpp
 
     directorymanager/directorymanager.cpp
 )

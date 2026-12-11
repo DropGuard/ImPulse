@@ -7,7 +7,7 @@
 #include "gui/customwidgets/thumbnailmodel.h"
 #include "settings.h"
 #include "sharedresources.h"
-#include "utils/imagelib.h"
+#include "gui/pixmaputils.h"
 
 namespace {
 constexpr int LabelSpacing = 9;
@@ -60,9 +60,9 @@ const QPixmap &ThumbnailDelegate::icon(int which, bool highlighted, qreal dpr) c
         for(int i = 0; i < 2; ++i) {
             const QPixmap base(*shrRes->getPixmap(ids[i], dpr));
             m_icons[i][0] = base;
-            ImageLib::recolor(m_icons[i][0], colors.folderview_hc2);
+            PixmapUtils::recolor(m_icons[i][0], colors.folderview_hc2);
             m_icons[i][1] = base;
-            ImageLib::recolor(m_icons[i][1], colors.accent);
+            PixmapUtils::recolor(m_icons[i][1], colors.accent);
         }
         m_iconDpr = dpr;
     }

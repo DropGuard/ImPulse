@@ -14,7 +14,6 @@ class DocumentWidget : public FloatingWidgetContainer {
     DocumentWidget(ViewerWidget *viewWidget, InfoBarProxy *infoBar, QWidget *parent = nullptr);
     ViewerWidget *viewWidget();
     ThumbnailStrip *thumbPanel();
-    void setFocus();
     void hideFloatingPanel();
     void hideFloatingPanel(bool animated);
     void setPanelEnabled(bool mode);

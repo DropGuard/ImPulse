@@ -25,8 +25,10 @@ from layer_roots import ALLOWED, FFI, ROOT, key, under
 # The animation implementation is cpp-only; the roots manifest guards that
 # private directory. If it acquires a header, give it a representative here.
 HEADERS = {
+    'src/image_backend': ('components/imageexportjob.h',),
     'src/base': ('appversion.h',),
     'src/engine_access': ('components/directorymanager/enginebridge.h',),
+    'src/engine_adapters': ('utils/fileprimitives.h',),
     'src/model': ('utils/folderend.h',),
     'src/widgets_api': ('gui/icropsurface.h',),
     'src/widgets': ('gui/ipendingsurface.h',),
@@ -214,6 +216,8 @@ def probe_headers():
     if missing:
         raise ValueError('new include roots need representative headers: ' + ', '.join(sorted(missing)))
     headers = {root: list(HEADERS[root]) for root in roots}
+    headers['src/base'].append('settings.h')
+    headers['src/model'].append('components/loadpolicycapture.h')
     animation_types = 'animation/animationtypes.h'
     if os.path.isfile(os.path.join(ROOT, 'src/base', animation_types)):
         headers['src/base'].append(animation_types)
@@ -246,6 +250,10 @@ def probe_text(layer, headers):
     # Use the production language mode too, not a separately supplied -std flag.
     lines = ['static_assert(__cplusplus >= 202002L, "QIMGV_REQUIRES_CXX20");',
              '#if !defined(__has_include)', '#error QIMGV_LAYER_NEEDS_HAS_INCLUDE', '#endif']
+    if layer == 'image_backend':
+        negative.update(('QWidget', 'QApplication'))
+    if layer == 'engine_adapters':
+        negative.update(('QWidget', 'QApplication', 'settings.h', 'components/directorymanager/enginebridge.h'))
     for name in sorted(positive):
         lines.append(f'#include <{name}>')
     for name in sorted(negative):

@@ -5,7 +5,7 @@
 #include <QPropertyAnimation>
 #include <QDebug>
 #include "gui/customwidgets/floatingwidget.h"
-#include "utils/imagelib.h"
+#include "gui/pixmaputils.h"
 
 enum ActiveHighlightZone {
     HIGHLIGHT_NONE,

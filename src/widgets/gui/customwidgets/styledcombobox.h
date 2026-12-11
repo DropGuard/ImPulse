@@ -5,7 +5,7 @@
 #include <QPainter>
 #include <QKeyEvent>
 #include "settings.h"
-#include "utils/imagelib.h"
+#include "gui/pixmaputils.h"
 
 class StyledComboBox : public QComboBox {
   public:

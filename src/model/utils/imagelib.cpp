@@ -1,13 +1,5 @@
 #include "imagelib.h"
 
-void ImageLib::recolor(QPixmap &pixmap, QColor color) {
-    QPainter p(&pixmap);
-    p.setCompositionMode(QPainter::CompositionMode_SourceIn);
-    p.setBrush(color);
-    p.setPen(color);
-    p.drawRect(pixmap.rect());
-}
-
 void ImageLib::recolor(QImage &image, QColor color) {
     QPainter p(&image);
     p.setCompositionMode(QPainter::CompositionMode_SourceIn);

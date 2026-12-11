@@ -9,6 +9,7 @@ target_sources(qimgv_widgets PRIVATE
     # header only with a same-directory .cpp, so it is listed here for moc
     ${CMAKE_SOURCE_DIR}/src/widgets_api/gui/dialoghost.h
     mainwindow.cpp
+    pixmaputils.cpp
 
     customwidgets/actionbutton.cpp
     customwidgets/clickablelabel.cpp

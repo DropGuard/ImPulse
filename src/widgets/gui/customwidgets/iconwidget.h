@@ -6,7 +6,7 @@
 #include <QDebug>
 #include <QMouseEvent>
 #include "settings.h"
-#include "utils/imagelib.h"
+#include "gui/pixmaputils.h"
 
 enum IconColorMode {
     ICON_COLOR_CUSTOM,
