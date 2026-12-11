@@ -1,10 +1,7 @@
 #include "gtest_qt.h"
 #include "components/animationsession.h"
 #include "components/workerpool/workerpool.h"
-#include <QCoreApplication>
-#include <QMetaObject>
 #include <QSignalSpy>
-#include <atomic>
 #include <memory>
 #include <utility>
 
@@ -46,20 +43,8 @@ void expectSolidImage(const QImage &image, Qt::GlobalColor color) {
 // pool lane can progress while the animation mailbox remains occupied.
 class GuiCheckpointJob final : public PoolJob {
   public:
-    explicit GuiCheckpointJob(std::shared_ptr<std::atomic_bool> delivered) : m_delivered(std::move(delivered)) {
-    }
-
     void run() override {
-        QMetaObject::invokeMethod(
-            QCoreApplication::instance(),
-            [delivered = m_delivered] {
-                delivered->store(true);
-            },
-            Qt::QueuedConnection);
     }
-
-  private:
-    std::shared_ptr<std::atomic_bool> m_delivered;
 };
 
 } // namespace
@@ -85,9 +70,8 @@ TEST(AnimationSessionRegression, takingQueuedFrameWakesPreviouslyRequestedSucces
         ASSERT_FALSE(session.atEnd());
         session.requestNext();
 
-        auto checkpoint = std::make_shared<std::atomic_bool>(false);
-        pool.submit(PoolOwner::Maintenance, 0, std::make_unique<GuiCheckpointJob>(checkpoint));
-        ASSERT_TRY_TRUE(checkpoint->load());
+        pool.submit(PoolOwner::Maintenance, 0, std::make_unique<GuiCheckpointJob>());
+        ASSERT_TRY_TRUE(!pool.hasOutstandingWork(PoolOwner::Maintenance));
         ASSERT_EQ(session.bufferStats().queuedFrames, 1);
         EXPECT_EQ(available.count(), 1);
 
@@ -137,9 +121,8 @@ TEST(AnimationSessionRegression, deliveryGuardAdmitsDisplayBeforePendingSuccesso
     ASSERT_TRY_EQ(available.count(), 1);
     session.requestNext();
 
-    auto checkpoint = std::make_shared<std::atomic_bool>(false);
-    pool.submit(PoolOwner::Maintenance, 0, std::make_unique<GuiCheckpointJob>(checkpoint));
-    ASSERT_TRY_TRUE(checkpoint->load());
+    pool.submit(PoolOwner::Maintenance, 0, std::make_unique<GuiCheckpointJob>());
+    ASSERT_TRY_TRUE(!pool.hasOutstandingWork(PoolOwner::Maintenance));
     ASSERT_EQ(session.bufferStats().queuedFrames, 1);
 
     std::shared_ptr<void> deliveryGuard;
@@ -170,9 +153,8 @@ TEST(AnimationSessionRegression, deliveryGuardAdmitsDisplayBeforePendingSuccesso
     first.reset();
     auto lastDeliveryGuard = deliveryGuard;
     deliveryGuard.reset();
-    checkpoint = std::make_shared<std::atomic_bool>(false);
-    pool.submit(PoolOwner::Maintenance, 0, std::make_unique<GuiCheckpointJob>(checkpoint));
-    ASSERT_TRY_TRUE(checkpoint->load());
+    pool.submit(PoolOwner::Maintenance, 0, std::make_unique<GuiCheckpointJob>());
+    ASSERT_TRY_TRUE(!pool.hasOutstandingWork(PoolOwner::Maintenance));
     stats = session.bufferStats();
     EXPECT_EQ(stats.liveBytes, 2 * frameBytes);
     EXPECT_EQ(stats.reservedBytes, 0);
@@ -354,9 +336,8 @@ TEST(AnimationSessionRegression, seekWhileWaitingForCapacityPublishesOnlyLatestR
     const quint64 latestRevision = session.revision();
     ASSERT_GT(latestRevision, supersededRevision);
 
-    auto checkpoint = std::make_shared<std::atomic_bool>(false);
-    pool.submit(PoolOwner::Maintenance, 0, std::make_unique<GuiCheckpointJob>(checkpoint));
-    ASSERT_TRY_TRUE(checkpoint->load());
+    pool.submit(PoolOwner::Maintenance, 0, std::make_unique<GuiCheckpointJob>());
+    ASSERT_TRY_TRUE(!pool.hasOutstandingWork(PoolOwner::Maintenance));
     auto stats = session.bufferStats();
     EXPECT_EQ(stats.liveBytes, frameBytes);
     EXPECT_EQ(stats.queuedFrames, 0);
@@ -439,9 +420,8 @@ TEST(AnimationSessionRegression, stopWhileWaitingForCapacityRetainsImagesBeyondS
 
     session.reset();
     source.reset();
-    auto checkpoint = std::make_shared<std::atomic_bool>(false);
-    pool.submit(PoolOwner::Maintenance, 0, std::make_unique<GuiCheckpointJob>(checkpoint));
-    ASSERT_TRY_TRUE(checkpoint->load());
+    pool.submit(PoolOwner::Maintenance, 0, std::make_unique<GuiCheckpointJob>());
+    ASSERT_TRY_TRUE(!pool.hasOutstandingWork(PoolOwner::Maintenance));
     EXPECT_EQ(available.count(), 1);
     EXPECT_FALSE(heldImage.expired());
     expectSolidImage(*sharedCopy, Qt::red);

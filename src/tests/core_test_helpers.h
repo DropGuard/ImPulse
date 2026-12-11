@@ -62,7 +62,12 @@ class FakeInteractions : public IUserInteractions {
     QList<QPair<QString, QString>> replaceArgs;
     int replaceCalls = 0;
     int confirmCalls = 0;
+    int progressCalls = 0;
     bool confirmAnswer = true;
+
+    void showFileOperationProgress(const QString &, const QString &, int, int, bool, std::function<void()>) override {
+        ++progressCalls;
+    }
 
     bool showConfirmation(const QString &, const QString &) override {
         ++confirmCalls;

@@ -1,6 +1,6 @@
 #include "animationsession.h"
 #include "animationdecoder.h"
-#include "workerpool/workerpool.h"
+#include "components/workerpool/workerpool.h"
 #include <QColorSpace>
 #include <QMetaObject>
 #include <algorithm>
@@ -377,7 +377,7 @@ class AnimationJob final : public PoolJob {
     }
 
   protected:
-    void onCancel() override {
+    void onCancelLocked() override {
         std::optional<AnimationFrame> discardedFrame;
         {
             std::lock_guard<std::mutex> lock(m_state->mutex);

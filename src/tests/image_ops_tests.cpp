@@ -19,6 +19,7 @@ class TestImageOps : public ::testing::Test, protected EngineStackFixture {
   protected:
     TestImageOps() : EngineStackFixture("image-ops") {
     }
+    EngineBridge m_bridge;
     // these tests ARE decoder tests: they decode on the test thread on purpose,
     // so the UI-decode guard is told so once, for the whole fixture
     UiDecodePermit m_decodePermit{"TestImageOps: decoder unit tests decode on the test thread by design"};
@@ -262,7 +263,7 @@ TEST_F(TestImageOps, failedOverwriteKeepsTheExistingRowAndBytes) {
     if(!readOnly.ok)
         GTEST_SKIP() << qPrintable(readOnly.reason);
     resetFixture();
-    DirectoryManager dm{EngineBridge::instance()};
+    DirectoryManager dm{m_bridge};
     EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
     ASSERT_TRY_EQ_TIMEOUT(dm.fileCount(), 3UL, 10000);
 
@@ -292,7 +293,7 @@ TEST_F(TestImageOps, failedOverwriteKeepsTheExistingRowAndBytes) {
     makeFile("fence.jpg");
     ASSERT_TRY_TRUE_TIMEOUT(dm.containsFile(m_fixtureDir + "/fence.jpg"), 10000);
     EXPECT_FALSE(replaced);
-    assertMirrorMatchesEngineExport(dm);
+    assertMirrorMatchesEngineExport(m_bridge, dm);
     EXPECT_EQ(dm.fileCount(), 4UL);
 
     EXPECT_TRUE(QFile::setPermissions(dest, QFileDevice::ReadOwner | QFileDevice::WriteOwner));

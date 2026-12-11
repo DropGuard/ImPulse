@@ -62,8 +62,8 @@ inline bool makeImageFile(const QString &path, const QSize &size, const char *fo
 class IsolatedHome {
   public:
     IsolatedHome() {
-        m_dir.setAutoRemove(true);
-        Q_ASSERT(m_dir.isValid());
+        if(!m_dir.isValid())
+            qFatal("cannot create an isolated test home");
         // Restore the caller's environment when the case or a nested scope
         // ends, before the temporary directory disappears.
         m_savedHome = capture("HOME");

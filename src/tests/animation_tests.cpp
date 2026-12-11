@@ -88,7 +88,7 @@ class GateJob final : public PoolJob {
     }
 
   protected:
-    void onCancel() override {
+    void onCancelLocked() override {
         m_gate->release();
     }
 

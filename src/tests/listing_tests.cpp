@@ -15,6 +15,7 @@ class TestListing : public ::testing::Test, protected EngineStackFixture {
   protected:
     TestListing() : EngineStackFixture("listing") {
     }
+    EngineBridge m_bridge;
 
     static bool overwriteLanded(const DirectoryManager &dm, const QString &source, const QString &destination,
                                 quint64 movingId, quint64 size) {
@@ -30,7 +31,7 @@ class TestListing : public ::testing::Test, protected EngineStackFixture {
 
 TEST_F(TestListing, engineBridgePumpDeliversListed) {
     resetFixture();
-    auto &bridge = EngineBridge::instance();
+    auto &bridge = m_bridge;
     QSignalSpy listed(&bridge, &EngineBridge::dirListed);
     EXPECT_TRUE(listed.isValid());
 
@@ -50,7 +51,7 @@ TEST_F(TestListing, engineBridgePumpDeliversListed) {
 
 TEST_F(TestListing, directoryManagerOpenIsAsynchronous) {
     resetFixture();
-    DirectoryManager dm{EngineBridge::instance()};
+    DirectoryManager dm{m_bridge};
     QSignalSpy loaded(&dm, &DirectoryManager::loaded);
     QSignalSpy failed(&dm, &DirectoryManager::loadingFailed);
 
@@ -69,7 +70,7 @@ TEST_F(TestListing, directoryManagerOpenIsAsynchronous) {
 
 TEST_F(TestListing, aSortIsAPermutationNotARelisting) {
     resetFixture();
-    DirectoryManager dm{EngineBridge::instance()};
+    DirectoryManager dm{m_bridge};
     dm.setSortingMode(SORT_NAME);
     EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
     ASSERT_TRY_EQ_TIMEOUT(dm.fileCount(), 3UL, 10000);
@@ -95,8 +96,8 @@ TEST_F(TestListing, aSortIsAPermutationNotARelisting) {
 // number the engine reports for the listing it came from.
 TEST_F(TestListing, theMirrorRevisionTracksTheEngineItApplied) {
     resetFixture();
-    DirectoryManager dm{EngineBridge::instance()};
-    auto &bridge = EngineBridge::instance();
+    DirectoryManager dm{m_bridge};
+    auto &bridge = m_bridge;
     EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
     ASSERT_TRY_TRUE_TIMEOUT(dm.isSettled(), 10000);
 
@@ -146,7 +147,7 @@ TEST_F(TestListing, siblingNavigationUsesTheEnginesNameOrder) {
         EXPECT_TRUE(QDir(m_fixtureDir).mkdir("ALPHADir")); // non-colliding: no case twin
     }
 
-    DirectoryManager dm{EngineBridge::instance()};
+    DirectoryManager dm{m_bridge};
     EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
     ASSERT_TRY_TRUE_TIMEOUT(dm.isSettled(), 10000);
 
@@ -172,7 +173,7 @@ TEST_F(TestListing, siblingNavigationUsesTheEnginesNameOrder) {
 
 TEST_F(TestListing, aMissingDirectoryFailsAsynchronouslyAndRestoresThePreviousMirror) {
     resetFixture();
-    DirectoryManager dm{EngineBridge::instance()};
+    DirectoryManager dm{m_bridge};
     ASSERT_TRUE(dm.setDirectory(m_fixtureDir));
     ASSERT_TRY_TRUE_TIMEOUT(dm.isSettled(), 10000);
     const quint64 revision = dm.appliedRevision();
@@ -212,7 +213,7 @@ TEST_F(TestListing, aMissingDirectoryFailsAsynchronouslyAndRestoresThePreviousMi
 
 TEST_F(TestListing, liveFileCreationArrivesViaWatcher) {
     resetFixture();
-    DirectoryManager dm{EngineBridge::instance()};
+    DirectoryManager dm{m_bridge};
     EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
     ASSERT_TRY_EQ_TIMEOUT(dm.fileCount(), 3UL, 10000);
 
@@ -227,7 +228,7 @@ TEST_F(TestListing, liveFileCreationArrivesViaWatcher) {
 
 TEST_F(TestListing, liveFileDeletionLeavesTheSurvivingRowsInOrder) {
     resetFixture();
-    DirectoryManager dm{EngineBridge::instance()};
+    DirectoryManager dm{m_bridge};
     EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
     ASSERT_TRY_EQ_TIMEOUT(dm.fileCount(), 3UL, 10000);
 
@@ -240,7 +241,7 @@ TEST_F(TestListing, liveFileDeletionLeavesTheSurvivingRowsInOrder) {
 
 TEST_F(TestListing, liveFileModificationKeepsTheMirrorEntryWhole) {
     resetFixture();
-    DirectoryManager dm{EngineBridge::instance()};
+    DirectoryManager dm{m_bridge};
     EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
     ASSERT_TRY_EQ_TIMEOUT(dm.fileCount(), 3UL, 10000);
 
@@ -263,7 +264,7 @@ TEST_F(TestListing, liveFileModificationKeepsTheMirrorEntryWhole) {
 
 TEST_F(TestListing, liveRenameMovesTheSameEntryWithoutChangingItsContent) {
     resetFixture();
-    DirectoryManager dm{EngineBridge::instance()};
+    DirectoryManager dm{m_bridge};
     EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
     ASSERT_TRY_EQ_TIMEOUT(dm.fileCount(), 3UL, 10000);
     const int oldIndex = dm.indexOfFile(m_fixtureDir + "/img2.jpg");
@@ -282,7 +283,7 @@ TEST_F(TestListing, liveRenameMovesTheSameEntryWithoutChangingItsContent) {
     EXPECT_EQ(dm.fileEntryAt(newIndex).contentRevision, old.contentRevision);
     EXPECT_EQ(dm.fileEntryAt(newIndex).name, QStringLiteral("renamed.jpg"));
     EXPECT_EQ(dm.fileEntryAt(newIndex).size, 1UL);
-    assertMirrorMatchesEngineExport(dm);
+    assertMirrorMatchesEngineExport(m_bridge, dm);
 }
 
 TEST_F(TestListing, overwriteRenameReplacesTheListedRow) {
@@ -297,7 +298,7 @@ TEST_F(TestListing, overwriteRenameReplacesTheListedRow) {
         EXPECT_TRUE(f.open(QIODevice::WriteOnly));
         EXPECT_EQ(f.write(QByteArray(7, 'x')), 7);
     }
-    DirectoryManager dm{EngineBridge::instance()};
+    DirectoryManager dm{m_bridge};
     EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
     ASSERT_TRY_EQ_TIMEOUT(dm.fileCount(), 4UL, 10000);
     const int source = dm.indexOfFile(m_fixtureDir + "/over.jpg");
@@ -332,7 +333,7 @@ TEST_F(TestListing, overwriteRenameReplacesTheListedRow) {
     ASSERT_GE(replaced, 0);
     EXPECT_EQ(dm.fileEntryAt(replaced).size, 7UL);
     EXPECT_EQ(dm.fileEntryAt(replaced).id, movingId);
-    assertMirrorMatchesEngineExport(dm);
+    assertMirrorMatchesEngineExport(m_bridge, dm);
 }
 
 // "Decide when the listing lands" used to be a hand-rolled flag in Core
@@ -341,7 +342,7 @@ TEST_F(TestListing, overwriteRenameReplacesTheListedRow) {
 
 TEST_F(TestListing, whenListedFiresWhenTheListingLands) {
     resetFixture();
-    DirectoryManager dm{EngineBridge::instance()};
+    DirectoryManager dm{m_bridge};
     EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
     bool fired = false;
     dm.whenListed(m_fixtureDir, [&fired] {
@@ -360,7 +361,7 @@ TEST_F(TestListing, whenListedIsSupersededByANewerOpen) {
     // A superseded success and a superseded failure must both stay silent.
     // No Qt event-loop pump separates the two requests.
     for(const QString &superseded : {m_fixtureDir, m_fixtureDir + "/missing"}) {
-        DirectoryManager dm{EngineBridge::instance()};
+        DirectoryManager dm{m_bridge};
         QSignalSpy failed(&dm, &DirectoryManager::loadingFailed);
         ASSERT_TRUE(dm.setDirectory(superseded));
         bool staleFired = false;
@@ -389,7 +390,7 @@ TEST_F(TestListing, aReopenOfTheSameDirectoryIsNotSettledUntilItsListingLands) {
     // matter how fast the engine answers; it flips back once the reopen's own
     // listing is applied.
     resetFixture();
-    DirectoryManager dm{EngineBridge::instance()};
+    DirectoryManager dm{m_bridge};
     EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
     ASSERT_TRY_TRUE_TIMEOUT(dm.isSettled(), 10000);
 
@@ -405,7 +406,7 @@ TEST_F(TestListing, whenListedSurvivesAReopenOfTheSameDirectory) {
     // action is waiting for, so superseding it there served nobody. Only
     // actions for OTHER directories are superseded by a newer open.
     resetFixture();
-    DirectoryManager dm{EngineBridge::instance()};
+    DirectoryManager dm{m_bridge};
     EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
     ASSERT_TRY_TRUE_TIMEOUT(dm.isSettled(), 10000);
 
@@ -423,7 +424,7 @@ TEST_F(TestListing, whenListedSurvivesAReopenOfTheSameDirectory) {
 
 TEST_F(TestListing, whenListedCanBeCancelled) {
     resetFixture();
-    DirectoryManager dm{EngineBridge::instance()};
+    DirectoryManager dm{m_bridge};
     EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
     bool fired = false;
     qint64 token = dm.whenListed(m_fixtureDir, [&fired] {
@@ -447,7 +448,7 @@ TEST_F(TestListing, whenListedCanBeCancelled) {
 TEST_F(TestListing, modelFileOperationsRideTheEngineRoundTrip) {
     resetFixture();
     WorkerPool pool(2);
-    DirectoryModel model(pool, EngineBridge::instance());
+    DirectoryModel model(pool, m_bridge);
     EXPECT_TRUE(model.setDirectory(m_fixtureDir));
     ASSERT_TRY_EQ_TIMEOUT(model.listing().fileCount(), 3UL, 10000);
 
@@ -485,7 +486,7 @@ TEST_F(TestListing, modelFileOperationsRideTheEngineRoundTrip) {
 // order put it.)
 TEST_F(TestListing, mirrorStaysAFaithfulProjectionOfTheEngineListing) {
     resetFixture();
-    DirectoryManager dm{EngineBridge::instance()};
+    DirectoryManager dm{m_bridge};
     EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
     ASSERT_TRY_EQ_TIMEOUT(dm.fileCount(), 3UL, 10000);
 
@@ -514,13 +515,13 @@ TEST_F(TestListing, mirrorStaysAFaithfulProjectionOfTheEngineListing) {
     // the pull below is what waits for the event queue to be empty, because
     // nothing before it can.
     ASSERT_TRY_TRUE_TIMEOUT(dm.isSettled(), 10000);
-    assertMirrorMatchesEngineExport(dm);
+    assertMirrorMatchesEngineExport(m_bridge, dm);
 
     // under SIZE sort a metadata change re-seats the entry on the engine
     // side; the mirror must follow the wire index, not its own comparator
     dm.setSortingMode(SORT_SIZE);
     ASSERT_TRY_TRUE_TIMEOUT(dm.isSettled(), 10000); // the resort itself is applied
-    assertMirrorMatchesEngineExport(dm);
+    assertMirrorMatchesEngineExport(m_bridge, dm);
 
     {
         QFile f(m_fixtureDir + "/10.jpg");
@@ -539,7 +540,7 @@ TEST_F(TestListing, mirrorStaysAFaithfulProjectionOfTheEngineListing) {
         QTest::qWait(50);
     if(!reseatLanded) {
         QString diff;
-        mirrorMatchesEngineExport(dm, diff);
+        mirrorMatchesEngineExport(m_bridge, dm, diff);
         const int tenIdx = dm.indexOfFile(tenJpg);
         const int img2Idx = dm.indexOfFile(img2Jpg);
         const quint64 tenSize = tenIdx >= 0 ? dm.fileEntryAt(tenIdx).size : 0;
@@ -553,7 +554,7 @@ TEST_F(TestListing, mirrorStaysAFaithfulProjectionOfTheEngineListing) {
                                         .arg(diff));
     }
     ASSERT_TRY_TRUE_TIMEOUT(dm.isSettled(), 10000);
-    assertMirrorMatchesEngineExport(dm);
+    assertMirrorMatchesEngineExport(m_bridge, dm);
 }
 
 TEST_F(TestListing, aBusyEnginePublishesItsLatestOrderWhenQtCatchesUp) {
@@ -567,7 +568,7 @@ TEST_F(TestListing, aBusyEnginePublishesItsLatestOrderWhenQtCatchesUp) {
     ASSERT_TRUE(resize("b.jpg", 20));
     ASSERT_TRUE(resize("c.jpg", 30));
 
-    auto &bridge = EngineBridge::instance();
+    auto &bridge = m_bridge;
     DirectoryManager mirror(bridge);
     mirror.setSortingMode(SORT_SIZE);
     QStringList openedRows;
@@ -607,23 +608,23 @@ TEST_F(TestListing, aBusyEnginePublishesItsLatestOrderWhenQtCatchesUp) {
     EXPECT_EQ(openedRevision, finalRevision);
     emit bridge.listingChanged();
     EXPECT_EQ(mirror.appliedRevision(), finalRevision);
-    assertMirrorMatchesEngineExport(mirror);
+    assertMirrorMatchesEngineExport(m_bridge, mirror);
 
     ASSERT_TRUE(resize("c.jpg", 5));
     ASSERT_TRY_EQ_TIMEOUT(mirror.fileNameAt(0), QStringLiteral("c.jpg"), 10000);
-    assertMirrorMatchesEngineExport(mirror);
+    assertMirrorMatchesEngineExport(m_bridge, mirror);
 }
 
 TEST_F(TestListing, sortingDuringAnOpenLandsWithTheRequestedOrder) {
     resetFixture();
-    DirectoryManager mirror{EngineBridge::instance()};
+    DirectoryManager mirror{m_bridge};
     mirror.setSortingMode(SORT_NAME);
     EXPECT_TRUE(mirror.setDirectory(m_fixtureDir));
     mirror.setSortingMode(SORT_NAME_DESC);
     ASSERT_TRY_TRUE_TIMEOUT(mirror.isSettled(), 10000);
     EXPECT_EQ(mirror.appliedSortingMode(), SORT_NAME_DESC);
     EXPECT_EQ(mirror.fileNameAt(0), QStringLiteral("img10.jpg"));
-    assertMirrorMatchesEngineExport(mirror);
+    assertMirrorMatchesEngineExport(m_bridge, mirror);
 }
 
 // The path lookups answer from an index rebuilt with every snapshot, no longer
@@ -633,7 +634,7 @@ TEST_F(TestListing, sortingDuringAnOpenLandsWithTheRequestedOrder) {
 // (a row changes its path in place) - and asks for each position by path.
 TEST_F(TestListing, pathLookupsAgreeWithEveryRowAfterOpenResortAndRename) {
     resetFixture();
-    DirectoryManager dm{EngineBridge::instance()};
+    DirectoryManager dm{m_bridge};
     const auto agree = [&](const char *when) {
         for(int i = 0; i < int(dm.fileCount()); ++i) {
             const QString path = dm.filePathAt(i);

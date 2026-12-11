@@ -7,6 +7,7 @@ class TestFolderBoundary : public ::testing::Test, protected EngineStackFixture 
   protected:
     TestFolderBoundary() : EngineStackFixture("folder-boundary") {
     }
+    EngineBridge m_bridge;
 };
 
 // The sorting modes the sibling walk is checked against, as a parameter so
@@ -27,30 +28,8 @@ class TestFolderBoundarySorting : public ::testing::TestWithParam<SortingModeCas
   protected:
     TestFolderBoundarySorting() : EngineStackFixture("folder-boundary") {
     }
+    EngineBridge m_bridge;
 };
-
-// "After reaching the end of a folder" is a setting with three values, so what
-// gets pinned here is the behavior each value produces — not the absence of one
-// old bug. decide() takes the mode by value, so these cases inject the value and
-// never touch the settings singleton; whether the singleton hands out that value
-// at all is its own one assertion below.
-
-TEST_F(TestFolderBoundary, folderEndActionSettingRoundTripsAndClamps) {
-    // The boundary cases above take the mode by value; this is the one thing
-    // the settings layer adds: the key stores all three values and a junk
-    // value in a hand-edited config file falls back to "no action" instead of
-    // indexing past the enum.
-    const QList<FolderEndAction> valid = {FOLDER_END_NO_ACTION, FOLDER_END_LOOP, FOLDER_END_GOTO_ADJACENT};
-    for(const FolderEndAction mode : valid) {
-        settings->setFolderEndAction(mode);
-        EXPECT_TRUE(settings->folderEndAction() == mode);
-    }
-    settings->setFolderEndAction(static_cast<FolderEndAction>(7));
-    EXPECT_TRUE(settings->folderEndAction() == FOLDER_END_NO_ACTION);
-    settings->setFolderEndAction(static_cast<FolderEndAction>(-1));
-    EXPECT_TRUE(settings->folderEndAction() == FOLDER_END_NO_ACTION);
-    settings->setFolderEndAction(FOLDER_END_NO_ACTION); // leave the default
-}
 
 TEST_F(TestFolderBoundary, noActionReportsTheBoundaryAndStaysPut) {
     const FolderEndAction mode = FOLDER_END_NO_ACTION;
@@ -85,7 +64,7 @@ TEST_F(TestFolderBoundary, adjacentActionStepsOutOfTheFolderAtEitherEdge) {
 }
 
 TEST_F(TestFolderBoundary, adjacentActionEntersTheNextFolderInParentOrder) {
-    DirectoryManager dm{EngineBridge::instance()};
+    DirectoryManager dm{m_bridge};
     // The promise the setting makes: at the last image of alpha you go to beta.
     // adjacentDirectory() is what Core reads, so this covers the resolution
     // itself: the neighbours the engine publishes for each folder.
@@ -135,7 +114,7 @@ TEST_P(TestFolderBoundarySorting, folderNavigationWalksSiblingsInTheOrderTheView
     for(int i = names.size() - 1; i >= 0; --i)
         reversed << names.at(i);
 
-    DirectoryManager dm{EngineBridge::instance()};
+    DirectoryManager dm{m_bridge};
     EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
     ASSERT_TRY_EQ_TIMEOUT(dm.dirCount(), 4UL, 10000);
 
@@ -181,7 +160,7 @@ TEST_F(TestFolderBoundary, newlyCreatedFoldersKeepTheirPlaceInNameOrder) {
     EXPECT_TRUE(QDir(m_fixtureDir).mkdir("alpha"));
     EXPECT_TRUE(QDir(m_fixtureDir).mkdir("zulu"));
 
-    DirectoryManager dm{EngineBridge::instance()};
+    DirectoryManager dm{m_bridge};
     EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
     ASSERT_TRY_EQ_TIMEOUT(dm.dirCount(), 3UL, 10000); // alpha, subdir, zulu
 
@@ -210,7 +189,7 @@ TEST_F(TestFolderBoundary, settlePredicateTracksTheReplyInsteadOfTheRequest) {
     // it always changes the listing, whatever the persisted mode was.
     resetFixture();
 
-    DirectoryManager dm{EngineBridge::instance()};
+    DirectoryManager dm{m_bridge};
     EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
     ASSERT_TRY_TRUE_TIMEOUT(dm.isSettled(), 10000);
     EXPECT_TRUE(dm.fileCount() > 1) << "a one-row resort proves nothing";

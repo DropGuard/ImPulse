@@ -35,6 +35,7 @@ class TestPixelHandoff : public ::testing::Test, protected EngineStackFixture {
   protected:
     TestPixelHandoff() : EngineStackFixture("pixel-handoff") {
     }
+    EngineBridge m_bridge;
 
     static std::optional<EngineBridge::EngineEntry> engineEntryFor(EngineBridge &bridge, const QString &path) {
         EngineBridge::Snapshot snapshot;
@@ -112,7 +113,7 @@ TEST_F(TestPixelHandoff, fullPixelsJobRunsOffUiAndBusyLastsThroughQueuedDelivery
     ASSERT_TRUE(writeBigImage(path, "jpg", original));
 
     WorkerPool pool(1);
-    DirectoryModel model(pool, EngineBridge::instance());
+    DirectoryModel model(pool, m_bridge);
     ASSERT_TRUE(model.setDirectory(m_fixtureDir));
     ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(path), 10000);
     testpool::PoolHold hold(pool);
@@ -158,7 +159,7 @@ TEST_F(TestPixelHandoff, cachedFullPixelsHitIsQueuedAndReturnsTheFullImage) {
     ASSERT_TRUE(writeBigImage(path, "jpg", original));
 
     WorkerPool pool(1);
-    DirectoryModel model(pool, EngineBridge::instance());
+    DirectoryModel model(pool, m_bridge);
     ASSERT_TRUE(model.setDirectory(m_fixtureDir));
     ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(path), 10000);
     QSignalSpy ready(&model, &DirectoryModel::imageReady);
@@ -192,7 +193,7 @@ TEST_F(TestPixelHandoff, draftFullPixelsSurviveAnExternalSourceChangeWithoutUiDe
     ASSERT_TRUE(writeBigImage(path, "png", original));
 
     WorkerPool pool(1);
-    DirectoryModel model(pool, EngineBridge::instance());
+    DirectoryModel model(pool, m_bridge);
     ASSERT_TRUE(model.setDirectory(m_fixtureDir));
     ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(path), 10000);
     const quint64 beforeChange = model.listing().fileEntryAt(model.listing().indexOfFile(path)).contentRevision;
@@ -240,7 +241,7 @@ TEST_F(TestPixelHandoff, fullPixelsWaitsBehindEditAndSourceSave) {
     ASSERT_TRUE(writeBigImage(path, "png", QSize(16, 12)));
 
     WorkerPool pool(1);
-    DirectoryModel model(pool, EngineBridge::instance());
+    DirectoryModel model(pool, m_bridge);
     ASSERT_TRUE(model.setDirectory(m_fixtureDir));
     ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(path), 10000);
     testpool::PoolHold hold(pool);
@@ -848,7 +849,7 @@ TEST_F(TestPixelHandoff, aFullPixelsRequestCancelsWhenTheDirectoryEpochChanges) 
     ASSERT_TRUE(writeBigImage(path, "png", QSize(24, 16)));
 
     WorkerPool pool(1);
-    DirectoryModel model(pool, EngineBridge::instance());
+    DirectoryModel model(pool, m_bridge);
     ASSERT_TRUE(model.setDirectory(m_fixtureDir));
     ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(path), 10000);
     testpool::PoolHold hold(pool);
@@ -876,7 +877,7 @@ TEST_F(TestPixelHandoff, aFullPixelsRequestCancelsAfterItsRowIsRenamed) {
     ASSERT_TRUE(writeBigImage(path, "png", QSize(24, 16)));
 
     WorkerPool pool(1);
-    DirectoryModel model(pool, EngineBridge::instance());
+    DirectoryModel model(pool, m_bridge);
     ASSERT_TRUE(model.setDirectory(m_fixtureDir));
     ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(path), 10000);
     testpool::PoolHold hold(pool);
@@ -920,7 +921,7 @@ TEST_F(TestPixelHandoff, aContentRevisionChangeInvalidatesPixelsEvenWhenDiskStam
     const QByteArray originalBytes = readTestFile(path);
 
     WorkerPool pool(1);
-    DirectoryModel model(pool, EngineBridge::instance());
+    DirectoryModel model(pool, m_bridge);
     ASSERT_TRUE(model.setDirectory(m_fixtureDir));
     ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(path), 10000);
     const quint64 originalRevision = model.listing().fileEntryAt(model.listing().indexOfFile(path)).contentRevision;
@@ -970,7 +971,7 @@ TEST_F(TestPixelHandoff, aDeadFullPixelsReceiverGetsNoCallbackAndDoesNotKeepTheM
     ASSERT_TRUE(writeBigImage(path, "png", QSize(24, 16)));
 
     WorkerPool pool(1);
-    DirectoryModel model(pool, EngineBridge::instance());
+    DirectoryModel model(pool, m_bridge);
     ASSERT_TRUE(model.setDirectory(m_fixtureDir));
     ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(path), 10000);
     testpool::PoolHold hold(pool);
@@ -1223,7 +1224,7 @@ TEST_F(TestPixelHandoff, discardingADraftBeforeQueuedPixelsDeliveryCancelsTheSna
     ASSERT_TRUE(writeBigImage(path, "png", QSize(32, 20)));
 
     WorkerPool pool(1);
-    DirectoryModel model(pool, EngineBridge::instance());
+    DirectoryModel model(pool, m_bridge);
     ASSERT_TRUE(model.setDirectory(m_fixtureDir));
     ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(path), 10000);
     ASSERT_TRUE(model.editImage(path, [](std::shared_ptr<const QImage> source) {

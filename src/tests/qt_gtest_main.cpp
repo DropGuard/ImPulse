@@ -1,19 +1,5 @@
-// The one entry point of every GoogleTest binary in this tree.
-//
-// Fifteen binaries used to carry their own copy of the same five lines
-// (offscreen platform, the application object, InitGoogleTest, RUN_ALL_TESTS),
-// and two of them grew a different application type or a pre-run step on the
-// side. Test-wide setup therefore had no home: arming a logging category or a
-// watchdog for "every test" meant editing fifteen files and hoping none was
-// missed. It lives here now, once (the scheduling trail below is the first
-// such setup); the OBJECT library it is built as
-// makes a second gtest main a link error.
-//
-// A binary that needs work before its tests run registers a
-// ::testing::Environment at namespace scope
-// (`const auto *env = ::testing::AddGlobalTestEnvironment(new X);`), which is
-// GoogleTest's documented hook for a shared main. engine_stack_main.cpp is the
-// example.
+// Shared GoogleTest entry point. The OBJECT library makes another main a link
+// error. Suite-wide setup can use ::testing::AddGlobalTestEnvironment.
 //
 // QApplication for every binary, including the ones that construct no widget:
 // the action registry carries QActions, and QAction resolves its private-class

@@ -80,7 +80,11 @@ int main(int argc, char **argv) {
     // argv, all optional: <files> <jpeg-width x jpeg-height> <png-width x png-height> <intervalMs> <flips>
     // Defaults model a photo library; the heavy scenario that stresses the
     // window is e.g. ./flipbench 26 6000 4000 5000 4000 25 15
-    const int fileCount = argc > 1 ? atoi(argv[1]) : 26;
+    const int fileCount = argc > 1 ? QString::fromLocal8Bit(argv[1]).toInt() : 26;
+    if(fileCount <= 0) {
+        qCritical("file count must be a positive integer");
+        return 2;
+    }
     const QSize jpgSize = argc > 3 ? QSize(atoi(argv[2]), atoi(argv[3])) : QSize(3000, 2000);
     const QSize pngSize = argc > 5 ? QSize(atoi(argv[4]), atoi(argv[5])) : QSize(3000, 2000);
     const int interval = argc > 6 ? atoi(argv[6]) : 60;

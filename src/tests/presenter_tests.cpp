@@ -1,6 +1,10 @@
+#include "components/loadpolicycapture.h"
 #include "gtest_qt.h"
 #include <cmath>
 #include <utility>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QApplication>
@@ -12,14 +16,19 @@
 #include "settings.h"
 #include "sharedresources.h"
 #include "components/actionmanager/actionmanager.h"
+#include "components/directorymanager/enginebridge.h"
 #include "components/scriptmanager/scriptmanager.h"
 #include "utils/inputmap.h"
 #include "gui/dialogs/settingsdialog.h"
 
 class TestPresenter : public ::testing::Test {
   protected:
+    void submitThumbnail(Thumbnailer &thumb, std::unique_ptr<ThumbnailerRunnable> job) {
+        thumb.submitThumbnailJob(std::move(job));
+    }
     IsolatedHome m_home;
     coretest::AppSingletons m_singletons;
+    EngineBridge m_bridge;
     QString m_base, m_alpha, m_beta;
 
     void writeImage(const QString &path) {
@@ -75,7 +84,7 @@ TEST_F(TestPresenter, directoryThumbnailsShareImageAcrossRowsAndRequests) {
     settings->setPanelPreviewsSize(96);
 
     WorkerPool pool(2);
-    auto model = std::make_shared<DirectoryModel>(pool, EngineBridge::instance());
+    auto model = std::make_shared<DirectoryModel>(pool, m_bridge);
     ASSERT_TRUE(model->setDirectory(m_base));
     ASSERT_TRY_TRUE_TIMEOUT(model->listing().isSettled(), 10000);
     const int alphaRow = model->listing().indexOfDir(m_alpha);
@@ -134,7 +143,7 @@ TEST_F(TestPresenter, directoryThumbnailsRefreshImageForSizeAndIconColor) {
     settings->setColorScheme(colors);
 
     WorkerPool pool(2);
-    auto model = std::make_shared<DirectoryModel>(pool, EngineBridge::instance());
+    auto model = std::make_shared<DirectoryModel>(pool, m_bridge);
     ASSERT_TRUE(model->setDirectory(m_base));
     ASSERT_TRY_TRUE_TIMEOUT(model->listing().isSettled(), 10000);
     const int alphaRow = model->listing().indexOfDir(m_alpha);
@@ -212,7 +221,7 @@ TEST_F(TestPresenter, directoryThumbnailsRefreshImageForSizeAndIconColor) {
 
 TEST_F(TestPresenter, presenterSetViewTwiceKeepsTheFirstBinding) {
     WorkerPool pool(2);
-    auto model = std::make_shared<DirectoryModel>(pool, EngineBridge::instance());
+    auto model = std::make_shared<DirectoryModel>(pool, m_bridge);
     EXPECT_TRUE(model->setDirectory(m_alpha));
     EXPECT_TRUE(QTest::qWaitFor(
         [&] {
@@ -234,7 +243,7 @@ TEST_F(TestPresenter, presenterSetViewTwiceKeepsTheFirstBinding) {
 
 TEST_F(TestPresenter, presenterDisconnectViewStopsForwardingAndAllowsRebinding) {
     WorkerPool pool(2);
-    auto model = std::make_shared<DirectoryModel>(pool, EngineBridge::instance());
+    auto model = std::make_shared<DirectoryModel>(pool, m_bridge);
     EXPECT_TRUE(model->setDirectory(m_alpha));
     EXPECT_TRUE(QTest::qWaitFor(
         [&] {
@@ -266,7 +275,7 @@ TEST_F(TestPresenter, presenterDisconnectViewStopsForwardingAndAllowsRebinding) 
 
 TEST_F(TestPresenter, presenterUnsetModelKeepsTheViewBinding) {
     WorkerPool pool(2);
-    auto model = std::make_shared<DirectoryModel>(pool, EngineBridge::instance());
+    auto model = std::make_shared<DirectoryModel>(pool, m_bridge);
     EXPECT_TRUE(model->setDirectory(m_alpha));
     EXPECT_TRUE(QTest::qWaitFor(
         [&] {
@@ -284,7 +293,7 @@ TEST_F(TestPresenter, presenterUnsetModelKeepsTheViewBinding) {
     presenter.unsetModel(); // detaches the model, keeps the view on purpose
 
     EXPECT_EQ(proxy.itemCount(), 1); // the binding survived the model swap
-    auto model2 = std::make_shared<DirectoryModel>(pool, EngineBridge::instance());
+    auto model2 = std::make_shared<DirectoryModel>(pool, m_bridge);
     EXPECT_TRUE(model2->setDirectory(m_beta));
     EXPECT_TRUE(QTest::qWaitFor(
         [&] {
@@ -315,7 +324,7 @@ TEST_F(TestPresenter, presenterUnsetModelKeepsTheViewBinding) {
 // the call back into the view rather than by spying on a signal.
 TEST_F(TestPresenter, presenterRoutesThumbnailsAndDragHoverToTheView) {
     WorkerPool pool(2);
-    auto model = std::make_shared<DirectoryModel>(pool, EngineBridge::instance());
+    auto model = std::make_shared<DirectoryModel>(pool, m_bridge);
     EXPECT_TRUE(model->setDirectory(m_alpha));
     EXPECT_TRUE(QTest::qWaitFor(
         [&] {
@@ -398,7 +407,7 @@ TEST_F(TestPresenter, presenterRoutesThumbnailsAndDragHoverToTheView) {
 
 TEST_F(TestPresenter, presenterForwardsDragFromTheView) {
     WorkerPool pool(2);
-    auto model = std::make_shared<DirectoryModel>(pool, EngineBridge::instance());
+    auto model = std::make_shared<DirectoryModel>(pool, m_bridge);
     EXPECT_TRUE(model->setDirectory(m_alpha));
     EXPECT_TRUE(QTest::qWaitFor(
         [&] {
@@ -439,7 +448,7 @@ TEST_F(TestPresenter, presenterForwardsDragFromTheView) {
 // index provenance are pinned by the mirror-contract test.
 TEST_F(TestPresenter, aSizeDrivenMoveKeepsSelectionAndActivationOnTheSameFile) {
     WorkerPool pool(2);
-    auto model = std::make_shared<DirectoryModel>(pool, EngineBridge::instance());
+    auto model = std::make_shared<DirectoryModel>(pool, m_bridge);
     const QDir dir(uniqueDir("size-reorder"));
     const QString selected = dir.filePath("a.png");
     const auto resize = [](const QString &path, qint64 size) {
@@ -474,7 +483,7 @@ TEST_F(TestPresenter, aSizeDrivenMoveKeepsSelectionAndActivationOnTheSameFile) {
 
 TEST_F(TestPresenter, aRenameFollowsTheSelectionEvenInAnUnshownView) {
     WorkerPool pool(2);
-    auto model = std::make_shared<DirectoryModel>(pool, EngineBridge::instance());
+    auto model = std::make_shared<DirectoryModel>(pool, m_bridge);
     const QDir dir(uniqueDir("proxyrename"));
     writeImage(dir.filePath("a.png"));
     writeImage(dir.filePath("b.png"));
@@ -511,7 +520,7 @@ TEST_F(TestPresenter, disconnectViewAfterTheViewDiedIsSafe) {
     // and rebinding to a fresh view still works afterwards
     ThumbnailStrip second;
     presenter.setView(&second);
-    auto model = std::make_shared<DirectoryModel>(pool, EngineBridge::instance());
+    auto model = std::make_shared<DirectoryModel>(pool, m_bridge);
     EXPECT_TRUE(model->setDirectory(m_alpha));
     EXPECT_TRUE(QTest::qWaitFor(
         [&] {
@@ -531,7 +540,7 @@ TEST_F(TestPresenter, disconnectViewAfterTheViewDiedIsSafe) {
 // selected path" then gets none.
 TEST_F(TestPresenter, aCurrentRowThatIsNotSelectedNamesNoPath) {
     WorkerPool pool(2);
-    auto model = std::make_shared<DirectoryModel>(pool, EngineBridge::instance());
+    auto model = std::make_shared<DirectoryModel>(pool, m_bridge);
     const QDir dir(uniqueDir("currentpath"));
     writeImage(dir.filePath("a.png"));
     writeImage(dir.filePath("b.png"));
@@ -551,4 +560,111 @@ TEST_F(TestPresenter, aCurrentRowThatIsNotSelectedNamesNoPath) {
     EXPECT_TRUE(view.selectedRows().isEmpty());
     EXPECT_TRUE(presenter.currentPath().isEmpty()) << "a deselected current row still named a path";
     EXPECT_TRUE(presenter.selectedPaths().isEmpty());
+}
+
+namespace {
+
+struct ThumbnailCompletionGate {
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool entered = false;
+    bool released = false;
+    bool timedOut = false;
+};
+
+class DelayedThumbnailJob : public ThumbnailerRunnable {
+  public:
+    DelayedThumbnailJob(const QString &path, int size, const LoadPolicy &policy, ThumbnailCompletionGate &gate)
+        : ThumbnailerRunnable(nullptr, path, size, false, true, policy), m_gate(gate) {
+    }
+    void run() override {
+        {
+            std::unique_lock<std::mutex> lock(m_gate.mutex);
+            m_gate.entered = true;
+            m_gate.changed.notify_all();
+            m_gate.timedOut = !m_gate.changed.wait_for(lock, std::chrono::seconds(10), [this] {
+                return m_gate.released;
+            });
+        }
+        ThumbnailerRunnable::run();
+    }
+
+  private:
+    ThumbnailCompletionGate &m_gate;
+};
+
+} // namespace
+
+TEST_F(TestPresenter, replacementThumbnailSurvivesAnOlderCanceledCompletion) {
+    WorkerPool pool(2);
+    auto model = std::make_shared<DirectoryModel>(pool, m_bridge);
+    ASSERT_TRUE(model->setDirectory(m_alpha));
+    ASSERT_TRY_TRUE_TIMEOUT(model->listing().isSettled(), 10000);
+    const QString path = QDir(m_alpha).filePath("a.png");
+    ThumbnailStrip view;
+    Thumbnailer thumbnailer(pool);
+    DirectoryPresenter presenter(thumbnailer);
+    presenter.setView(&view);
+    presenter.setModel(model);
+    auto *thumbnails = qobject_cast<ThumbnailModel *>(view.model());
+    ASSERT_NE(thumbnails, nullptr);
+    pool.waitForOwner(PoolOwner::Thumbnailer);
+    thumbnailer.clearTasks();
+    coretest::drainEvents();
+    thumbnails->unloadAll();
+
+    ThumbnailCompletionGate gate;
+    auto release = qScopeGuard([&] {
+        {
+            std::lock_guard<std::mutex> lock(gate.mutex);
+            gate.released = true;
+            gate.changed.notify_all();
+        }
+        pool.waitForOwner(PoolOwner::Thumbnailer);
+    });
+    const int size = static_cast<int>(std::floor(view.thumbnailSize() * qApp->devicePixelRatio()));
+    auto job = std::make_unique<DelayedThumbnailJob>(path, size, captureLoadPolicy(), gate);
+    QSignalSpy oldReport(job.get(), &ThumbnailerRunnable::taskEnd);
+    QSignalSpy ready(&thumbnailer, &Thumbnailer::thumbnailReady);
+    submitThumbnail(thumbnailer, std::move(job));
+    {
+        std::unique_lock<std::mutex> lock(gate.mutex);
+        ASSERT_TRUE(gate.changed.wait_for(lock, std::chrono::seconds(10), [&] {
+            return gate.entered;
+        }));
+    }
+    thumbnailer.clearTasks();
+    const int before = ThumbnailerRunnable::constructionCount().load();
+    thumbnailer.getThumbnailAsync(path, size, false, true);
+    EXPECT_EQ(ThumbnailerRunnable::constructionCount().load(), before + 1)
+        << "the canceled running job must not deduplicate its replacement";
+    // Worker one is still held: only the replacement on worker two can arrive.
+    ASSERT_TRY_EQ_TIMEOUT(ready.count(), 1, 10000);
+    ASSERT_EQ(oldReport.count(), 0);
+    ASSERT_TRUE(thumbnails->isLoaded(0));
+    const auto replacement = thumbnails->rowAt(0).thumbnail;
+    ASSERT_NE(replacement, nullptr);
+    ASSERT_NE(replacement->image(), nullptr);
+    ASSERT_FALSE(replacement->image()->isNull());
+    ASSERT_FALSE(thumbnails->rowAt(0).pixmap.isNull());
+    EXPECT_NE(replacement->info(), QStringLiteral("error"));
+    {
+        std::lock_guard<std::mutex> lock(gate.mutex);
+        gate.released = true;
+        gate.changed.notify_all();
+    }
+    pool.waitForOwner(PoolOwner::Thumbnailer);
+    coretest::drainEvents();
+    ASSERT_EQ(oldReport.count(), 1);
+    const auto canceled = qvariant_cast<std::shared_ptr<Thumbnail>>(oldReport.at(0).at(0));
+    ASSERT_NE(canceled, nullptr);
+    EXPECT_EQ(canceled->info(), QStringLiteral("error"));
+    EXPECT_EQ(ready.count(), 1);
+    EXPECT_TRUE(thumbnails->isLoaded(0));
+    EXPECT_EQ(thumbnails->rowAt(0).thumbnail, replacement);
+    EXPECT_FALSE(thumbnails->rowAt(0).pixmap.isNull());
+    {
+        std::lock_guard<std::mutex> lock(gate.mutex);
+        EXPECT_FALSE(gate.timedOut);
+    }
 }

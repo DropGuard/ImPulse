@@ -363,7 +363,7 @@ TEST_F(TestGuiWidgets, fileReplacementRequestIsNonModalAndDoesNotPumpEvents) {
         Qt::QueuedConnection);
 
     window.requestFileReplacement(QStringLiteral("/from/item.png"), QStringLiteral("/to/item.png"), FILE_TO_FILE, true,
-                                  [&](DialogResult answer) {
+                                  [&](const DialogResult &answer) {
                                       ++replies;
                                       result = std::move(answer);
                                   });
@@ -391,7 +391,7 @@ TEST_F(TestGuiWidgets, fileReplacementRequestIsNonModalAndDoesNotPumpEvents) {
     EXPECT_EQ(queued, 0) << "answering the conflict pumped queued work";
 
     window.requestFileReplacement(QStringLiteral("/from/folder"), QStringLiteral("/to/folder"), DIR_TO_DIR, true,
-                                  [&](DialogResult answer) {
+                                  [&](const DialogResult &answer) {
                                       ++replies;
                                       result = std::move(answer);
                                   });
@@ -406,7 +406,7 @@ TEST_F(TestGuiWidgets, fileReplacementRequestIsNonModalAndDoesNotPumpEvents) {
     EXPECT_FALSE(queued);
 
     window.requestFileReplacement(QStringLiteral("/from/item"), QStringLiteral("/to/dir"), FILE_TO_DIR, true,
-                                  [&](DialogResult answer) {
+                                  [&](const DialogResult &answer) {
                                       ++replies;
                                       result = std::move(answer);
                                   });
@@ -449,7 +449,7 @@ TEST_F(TestGuiWidgets, dismissingFileReplacementDropsStaleReplyAndDestroyCancels
     EXPECT_EQ(replies, 0) << "dismiss left a stale callback connected";
 
     window->requestFileReplacement(QStringLiteral("/from/again"), QStringLiteral("/to/again"), FILE_TO_FILE, false,
-                                   [&](DialogResult answer) {
+                                   [&](const DialogResult &answer) {
                                        ++replies;
                                        EXPECT_TRUE(answer.cancel);
                                    });
@@ -477,18 +477,19 @@ TEST_F(TestGuiWidgets, fileReplacementRepliesMayReenterHideAndDestroyTheirOwner)
     auto window = std::make_unique<MW>(&state);
     int firstReplies = 0;
     int secondReplies = 0;
-    window->requestFileReplacement(
-        QStringLiteral("/from/first"), QStringLiteral("/to/first"), FILE_TO_FILE, false, [&](DialogResult answer) {
-            ++firstReplies;
-            EXPECT_TRUE(answer.yes);
-            window->dismissFileReplacement();
-            window->requestFileReplacement(QStringLiteral("/from/second"), QStringLiteral("/to/second"), FILE_TO_FILE,
-                                           false, [&](DialogResult next) {
-                                               ++secondReplies;
-                                               EXPECT_TRUE(next.cancel);
-                                               window.reset();
-                                           });
-        });
+    window->requestFileReplacement(QStringLiteral("/from/first"), QStringLiteral("/to/first"), FILE_TO_FILE, false,
+                                   [&](const DialogResult &answer) {
+                                       ++firstReplies;
+                                       EXPECT_TRUE(answer.yes);
+                                       window->dismissFileReplacement();
+                                       window->requestFileReplacement(QStringLiteral("/from/second"),
+                                                                      QStringLiteral("/to/second"), FILE_TO_FILE, false,
+                                                                      [&](const DialogResult &next) {
+                                                                          ++secondReplies;
+                                                                          EXPECT_TRUE(next.cancel);
+                                                                          window.reset();
+                                                                      });
+                                   });
     QPointer<FileReplaceDialog> first = activeFileReplacement(*window);
     ASSERT_TRUE(first);
     first->findChild<QPushButton *>(QStringLiteral("yesButton"))->click();
@@ -512,7 +513,7 @@ TEST_F(TestGuiWidgets, fileReplacementCloseEscapeAndExternalDestructionCancel) {
     State state;
     MW window(&state);
     int replies = 0;
-    const auto reply = [&](DialogResult result) {
+    const auto reply = [&](const DialogResult &result) {
         ++replies;
         EXPECT_TRUE(result.cancel);
         EXPECT_FALSE(result.all);
@@ -569,7 +570,7 @@ TEST_F(TestGuiWidgets, fileReplacementInvalidRenameKeepsTheRequestOpen) {
     int replies = 0;
     DialogResult result;
     window.requestFileReplacement(QStringLiteral("/from/item"), QStringLiteral("/to/dir"), FILE_TO_DIR, false,
-                                  [&](DialogResult answer) {
+                                  [&](const DialogResult &answer) {
                                       ++replies;
                                       result = std::move(answer);
                                   });
