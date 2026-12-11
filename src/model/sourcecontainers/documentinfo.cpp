@@ -1,5 +1,6 @@
 #include "documentinfo.h"
 
+#include "utils/metaprobe.h"
 #include "utils/fileoperations.h"
 
 #include <QBuffer>
@@ -15,6 +16,7 @@ bool hasKnownImageMime(const QByteArray &mimeName, const QByteArray &suffix) {
            (mimeName == "audio/x-riff" && suffix == "webp") || mimeName == "image/jxl" || mimeName == "image/avif" ||
            mimeName == "image/bmp";
 }
+
 }
 
 std::optional<DocumentInfo::Source> DocumentInfo::capture(const QString &path, const LoadPolicy &policy) {
@@ -40,7 +42,7 @@ std::optional<DocumentInfo::Source> DocumentInfo::capture(const QString &path, c
     const bool videoSuffix = std::any_of(fileNameMimes.cbegin(), fileNameMimes.cend(), [](const QMimeType &mime) {
         return mime.name().startsWith("video/");
     });
-    // Images recognized by the old MIME branches outrank a video suffix.
+    // Recognized image MIME types outrank a video suffix.
     // Known video MIME/suffixes stay bounded even with playback off and no
     // configured formats; filename-only MIME lookup does not reopen the path.
     if(!hasKnownImageMime(mimeName, suffix) &&
@@ -137,6 +139,15 @@ int DocumentInfo::exifOrientation() const {
 void DocumentInfo::detectFormat(const QByteArray &bytes, const LoadPolicy &policy) {
     if(m_documentType != DocumentType::NONE)
         return;
+    // The Rust probe consumes this same captured buffer; it does not reopen
+    // the source path. Qt still owns MIME/video policy and codec-specific
+    // behavior below.
+    const auto rustProbe = EngineMetaProbe::probeCapturedBytes(bytes);
+    const auto rustAnimatedFor = [&rustProbe](EngineMetaProbe::Format expected) -> std::optional<bool> {
+        if(!rustProbe || rustProbe->format != expected)
+            return std::nullopt;
+        return rustProbe->animated;
+    };
     QMimeDatabase mimeDb;
     m_mimeType = mimeDb.mimeTypeForData(bytes);
     auto mimeName = m_mimeType.name().toUtf8();
@@ -157,17 +168,19 @@ void DocumentInfo::detectFormat(const QByteArray &bytes, const LoadPolicy &polic
         m_documentType = DocumentType::ANIMATED;
     } else if(mimeName == "image/webp" || (mimeName == "audio/x-riff" && suffix == "webp")) {
         m_format = "webp";
-        m_documentType = detectAnimatedWebP(bytes) ? DocumentType::ANIMATED : DocumentType::STATIC;
+        const bool animated = rustAnimatedFor(EngineMetaProbe::Format::WebP).value_or(detectAnimatedWebP(bytes));
+        m_documentType = animated ? DocumentType::ANIMATED : DocumentType::STATIC;
     } else if(mimeName == "image/jxl") {
         m_format = "jxl";
-        m_documentType = detectAnimatedJxl(bytes, policy) ? DocumentType::ANIMATED : DocumentType::STATIC;
+        m_documentType = detectAnimatedJxl(bytes) ? DocumentType::ANIMATED : DocumentType::STATIC;
         if(m_documentType == DocumentType::ANIMATED && !policy.jxlAnimation) {
             m_documentType = DocumentType::NONE;
             qDebug() << "animated jxl is off; skipping file";
         }
     } else if(mimeName == "image/avif") {
         m_format = "avif";
-        m_documentType = detectAnimatedAvif(bytes) ? DocumentType::ANIMATED : DocumentType::STATIC;
+        const bool animated = rustAnimatedFor(EngineMetaProbe::Format::Avif).value_or(false);
+        m_documentType = animated ? DocumentType::ANIMATED : DocumentType::STATIC;
     } else if(mimeName == "image/bmp") {
         m_format = "bmp";
         m_documentType = DocumentType::STATIC;
@@ -184,30 +197,28 @@ void DocumentInfo::detectFormat(const QByteArray &bytes, const LoadPolicy &polic
         else
             m_documentType = DocumentType::STATIC;
     }
-    loadExifOrientation(bytes, policy);
+    loadExifOrientation(bytes);
 }
 
-// dumb apng detector
+// Keep Qt-facing APNG admission within 120 bytes; the general Rust probe uses
+// a larger header window and must not widen this classification policy.
 bool DocumentInfo::detectAPNG(const QByteArray &bytes) {
     return bytes.left(120).contains("acTL");
 }
 
+// Qt MIME can select WebP for a header the stricter Rust magic probe does not
+// recognize. This narrow fallback retains that classification policy.
 bool DocumentInfo::detectAnimatedWebP(const QByteArray &bytes) {
     return bytes.size() > 20 && bytes.mid(12, 4) == "VP8X" && (static_cast<unsigned char>(bytes.at(20)) & 0x02u) != 0;
 }
 
 // TODO avoid creating multiple QImageReader instances
-bool DocumentInfo::detectAnimatedJxl(const QByteArray &bytes, const LoadPolicy &policy) {
+bool DocumentInfo::detectAnimatedJxl(const QByteArray &bytes) {
     QBuffer buffer;
     buffer.setData(bytes);
     buffer.open(QIODevice::ReadOnly);
     QImageReader r(&buffer, "jxl");
-    r.setAllocationLimit(policy.allocationLimitMb);
     return r.supportsAnimation();
-}
-
-bool DocumentInfo::detectAnimatedAvif(const QByteArray &bytes) {
-    return bytes.mid(4, 8) == "ftypavis";
 }
 
 namespace {
@@ -306,11 +317,7 @@ void DocumentInfo::loadExifTags(const QByteArray &bytes) {
         }
     }
 
-    // One handler for both Exiv2 eras. 0.27's BasicError<char> IS Error (a
-    // typedef), so a narrower catch before this one is unreachable and GCC 13
-    // rejects the pair under -Wexceptions; 0.28 removed the BasicError
-    // template entirely, so the branch that used to guard it never compiled
-    // anywhere. Both facts point at the same code: this handler alone.
+    // Exiv2 0.27 and 0.28 expose read failures through this common base.
     catch(Exiv2::Error &e) {
         qDebug() << "Caught Exiv2 exception:\n" << e.what() << "\n";
         return;
@@ -324,7 +331,7 @@ const QMap<QString, QString> &DocumentInfo::getExifTags() const {
     return m_exifTags;
 }
 
-void DocumentInfo::loadExifOrientation(const QByteArray &bytes, const LoadPolicy &policy) {
+void DocumentInfo::loadExifOrientation(const QByteArray &bytes) {
     if(m_documentType == DocumentType::VIDEO || m_documentType == DocumentType::NONE)
         return;
 
@@ -332,7 +339,6 @@ void DocumentInfo::loadExifOrientation(const QByteArray &bytes, const LoadPolicy
     buffer.setData(bytes);
     buffer.open(QIODevice::ReadOnly);
     QImageReader reader(&buffer, m_format.toLatin1());
-    reader.setAllocationLimit(policy.allocationLimitMb);
     if(reader.canRead())
         m_orientation = static_cast<int>(reader.transformation());
 }

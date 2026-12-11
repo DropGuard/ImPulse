@@ -78,12 +78,11 @@ class DocumentInfo {
     // guesses file type from its contents
     // and sets extension
     void detectFormat(const QByteArray &bytes, const LoadPolicy &policy);
-    void loadExifOrientation(const QByteArray &bytes, const LoadPolicy &policy);
+    void loadExifOrientation(const QByteArray &bytes);
     void loadExifTags(const QByteArray &bytes);
     bool detectAPNG(const QByteArray &bytes);
     bool detectAnimatedWebP(const QByteArray &bytes);
-    bool detectAnimatedJxl(const QByteArray &bytes, const LoadPolicy &policy);
-    bool detectAnimatedAvif(const QByteArray &bytes);
+    bool detectAnimatedJxl(const QByteArray &bytes);
     QMap<QString, QString> m_exifTags;
     QMimeType m_mimeType;
 };

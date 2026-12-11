@@ -4,12 +4,11 @@
 
 #include <QBuffer>
 #include <QImageIOHandler>
-#include <QScreen>
 #include <time.h>
 #include <utility>
 
 ImageStatic::ImageStatic(std::unique_ptr<DocumentInfo> _info, QByteArray bytes, bool scaled, const LoadPolicy &policy)
-    : Image(std::move(_info)), m_scaledRequest(scaled), m_allocationLimitMb(policy.allocationLimitMb),
+    : Image(std::move(_info)), m_scaledRequest(scaled), m_scaledDecodeSize(policy.scaledDecodeSize),
       m_bytes(std::move(bytes)) {
     load();
 }
@@ -19,7 +18,7 @@ ImageStatic::~ImageStatic() {
 
 ImageStatic::ImageStatic(const ImageStatic &source, const QString &path, std::shared_ptr<const QImage> pixels)
     : Image(source.m_docInfo->atPath(path)), m_originalSize(source.m_originalSize),
-      m_allocationLimitMb(source.m_allocationLimitMb), m_image(source.m_image), m_imageEdited(std::move(pixels)),
+      m_scaledDecodeSize(source.m_scaledDecodeSize), m_image(source.m_image), m_imageEdited(std::move(pixels)),
       m_display(source.m_display) {
     m_loadAttempted = true;
     m_edited = true;
@@ -55,7 +54,6 @@ void ImageStatic::loadGeneric(const QByteArray &bytes) {
     buffer.setData(bytes);
     buffer.open(QIODevice::ReadOnly);
     QImageReader r(&buffer, m_docInfo->format().toLatin1());
-    r.setAllocationLimit(m_allocationLimitMb);
     // the file's own dimensions, read from the header — available before any
     // pixel decode; the title/info surfaces report these so a tier-2 upgrade
     // never rewrites them. Rotating transformations (EXIF 6/8 arrive as the
@@ -70,9 +68,9 @@ void ImageStatic::loadGeneric(const QByteArray &bytes) {
         // JPEG-only: other formats scale AFTER full decode in Qt, which
         // costs more than it saves (measured: PNG scaled 84ms vs full 46ms).
         QSize orig = r.size();
-        QSize screen = QApplication::primaryScreen()->size() * QApplication::primaryScreen()->devicePixelRatio();
-        if(orig.isValid() && (orig.width() > screen.width() || orig.height() > screen.height())) {
-            r.setScaledSize(orig.scaled(screen, Qt::KeepAspectRatio));
+        if(orig.isValid() && m_scaledDecodeSize.isValid() &&
+           (orig.width() > m_scaledDecodeSize.width() || orig.height() > m_scaledDecodeSize.height())) {
+            r.setScaledSize(orig.scaled(m_scaledDecodeSize, Qt::KeepAspectRatio));
             m_scaledApplied = true;
         }
     }
@@ -104,7 +102,6 @@ void ImageStatic::loadICO(const QByteArray &bytes) {
     buffer.setData(bytes);
     buffer.open(QIODevice::ReadOnly);
     QImageReader r(&buffer, "ico");
-    r.setAllocationLimit(m_allocationLimitMb);
 
     // Match the old icon selection: the FIRST frame of maximum width, not
     // the largest area, and not the last frame visited while enumerating.

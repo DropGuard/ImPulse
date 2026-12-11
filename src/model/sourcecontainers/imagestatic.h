@@ -48,7 +48,7 @@ class ImageStatic : public Image {
     bool m_scaledRequest = false;
     bool m_scaledApplied = false;
     QSize m_originalSize;
-    int m_allocationLimitMb;
+    QSize m_scaledDecodeSize;
     QByteArray m_bytes; // only until load() transfers the capture to its stack
     void load() override;
     std::shared_ptr<const QImage> m_image, m_imageEdited;
