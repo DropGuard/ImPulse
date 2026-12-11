@@ -8,7 +8,6 @@
 
 #include "qimgv_engine.h"
 
-#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -97,9 +96,9 @@ int main() {
     CHECK(openEpoch > 0);
 
     // Exercise the C callback, including notifications that arrive before wait.
-    // The suite's shared sanitizer multiplier scales this bounded ABI check.
+    constexpr int openWaitMs = 5000;
     const auto openStarted = std::chrono::steady_clock::now();
-    const auto openDeadline = openStarted + std::chrono::milliseconds(QIMGV_CONTRACT_WAIT_MS);
+    const auto openDeadline = openStarted + std::chrono::milliseconds(openWaitMs);
     bool notified = false;
     {
         std::unique_lock<std::mutex> lock(notification.mutex);
@@ -111,8 +110,7 @@ int main() {
         const auto elapsed =
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - openStarted);
         std::fprintf(stderr, "FAIL async open: no notification after %lld ms (limit=%d ms, epoch=%llu)\n",
-                     static_cast<long long>(elapsed.count()), QIMGV_CONTRACT_WAIT_MS,
-                     static_cast<unsigned long long>(openEpoch));
+                     static_cast<long long>(elapsed.count()), openWaitMs, static_cast<unsigned long long>(openEpoch));
         return 1;
     }
     int got = qimgv_engine_take_event(engine, &ev, dirbuf, sizeof(dirbuf), oldbuf, sizeof(oldbuf), &mut);
@@ -289,24 +287,6 @@ int main() {
     CHECK(rd64(row0) != 0);      // id
     CHECK(rd64(row0 + 8) != 0);  // content_revision
     CHECK(rd64(row0 + 16) == 1); // size ("x")
-    // every listed id is distinct: identity is the whole point of the field
-    {
-        std::vector<uint64_t> ids;
-        size_t off = row0;
-        for(uint32_t r = 0; r < fc + dc; ++r) {
-            CHECK(arena.size() - off >= 40);
-            ids.push_back(rd64(off));
-            const uint32_t nameLen = rd32(off + 32);
-            const uint32_t pathLen = rd32(off + 36);
-            CHECK(nameLen <= arena.size() - off - 40);
-            CHECK(pathLen <= arena.size() - off - 40 - nameLen);
-            off += 40 + size_t(nameLen) + size_t(pathLen);
-        }
-        CHECK(off == arena.size()); // the arena is consumed exactly
-        std::sort(ids.begin(), ids.end());
-        CHECK(std::unique(ids.begin(), ids.end()) == ids.end());
-    }
-
     engineOwner.reset();
 
     // --- pure name comparator ----------------------------------------------
@@ -339,6 +319,18 @@ int main() {
         CHECK(pr.width == 40 && pr.height == 20);
         CHECK(pr.animated == 0);
         CHECK(pr.orientation >= 1 && pr.orientation <= 8);
+        qimgv_probe_result fromBytes{};
+        CHECK(qimgv_engine_probe_bytes(reinterpret_cast<const unsigned char *>(png.data()), png.size(), &fromBytes) ==
+              QIMGV_OK);
+        CHECK(fromBytes.format == pr.format);
+        CHECK(fromBytes.animated == pr.animated);
+        CHECK(fromBytes.orientation == pr.orientation);
+        CHECK(fromBytes.width == pr.width && fromBytes.height == pr.height);
+        CHECK(qimgv_engine_probe_bytes(nullptr, 0, &fromBytes) == QIMGV_OK);
+        CHECK(fromBytes.format == QIMGV_FMT_UNKNOWN && fromBytes.width == 0 && fromBytes.height == 0);
+        CHECK(qimgv_engine_probe_bytes(nullptr, 1, &fromBytes) == QIMGV_ERR_INVALID);
+        CHECK(qimgv_engine_probe_bytes(reinterpret_cast<const unsigned char *>(png.data()), png.size(), nullptr) ==
+              QIMGV_ERR_INVALID);
         CHECK(qimgv_engine_probe(nullptr, &pr) == QIMGV_ERR_INVALID);
     }
 

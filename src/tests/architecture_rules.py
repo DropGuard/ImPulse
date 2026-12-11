@@ -16,12 +16,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tree_scope  # noqa: E402  (needs the path above first)
 
 def sources():
-    # The roots come from tree_scope, shared with the format rule: naming
-    # only the main root used to miss plugins/.
-    # root-relative, which is what every rule below was written against
-    # ('widgets/gui/overlays/x.cpp', 'app/core.h', 'tests/...'). The plugin files arrive
-    # as 'player_mpv/src/x.cpp' — no rule's prefix matches them, so they are
-    # scanned by the vocabulary rules without changing their meaning.
+    # Share source roots with the format rule and yield paths relative to src.
+    # Plugin paths remain available to vocabulary checks without matching the
+    # layer-specific prefixes below.
     for path, rel in tree_scope.sources(repo_relative=False):
         yield path, rel
 
@@ -31,38 +28,18 @@ def text_of(path):
 failures = []
 scanned = {}
 
-# R1 (the widget tree never sees the engine bridge), R3 (nothing opens a file
-# under engine/ but the C ABI header), R16 (the widget tree does not include
-# core.h) and the include half of R17 retired to the build: each layer is a
-# directory and an include root, a layer compiles against only the roots
-# LAYER_ROOTS (layer_roots.py) allows it, and a header outside them is "No such
-# file or directory", through any chain of headers. R20 below refuses the
-# spellings that go around the roots.
+# R1, R3, R16 and the include half of R17 are enforced by layer include roots
+# and compile checks (LAYER_ROOTS / LAYER_COMPILE). R20 rejects include
+# spellings that bypass those roots.
 
-# Rule 2: the engine's C ABI has a fixed set of authorized speakers. Anything
-# else that names it must join this list consciously: that review is the
-# point of the rule. Including the header is a compile error outside
-# qimgv_engine_access (its include directory is PRIVATE there, and
-# LAYER_ROOTS pins that no other layer has it); what is left here is the
-# vocabulary, which no include check sees.
-#
-# The rule used to look ONLY at #include lines, which is a check on one door
-# and not on the room: the FFI type reached other files through a PUBLIC
-# HEADER instead, as a parameter and a member of EngineHandle. R2 saw nothing,
-# because nothing included qimgv_engine.h. Two changes close that:
-#
-#   (a) the type is erased from enginebridge.h (the handle stores void* and
-#       adopts through void*, so the header names no FFI symbol and no FFI
-#       type), and
-#   (b) this rule now refuses any mention of the FFI vocabulary outside the
-#       allowlist — a qimgv_engine_* call, a qimgv_engine* type, an
-#       #include — in ANY file, header or source. A future leak through a
-#       header fails here by name instead of passing unseen.
-#
-# Comments count as mentions on purpose: a header that documents "takes a
-# qimgv_engine*" is teaching the next reader to write one.
+# Rule 2 limits engine C ABI references to its bridge and utility adapters.
+# Header-root checks catch direct includes; this vocabulary scan also catches
+# exposed FFI types and transitive references in public headers and comments.
 ALLOWED_FFI_CALLERS = {
     'engine_access/components/directorymanager/enginebridge.cpp',
+    'engine_adapters/utils/pngtext.cpp',
+    'engine_adapters/utils/fileprimitives.cpp',
+    'engine_adapters/utils/metaprobe.cpp',
 }
 # the FFI vocabulary as it appears in code or prose: the type name in any form,
 # its functions, and the header
@@ -79,12 +56,113 @@ for path, rel in sources():
                             "(add to ALLOWED_FFI_CALLERS only after review; prefer hiding it "
                             "behind an owner type)")
 
-# R4 (code off the UI thread never reads settings) retired to the runtime:
-# settings.cpp routes every access to its three QSettings objects through
-# uiThreadOnly, which is a qFatal off the UI thread. The text rule scanned nine
-# hand-listed files for `settings->`; the guard covers every caller. Measured:
-# the whole suite makes no off-thread access, and a read planted in
-# LoaderRunnable::run died with "QSettings touched off the UI thread".
+# R4 is enforced at runtime by Settings' UI-thread guard on every accessor.
+
+# Rule 22 is a file-level discipline, not thread/call-graph analysis:
+# capture ambient settings/display state at the UI dispatch boundary; worker
+# files consume values, even in constructors that happen to run on the UI thread.
+# The value header has no capture API. The model still has a shared include
+# root, so a compiler boundary cannot keep jobs from including the new dispatch
+# header. Restrict capture vocabulary/includes to dispatch .cpp files plus the
+# API itself, across ALL production sources (including shared headers). This
+# also prevents transitive re-export through the value/backend headers.
+# The runtime guard still checks the actual thread of captureLoadPolicy callers.
+# Keep Qt's process-global allocation-limit setter in main.cpp, before workers
+# start. Scan ALL production files for that setter, not just the worker scope.
+# Tests can inspect the setter; comments and literals are not API use.
+_R22_NON_CODE = re.compile(
+    r'(?P<header>^[ \t]*#[ \t]*include[ \t]*"[^"\n]*")'
+    r'|R"(?P<delimiter>[^ ()\\\t\r\n]{0,16})\(.*?\)(?P=delimiter)"'
+    r'|"(?:\\[\s\S]|[^"\\])*"'
+    r"|(?<![\w])(?:u8|[uUL])?'(?:\\[\s\S]|[^'\\\n])*'"
+    r'|/\*.*?\*/|//(?:\\\n|[^\n])*(?:\n|$)', re.S | re.M)
+
+
+def _r22_code(text):
+    # One lexical pass: comment markers inside literals are not comments.
+    # Spaces preserve token boundaries and newlines preserve diagnostics.
+    return _R22_NON_CODE.sub(
+        lambda m: m.group(0) if m.group('header') else re.sub(r'[^\n]', ' ', m.group(0)), text)
+
+
+# The inventory is a reviewable minimum, not an allowlist: convention-matching
+# new jobs/workers are scanned automatically and printed too. Missing inventory
+# entries fail, so a move/rename cannot silently shrink the existing coverage.
+R22_WORKER_STEMS = (
+    'model/components/editjob',
+    'model/components/fullpixelsjob',
+    'image_backend/components/imageexportjob',
+    'model/components/savejob',
+    'model/components/loader/loaderrunnable',
+    'model/components/scaler/scalerrunnable',
+    'model/components/thumbnailer/thumbnailerrunnable',
+    'image_backend/components/workerpool/workerpool',
+)
+R22_REQUIRED_WORKERS = {stem + ext for stem in R22_WORKER_STEMS for ext in ('.cpp', '.h')}
+WORKER_CAPTURE_FILES = re.compile(r'(?:runnable|job|worker|workerpool)\.(?:cpp|h|hpp)$')
+R22_CAPTURE_OWNERS = {
+    'model/components/loadpolicycapture.h',
+    'model/components/loadpolicycapture.cpp',
+    'model/components/directorymodel.cpp',
+    'model/components/thumbnailer/thumbnailer.cpp',
+    'model/components/fullpixelscoordinator.cpp',
+}
+_R22_CAPTURE = re.compile(r'\bcaptureLoadPolicy\b|\bloadpolicycapture\.h\b')
+_R22_GUI = re.compile(r'\b(?:qGuiApp|qApp|QScreen|QGuiApplication)\b')
+_R22_SETTER = re.compile(r'\bsetAllocationLimit\s*\(')
+
+# Exercise the lexer and predicates together: prose must not trip the rule,
+# while real calls after literals/comments and in inactive branches still do.
+for snippet, expected in (
+    ('captureLoadPolicy(); QScreen *s; reader.setAllocationLimit(1);', (True, True, True)),
+    ('#include "components/loadpolicycapture.h"', (True, False, False)),
+    ('auto capture = &captureLoadPolicy;', (True, False, False)),
+    ('// captureLoadPolicy() QScreen setAllocationLimit(1)\n', (False, False, False)),
+    ('/* QScreen */ "captureLoadPolicy()"; R"tag(setAllocationLimit(1))tag";', (False, False, False)),
+    ('"https://host/\\\"QScreen"; QGuiApplication::primaryScreen();', (False, True, False)),
+    ("'\\\"'; captureLoadPolicy();", (True, False, False)),
+    ('#if 0\nreader.setAllocationLimit(1);\n#endif', (False, False, True)),
+    ('#include "QScreen"', (False, True, False)),
+    ('/*\n#include "QScreen"\n*/', (False, False, False)),
+    ("L'QScreen';", (False, False, False)),
+):
+    code = _r22_code(snippet)
+    actual = tuple(bool(rule.search(code)) for rule in (_R22_CAPTURE, _R22_GUI, _R22_SETTER))
+    if actual != expected:
+        failures.append(f'R22 scanner self-check failed: {snippet!r}: {actual} != {expected}')
+
+r22_workers = set()
+r22_capture_owners = set()
+for key in ('R22.capture', 'R22.gui', 'R22.allocation'):
+    scanned[key] = 0
+for path, rel in sources():
+    if rel.startswith('tests/'):
+        continue
+    code = _r22_code(text_of(path))
+    if rel in R22_CAPTURE_OWNERS:
+        r22_capture_owners.add(rel)
+    scanned['R22.allocation'] += 1
+    scanned['R22.capture'] += 1
+    worker = rel in R22_REQUIRED_WORKERS or WORKER_CAPTURE_FILES.search(rel)
+    if worker:
+        r22_workers.add(rel)
+        scanned['R22.gui'] += 1
+    for rule, enabled, reason in (
+        (_R22_CAPTURE, rel not in R22_CAPTURE_OWNERS, 'capture API outside request dispatch — backend/shared headers expose only LoadPolicy values'),
+        (_R22_GUI, worker, 'worker borrows GUI state — carry display values in the request'),
+        (_R22_SETTER, rel != 'main.cpp', 'allocation limit write outside startup owner — keep the process-global setter in main.cpp'),
+    ):
+        hit = rule.search(code) if enabled else None
+        if hit:
+            line = code.count('\n', 0, hit.start()) + 1
+            failures.append(f'R22 {rel}:{line}: {reason}')
+for missing in sorted(R22_CAPTURE_OWNERS - r22_capture_owners):
+    failures.append(f'R22 capture owner missing: {missing} — update the dispatch boundary after a move/rename')
+if not r22_workers:
+    failures.append('R22 cannot run: worker scope is empty')
+for missing in sorted(R22_REQUIRED_WORKERS - r22_workers):
+    failures.append(f'R22 worker inventory missing: {missing} — update the scope after a move/rename')
+print('R22 worker scope (' + str(len(r22_workers)) + ' files): ' + ', '.join(sorted(r22_workers)))
 
 # Rule 5: both sides of the ABI assert the same layout. qimgv_engine.h pins the
 # by-value structs with QIMGV_PIN, lib.rs mirrors the numbers with size_of/
@@ -132,20 +210,74 @@ if not any(f.startswith('R5 cannot run') for f in failures):
         elif c[key] != r[key]:
             failures.append(f"R5 ABI layout disagrees: {where} is {c[key]} in qimgv_engine.h, {r[key]} in lib.rs")
 
-# Rule 6 (no class re-declares an ancestor's signal) retired to clazy's
-# overridden-signal check, which the lint gate already runs (level1): it reads
-# the AST instead of guessing class bodies from header text, and a new hit is a
-# NEW family that fails `lint.py --gate`. Measured before retiring: planting
-# the historical playbackFinished re-declaration in VideoPlayerInitProxy (src/)
-# and in VideoPlayerMpv (plugins/) failed the gate in both places, exactly
-# where this rule fired. Why it matters is unchanged: a re-declared signal is
-# a different signal, so a connection through &Base::sig receives nothing.
+# The C header and Rust FFI constants are maintained in different languages.
+# Rust compile-time assertions below the FFI constants already pin them to the
+# backend values, so this check covers only the remaining header/FFI seam.
+FILE_RESULT_HEADER = HEADER
+FILE_RESULT_FFI = os.path.join(ROOT, 'engine/qimgv-engine-ffi/src/lib.rs')
+FILE_RESULT_NAMES = (
+    'SUCCESS', 'DESTINATION_FILE_EXISTS', 'DESTINATION_DIR_EXISTS',
+    'SOURCE_NOT_WRITABLE', 'DESTINATION_NOT_WRITABLE', 'SOURCE_DOES_NOT_EXIST',
+    'DESTINATION_DOES_NOT_EXIST', 'DIRECTORY_NOT_EMPTY', 'NOTHING_TO_DO',
+    'SOURCE_NOT_REMOVED', 'OTHER_ERROR',
+)
+try:
+    result_header = text_of(FILE_RESULT_HEADER)
+    result_ffi = text_of(FILE_RESULT_FFI)
+    header_table = {
+        name: int(value) for name, value in re.findall(
+            r'QIMGV_FILE_RESULT_(\w+)\s*=\s*(\d+)', result_header)
+    }
+    ffi_table = {
+        name: int(value) for name, value in re.findall(
+            r'QIMGV_FILE_RESULT_(\w+):\s*c_int\s*=\s*(\d+)', result_ffi)
+    }
+    scanned['R23'] = 2
+    for name in FILE_RESULT_NAMES:
+        values = (header_table.get(name), ffi_table.get(name))
+        if any(value is None for value in values):
+            failures.append(f'R23 file result code missing from header/FFI: {name}')
+        elif len(set(values)) != 1:
+            failures.append(f'R23 file result code disagrees for {name}: header/FFI={values}')
+except OSError as error:
+    failures.append(f'R23 cannot read the header/FFI file result code contract: {error}')
 
-# R7 (only applySnapshot touches the mirror vectors mutably) retired: it was
-# a class's own invariant, not a boundary between parts. The vectors are
-# private to DirectoryManager, every reader is a const member (the compiler
-# refuses a write there), and applySnapshot is the one non-const member that
-# names them. The header says so beside the members.
+# Operation selectors cross the same boundary as result codes. The Rust FFI
+# constants are compile-time pinned to the backend repr(i32) enums; compare the
+# C header to those constants here, and the C++ adapter enum to the header with
+# static_asserts in fileprimitives.cpp.
+FILE_OPERATION_FFI = os.path.join(ROOT, 'engine/qimgv-engine-ffi/src/file_ops.rs')
+FILE_OPERATION_NAMES = (
+    'DISPLACE_RENAME_NO_REPLACE', 'DISPLACE_BACKUP', 'DISPLACE_RESTORE',
+    'TRANSFER_COPY', 'TRANSFER_MOVE', 'TRANSFER_RENAME',
+    'TRANSFER_LEGACY_COPY_REMOVE_MOVE', 'TRANSFER_LEGACY_COPY_TO_DIRECTORY',
+)
+try:
+    operation_header = text_of(HEADER)
+    operation_ffi = text_of(FILE_OPERATION_FFI)
+    # Keep category in the key, matching the C constants without a second
+    # string table that could accidentally conflate names across enum families.
+    header_table = {
+        f'{category}_{name}': int(value) for category, name, value in re.findall(
+            r'QIMGV_FILE_(DISPLACE|TRANSFER)_(\w+)\s*=\s*(\d+)', operation_header)
+    }
+    ffi_table = {f'{category}_{name}': int(value) for category, name, value in re.findall(
+        r'pub const QIMGV_FILE_(DISPLACE|TRANSFER)_(\w+): c_int\s*=\s*(\d+)', operation_ffi)}
+    scanned['R24'] = 2
+    for name in FILE_OPERATION_NAMES:
+        values = (header_table.get(name), ffi_table.get(name))
+        if any(value is None for value in values):
+            failures.append(f'R24 file operation code missing from header/FFI: {name}')
+        elif len(set(values)) != 1:
+            failures.append(f'R24 file operation code disagrees for {name}: header/FFI={values}')
+except OSError as error:
+    failures.append(f'R24 cannot read the file operation code contract: {error}')
+
+# Rule 6 is covered by Clazy's AST-based overridden-signal check in the full
+# lint profile. A re-declared signal is distinct from its base member.
+
+# R7 is enforced by DirectoryManager's private snapshot vectors: mutation is
+# confined to its snapshot application path.
 
 # Rule 8: the settings table is the only description of a setting's bounds.
 # A raw QSettings read of a key the table declares bypasses the row's junk and
@@ -202,23 +334,12 @@ if table_valid and os.path.exists(settings_path):
                 failures.append(f"R8 table key read raw: settings.cpp:{lineno} uses \"{key}\" "
                                 "through QSettings directly — go through load/store and its row")
 
-# R9 (the process has one Thumbnailer, Core's) retired to the runtime: the
-# Thumbnailer constructor counts live instances and a second one is a qFatal,
-# however it is spelled. The text rule only saw `Thumbnailer name;` and missed
-# new and make_unique. Measured: a second instance planted in presenter_tests
-# died with "Thumbnailer: a second instance while one is alive".
+# R9's single-Thumbnailer invariant is enforced by the runtime constructor guard.
 
-# R10 (the syscall shells' function inventory) retired: a new helper does
-# not imply a new decision, and decisions can move into an existing function
-# without changing its name. The inventory blocked harmless decomposition
-# while proving no purity boundary. watcher_tests and watcher_apply_tests
-# exercise decisions; watcher_live_tests exercises the native shell; miri.sh
-# selects its pure suites and verifies its race detector with race_arm.
+# R10's function-name inventory was replaced by watcher behavior tests; helper
+# names are not a stable architecture boundary.
 
-# Rule 11: keyboard policy is a closed list of doors. Every keyPressEvent
-# override must live in ALLOWED_KEY_DOORS — a new door outside the list is
-# exactly how the up-arrow fit-width easter egg stayed invisible for years:
-# it intercepted keys before the action system, in a door no reader suspected.
+# Rule 11 keeps key handling within the reviewed keyboard-policy entry points.
 ALLOWED_KEY_DOORS = {
     'widgets/gui/contextmenu.cpp',                   # popup: item navigation, no forwarding
     'widgets/gui/folderview/foldergridview.cpp',     # widget-standard grid navigation
@@ -241,10 +362,8 @@ for path, rel in sources():
     if '::keyPressEvent(' in text_of(path) and rel not in ALLOWED_KEY_DOORS:
         failures.append(f"R11 unauthorized key door: {rel} (add to ALLOWED_KEY_DOORS only after review)")
 
-# Rule 11b: the ShortcutOverride veto is the same door, new hinges. A surface
-# that handles QEvent::ShortcutOverride decides which keys reach QShortcutMap —
-# a claim outside this list is a second easter-egg hatch: it can silently
-# suppress every binding in the table, from a door no reader suspected.
+# Rule 11b keeps ShortcutOverride claims within the same reviewed policy
+# boundary as keyPressEvent handlers.
 ALLOWED_OVERRIDE_DOORS = {
     'widgets/gui/overlays/saveconfirmoverlay.cpp',   # the walk/view/exit keys are the prompt's to consume
     'widgets/gui/overlays/copyoverlay.cpp',          # digits 1-9 are its per-destination hotkeys
@@ -265,34 +384,13 @@ for path, rel in sources():
         failures.append(f"R11b unauthorized ShortcutOverride claim: {rel} (add to ALLOWED_OVERRIDE_DOORS "
                         "only after review)")
 
-# R12 (every registered action is connected, and every connectAction names a
-# registered action) retired to the runtime. The first half is
-# core_nav_tests' everyRegisteredActionIsConnectedByCore: it builds a Core and
-# asks the registry which names connectAction wired, so it holds however the
-# calls are written (measured: dropping prevImage's connectAction failed it by
-# name). The second half is connectAction's own qFatal, which every windowed
-# suite's Core construction runs.
-# R12b (every default binding names a registered action) and R12c (the global
-# table shares no key with a scope table) retired to the compiler: both tables
-# in actions_table.h are constexpr, and static_asserts there walk them. Measured
-# before retiring: a typo'd action name, a grid binding on a global key, and a
-# global "Return" against the grid's "Enter" each failed the build, naming the
-# kDefaultBindings row (11, 81, 36).
+# R12 action registration is checked by Core tests and connectAction's runtime
+# guard. Default binding names and scope collisions are compile-time assertions
+# beside the tables in actions_table.h.
 
-# Rule 13: no suite spawns itself. The per-unit process isolation the hand-
-# written slot_harness used to provide (QProcess re-launching the suite once per
-# unit, plus a re-entry guard against the 2026-11-16 fork bomb) is now the test
-# framework's: gtest_discover_tests registers every TEST_F as its own ctest
-# entry, so each test function already gets a private process — and with it a
-# private TSan thread registry, the reason the harness existed at all.
-#
-# The failure mode the old harness guarded against is not gone, it changed
-# owner: a suite that relaunches its own executable from inside a test re-enters
-# that test and spawns again, unbounded. GoogleTest never does that on its own,
-# so the rule is a plain absence check on the one thing that can re-enter a
-# test — QCoreApplication::applicationFilePath, the suite's own binary.
-# QProcess itself stays legal: thumbnailer_tests starts `sleep`/`ping` to pin
-# waitForProcess against a real child.
+# Rule 13 rejects tests that spawn their own executable and recursively
+# re-enter the suite. gtest_discover_tests gives each case a private process;
+# QProcess remains valid for launching helper processes.
 for path, rel in sources():
     if not rel.startswith('tests/'):
         continue
@@ -302,17 +400,11 @@ for path, rel in sources():
     scanned['R13'] = scanned.get('R13', 0) + 1
     failures.append(f"R13 self-spawn: {rel} launches its own executable "
                     "(QCoreApplication::applicationFilePath) — a test that re-runs the "
-                    "suite re-enters itself and spawns again (the 2026-11-16 fork bomb). "
+                    "suite re-enters itself and spawns again. "
                     "Per-test process isolation is gtest_discover_tests' job now")
 
-# Rule 14: no QTest assertion macro in a GoogleTest translation unit, in ANY
-# preprocessor branch. gtest_qt.h undefs and #pragma-GCC-poison's them, which
-# is the primary guard — but poison is a preprocessor-time check on code that
-# is actually preprocessed, and the branches that matter most are the ones
-# THIS platform does not compile: a `#ifdef Q_OS_WIN` block reached for QSKIP
-# and the Linux-green build never saw it (2026-11-20, thumbnail_store_tests).
-# The same blindness would hit a Windows-only QVERIFY. So the rule is textual:
-# the macro names may appear in a comment, never as code.
+# Rule 14 rejects QTest assertions in GoogleTest sources in every preprocessor
+# branch; header poison only sees code enabled on the current platform.
 POISONED_MACROS = re.compile(r'\b(QVERIFY2?|QCOMPARE|QFAIL|QSKIP|QEXPECT_FAIL|QTRY_VERIFY2?|QTRY_COMPARE'
                              r'|QTRY_VERIFY_WITH_TIMEOUT|QTRY_VERIFY2_WITH_TIMEOUT|QTRY_COMPARE_WITH_TIMEOUT)\b')
 for path, rel in sources():
@@ -330,10 +422,7 @@ for path, rel in sources():
             break
     scanned['R14'] = scanned.get('R14', 0) + 1
 
-# R15 (only thumbnailwindow.cpp may delete, addItem or removeItem a
-# ThumbnailWidget) is gone with what it guarded: the thumbnail views are
-# QListViews over a model now, and a row is data, not a scene item with a
-# lifetime of its own.
+# Thumbnail views are QListViews over a model; rows are data, not scene items.
 
 # R17 controller boundary, the name half: the controllers Core composes, and
 # the selection query they share, name neither MW nor Core in code; they see
@@ -369,22 +458,11 @@ for path in r17_files:
         if named:
             failures.append(f"R17 a controller names {named.group(1)}: {rel}:{lineno} — ask through a seam instead")
 
-# R19 (one gtest main) retired to the build: qimgv_gtest_main is an OBJECT
-# library linked into every gtest binary, so a second main is a duplicate
-# symbol at link time (measured: a main appended to crop_tests.cpp failed the
-# link with "multiple definition of `main'"). A shared main that stops calling
-# RUN_ALL_TESTS registers no case, and TEST_ENV_REACHES_EVERY_CASE rejects
-# zero discovery files or zero discovered cases.
+# R19 is enforced by the shared OBJECT-library test main and the discovery and
+# environment checks in TEST_ENV_REACHES_EVERY_CASE.
 
-# R20 an include names its header from an include root, never around the roots.
-# Include direction is the build's: each layer is a directory and an include
-# root, and LAYER_ROOTS pins which roots each layer compiles against. The
-# compiler then holds it on every include line except three spellings that do
-# not go through a root: a "../" segment walks out of the file's own directory
-# into another layer, an absolute path names any file, and a macro hides the
-# name from every reader. Measured on afe18ec9: base/settings.cpp including
-# "../widgets_api/gui/dialogs/dialogresult.h" compiled. tests/ is out of scope:
-# the suites are not a layer, they link the whole stack.
+# R20 rejects relative traversal, absolute and macro includes that bypass the
+# project include roots. Tests are not production layers and link the stack.
 R20_INCLUDE = re.compile(r'^\s*#\s*include\b\s*(?:"([^"]*)"|<([^>]*)>|(\S.*))')
 
 
