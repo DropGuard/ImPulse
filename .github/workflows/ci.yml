@@ -49,9 +49,9 @@ jobs:
     # 18, and an Exiv2 0.27 that rejected API the code uses. None of that is
     # about the code — it was the runner, and this runner exists.
     #
-    # Keep the distro Qt/analysis baseline, but select the same pinned Clang24
-    # and compiler-rt as local Linux presets. Formatter/tidy stay at 21 until
-    # their diagnostic baselines are deliberately migrated.
+    # Keep the distro Qt/analysis baseline, but select the same signed-index
+    # LLVM 24 package set as local Linux presets. Formatter/tidy stay at 21
+    # until their diagnostic baselines are deliberately migrated.
     runs-on: ubuntu-26.04
     env:
       # Full Qt, naming and bugprone rules run before every merge and release.
@@ -68,7 +68,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential ninja-build cmake file python3-venv curl ca-certificates \
+            build-essential ninja-build cmake file python3-venv curl ca-certificates gnupg gpgv \
             libxml2-16 libffi8 libedit2 libz3-4 libzstd1 liblzma5 libtinfo6 \
             qt6-base-dev qt6-tools-dev libqt6svg6-dev libgl1-mesa-dev libxkbcommon-dev \
             libopencv-dev libexiv2-dev libmpv-dev libgtest-dev libgmock-dev \
@@ -124,7 +124,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential ninja-build cmake file python3-venv curl ca-certificates \
+            build-essential ninja-build cmake file python3-venv curl ca-certificates gnupg gpgv \
             libxml2-16 libffi8 libedit2 libz3-4 libzstd1 liblzma5 libtinfo6 \
             qt6-base-dev qt6-tools-dev libqt6svg6-dev libgl1-mesa-dev libxkbcommon-dev \
             libopencv-dev libexiv2-dev libmpv-dev libgtest-dev libgmock-dev \

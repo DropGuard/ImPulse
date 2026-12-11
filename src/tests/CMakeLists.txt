@@ -341,7 +341,7 @@ set_tests_properties(ANALYSIS_POLICY PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIM
 # Skips (77) without the tools required by the lint gate.
 add_test(NAME LINT_DRIVER
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/lint_driver_test.py)
-set_tests_properties(LINT_DRIVER PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT ${QIMGV_TEST_TOOL_TIMEOUT})
+set_tests_properties(LINT_DRIVER PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT ${QIMGV_TEST_LINT_DRIVER_TIMEOUT})
 
 # Real Clazy/tidy module coverage, shared owned headers and frontend failures.
 add_test(NAME CLANG_BUNDLE

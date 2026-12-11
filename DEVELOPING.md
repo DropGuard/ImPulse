@@ -29,18 +29,23 @@ The `linux`, `asan` and `miri` presets select `clang-24` / `clang++-24`.
 On Ubuntu 26.04 x86_64, install the matched compiler and compiler-rt snapshot:
 
 ```bash
-sudo apt install curl ca-certificates libxml2-16 libffi8 libedit2 libz3-4 \
+sudo apt install curl ca-certificates gnupg gpgv libxml2-16 libffi8 libedit2 libz3-4 \
                  libzstd1 liblzma5 libtinfo6
 bash scripts/install-llvm.sh
-source "${XDG_DATA_HOME:-$HOME/.local/share}/toolchains/llvm-24-acd5a4509fc9/env.sh"
+source "${XDG_DATA_HOME:-$HOME/.local/share}/toolchains/llvm-24/env.sh"
 clang++-24 --version
 ```
 
-The installer pins package versions and SHA-256 hashes from the signed
-[apt.llvm.org](https://apt.llvm.org/) repository and writes `toolchain-evidence.txt`.
-It accepts an alternate install root as its first argument; source that root's
-`env.sh`. Its LLVM libraries are scoped to compiler/symbolizer processes.
-This is a development snapshot containing the
+The installer verifies apt.llvm.org's signed `InRelease` with the pinned
+repository-key fingerprint, checks the package-index digest from that release,
+then selects all six LLVM 24 packages from one amd64 index entry set and checks
+their versions, sizes and SHA-256 hashes before extraction. This follows the
+repository's current LLVM 24 snapshot because apt.llvm.org rotates old package
+files out of its pool; the recorded `toolchain-evidence.txt` captures the exact
+release, package hashes and compiler/runtime used for a build. It accepts an
+alternate install root as its first argument; source that root's `env.sh`. Its
+LLVM libraries are scoped to compiler/symbolizer processes. The selected build
+contains the
 [`pthread_clockjoin_np` interceptor fix](https://github.com/llvm/llvm-project/commit/60cd43d2cecff2b9ca9bf6c45bccadb878f545d7).
 Other hosts need a matched toolchain with that fix; the installer rejects
 unsupported hosts. Do not substitute a newer sanitizer runtime using

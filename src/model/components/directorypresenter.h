@@ -42,6 +42,9 @@ class DirectoryPresenter : public QObject {
         // so disconnectView can sever them all by sender+receiver without a
         // second list of signatures to keep in agreement
     }
+    // Headless Core clients can provide selection semantics without creating
+    // the QWidget tree. This non-QObject view has no event or signal legs.
+    void setView(IDirectoryView *newView);
     void setModel(std::shared_ptr<DirectoryModel> newModel);
     void unsetModel();
 

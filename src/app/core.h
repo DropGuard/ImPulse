@@ -73,6 +73,9 @@ class Core : public QObject, public INavigationHost {
         // optional: only tests exercising crop flows need to provide one —
         // toggleCropPanel guards on it, everything else never touches it
         ICropSurface *crop = nullptr;
+        // Optional borrowed selection view for headless folder-selection
+        // clients; it must outlive Core and has no widget event connections.
+        IDirectoryView *directoryView = nullptr;
         // optional display sink: headless tests record immutable full pixels;
         // production opens the window-parented PrintDialog when this is empty
         std::function<void(std::shared_ptr<const QImage>, const QString &)> showPrint;

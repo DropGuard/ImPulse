@@ -9,6 +9,13 @@ DirectoryPresenter::DirectoryPresenter(Thumbnailer &_thumbnailer, QObject *paren
     connect(&m_thumbnailer, &Thumbnailer::thumbnailReady, this, &DirectoryPresenter::onThumbnailReady);
 }
 
+void DirectoryPresenter::setView(IDirectoryView *newView) {
+    if(m_view)
+        return;
+    m_view = newView;
+    populateView();
+}
+
 void DirectoryPresenter::unsetModel() {
     if(m_model)
         disconnect(&m_model->listing(), &DirectoryManager::listingChanged, this, &DirectoryPresenter::syncRows);

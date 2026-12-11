@@ -12,6 +12,9 @@ math(EXPR QIMGV_TEST_DISCOVERY_TIMEOUT "15 * ${QIMGV_TEST_TIMEOUT_MULTIPLIER}")
 
 set(QIMGV_TEST_RULE_TIMEOUT 30)
 set(QIMGV_TEST_TOOL_TIMEOUT 60)
+# The driver launches multiple real Clazy/tidy/cppcheck passes; on the Windows
+# CI runner it can take 56s without suite-level contention.
+set(QIMGV_TEST_LINT_DRIVER_TIMEOUT 120)
 set(QIMGV_TEST_COMPILE_TIMEOUT 120)
 # Three real Qt analysis passes compare split, automatic and explicit modes.
 set(QIMGV_TEST_BUNDLE_TIMEOUT 180)

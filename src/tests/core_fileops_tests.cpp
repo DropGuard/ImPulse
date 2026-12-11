@@ -90,6 +90,48 @@ struct CoreShutdownProbeState {
     int liveDependencyChecks = 0;
 };
 
+class SelectionDirectoryView final : public IDirectoryView {
+  public:
+    QList<int> selected;
+
+    void populate(int rows) override {
+        m_rows = rows;
+    }
+    void applyRows(const QList<DirectoryViewRow> &rows) override {
+        m_rows = rows.size();
+        selected.erase(std::remove_if(selected.begin(), selected.end(),
+                                      [this](int row) {
+                                          return row < 0 || row >= m_rows;
+                                      }),
+                       selected.end());
+    }
+    void setThumbnail(int, std::shared_ptr<Thumbnail>) override {
+    }
+    void select(QList<int> rows) override {
+        selected = std::move(rows);
+    }
+    void select(int row) override {
+        selected = {row};
+    }
+    void focusOn(int) override {
+    }
+    void focusOnSelection() override {
+    }
+    int currentRow() const override {
+        return selected.isEmpty() ? -1 : selected.constFirst();
+    }
+    QList<int> selectedRows() const override {
+        return selected;
+    }
+    void setDirectoryPath(QString) override {
+    }
+    void setDragHover(int) override {
+    }
+
+  private:
+    int m_rows = 0;
+};
+
 class CoreShutdownProbeJob final : public PoolJob {
   public:
     explicit CoreShutdownProbeJob(std::shared_ptr<CoreShutdownProbeState> state) : m_state(std::move(state)) {
@@ -661,16 +703,21 @@ TEST_F(TestCoreFileOps, singleAndBatchRemovalNeverShowProgressAndReportTheirOutc
                 writeImage(QDir(dir).filePath("b.png"));
             coretest::FakeInteractions ui;
             coretest::FakeOverlayHost overlays;
+            coretest::RecordingView view;
+            SelectionDirectoryView folderView;
             Core::Deps deps;
+            deps.headless = true;
             deps.ui = &ui;
             deps.overlays = &overlays;
+            deps.view = &view;
+            deps.directoryView = &folderView;
             Core subject(deps);
             subject.setUserInteractions(&ui);
             ASSERT_TRUE(subject.loadPath(QDir(dir).filePath("a.png")));
             ASSERT_TRY_TRUE_TIMEOUT(subject.isSettled(), 10000);
             if(count == 2) {
                 subject.enableFolderView();
-                subject.mainWindow()->getFolderView()->select(QList<int>{0, 1});
+                folderView.selected = {0, 1};
                 ASSERT_EQ(subject.selection().currentSelection().size(), 2);
             }
 
@@ -725,16 +772,21 @@ TEST_F(TestCoreFileOps, failedRemovalReportsAnOverlayWithoutProgress) {
             for(const auto &source : std::as_const(ui.sources))
                 writeImage(source);
             coretest::FakeOverlayHost overlays;
+            coretest::RecordingView view;
+            SelectionDirectoryView folderView;
             Core::Deps deps;
+            deps.headless = true;
             deps.ui = &ui;
             deps.overlays = &overlays;
+            deps.view = &view;
+            deps.directoryView = &folderView;
             Core subject(deps);
             subject.setUserInteractions(&ui);
             ASSERT_TRUE(subject.loadPath(ui.sources.constFirst()));
             ASSERT_TRY_TRUE_TIMEOUT(subject.isSettled(), 10000);
             if(count == 2) {
                 subject.enableFolderView();
-                subject.mainWindow()->getFolderView()->select(QList<int>{0, 1});
+                folderView.selected = {0, 1};
                 ASSERT_EQ(subject.selection().currentSelection().size(), 2);
             }
             if(trash)

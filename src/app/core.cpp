@@ -63,6 +63,8 @@ Core::Core(const Deps &deps)
         m_ui = deps.ui;
         m_overlays = deps.overlays;
         m_view = deps.view;
+        if(deps.directoryView)
+            m_folderViewPresenter.setView(deps.directoryView);
         m_ownedDialogs = std::make_unique<DialogHost>(nullptr, nullptr);
         m_dialogs = m_ownedDialogs.get();
         m_crop = deps.crop; // optional: only crop-flow tests provide one
