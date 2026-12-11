@@ -35,6 +35,8 @@ concurrency:
 jobs:
   windows-clang64:
     runs-on: windows-latest
+    env:
+      LINT_PROFILE: full
     defaults:
       run:
         shell: msys2 {0}
@@ -136,23 +138,11 @@ jobs:
             cargo --version
             python --version
           } > build/windows-clang64/dist/windows-build-environment.txt
-      # the lint gate's per-TU verdict cache (build/windows-clang64/.lint-cache): LINT alone
-      # was 378s of the suites step on this runner. Same pattern as ccache —
-      # the key carries the commit, restore-keys falls back to the newest
-      # cache from this workflow. lint.py hashes the TU and its depfile
-      # headers into the key, so a stale restore can never answer for a file
-      # that moved.
-      - name: lint cache
-        uses: actions/cache@v4
-        with:
-          path: build/windows-clang64/.lint-cache
-          key: lint-cache-${{ runner.os }}-clang64-${{ hashFiles('.github/workflows/windows-ci.yml') }}-${{ github.sha }}
-          restore-keys: |
-            lint-cache-${{ runner.os }}-clang64-${{ hashFiles('.github/workflows/windows-ci.yml') }}-
       - name: configure
         run: |
           ccache --set-config=max_size=2G
           cmake --preset windows-clang64 -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DLINT_TESTS=ON "-DLINT_PROFILE=$LINT_PROFILE" \
             -DQIMGV_PACKAGE_NATIVE_TEST=ON
       - name: build, suites and gates
         run: cmake --build --preset check-windows-clang64 --parallel "$(nproc)"

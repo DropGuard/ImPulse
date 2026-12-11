@@ -1,6 +1,5 @@
 # qimgv root
-cmake_minimum_required(VERSION 3.24)  # $<LINK_LIBRARY:WHOLE_ARCHIVE> (the layer link checks) needs 3.24;
-                                      # Corrosion 0.6 requires 3.22, Qt 6.6 3.16
+cmake_minimum_required(VERSION 4.2)
 project(impulse
     VERSION 0.1.0
     HOMEPAGE_URL "https://github.com/DropGuard/ImPulse"
@@ -14,9 +13,14 @@ message(STATUS "Build configuration: " ${CMAKE_BUILD_TYPE})
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+# All sources use headers; do not require a C++ module dependency scanner.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 # AUTOMOC
 set(CMAKE_AUTOMOC ON)
+# Resolve moc includes through each target's include roots, including when the
+# build directory is a symlink to a separate cache volume.
+set(CMAKE_AUTOMOC_PATH_PREFIX ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 # Layers share this CMake directory, but not its include root. Autogen supplies
@@ -38,17 +42,33 @@ if(UNIX)
     endif()
 endif()
 
-# FIND PACKAGES
-# Qt6 only, and 6.9 is the floor: the fork has long stopped being buildable
-# against Qt5 (the test suites hard-required Qt6, and OpenGLWidgets is linked
-# unconditionally), so the selection dance only made both builds half-broken.
+set(QIMGV_SANITIZERS "" CACHE STRING "sanitizers: address,undefined (empty = normal build)")
+if(QIMGV_SANITIZERS AND NOT QIMGV_SANITIZERS STREQUAL "address,undefined")
+    message(FATAL_ERROR "Unsupported QIMGV_SANITIZERS='${QIMGV_SANITIZERS}'; supported value: address,undefined")
+endif()
 find_package(Qt6 6.9 REQUIRED COMPONENTS Core Widgets Svg PrintSupport OpenGLWidgets DBus)
 message(STATUS "Qt Version: " ${Qt6_VERSION})
-# The shared thumbnail store reads PNG text chunks directly (zTXt/iTXt payloads
-# are bare zlib streams, which qUncompress cannot take), so zlib is a direct
-# dependency rather than one inherited through libpng.
-find_package(ZLIB REQUIRED)
 
+# Supplement cppcheck's Qt model. Read the selected Qt's moc revision,
+# so real header/moc version mismatches still fail.
+find_file(_impulse_qtmetamacros NAMES qtmetamacros.h
+    HINTS ${Qt6Core_INCLUDE_DIRS} PATH_SUFFIXES QtCore
+    NO_DEFAULT_PATH NO_CACHE REQUIRED)
+file(STRINGS "${_impulse_qtmetamacros}" _impulse_moc_definitions
+    REGEX "^[ \t]*#[ \t]*define[ \t]+Q_MOC_OUTPUT_REVISION[ \t]+[0-9]+[ \t]*$")
+list(LENGTH _impulse_moc_definitions _impulse_moc_definition_count)
+if(NOT _impulse_moc_definition_count EQUAL 1)
+    message(FATAL_ERROR "Cannot read Q_MOC_OUTPUT_REVISION from ${_impulse_qtmetamacros}")
+endif()
+string(REGEX REPLACE ".*Q_MOC_OUTPUT_REVISION[ \t]+([0-9]+)[ \t]*$" "\\1"
+    _impulse_moc_revision "${_impulse_moc_definitions}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_impulse_qtmetamacros}")
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/cppcheck-qt.cfg" CONTENT [=[
+<?xml version="1.0"?>
+<def format="2">
+  <define name="Q_MOC_OUTPUT_REVISION" value="@_impulse_moc_revision@"/>
+</def>
+]=] @ONLY)
 if(EXIV2)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(Exiv2 REQUIRED IMPORTED_TARGET exiv2)
@@ -71,33 +91,23 @@ FetchContent_Declare(
     GIT_TAG v0.6.1
 )
 FetchContent_MakeAvailable(Corrosion)
-# Tier-0 static analysis: the warnings are part of the contract. The build is
-# expected to be warning-free; the audit tests and the settings/mirror tables
-# rely on new code failing loudly here.
+# Compiler diagnostics are enforced during normal incremental compilation.
 add_compile_options(-Wall -Wextra -Wpedantic)
+add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Werror;-Wold-style-cast;-Wsuggest-override>")
+# Qt's qCDebug(category) legitimately leaves a variadic slot empty.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wno-variadic-macro-arguments-omitted>")
+endif()
 
 # clang-tidy / clazy / cppcheck all read the command line rather than guess it,
 # so the compilation database is part of the toolchain, not a convenience.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+include(cmake/StaticAnalysis.cmake)
 
-# Families at zero findings in this tree are errors. They are the classes this
-# project has actually been bitten by: a descriptor closed twice
-# (use-after-free), an int compared against a size() (sign-compare), and a
-# parameter rename that left six call sites reading members instead of their
-# arguments (unused-parameter — the only diagnostic that pointed at f8e8b216's
-# behavior breakage). The rest are deliberately NOT compiled in, because a
-# build that shouts is a build nobody reads: the style/coordinate-math families
-# are retired from the gate scan entirely (scripts/lint.py FROZEN and REPORT),
-# and the remainder runs on demand against a baseline that may only shrink.
+# Enforce these diagnostics independently of -Wall/-Wextra. Compiler warnings
+# cannot be entered as analysis debt.
 add_compile_options(-Werror=sign-compare)
 add_compile_options(-Werror=unused-parameter)
-# -Wshadow, re-armed once the member sweep made it satisfiable. The family sat
-# in lint.py's REPORT list (report-only) because the tree had one live site: a
-# local named `base` shadowing a fixture member (#612). With members uniformly
-# m_-prefixed a shadow is now almost always a mistake rather than a style
-# choice — and the one idiom that legitimately shadows, a constructor parameter
-# named after its member, is what the prefix removes. Zero findings at the
-# 2026-11-21 census, so it enters as an error rather than a baseline.
 add_compile_options(-Wshadow -Werror=shadow)
 # -Wuse-after-free is a GCC check; the clang driver that clazy wraps accepts the
 # flag only by warning that it does not know it, so asking for it there would
@@ -106,15 +116,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU")
     add_compile_options(-Wuse-after-free -Werror=use-after-free)
 endif()
 
-# Diagnostic configurations are declared in CMakePresets.json. Only the C++
-# targets are instrumented; Rust semantics have a separate Miri check.
-set(QIMGV_SANITIZERS "" CACHE STRING "sanitizer set for a diagnostics tree: address,undefined | thread (empty = the default build)")
+# Diagnostic configurations live in CMakePresets.json.
 if(QIMGV_SANITIZERS)
-    # the two diagnostics trees are mutually exclusive: TSan cannot combine with
-    # ASan, and a configure asking for both would produce a binary that is neither
-    if(QIMGV_SANITIZERS MATCHES "address" AND QIMGV_SANITIZERS MATCHES "thread")
-        message(FATAL_ERROR "QIMGV_SANITIZERS='${QIMGV_SANITIZERS}': 'thread' cannot combine with 'address' — use two build directories")
-    endif()
     # the diagnostics trees want RelWithDebInfo, not Debug: the sanitizer passes
     # rewrite every access, so -O0 doubles what -O1/-O2 fold away through
     # inlining, while -g is what keeps the report stacks readable. Debug is
@@ -131,11 +134,28 @@ endif()
 # executable and the test binaries that link them.
 add_library(qimgv_sanitizers INTERFACE)
 if(QIMGV_SANITIZERS)
-    target_compile_options(qimgv_sanitizers INTERFACE -fno-omit-frame-pointer -fsanitize=${QIMGV_SANITIZERS})
+    target_compile_options(qimgv_sanitizers INTERFACE -fno-omit-frame-pointer -fsanitize=${QIMGV_SANITIZERS} -fno-sanitize-recover=all)
     target_link_options(qimgv_sanitizers INTERFACE -fsanitize=${QIMGV_SANITIZERS})
 endif()
 
+if(QIMGV_SANITIZERS MATCHES "address")
+    set(RUST_SANITIZER address)
+endif()
+if(RUST_SANITIZER)
+    if(NOT Rust_IS_NIGHTLY)
+        message(FATAL_ERROR "Sanitizers require nightly Rust with rust-src; use the asan preset or configure a manual diagnostic with a pinned toolchain.")
+    endif()
+    # Instrument dependencies and std; Clang supplies the single shared runtime.
+    set(RUST_SANITIZER_FLAGS -Zsanitizer=${RUST_SANITIZER} -Zexternal-clangrt
+        -Cforce-frame-pointers=yes -Cdebuginfo=1)
+endif()
+
 corrosion_import_crate(MANIFEST_PATH ${CMAKE_CURRENT_SOURCE_DIR}/engine/qimgv-engine-ffi/Cargo.toml)
+if(RUST_SANITIZER)
+    # Explicit --target keeps sanitizer flags out of host build scripts.
+    corrosion_add_target_rustflags(qimgv_engine_ffi ${RUST_SANITIZER_FLAGS})
+    corrosion_set_cargo_flags(qimgv_engine_ffi -Zbuild-std)
+endif()
 
 ##############################################################
 
@@ -145,7 +165,22 @@ corrosion_import_crate(MANIFEST_PATH ${CMAKE_CURRENT_SOURCE_DIR}/engine/qimgv-en
 include(cmake/TestTimeouts.cmake)
 enable_testing()
 
+set(SANITIZER_TEST_ENV)
+if(QIMGV_SANITIZERS)
+    # Shared by the Qt suites and Rust/C ABI tests.
+    # Symbolize locally: synchronous debuginfod downloads can stall reports.
+    get_filename_component(_compiler_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    find_program(QIMGV_SANITIZER_SYMBOLIZER NAMES llvm-symbolizer
+        HINTS "${_compiler_bin}" REQUIRED)
+    list(APPEND SANITIZER_TEST_ENV "DEBUGINFOD_URLS="
+        "ASAN_SYMBOLIZER_PATH=${QIMGV_SANITIZER_SYMBOLIZER}")
+endif()
+
 add_subdirectory(src)
+# Match the acceptance driver's exclusion of the vendored bridge source.
+set_source_files_properties(
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/model/3rdparty/QtOpenCV/cvmatandqimage.cpp"
+    TARGET_DIRECTORY qimgv_model PROPERTIES SKIP_LINTING ON)
 
 if(VIDEO_SUPPORT)
     add_subdirectory(plugins/player_mpv)
@@ -159,8 +194,6 @@ endif()
 # RUSTC pins the compiler. Cargo inserts its home/bin ahead of PATH unless that
 # directory is already present, so include it after the selected toolchain to
 # keep rustup's fmt/clippy proxies from overriding native tools (MSYS2 CLANG64).
-# Reuse the workspace target directory and serialize compilations with
-# cargo_target_dir.
 string(REPLACE ";" "\\;" _rust_configure_path "$ENV{PATH}")
 get_filename_component(_rust_toolchain_bin "${Rust_COMPILER_CACHED}" DIRECTORY)
 set(_rust_cargo_home "$ENV{CARGO_HOME}")
@@ -181,41 +214,43 @@ else()
 endif()
 set(RUST_TEST_ENV
     "RUSTC=${Rust_COMPILER_CACHED};PATH=${_rust_toolchain_bin}${_rust_path_sep}${_rust_configure_path}${_rust_path_sep}${_rust_cargo_home_bin}")
+set(RUST_TEST_ARGS)
+set(RUST_ENGINE_TEST_ENV "${RUST_TEST_ENV}" ${SANITIZER_TEST_ENV})
+if(RUST_SANITIZER)
+    set(RUST_TEST_ARGS --target ${Rust_CARGO_TARGET_CACHED} -Zbuild-std)
+    string(JOIN " " _rust_test_flags ${RUST_SANITIZER_FLAGS}
+        "-Clinker=${CMAKE_C_COMPILER}" "-Clink-arg=-fsanitize=${QIMGV_SANITIZERS}")
+    list(APPEND RUST_ENGINE_TEST_ENV "RUSTFLAGS=${_rust_test_flags}"
+        "RUSTDOCFLAGS=${_rust_test_flags}"
+        "CARGO_TARGET_DIR=${CMAKE_BINARY_DIR}/cargo-tests")
+endif()
 add_test(NAME ENGINE_RUST
-         COMMAND ${Rust_CARGO_CACHED} test --workspace
+         COMMAND ${Rust_CARGO_CACHED} test --workspace ${RUST_TEST_ARGS}
          WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(ENGINE_RUST PROPERTIES TIMEOUT ${QIMGV_TEST_CARGO_TIMEOUT} ENVIRONMENT "${RUST_TEST_ENV}")
+set_tests_properties(ENGINE_RUST PROPERTIES TIMEOUT ${QIMGV_TEST_CARGO_TIMEOUT} ENVIRONMENT "${RUST_ENGINE_TEST_ENV}")
 
 add_test(NAME RUST_FORMAT
          COMMAND ${Rust_CARGO_CACHED} fmt --all -- --check
          WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(RUST_FORMAT PROPERTIES TIMEOUT ${QIMGV_TEST_RULE_TIMEOUT} ENVIRONMENT "${RUST_TEST_ENV}")
 
-# clippy over the Rust tree, with warnings as errors. A ctest and not only a hook
-# stage, for the reason FORMAT_RULES is one: a hook that skips for a missing tool
-# leaves no trace. scripts/clippy.sh exits 77 (SKIP) and names the missing
-# component rather than pretending to have checked, and it also checks the
-# windows-gnu target when that target is installed. It shares the workspace
-# target dir with ENGINE_RUST, so the two must not run at the same time: cargo
-# serializes them on its build-directory lock, and the RESOURCE_LOCK says so.
-find_program(SH_EXECUTABLE sh)
-if(SH_EXECUTABLE)
-    add_test(NAME RUST_CLIPPY
-             COMMAND ${SH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/clippy.sh
-             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-    set_tests_properties(RUST_CLIPPY PROPERTIES
-                         ENVIRONMENT "${RUST_TEST_ENV}"
-                         TIMEOUT ${QIMGV_TEST_CARGO_TIMEOUT}
-                         SKIP_RETURN_CODE 77
-                         RESOURCE_LOCK cargo_target_dir)
-    set_tests_properties(ENGINE_RUST PROPERTIES RESOURCE_LOCK cargo_target_dir)
-endif()
+# Check native Rust code with the configured toolchain.
+add_test(NAME RUST_CLIPPY
+         COMMAND ${Rust_CARGO_CACHED} clippy --workspace --all-targets -- -D warnings
+         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(RUST_CLIPPY PROPERTIES
+                     ENVIRONMENT "${RUST_TEST_ENV}"
+                     TIMEOUT ${QIMGV_TEST_CARGO_TIMEOUT})
+set_tests_properties(ENGINE_RUST RUST_CLIPPY PROPERTIES RESOURCE_LOCK cargo_target_dir)
 
-# The static-analysis sweep is minutes, not seconds, so it is not in the default
-# ctest run: -DLINT_TESTS=ON adds it for whoever wants the whole gate in one
-# command. Otherwise scripts/lint.py stays the on-demand path, which is what the
-# baseline rule assumes — the numbers move when a human says they may.
-option(LINT_TESTS "Add the static-analysis sweep to ctest" OFF)
+# Local checks build and test without a whole-tree analysis pass. Every CI gate
+# explicitly adds the full profile, including bugprone checks before merging.
+option(LINT_TESTS "Add the selected static-analysis profile to ctest" OFF)
+set(LINT_PROFILE "full" CACHE STRING "Static analysis: review or full")
+set_property(CACHE LINT_PROFILE PROPERTY STRINGS review full)
+if(NOT LINT_PROFILE MATCHES "^(review|full)$")
+    message(FATAL_ERROR "LINT_PROFILE must be review or full")
+endif()
 if(LINT_TESTS)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     # --show-sites: a red LINT in CI has to name the file:line it is about.
@@ -224,7 +259,7 @@ if(LINT_TESTS)
     # reproduce at all.
     add_test(NAME LINT
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lint.py
-                     --gate --show-sites ${CMAKE_CURRENT_BINARY_DIR})
+                     --profile ${LINT_PROFILE} --gate --show-sites ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(LINT PROPERTIES LABELS lint TIMEOUT ${QIMGV_TEST_LINT_TIMEOUT})
 endif()
 

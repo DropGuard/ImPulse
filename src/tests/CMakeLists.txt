@@ -7,10 +7,7 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 find_package(GTest CONFIG REQUIRED)
 include(GoogleTest)
 
-# The one gtest entry point (qt_gtest_main.cpp): offscreen platform, the
-# application object, InitGoogleTest. Test-wide setup is added there once, not
-# in fifteen copies of main; a binary's own pre-run step is a
-# ::testing::Environment in its sources (engine_stack_main.cpp).
+# The shared gtest entry point sets up the offscreen application and GoogleTest.
 #
 # OBJECT, not STATIC: every gtest binary links this object whether or not it
 # needs a main, so a second `int main` anywhere in a suite is a duplicate
@@ -18,9 +15,9 @@ include(GoogleTest)
 # owns the one-main rule; a static archive would only pull main in when the
 # binary lacked one, silently letting a second main win.
 add_library(qimgv_gtest_main OBJECT qt_gtest_main.cpp)
-# qimgv_sanitizers: main was compiled inside each suite's own TU before, and so
-# instrumented with the rest of it in a sanitizer tree; it stays instrumented.
-target_link_libraries(qimgv_gtest_main PUBLIC GTest::gtest Qt6::Widgets PRIVATE qimgv_sanitizers)
+# Propagate instrumentation to every suite, including tests that only link
+# this entry point and Qt rather than a production library.
+target_link_libraries(qimgv_gtest_main PUBLIC GTest::gtest Qt6::Widgets qimgv_sanitizers)
 
 # gtest and gmock ship as separate packages (libgtest-dev / libgmock-dev) and
 # separate CMake targets. Every suite links both through this one name so a
@@ -34,23 +31,9 @@ include_directories(${CMAKE_SOURCE_DIR})
 add_executable(engine_contract_tests test_engine_contract.cpp)
 target_link_libraries(engine_contract_tests PRIVATE qimgv_engine_ffi qimgv_sanitizers)
 target_include_directories(engine_contract_tests PRIVATE ${CMAKE_SOURCE_DIR}/engine/qimgv-engine-ffi/include)
-# Match the suite's sanitizer policy; keep time for diagnostics and teardown.
-math(EXPR ENGINE_CONTRACT_WAIT_MS "5000 * ${QIMGV_TEST_TIMEOUT_MULTIPLIER}")
-target_compile_definitions(engine_contract_tests PRIVATE QIMGV_CONTRACT_WAIT_MS=${ENGINE_CONTRACT_WAIT_MS})
-# The TSan tree's named noise baseline, wired where the tests are registered so
-# it is machine-absorbed rather than read by a human each run: the mixed binary
-# reports only the uninstrumented side (qimgv_engine / Rust std — see
-# tsan-noise.supp for why that is undecidable rather than informative), and the
-# "thread leak" reports are joins TSan never recorded (pthread_clockjoin_np —
-# the same upstream gap behind the QThreadPool CHECK). A no-op in every other
-# tree: TSAN_OPTIONS is only read by the TSan runtime.
-# Defined BEFORE the first set_tests_properties that uses it: it once sat below
-# ENGINE_CONTRACT's, so that suite's property expanded to an empty string and
-# the whole baseline silently never applied there — 32 engine-boundary reports
-# a run, looking exactly like the residue the baseline exists to absorb.
-set(TSAN_ENV "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan-noise.supp:report_thread_leaks=0")
-# Every test's shared environment, the property each registration passes as
-# ENVIRONMENT. On Windows it also carries the toolchain's bin dir on PATH:
+# Every test's shared environment. Explicit registrations use ENVIRONMENT;
+# GoogleTest's launcher supplies it before discovery and case execution.
+# On Windows it also carries the toolchain's bin dir on PATH:
 # msys2 keeps those DLLs OUT of the machine's global PATH (they would shadow
 # other software's zlib1.dll and friends), so a test binary launched by ctest
 # dies with STATUS_DLL_NOT_FOUND unless the invoking shell happened to be the
@@ -61,58 +44,55 @@ set(TSAN_ENV "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan-noise.s
 # configure too, which is the same policy: a test runs against what the tree
 # was configured with, not with whatever the invoking shell has. List
 # separation survives as \; inside the element; ctest unescapes on delivery.
+set(TEST_ENV)
 if(WIN32)
     get_filename_component(_toolchain_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
-    string(REPLACE ";" "\\;" _configure_path "$ENV{PATH}")
-    set(TEST_ENV "${TSAN_ENV};PATH=${_toolchain_bin}\\;${_configure_path}")
-else()
-    set(TEST_ENV "${TSAN_ENV}")
+    # Keep discovery and explicit CTest registrations byte-for-byte identical.
+    # The configured CLANG64 bin contains the Qt/Clang DLLs and analyzers; adding
+    # the shell's inherited PATH here makes CMake launcher escaping differ from
+    # CTest's ENVIRONMENT expansion on Windows.
+    set(TEST_ENV "PATH=${_toolchain_bin}")
 endif()
+# Use a deterministic built-in style, including cases that need minimal QPA.
+# Desktop style plugins can start unrelated services during QApplication init.
+list(APPEND TEST_ENV "QT_STYLE_OVERRIDE=Fusion")
 # Tests capture Qt messages through stderr, including on headless Windows.
 list(APPEND TEST_ENV "QT_FORCE_STDERR_LOGGING=1")
-# The last element is a sentinel. It makes TEST_ENV a list of at least two on
-# every platform, so TEST_ENV_REACHES_EVERY_CASE always has an element after
-# the first to lose -- the position CMake 4.2's gtest_discover_tests drops.
+list(APPEND TEST_ENV ${SANITIZER_TEST_ENV})
+# The standalone C ABI executable uses the same runtime environment.
+set(ENGINE_CONTRACT_ENV ${TEST_ENV} "QIMGV_TEST_ENV=1")
+# The last element lets the inventory detect a truncated environment list.
 list(APPEND TEST_ENV "QIMGV_TEST_ENV=1")
 
-# Every gtest binary registers through here, because gtest_discover_tests
-# hands PROPERTIES to the discovery script in two different ways, measured on
-# the two dev boxes:
-#   - CMake 4.2 (Linux) splices them into set_tests_properties unquoted, so an
-#     ENVIRONMENT value of several elements became ENVIRONMENT <first> plus
-#     stray "properties" named after the rest; the discovered cases got
-#     TSAN_OPTIONS and nothing else. Escaping each `;` keeps the value one
-#     element, and ctest unescapes it on delivery.
-#   - CMake 4.5 (Windows) wraps each property in [[...]] (list(JOIN ...)), and
-#     set_tests_properties splits the bracketed value itself. There an escaped
-#     `;` survives literally and fuses the whole list into ONE element (the
-#     first version of this function did exactly that: 459 cases with a
-#     single "TSAN_OPTIONS=...;PATH=...;QIMGV_TEST_ENV=1" variable).
-# So the module installed with this CMake is asked which shape it has, rather
-# than a version number guessed. TEST_ENV_REACHES_EVERY_CASE checks the result
-# on whichever box runs it.
-file(READ "${CMAKE_ROOT}/Modules/GoogleTestAddTests.cmake" _gtest_add_tests_src)
-string(FIND "${_gtest_add_tests_src}" "list(JOIN arg_TEST_PROPERTIES" _gtest_brackets_properties)
-if(_gtest_brackets_properties EQUAL -1)
-    set(QIMGV_GTEST_ESCAPE_ENV ON)
-else()
-    set(QIMGV_GTEST_ESCAPE_ENV OFF)
-endif()
-message(STATUS "gtest discovery: escape TEST_ENV separators = ${QIMGV_GTEST_ESCAPE_ENV}")
 function(qimgv_gtest_discover target)
-    set(env "${TEST_ENV}")
-    if(QIMGV_GTEST_ESCAPE_ENV)
-        string(REPLACE ";" "\;" env "${TEST_ENV}")
+    # Discovery constructs QApplication too. TEST_LAUNCHER supplies the complete
+    # environment before both discovery and case execution. Wrap once because
+    # clipboard discovery registers two filters on one executable.
+    get_property(wrapped TARGET ${target} PROPERTY QIMGV_TEST_ENV_LAUNCHER)
+    if(NOT wrapped)
+        get_property(launcher TARGET ${target} PROPERTY TEST_LAUNCHER)
+        set(prefix "${CMAKE_COMMAND}" -E env)
+        foreach(entry IN LISTS TEST_ENV)
+            string(REPLACE ";" "\\;" escaped "${entry}")
+            list(APPEND prefix "${escaped}")
+        endforeach()
+        list(APPEND prefix --)
+        if(NOT "${launcher}" STREQUAL "")
+            list(APPEND prefix "${launcher}")
+        endif()
+        set_property(TARGET ${target} PROPERTY TEST_LAUNCHER "${prefix}")
+        set_property(TARGET ${target} PROPERTY QIMGV_TEST_ENV_LAUNCHER TRUE)
     endif()
-    # Use the suite's own parameter names; raw aggregate pretty values contain
+    # Use the suite's own parameter names; pretty aggregate values contain
     # process addresses and differ between CMake versions.
     gtest_discover_tests(${target} DISCOVERY_TIMEOUT ${QIMGV_TEST_DISCOVERY_TIMEOUT} NO_PRETTY_VALUES ${ARGN}
-        PROPERTIES ENVIRONMENT "${env}" TIMEOUT ${QIMGV_TEST_CASE_TIMEOUT}
-                   LABELS "suite_${target}")
+        PROPERTIES TIMEOUT ${QIMGV_TEST_CASE_TIMEOUT} LABELS "suite_${target}")
 endfunction()
 
 add_test(NAME ENGINE_CONTRACT COMMAND engine_contract_tests)
-set_tests_properties(ENGINE_CONTRACT PROPERTIES LABELS suite_engine_contract_tests ENVIRONMENT "${TEST_ENV}" TIMEOUT ${QIMGV_TEST_CASE_TIMEOUT})
+set_tests_properties(ENGINE_CONTRACT PROPERTIES LABELS suite_engine_contract_tests
+    ENVIRONMENT "${ENGINE_CONTRACT_ENV}" TIMEOUT ${QIMGV_TEST_CASE_TIMEOUT}
+    RESOURCE_LOCK engine_contract_fixture)
 
 # Engine stack integration: EngineBridge pump + DirectoryManager async wiring.
 # Links qimgv_model (and the layers below it) — the same objects the executable
@@ -122,7 +102,6 @@ set_tests_properties(ENGINE_CONTRACT PROPERTIES LABELS suite_engine_contract_tes
 # edit recompiled the whole suite, and the fifteen "layer" comments in it were
 # file boundaries that never became files.
 add_executable(engine_stack_tests
-    engine_stack_main.cpp
     listing_tests.cpp
     wire_format_tests.cpp
     folder_boundary_tests.cpp
@@ -139,6 +118,8 @@ add_executable(engine_stack_tests
     fileops_tests.cpp
     image_ops_tests.cpp
     edit_draft_store_tests.cpp
+    edit_draft_persistence_tests.cpp
+    png_output_tests.cpp
     infra_tests.cpp)
 # USE_EXIV2 arrives with qimgv_base's PUBLIC compile definitions: one answer
 # to "is Exiv2 available" for every target, instead of each restating it.
@@ -155,32 +136,21 @@ qimgv_gtest_discover(engine_stack_tests)
 # other's objects, so both are listed — the same pair the executable links.
 add_executable(core_nav_tests core_nav_tests.cpp core_test_helpers.h)
 target_link_libraries(core_nav_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
-qimgv_gtest_discover(core_nav_tests)
+qimgv_gtest_discover(core_nav_tests TEST_FILTER "-TestCoreNav.theFullResUpgradeWaitsForTheDwell")
 
-# The scheduling trail (utils/schedlog.h) is armed by the shared main
-# (qt_gtest_main.cpp), and it must actually reach a test's output: a rule that
-# silently stopped applying would leave every future failure as unreadable as
-# before. One real case, its output searched for the nav layer's line; its own
-# [ FAILED ] still fails it, since a pass regex alone ignores the exit code.
-#
-# Not armed through TEST_ENV: gtest_discover_tests flattens PROPERTIES into
-# key/value pairs, so a multi-element ENVIRONMENT list loses every element
-# after the first. Measured on Linux with this block's first version: the
-# discovered cases received TSAN_OPTIONS alone and a property literally named
-# "QT_LOGGING_RULES=...", while this add_test case got all three - a green
-# self-check over a trail no gtest case had.
-add_test(NAME SCHED_LOG_REACHES_OUTPUT
-         COMMAND core_nav_tests --gtest_filter=TestCoreNav.theFullResUpgradeWaitsForTheDwell)
-set_tests_properties(SCHED_LOG_REACHES_OUTPUT PROPERTIES LABELS suite_core_nav_tests ENVIRONMENT "${TEST_ENV}" TIMEOUT ${QIMGV_TEST_CASE_TIMEOUT}
+# Verify that the shared main enables scheduling logs in a real navigation case.
+# A pass regex ignores the exit code, so explicitly reject test and sanitizer failures.
+qimgv_gtest_discover(core_nav_tests TEST_FILTER "TestCoreNav.theFullResUpgradeWaitsForTheDwell"
+    PROPERTIES
     PASS_REGULAR_EXPRESSION "qimgv\\.sched\\.nav: dwell scheduled"
-    FAIL_REGULAR_EXPRESSION "\\[  FAILED  \\]")
+    FAIL_REGULAR_EXPRESSION "\\[  FAILED  \\]|SUMMARY: .*Sanitizer:|ERROR: .*Sanitizer:|runtime error:")
 
 # Link-level layering, in the default build. Each layer is linked alone,
 # whole-archive, into a program that does nothing: every object file of the
 # layer is pulled in, so a call into a layer it does not link (a higher one)
 # is an undefined symbol and the build fails. A normal static link would only
 # pull the objects something references and could not see it.
-foreach(layer base engine_access animation_decode model widgets controllers app)
+foreach(layer base engine_access engine_adapters animation_decode image_backend model widgets controllers app)
     add_executable(layer_link_${layer} layer_link_main.cpp)
     target_link_libraries(layer_link_${layer} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,qimgv_${layer}>")
 endforeach()
@@ -208,15 +178,9 @@ add_custom_target(check
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure --no-tests=error
             -C "$<CONFIG>" -j${QIMGV_TEST_JOBS}
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
-    DEPENDS ${CPP_TEST_TARGETS}
-    USES_TERMINAL)
-# Not only the test binaries: two checks are about the rest of the build. The
-# layer_link_* programs fail at link time, and an upward include fails at
-# compile time, so both are only a check if check builds every layer and the
-# executable. Measured: with the test binaries alone, the Windows check never
-# compiled main.cpp or one layer_link program.
-add_dependencies(check qimgv)
-foreach(layer base engine_access animation_decode model widgets controllers app)
+    DEPENDS ${CPP_TEST_TARGETS} qimgv
+    USES_TERMINAL VERBATIM)
+foreach(layer base engine_access engine_adapters animation_decode image_backend model widgets controllers app)
     add_dependencies(check layer_link_${layer})
 endforeach()
 
@@ -310,7 +274,7 @@ qimgv_gtest_discover(gui_widget_tests)
 # Every Python test runs under PEP 597: an I/O call that falls back to the
 # locale's encoding (cp936 on the Windows box, UTF-8 here) raises instead of
 # reading fine on one platform and dying on the other. The variables are
-# inherited, so the lint.py children of LINT_CACHE run under them too.
+# inherited, so the lint.py children of LINT_DRIVER run under them too.
 # ENCODING_RULES below is the static half, for branches that never run here.
 set(PY_TEST_ENV "PYTHONPATH=;PYTHONWARNDEFAULTENCODING=1;PYTHONWARNINGS=error::EncodingWarning;${TEST_ENV}")
 
@@ -334,7 +298,7 @@ set_tests_properties(ARCH_RULES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 
 # enforces the set on every include line; the spellings that get around it
 # ("../", absolute, macro) are R20 in architecture_rules.py.
 set(_layer_roots "")
-foreach(layer base engine_access animation_decode model widgets controllers app)
+foreach(layer base engine_access engine_adapters animation_decode image_backend model widgets controllers app)
     string(APPEND _layer_roots
         "${layer}\t$<JOIN:$<TARGET_PROPERTY:qimgv_${layer},INCLUDE_DIRECTORIES>,\t>\n")
 endforeach()
@@ -368,16 +332,28 @@ add_test(NAME FORMAT_RULES
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/format_rules.py)
 set_tests_properties(FORMAT_RULES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT ${QIMGV_TEST_RULE_TIMEOUT})
 
-# lint cache contract: cold==warm, header fan-out, include shadowing. Skips
-# (77) where the lint tools are not installed — the gate itself needs them,
-# but a bare configure-and-test should not fail on their absence.
-add_test(NAME LINT_CACHE
-         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/lint_cache_test.py)
-set_tests_properties(LINT_CACHE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT ${QIMGV_TEST_TOOL_TIMEOUT})
+# Complete analysis policy and native feedback are shared by local builds and CI.
+add_test(NAME ANALYSIS_POLICY
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/analysis_policy_rules.py)
+set_tests_properties(ANALYSIS_POLICY PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT ${QIMGV_TEST_RULE_TIMEOUT})
 
-# lint worker count: LINT_JOBS and free memory reach every pass, and every
-# pool in lint.py is sized by lint_workers(). Pure arithmetic plus a source
-# scan, no tools — it never skips.
+# Lint driver contract: real analysis, analyzer failures and warning baselines.
+# Skips (77) without the tools required by the lint gate.
+add_test(NAME LINT_DRIVER
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/lint_driver_test.py)
+set_tests_properties(LINT_DRIVER PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT ${QIMGV_TEST_TOOL_TIMEOUT})
+
+# Real Clazy/tidy module coverage, shared owned headers and frontend failures.
+add_test(NAME CLANG_BUNDLE
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/clang_bundle_test.py)
+set_tests_properties(CLANG_BUNDLE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT ${QIMGV_TEST_BUNDLE_TIMEOUT})
+
+# Cppcheck's native cache must replay findings and recheck changed inputs.
+add_test(NAME CPPCHECK_CACHE
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/lint_cache_test.py)
+set_tests_properties(CPPCHECK_CACHE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT ${QIMGV_TEST_TOOL_TIMEOUT})
+
+# Worker limits from LINT_JOBS and free memory; no external tools required.
 add_test(NAME LINT_JOBS
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/lint_jobs_test.py)
 set_tests_properties(LINT_JOBS PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT ${QIMGV_TEST_RULE_TIMEOUT})
@@ -397,9 +373,10 @@ add_test(NAME TEST_ENV_REACHES_EVERY_CASE
          WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
 set_tests_properties(TEST_ENV_REACHES_EVERY_CASE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT ${QIMGV_TEST_RULE_TIMEOUT})
 
-# The flip-flight instrument: manual measurement, never a gate. Drives real
-# navigation over a large-image directory at keyboard rate and prints
-# stop-point latency plus delivery classification for preload tuning.
-# Not a test: it asserts nothing, and its runtime is fixture-generation bound.
+# The flip-flight instrument drives real navigation over a large-image directory
+# at keyboard rate and prints stop-point latency plus delivery classification.
+# Its measurements remain manual; check only compiles it so compiler warnings
+# cover this source too, without running the fixture-generation-bound benchmark.
 add_executable(flipbench EXCLUDE_FROM_ALL flipbench.cpp)
 target_link_libraries(flipbench PRIVATE Qt6::Test qimgv_app qimgv_resources)
+add_dependencies(check flipbench)

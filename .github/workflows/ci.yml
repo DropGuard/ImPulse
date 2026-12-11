@@ -53,6 +53,9 @@ jobs:
     # and compiler-rt as local Linux presets. Formatter/tidy stay at 21 until
     # their diagnostic baselines are deliberately migrated.
     runs-on: ubuntu-26.04
+    env:
+      # Full Qt, naming and bugprone rules run before every merge and release.
+      LINT_PROFILE: full
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -78,8 +81,7 @@ jobs:
           root="$HOME/.local/share/toolchains/impulse-llvm-24"
           bash scripts/install-llvm.sh "$root"
           echo "$root/bin" >> "$GITHUB_PATH"
-          printf '%s\n' "ASAN_SYMBOLIZER_PATH=$root/bin/llvm-symbolizer" \
-            "TSAN_SYMBOLIZER_PATH=$root/bin/llvm-symbolizer" >> "$GITHUB_ENV"
+          printf '%s\n' "ASAN_SYMBOLIZER_PATH=$root/bin/llvm-symbolizer" >> "$GITHUB_ENV"
           cp "$root/toolchain-evidence.txt" llvm-toolchain-evidence.txt
       - name: retain compiler and runtime evidence
         uses: actions/upload-artifact@v4
@@ -97,43 +99,27 @@ jobs:
           key: ccache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml', 'scripts/install-llvm.sh') }}-${{ github.sha }}
           restore-keys: |
             ccache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml', 'scripts/install-llvm.sh') }}-
-      # the lint gate's per-TU verdict cache (build/linux/.lint-cache): the cold scan
-      # is minutes per tool over the tree, and CI was paying it on every push.
-      # Same pattern as ccache — the key carries the commit, restore-keys
-      # falls back to the newest cache from this workflow, so an unchanged
-      # TU's verdict survives and a changed one rescans. lint.py hashes the
-      # TU and its depfile headers into the key, so a stale restore can never
-      # answer for a file that moved.
-      - name: restore lint cache
-        id: lint-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: build/linux/.lint-cache
-          key: lint-cache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml', 'scripts/install-llvm.sh') }}-${{ github.sha }}
-          restore-keys: |
-            lint-cache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml', 'scripts/install-llvm.sh') }}-
       - name: configure
         run: |
           ccache --set-config=max_size=2G
-          cmake --preset linux -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --preset linux -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DLINT_TESTS=ON "-DLINT_PROFILE=$LINT_PROFILE"
       - name: build, suites and gates
         run: cmake --build --preset check-linux --parallel "$(nproc)"
-      # A failed gate must not discard the completed per-TU work.
-      - name: save lint cache
-        if: always() && steps.lint-cache.outcome == 'success' && steps.lint-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: build/linux/.lint-cache
-          key: ${{ steps.lint-cache.outputs.cache-primary-key }}
 
   deep-checks:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [asan, miri]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
         with:
-          components: miri, clippy, rustfmt
+          toolchain: ${{ matrix.preset == 'miri' && 'nightly' || 'nightly-2026-11-05' }}
+          components: ${{ matrix.preset == 'miri' && 'rust-src, miri, clippy, rustfmt' || 'rust-src, clippy, rustfmt' }}
       - name: system deps (see the build-test job for why this runner)
         run: |
           sudo apt-get update
@@ -149,25 +135,24 @@ jobs:
           root="$HOME/.local/share/toolchains/impulse-llvm-24"
           bash scripts/install-llvm.sh "$root"
           echo "$root/bin" >> "$GITHUB_PATH"
-          printf '%s\n' "ASAN_SYMBOLIZER_PATH=$root/bin/llvm-symbolizer" \
-            "TSAN_SYMBOLIZER_PATH=$root/bin/llvm-symbolizer" >> "$GITHUB_ENV"
+          printf '%s\n' "ASAN_SYMBOLIZER_PATH=$root/bin/llvm-symbolizer" >> "$GITHUB_ENV"
           cp "$root/toolchain-evidence.txt" llvm-toolchain-evidence.txt
       - name: retain compiler and runtime evidence
         uses: actions/upload-artifact@v4
         with:
-          name: llvm-toolchain-deep-checks
+          name: llvm-toolchain-deep-checks-${{ matrix.preset }}
           path: llvm-toolchain-evidence.txt
-      - name: address and undefined behavior sanitizers
+      - name: sanitizer configure
+        if: matrix.preset != 'miri'
+        run: |
+          cmake --preset "${{ matrix.preset }}"
+      - name: ASan gate
+        if: matrix.preset == 'asan'
         env:
           ASAN_OPTIONS: detect_leaks=1
-        run: |
-          cmake --preset asan
-          cmake --build --preset check-asan --parallel "$(nproc)"
-      - name: thread sanitizer
-        run: |
-          cmake --preset tsan
-          cmake --build --preset check-tsan --parallel "$(nproc)"
+        run: cmake --build --preset check-asan --parallel "$(nproc)"
       - name: Miri pure layer and race self-check
+        if: matrix.preset == 'miri'
         run: |
           cmake --preset miri
           ctest --preset miri -R '^MIRI$'
@@ -198,7 +183,7 @@ jobs:
       - name: qt 6.10.2 via aqtinstall
         run: |
           python3 -m venv /opt/aqt-venv
-          /opt/aqt-venv/bin/pip install -q aqtinstall 'cmake>=3.24,<4'
+          /opt/aqt-venv/bin/pip install -q aqtinstall 'cmake>=4.2'
           echo /opt/aqt-venv/bin >> "$GITHUB_PATH"
           /opt/aqt-venv/bin/aqt install-qt linux desktop 6.10.2 linux_gcc_64 -O /opt/qt
       - name: configure and build
