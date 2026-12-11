@@ -1,23 +1,21 @@
 #include "cacheitem.h"
 
-CacheItem::CacheItem() : m_sem(1) {
-}
-
-CacheItem::CacheItem(std::shared_ptr<Image> _contents) : m_contents(std::move(_contents)), m_sem(1) {
+CacheItem::CacheItem(std::shared_ptr<Image> contents) : m_contents(std::move(contents)) {
 }
 
 std::shared_ptr<Image> CacheItem::getContents() {
     return m_contents;
 }
 
-void CacheItem::lock() {
-    m_sem.acquire(1);
+CacheLease CacheItem::lease() {
+    auto pin = m_pin.lock();
+    if(!pin) {
+        pin = std::make_shared<const CachePin>();
+        m_pin = pin;
+    }
+    return pin;
 }
 
-void CacheItem::unlock() {
-    m_sem.release(1);
-}
-
-int CacheItem::lockStatus() {
-    return m_sem.available();
+bool CacheItem::pinned() const {
+    return !m_pin.expired();
 }

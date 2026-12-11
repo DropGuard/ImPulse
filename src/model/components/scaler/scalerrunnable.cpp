@@ -18,5 +18,6 @@ void ScalerRunnable::run() {
         scaled = std::shared_ptr<const QImage>(ImageLib::scaled(m_req.image->getImage(), m_req.size, m_req.filter));
     }
     //qDebug() << ">> " << req.size << ": " << t.elapsed();
-    emit finished(scaled, m_req);
+    m_result.set_value(std::move(scaled));
+    emit finished();
 }

@@ -22,7 +22,7 @@ class Scaler : public QObject {
   private slots:
     // every slot here runs on this object's thread: the pool reports through a
     // queued connection, so the state machine below has exactly one owner
-    void onTaskFinish(std::shared_ptr<const QImage> scaled, const ScalerRequest &req);
+    void onTaskFinish(const std::shared_ptr<const QImage> &scaled, const ScalerRequest &req);
 
   private:
     WorkerPool &m_pool;
@@ -30,6 +30,9 @@ class Scaler : public QObject {
     ScalerRequest m_bufferedRequest, m_startedRequest;
 
     Cache *m_cache;
+    // Only the owner-thread state machine holds leases, never pool jobs or
+    // queued callbacks. Request copies therefore do not create extra pins.
+    CacheLease m_startedLease, m_bufferedLease;
 
     // hands the request to the pool and records it as in flight — on this
     // thread, at the moment of hand-off; the pool telling us back would be

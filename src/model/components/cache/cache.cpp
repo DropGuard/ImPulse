@@ -23,21 +23,17 @@ bool Cache::insert(std::shared_ptr<Image> img) {
 }
 
 void Cache::remove(const QString &path) {
-    if(m_items.contains(path) && m_items[path]->lockStatus() != 0) {
+    if(m_items.contains(path) && !m_items[path]->pinned()) {
         auto *item = m_items.take(path);
         delete item;
     }
 }
 
 void Cache::clear() {
-    // A pinned item is skipped, not waited for. lock() would block this thread
-    // on a permit that the scaler only releases from a slot queued on the SAME
-    // thread — and since the scaler's work now arrives through a queued
-    // connection, that is a deadlock rather than a wait. Skipping defers the
-    // eviction by one pass: the item stays alive, unlocks later, and the next
-    // clear or trim takes it.
+    // Eviction never waits for a lease: its owner may need this same event
+    // loop to finish scaling. A later trim/clear removes released entries.
     for(auto it = m_items.begin(); it != m_items.end();) {
-        if(it.value()->lockStatus() == 0) {
+        if(it.value()->pinned()) {
             ++it;
             continue;
         }
@@ -54,31 +50,16 @@ std::shared_ptr<Image> Cache::get(const QString &path) const {
     return nullptr;
 }
 
-bool Cache::reserve(const QString &path) {
-    if(m_items.contains(path)) {
-        m_items[path]->lock();
-        return true;
-    }
-    return false;
-}
-
-bool Cache::release(const QString &path) {
-    // only unlock what is actually locked: a caller holding a stale key (an
-    // item evicted and re-inserted under the same path, for instance) would
-    // otherwise hand out an extra permit, and the item would then need two
-    // acquires to be evicted — permanently pinned by arithmetic
-    if(m_items.contains(path) && m_items[path]->lockStatus() == 0) {
-        m_items[path]->unlock();
-        return true;
-    }
-    return false;
+CacheLease Cache::lease(const QString &path) {
+    const auto item = m_items.value(path, nullptr);
+    return item ? item->lease() : CacheLease{};
 }
 
 // removes all items except the ones in list
 void Cache::trimTo(const QStringList &pathList) {
     for(auto it = m_items.begin(); it != m_items.end();) {
         // keep what the caller listed, keep what is in use, evict the rest now
-        if(!pathList.contains(it.key()) && it.value()->lockStatus() != 0) {
+        if(!pathList.contains(it.key()) && !it.value()->pinned()) {
             delete it.value();
             it = m_items.erase(it);
         } else {

@@ -1,10 +1,10 @@
 #ifndef SCALERREQUEST_H
 #define SCALERREQUEST_H
 
-#include <QPixmap>
+#include <QSize>
 #include <utility>
 #include "sourcecontainers/image.h"
-#include "settings.h" // move enums somewhere else?
+#include "scalingfilter.h"
 
 class ScalerRequest {
   public:
@@ -19,21 +19,12 @@ class ScalerRequest {
     QSize size;
     QString path;
     ScalingFilter filter;
-    // Read on the UI thread and carried along: the pool worker used to call
-    // settings->smoothUpscaling() itself, and sharing one QSettings instance
-    // across threads is a data race (Qt documents it as needing external
-    // synchronization). A value in the request also pins the setting to the
-    // moment the request was made.
+    // Captured on the UI thread and carried by value so workers do not read
+    // QSettings and each request uses the setting from dispatch time.
     bool smoothUpscaling = true;
 
-    // Equality means "the same scaled result", because Scaler::startRequest
-    // uses it as the guard before clearing its buffer: a buffered request that
-    // compares equal to the one just started is treated as already done. So
-    // every field the worker reads has to be covered - smoothUpscaling decides
-    // NEAREST-versus-filter scaling, and leaving it out made two differently-
-    // scaling requests interchangeable. `path` is deliberately not part of it:
-    // it identifies the file the result is for (Core checks that on delivery),
-    // not what the result is.
+    // Equality means the requests produce the same pixels. Include every
+    // worker input; path identifies the result for delivery, not scaling.
     bool operator==(const ScalerRequest &another) const {
         return another.image == image && another.size == size && another.filter == filter &&
                another.smoothUpscaling == smoothUpscaling;

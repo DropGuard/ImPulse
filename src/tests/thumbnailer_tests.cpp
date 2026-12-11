@@ -67,6 +67,9 @@ class RunningThumbnailJob : public ThumbnailerRunnable {
 
 class TestThumbnailer : public ::testing::Test, protected EngineStackFixture {
   protected:
+    void submit(Thumbnailer &thumb, std::unique_ptr<ThumbnailerRunnable> job) {
+        thumb.submitThumbnailJob(std::move(job));
+    }
     TestThumbnailer() : EngineStackFixture("thumbnailer") {
     }
 };
@@ -121,18 +124,16 @@ TEST_F(TestThumbnailer, waitForProcessWithoutATokenWaitsInTheOneCall) {
     EXPECT_EQ(process.state(), QProcess::NotRunning);
 }
 
-// One frame file per concurrent extraction: the same clip at two sizes (the
-// grid and the strip each run their own thumbnailer) used to hand two mpv
-// writers one path, and the reader that lost the race cached a torn frame
-// under its own correct id. The pid is the cross-instance face of the same
-// race; basename stays for a crashed run's leftovers.
+// One frame file per extraction, even for identical requests: cancellation
+// and re-request can overlap on two workers. Keep path/size/crop and process
+// isolation assertions too; basename identifies a crashed run's leftovers.
 TEST_F(TestThumbnailer, videoFrameTempPathSeparatesConcurrentExtractions) {
     QTemporaryDir own;
     EXPECT_TRUE(own.isValid());
     const QString dir = own.filePath("tmp") + "/";
     const QString clip = "/some/where/clip.mp4";
     const QString base = ThumbnailerRunnable::videoFrameTempPath(dir, clip, 120, false);
-    EXPECT_EQ(base, ThumbnailerRunnable::videoFrameTempPath(dir, clip, 120, false));
+    EXPECT_NE(base, ThumbnailerRunnable::videoFrameTempPath(dir, clip, 120, false));
     EXPECT_TRUE(base != ThumbnailerRunnable::videoFrameTempPath(dir, clip, 240, false));
     EXPECT_TRUE(base != ThumbnailerRunnable::videoFrameTempPath(dir, clip, 120, true));
     EXPECT_TRUE(base != ThumbnailerRunnable::videoFrameTempPath(dir, "/other/clip.mp4", 120, false));
@@ -374,7 +375,9 @@ TEST_F(TestThumbnailer, aMarkedRunningJobDoesNotSwallowTheReRequest) {
     ASSERT_TRUE(writeBigImage(path, "png", QSize(64, 64)));
     std::atomic_bool gate{false};
     std::atomic_int starts{0};
-    WorkerPool pool(2);
+    // The replacement request must wait behind the canceled running job so
+    // the test proves it survives that job's retirement.
+    WorkerPool pool(1);
     Thumbnailer thumb(pool);
     QSignalSpy ready(&thumb, &Thumbnailer::thumbnailReady);
     auto release = qScopeGuard([&] {
@@ -384,8 +387,8 @@ TEST_F(TestThumbnailer, aMarkedRunningJobDoesNotSwallowTheReRequest) {
     ASSERT_TRUE(ready.isValid());
     const int before = ThumbnailerRunnable::constructionCount().load();
     auto job = std::make_unique<RunningThumbnailJob>(path, loadPolicy(), &gate, &starts);
-    QObject::connect(job.get(), &ThumbnailerRunnable::taskEnd, &thumb, &Thumbnailer::thumbnailReady);
-    pool.submit(PoolOwner::Thumbnailer, 0, std::move(job));
+    QSignalSpy canceled(job.get(), &ThumbnailerRunnable::taskEnd);
+    submit(thumb, std::move(job));
     ASSERT_TRY_EQ_TIMEOUT(starts.load(), 1, 10000);
 
     thumb.clearTasks();
@@ -394,29 +397,52 @@ TEST_F(TestThumbnailer, aMarkedRunningJobDoesNotSwallowTheReRequest) {
             return running.cancelRequested();
         }));
     thumb.getThumbnailAsync(path, 128, false, true);
-    EXPECT_EQ(ThumbnailerRunnable::constructionCount().load() - before, 1)
-        << "the request must collapse into the marked, still-running job";
+    EXPECT_EQ(ThumbnailerRunnable::constructionCount().load() - before, 2)
+        << "a canceled job cannot satisfy a request made after clearTasks()";
     gate.store(true);
     ASSERT_TRY_EQ_TIMEOUT(ready.count(), 1, 10000);
     pool.waitForOwner(PoolOwner::Thumbnailer);
     coretest::drainEvents();
     ASSERT_EQ(ready.count(), 1);
-    EXPECT_EQ(ready.at(0).at(1).toString(), path);
-    auto canceled = qvariant_cast<std::shared_ptr<Thumbnail>>(ready.at(0).at(0));
-    ASSERT_NE(canceled, nullptr);
-    EXPECT_EQ(canceled->info(), QStringLiteral("error"));
+    ASSERT_EQ(canceled.count(), 1);
+    const auto canceledThumbnail = qvariant_cast<std::shared_ptr<Thumbnail>>(canceled.at(0).at(0));
+    ASSERT_NE(canceledThumbnail, nullptr);
+    EXPECT_EQ(canceledThumbnail->info(), QStringLiteral("error"));
 
-    // Once the running record retires, the same request must decode again and
-    // deliver a usable image. A stale dedup record cannot satisfy this check.
-    thumb.getThumbnailAsync(path, 128, false, true);
-    ASSERT_TRY_EQ_TIMEOUT(ready.count(), 2, 10000);
-    pool.waitForOwner(PoolOwner::Thumbnailer);
-    coretest::drainEvents();
-    ASSERT_EQ(ready.count(), 2);
-    auto decoded = qvariant_cast<std::shared_ptr<Thumbnail>>(ready.at(1).at(0));
-    ASSERT_NE(decoded, nullptr);
-    ASSERT_NE(decoded->image(), nullptr);
-    EXPECT_FALSE(decoded->image()->isNull());
-    EXPECT_NE(decoded->info(), QStringLiteral("error"));
+    int canceledReports = 0;
+    int usableReports = 0;
+    for(const QList<QVariant> &report : ready) {
+        EXPECT_EQ(report.at(1).toString(), path);
+        const auto thumbnail = qvariant_cast<std::shared_ptr<Thumbnail>>(report.at(0));
+        ASSERT_NE(thumbnail, nullptr);
+        if(thumbnail->info() == QStringLiteral("error")) {
+            ++canceledReports;
+            continue;
+        }
+        ASSERT_NE(thumbnail->image(), nullptr);
+        EXPECT_FALSE(thumbnail->image()->isNull());
+        ++usableReports;
+    }
+    EXPECT_EQ(canceledReports, 0);
+    EXPECT_EQ(usableReports, 1);
     EXPECT_EQ(ThumbnailerRunnable::constructionCount().load() - before, 2);
+}
+
+// Completion queued before clear must be invalidated too: no event processing
+// occurs between the worker barrier and clearTasks().
+TEST_F(TestThumbnailer, clearRejectsAnAlreadyQueuedResult) {
+    resetFixture();
+    const QString path = m_fixtureDir + "/queued-result.png";
+    ASSERT_TRUE(writeBigImage(path, "png", QSize(64, 64)));
+    WorkerPool pool(2);
+    Thumbnailer thumb(pool);
+    QSignalSpy ready(&thumb, &Thumbnailer::thumbnailReady);
+    thumb.getThumbnailAsync(path, 128, false, true);
+    pool.waitForOwner(PoolOwner::Thumbnailer);
+    ASSERT_EQ(ready.count(), 0);
+    thumb.clearTasks();
+    coretest::drainEvents();
+    EXPECT_EQ(ready.count(), 0);
+    thumb.getThumbnailAsync(path, 128, false, true);
+    ASSERT_TRY_EQ_TIMEOUT(ready.count(), 1, 10000);
 }

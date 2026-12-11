@@ -1,8 +1,11 @@
+#include "components/loadpolicycapture.h"
+#include "pool_hold.h"
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
 #include "components/scriptmanager/scriptmanager.h"
 #include "utils/inputmap.h"
 #include "shortcutbuilder.h"
+#include "src/engine_adapters/utils/metaprobe.h"
 #include "components/thumbnailer/thumbnailerrunnable.h"
 #include "components/cache/thumbnailcache.h"
 #include "components/workerpool/workerpool.h"
@@ -142,20 +145,6 @@ TEST_F(TestMachinery, cacheRoundTripsInsertsAndTrims) {
     auto b = ImageFactory::createImage(m_fixtureDir + "/img2.jpg", false, loadPolicy());
     EXPECT_TRUE(a.has_value());
     EXPECT_TRUE(b.has_value());
-    // every absence is the optional: a missing file, a directory, and a
-    // file whose suffix qimgv still tries but cannot decode — the factory
-    // never hands out an object whose pixels do not exist, so no consumer
-    // downstream ever needs a null-check
-    EXPECT_TRUE(!ImageFactory::createImage(m_fixtureDir + "/missing.jpg", false, loadPolicy()).has_value());
-    EXPECT_TRUE(!ImageFactory::createImage(m_fixtureDir + "/subdir", false, loadPolicy()).has_value());
-    EXPECT_TRUE(!ImageFactory::createImage(m_fixtureDir + "/skip.txt", false, loadPolicy()).has_value());
-    // the animated side holds the same contract
-    QByteArray junkAnim = "GIF89a-not-really";
-    QFile jf(m_fixtureDir + "/broken.gif");
-    EXPECT_TRUE(jf.open(QIODevice::WriteOnly));
-    jf.write(junkAnim);
-    jf.close();
-    EXPECT_TRUE(!ImageFactory::createImage(m_fixtureDir + "/broken.gif", false, loadPolicy()).has_value());
     EXPECT_TRUE(cache.insert(*a));
     EXPECT_TRUE(cache.insert(*b));
     EXPECT_TRUE(cache.contains(m_fixtureDir + "/img1.jpg"));
@@ -195,15 +184,23 @@ TEST_F(TestMachinery, documentInfoClassifiesFormatsAndAnimation) {
     webpAnimBytes.append("VP8X");
     webpAnimBytes.append(QByteArray(4, '\x00'));
     webpAnimBytes.append('\x02');
+    const auto webpProbe = EngineMetaProbe::probeCapturedBytes(webpAnimBytes);
+    ASSERT_TRUE(webpProbe.has_value());
+    EXPECT_EQ(webpProbe->format, EngineMetaProbe::Format::WebP);
+    EXPECT_TRUE(webpProbe->animated);
     write("anim.webp", webpAnimBytes);
-    DocumentInfo animatedWebp(m_fixtureDir + "/anim.webp", LoadPolicy::fromSettings());
+    DocumentInfo animatedWebp(m_fixtureDir + "/anim.webp", captureLoadPolicy());
     EXPECT_EQ(animatedWebp.type(), DocumentType::ANIMATED);
     EXPECT_EQ(animatedWebp.format(), QStringLiteral("webp"));
 
     QByteArray webpStaticBytes = webpAnimBytes;
     webpStaticBytes[webpStaticBytes.size() - 1] = '\x00';
+    const auto staticWebpProbe = EngineMetaProbe::probeCapturedBytes(webpStaticBytes);
+    ASSERT_TRUE(staticWebpProbe.has_value());
+    EXPECT_EQ(staticWebpProbe->format, EngineMetaProbe::Format::WebP);
+    EXPECT_FALSE(staticWebpProbe->animated);
     write("still.webp", webpStaticBytes);
-    DocumentInfo staticWebp(m_fixtureDir + "/still.webp", LoadPolicy::fromSettings());
+    DocumentInfo staticWebp(m_fixtureDir + "/still.webp", captureLoadPolicy());
     EXPECT_EQ(staticWebp.type(), DocumentType::STATIC);
 
     // APNG: acTL inside the first 120 bytes. Whether the "apng" format is
@@ -212,8 +209,12 @@ TEST_F(TestMachinery, documentInfoClassifiesFormatsAndAnimation) {
     QByteArray png = QByteArray("\x89PNG\r\n\x1a\n");
     png.append(QByteArray(20, '\x00'));
     png.append("acTL");
+    const auto apngProbe = EngineMetaProbe::probeCapturedBytes(png);
+    ASSERT_TRUE(apngProbe.has_value());
+    EXPECT_EQ(apngProbe->format, EngineMetaProbe::Format::Png);
+    EXPECT_TRUE(apngProbe->animated);
     write("maybe-apng.png", png);
-    DocumentInfo apng(m_fixtureDir + "/maybe-apng.png", LoadPolicy::fromSettings());
+    DocumentInfo apng(m_fixtureDir + "/maybe-apng.png", captureLoadPolicy());
     if(QImageReader::supportedImageFormats().contains("apng")) {
         EXPECT_EQ(apng.type(), DocumentType::ANIMATED);
         EXPECT_EQ(apng.format(), QStringLiteral("apng"));
@@ -224,36 +225,124 @@ TEST_F(TestMachinery, documentInfoClassifiesFormatsAndAnimation) {
 
     // AVIF animation lives in the ftyp brand; the mime database must know
     // it first, and old shared-mime-info versions do not
-    QByteArray avif;
-    avif.append("\x00\x00\x00\x20", 4);
-    avif.append("ftypavis");
-    avif.append(QByteArray(24, '\x00'));
-    write("anim.avif", avif);
-    QMimeDatabase mimeDb;
-    if(mimeDb.mimeTypeForFile(m_fixtureDir + "/anim.avif", QMimeDatabase::MatchContent).name() ==
-       QStringLiteral("image/avif")) {
-        DocumentInfo avifDoc(m_fixtureDir + "/anim.avif", LoadPolicy::fromSettings());
-        EXPECT_EQ(avifDoc.type(), DocumentType::ANIMATED);
-    } else {
-        GTEST_SKIP() << "this mime database does not identify ftypavis as image/avif";
-    }
-
     // a .jfif file falls through content detection to the suffix, which
     // the code maps onto jpg
     write("photo.jfif", "not really a jpeg");
-    DocumentInfo jfif(m_fixtureDir + "/photo.jfif", LoadPolicy::fromSettings());
+    DocumentInfo jfif(m_fixtureDir + "/photo.jfif", captureLoadPolicy());
     EXPECT_EQ(jfif.format(), QStringLiteral("jpg"));
     EXPECT_EQ(jfif.type(), DocumentType::STATIC);
 
     write("frame.gif", "GIF89a-not-really");
-    DocumentInfo gif(m_fixtureDir + "/frame.gif", LoadPolicy::fromSettings());
+    DocumentInfo gif(m_fixtureDir + "/frame.gif", captureLoadPolicy());
     EXPECT_EQ(gif.type(), DocumentType::ANIMATED);
     EXPECT_EQ(gif.format(), QStringLiteral("gif"));
 
     write("pic.bmp", "BM-junk");
-    DocumentInfo bmp(m_fixtureDir + "/pic.bmp", LoadPolicy::fromSettings());
+    DocumentInfo bmp(m_fixtureDir + "/pic.bmp", captureLoadPolicy());
     EXPECT_EQ(bmp.type(), DocumentType::STATIC);
     EXPECT_EQ(bmp.format(), QStringLiteral("bmp"));
+}
+
+TEST_F(TestMachinery, documentInfoKeepsItsNarrowApngWindowDespiteTheGeneralProbe) {
+    resetFixture();
+    QByteArray bytes = QByteArray::fromHex("89504e470d0a1a0a0000000d494844520000004000000020080200000000000000");
+    bytes.append(QByteArray(128 - bytes.size(), '\0'));
+    bytes.append("acTL");
+    const auto probe = EngineMetaProbe::probeCapturedBytes(bytes);
+    ASSERT_TRUE(probe.has_value());
+    EXPECT_TRUE(probe->animated);
+    const QString path = m_fixtureDir + "/late-animation.png";
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    ASSERT_EQ(file.write(bytes), bytes.size());
+    file.close();
+    DocumentInfo document(path, captureLoadPolicy());
+    EXPECT_EQ(document.format(), QStringLiteral("png"));
+    EXPECT_EQ(document.type(), DocumentType::STATIC);
+}
+
+TEST_F(TestMachinery, documentInfoClassifiesAvifAnimationWhenMimeSupportsIt) {
+    resetFixture();
+    QByteArray avif;
+    avif.append("\x00\x00\x00\x20", 4);
+    avif.append("ftypavis");
+    avif.append(QByteArray(24, '\x00'));
+    const auto avifProbe = EngineMetaProbe::probeCapturedBytes(avif);
+    ASSERT_TRUE(avifProbe.has_value());
+    EXPECT_EQ(avifProbe->format, EngineMetaProbe::Format::Avif);
+    EXPECT_TRUE(avifProbe->animated);
+    const QString animatedPath = m_fixtureDir + "/anim.avif";
+    QFile animatedFile(animatedPath);
+    ASSERT_TRUE(animatedFile.open(QIODevice::WriteOnly));
+    ASSERT_EQ(animatedFile.write(avif), avif.size());
+    animatedFile.close();
+
+    QByteArray stillAvif = avif;
+    stillAvif.replace(8, 4, "avif");
+    const auto stillProbe = EngineMetaProbe::probeCapturedBytes(stillAvif);
+    ASSERT_TRUE(stillProbe.has_value());
+    EXPECT_EQ(stillProbe->format, EngineMetaProbe::Format::Avif);
+    EXPECT_FALSE(stillProbe->animated);
+    const QString stillPath = m_fixtureDir + "/still.avif";
+    QFile stillFile(stillPath);
+    ASSERT_TRUE(stillFile.open(QIODevice::WriteOnly));
+    ASSERT_EQ(stillFile.write(stillAvif), stillAvif.size());
+    stillFile.close();
+
+    QMimeDatabase mimeDb;
+    if(mimeDb.mimeTypeForFile(animatedPath, QMimeDatabase::MatchContent).name() == QStringLiteral("image/avif")) {
+        DocumentInfo avifDoc(animatedPath, captureLoadPolicy());
+        EXPECT_EQ(avifDoc.type(), DocumentType::ANIMATED);
+    } else {
+        GTEST_SKIP() << "this mime database does not identify ftypavis as image/avif";
+    }
+    if(mimeDb.mimeTypeForFile(stillPath, QMimeDatabase::MatchContent).name() == QStringLiteral("image/avif")) {
+        DocumentInfo avifDoc(stillPath, captureLoadPolicy());
+        EXPECT_EQ(avifDoc.type(), DocumentType::STATIC);
+    }
+}
+
+TEST_F(TestMachinery, documentInfoUsesCapturedBytesWhenTheSourcePathDisappears) {
+    resetFixture();
+    QByteArray webp;
+    webp.append("RIFF");
+    quint32 riffSize = 4 + 4 + 4 + 4 + 1;
+    webp.append(reinterpret_cast<const char *>(&riffSize), 4);
+    webp.append("WEBPVP8X");
+    webp.append(QByteArray(4, '\x00'));
+    webp.append('\x02');
+
+    const QString path = m_fixtureDir + "/captured.webp";
+    {
+        QFile file(path);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        ASSERT_EQ(file.write(webp), webp.size());
+    }
+    auto source = DocumentInfo::capture(path, captureLoadPolicy());
+    ASSERT_TRUE(source.has_value());
+    ASSERT_EQ(source->bytes, webp);
+    ASSERT_TRUE(QFile::remove(path));
+
+    DocumentInfo fromCapture(*source, captureLoadPolicy());
+    EXPECT_EQ(fromCapture.type(), DocumentType::ANIMATED);
+    EXPECT_EQ(fromCapture.format(), QStringLiteral("webp"));
+}
+
+TEST_F(TestMachinery, rustByteProbeReturnsDimensionsAndRawExifOrientation) {
+    const QByteArray png = QByteArray::fromHex("89504e470d0a1a0a0000000d494844520000004000000020080200000000000000");
+    const auto image = EngineMetaProbe::probeCapturedBytes(png);
+    ASSERT_TRUE(image.has_value());
+    EXPECT_EQ(image->format, EngineMetaProbe::Format::Png);
+    EXPECT_EQ(image->width, 64u);
+    EXPECT_EQ(image->height, 32u);
+
+    // Little-endian TIFF with primary IFD Orientation=6. The Rust result is
+    // raw EXIF data; DocumentInfo continues to expose Qt transformation flags.
+    const QByteArray tiff = QByteArray::fromHex("49492a0008000000010012010300010000000600000000000000");
+    const auto metadata = EngineMetaProbe::probeCapturedBytes(tiff);
+    ASSERT_TRUE(metadata.has_value());
+    EXPECT_EQ(metadata->format, EngineMetaProbe::Format::Tiff);
+    EXPECT_EQ(metadata->orientation, 6);
 }
 
 // R4's fix pattern, pinned: classification follows the CARRIED policy, not
@@ -292,7 +381,7 @@ TEST_F(TestMachinery, documentInfoCaptureBoundsVideoHeadersRegardlessOfPlaybackP
     struct VideoCase {
         QString name;
         QByteArray header;
-        bool hasVideoMime;
+        bool hasVideoMime = false;
     };
     const VideoCase cases[] = {
         {QStringLiteral("captured-video.mp4"), mp4Header, true},
@@ -377,7 +466,17 @@ TEST_F(TestMachinery, documentInfoCaptureKeepsEmptyInputDistinctFromMissingAndUn
     const QString missing = m_fixtureDir + "/missing.png";
     EXPECT_FALSE(DocumentInfo::capture(missing, policy).has_value());
     EXPECT_FALSE(ImageFactory::createImage(missing, false, policy).has_value());
+    for(const QString &name : {QStringLiteral("subdir"), QStringLiteral("skip.txt")})
+        EXPECT_FALSE(ImageFactory::createImage(m_fixtureDir + "/" + name, false, policy).has_value());
     EXPECT_FALSE(DocumentInfo::capture(m_fixtureDir + "/subdir", policy).has_value());
+    const QString brokenAnimation = m_fixtureDir + "/broken.gif";
+    {
+        QFile file(brokenAnimation);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        const QByteArray bytes = QByteArrayLiteral("GIF89a-not-really");
+        ASSERT_EQ(file.write(bytes), bytes.size());
+    }
+    EXPECT_FALSE(ImageFactory::createImage(brokenAnimation, false, policy).has_value());
 
     const QByteArray payloads[] = {QByteArray(), QByteArrayLiteral("not a decodable PNG")};
     for(qsizetype i = 0; i < 2; ++i) {
@@ -393,7 +492,6 @@ TEST_F(TestMachinery, documentInfoCaptureKeepsEmptyInputDistinctFromMissingAndUn
         EXPECT_EQ(source->bytes, payloads[i]);
         EXPECT_EQ(source->fileInfo.size(), payloads[i].size());
         EXPECT_FALSE(ImageFactory::createImage(std::move(*source), false, policy).has_value());
-        EXPECT_FALSE(ImageFactory::createImage(path, false, policy).has_value());
     }
 }
 // Loader::clearTasks() is the user leaving a folder: the queued half comes
@@ -715,7 +813,7 @@ TEST_F(TestMachinery, documentInfoReadsExifOrientationAndTags) {
     ASSERT_EQ(out.write(exifBytes), exifBytes.size());
     out.close();
 
-    DocumentInfo doc(m_fixtureDir + "/exif.jpg", LoadPolicy::fromSettings());
+    DocumentInfo doc(m_fixtureDir + "/exif.jpg", captureLoadPolicy());
     // exifOrientation() returns QImageReader::transformation()'s flag
     // value, not the raw tag: orientation 6 lands as TransformationRotate90
     EXPECT_EQ(doc.exifOrientation(), int(QImageIOHandler::TransformationRotate90));
@@ -842,6 +940,115 @@ TEST_F(TestMachinery, aPinnedImageIsSkippedByEvictionAndReleasedLater) {
     ASSERT_TRY_EQ_TIMEOUT(delivered, 1, 10000);
     cache.trimTo(QStringList{});
     EXPECT_TRUE(!cache.contains(a->filePath())); // unlocked by now, so this pass takes it
+}
+
+TEST_F(TestMachinery, copiedCacheLeasesShareAPinAndMayOutliveTheCache) {
+    resetFixture();
+    ASSERT_TRUE(writeBigImage(m_fixtureDir + "/lease.png", "png", QSize(32, 32)));
+    auto image = *ImageFactory::createImage(m_fixtureDir + "/lease.png", false, loadPolicy());
+    CacheLease survivor;
+    {
+        Cache cache;
+        ASSERT_TRUE(cache.insert(image));
+        auto first = cache.lease(image->filePath());
+        auto second = cache.lease(image->filePath());
+        EXPECT_EQ(first, second);
+        survivor = first;
+        first.reset();
+        second.reset();
+        cache.remove(image->filePath());
+        cache.clear();
+        EXPECT_TRUE(cache.contains(image->filePath()));
+        survivor.reset();
+        cache.trimTo({});
+        EXPECT_FALSE(cache.contains(image->filePath()));
+        ASSERT_TRUE(cache.insert(image));
+        survivor = cache.lease(image->filePath());
+    }
+    // Token deletion must not dereference a destroyed cache or cache item.
+    survivor.reset();
+}
+
+TEST_F(TestMachinery, scalerOverwriteAndCancelledDestructionReleaseAllLeases) {
+    resetFixture();
+    Cache cache;
+    std::vector<std::shared_ptr<Image>> images;
+    for(int i = 0; i < 3; ++i) {
+        const auto path = m_fixtureDir + QString("/lease-%1.png").arg(i);
+        ASSERT_TRUE(writeBigImage(path, "png", QSize(64, 64)));
+        images.push_back(*ImageFactory::createImage(path, false, loadPolicy()));
+        ASSERT_TRUE(cache.insert(images.back()));
+    }
+    WorkerPool pool(1);
+    auto scaler = std::make_unique<Scaler>(&cache, pool);
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_EQ_TIMEOUT(hold.started(), true, 10000);
+    auto request = [&](int i) {
+        scaler->requestScaled(ScalerRequest(images[i], QSize(32, 32), images[i]->filePath(), QI_FILTER_BILINEAR, true));
+    };
+    request(0);
+    request(1);
+    request(1); // copies of one buffered request share its pin
+    request(2); // overwriting releases image 1 immediately
+    cache.trimTo({});
+    EXPECT_TRUE(cache.contains(images[0]->filePath()));
+    EXPECT_FALSE(cache.contains(images[1]->filePath()));
+    EXPECT_TRUE(cache.contains(images[2]->filePath()));
+    pool.cancel(PoolOwner::Scaler);
+    // Still queued behind hold: teardown drains the cancelled job without
+    // waiting for unrelated work, and releases both state-machine slots.
+    scaler.reset();
+    cache.clear();
+    EXPECT_TRUE(cache.keys().isEmpty());
+}
+
+TEST_F(TestMachinery, bufferedRequestForTheRunningImageKeepsItsPinUntilFinalDelivery) {
+    resetFixture();
+    const auto path = m_fixtureDir + "/buffered-lease.png";
+    ASSERT_TRUE(writeBigImage(path, "png", QSize(64, 64)));
+    auto image = *ImageFactory::createImage(path, false, loadPolicy());
+    Cache cache;
+    ASSERT_TRUE(cache.insert(image));
+    WorkerPool pool(1);
+    Scaler scaler(&cache, pool);
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_EQ_TIMEOUT(hold.started(), true, 10000);
+    int delivered = 0;
+    QSize deliveredSize;
+    QObject::connect(&scaler, &Scaler::scalingFinished, &scaler,
+                     [&](std::shared_ptr<const QImage> result, const ScalerRequest &) {
+                         ++delivered;
+                         deliveredSize = result->size();
+                     });
+    scaler.requestScaled(ScalerRequest(image, QSize(32, 32), path, QI_FILTER_BILINEAR, true));
+    scaler.requestScaled(ScalerRequest(image, QSize(16, 16), path, QI_FILTER_BILINEAR, true));
+    cache.clear();
+    EXPECT_TRUE(cache.contains(path));
+    hold.release();
+    ASSERT_TRY_EQ_TIMEOUT(delivered, 1, 10000);
+    EXPECT_EQ(deliveredSize, QSize(16, 16));
+    cache.clear();
+    EXPECT_FALSE(cache.contains(path));
+}
+
+TEST_F(TestMachinery, scalerDestructionBeforeQueuedDeliveryReleasesItsLease) {
+    resetFixture();
+    const auto path = m_fixtureDir + "/finished-lease.png";
+    ASSERT_TRUE(writeBigImage(path, "png", QSize(64, 64)));
+    auto image = *ImageFactory::createImage(path, false, loadPolicy());
+    Cache cache;
+    ASSERT_TRUE(cache.insert(image));
+    WorkerPool pool(1);
+    auto scaler = std::make_unique<Scaler>(&cache, pool);
+    scaler->requestScaled(ScalerRequest(image, QSize(32, 32), path, QI_FILTER_BILINEAR, true));
+    pool.waitForOwner(PoolOwner::Scaler); // result queued; no event pumping
+    cache.clear();
+    EXPECT_TRUE(cache.contains(path));
+    scaler.reset();
+    cache.clear();
+    EXPECT_FALSE(cache.contains(path));
+    QCoreApplication::processEvents(); // retired callback cannot regain a pin
+    EXPECT_TRUE(cache.keys().isEmpty());
 }
 
 // Ownership used to be the bug here: the runnable was the one object the

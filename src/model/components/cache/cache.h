@@ -2,8 +2,6 @@
 
 #include <QDebug>
 #include <QMap>
-#include <QSemaphore>
-#include <QMutexLocker>
 #include "sourcecontainers/image.h"
 #include "components/cache/cacheitem.h"
 #include "utils/imagefactory.h"
@@ -20,8 +18,8 @@ class Cache {
     void trimTo(const QStringList &list);
 
     std::shared_ptr<Image> get(const QString &path) const;
-    bool release(const QString &path);
-    bool reserve(const QString &path);
+    // Called on the cache owner thread; copies share one eviction pin.
+    CacheLease lease(const QString &path);
     // test-only: the cache's contents as keys, so a suite can assert what a
     // duplicate insert or a trim actually stored. Production reads through get.
     const QList<QString> keys() const;

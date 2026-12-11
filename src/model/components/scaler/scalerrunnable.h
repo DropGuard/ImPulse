@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <future>
 #include "components/workerpool/workerpool.h"
 #include "scalerrequest.h"
 
@@ -11,11 +12,13 @@ class ScalerRunnable : public QObject, public PoolJob {
   public:
     explicit ScalerRunnable(ScalerRequest r);
     void run() override;
+    std::future<std::shared_ptr<const QImage>> result() {
+        return m_result.get_future();
+    }
   signals:
-    // the result is shared, not handed over as a naked pointer: this signal is
-    // emitted on a pool thread
-    void finished(std::shared_ptr<const QImage>, ScalerRequest);
+    void finished();
 
   private:
     ScalerRequest m_req;
+    std::promise<std::shared_ptr<const QImage>> m_result;
 };

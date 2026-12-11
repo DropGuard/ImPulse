@@ -10,83 +10,38 @@
 
 Scaler::Scaler(Cache *_cache, WorkerPool &_pool, QObject *parent)
     : QObject(parent), m_pool(_pool), m_buffered(false), m_running(false), m_cache(_cache) {
-    // no explicit connection type: `finished` is emitted on a pool thread and
-    // received here, so it is queued by construction and the state machine runs
-    // on the UI thread. DirectConnection used to run these slots on the pool
-    // thread, where they wrote `running`/`buffered`/`startedRequest` and reached
-    // Cache's QMap through a semaphore that nothing else in the app shared.
+    // AutoConnection queues `finished` from a pool thread to this object's
+    // thread, keeping the state machine and cache access on their owner thread.
 }
 
 Scaler::~Scaler() {
-    // at most one job is out (queued or running): the machine never hands off a
-    // second while one is in flight. Whatever is queued comes back from drain()
-    // and dies with the vector; a running one the pool destroys on its worker
-    // thread when run() returns. Reservations still held at this point are not
-    // released — moot, since the Cache that owns them dies right after.
-    m_pool.drain(PoolOwner::Scaler); // the queued jobs die with the returned vector
+    // Drain queued work and join running work before releasing owner-thread
+    // leases. Their tokens never access the cache during destruction.
+    m_pool.drain(PoolOwner::Scaler);
     m_pool.waitForOwner(PoolOwner::Scaler);
 }
 
 void Scaler::requestScaled(const ScalerRequest &req) {
     Q_ASSERT(QThread::currentThread() == thread());
     if(!m_running) {
-        //////////////////////////////////
-        if(!m_buffered) {
-            m_bufferedRequest = req;
-            m_buffered = true;
-            //qDebug() << "1 requestScaled() - locking..  " <<  req.image->name();
-            m_cache->reserve(req.image->filePath());
-            //qDebug() << "1 requestScaled() - LOCKED!  " <<  req.image->name();
-            startRequest(req);
-        } else if(m_bufferedRequest.image != req.image) {
-            //qDebug() << "2 requestScaled() - locking...  " <<  req.image->name();
-            m_cache->reserve(req.image->filePath());
-            //qDebug() << "2 requestScaled() - LOCKED!  " <<  req.image->name();
-            auto tmp = m_bufferedRequest;
-            m_bufferedRequest = req;
-            m_buffered = true;
-            if(m_startedRequest.image != tmp.image) {
-                m_cache->release(tmp.image->filePath());
-                //qDebug() << "2 requestScaled() - RELEASED!  " <<  tmp.image->name();
-            }
-        } else {
-            m_bufferedRequest = req;
-            m_buffered = true;
-        }
-        //////////////////////////////
-    } else {
-        if(!m_buffered) {
-            if(req.image != m_startedRequest.image)
-                m_cache->reserve(req.image->filePath());
-            m_bufferedRequest = req;
-            m_buffered = true;
-        } else {
-            if(req.image == m_bufferedRequest.image) {
-                m_bufferedRequest = req;
-                m_buffered = true;
-            } else {
-                if(m_bufferedRequest.image != m_startedRequest.image) {
-                    //qDebug() << "4 RELEASING " << bufferedRequest.image->name();
-                    m_cache->release(m_bufferedRequest.image->filePath());
-                }
-                if(req.image != m_startedRequest.image)
-                    m_cache->reserve(req.image->filePath());
-                m_bufferedRequest = req;
-                m_buffered = true;
-            }
-        }
+        m_bufferedRequest = req;
+        m_bufferedLease = m_cache->lease(req.image->filePath());
+        m_buffered = true;
+        startRequest(req);
+        return;
     }
+    // Acquire before replacing the previous buffer, including for the same
+    // image. CacheItem shares its live token with the in-flight request.
+    auto lease = m_cache->lease(req.image->filePath());
+    m_bufferedRequest = req;
+    m_bufferedLease = std::move(lease);
+    m_buffered = true;
 }
 
-void Scaler::onTaskFinish(std::shared_ptr<const QImage> scaled, const ScalerRequest &req) {
+void Scaler::onTaskFinish(const std::shared_ptr<const QImage> &scaled, const ScalerRequest &req) {
     Q_ASSERT(QThread::currentThread() == thread());
     m_running = false;
-    if(m_buffered && m_bufferedRequest.image == req.image) {
-    } else {
-        //qDebug() << "onTaskFinish() - 2 releasing..  " <<  req.image->name();
-        m_cache->release(req.image->filePath());
-        //qDebug() << "onTaskFinish() - 2 RELEASED!  " <<  name;
-    }
+    m_startedLease.reset();
     if(m_buffered) {
         //qDebug() << "onTaskFinish - startingBuffered: " << bufferedRequest.string;
         // the discarded result frees itself
@@ -108,10 +63,15 @@ void Scaler::onTaskFinish(std::shared_ptr<const QImage> scaled, const ScalerRequ
 void Scaler::startRequest(const ScalerRequest &req) {
     m_running = true;
     m_startedRequest = req;
+    m_startedLease = m_bufferedLease;
     // clear the buffered flag if there were no requests after this one
-    if(m_buffered && m_bufferedRequest == req)
+    if(m_buffered && m_bufferedRequest == req) {
         m_buffered = false;
+        m_bufferedLease.reset();
+    }
     auto job = std::make_unique<ScalerRunnable>(req);
-    connect(job.get(), &ScalerRunnable::finished, this, &Scaler::onTaskFinish);
+    connect(job.get(), &ScalerRunnable::finished, this, [this, req, result = job->result()]() mutable {
+        onTaskFinish(result.get(), req);
+    });
     m_pool.submit(PoolOwner::Scaler, 1, std::move(job));
 }
