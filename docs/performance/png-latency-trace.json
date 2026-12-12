@@ -1,0 +1,690 @@
+{
+  "schema": 1,
+  "purpose": "Single traced samples for stage attribution; not baseline distributions or an application speedup.",
+  "identity_scope": "Source snapshots are those recorded in the associated baselines. The same instrument binaries were used for tracing; documentation and copied result artifacts were added afterward.",
+  "environment": {
+    "QT_QPA_PLATFORM": "offscreen",
+    "QT_STYLE_OVERRIDE": "Fusion",
+    "QT_LOGGING_RULES": "*.debug=false;qimgv.sched.*.debug=true;qimgv.perf.*.debug=true",
+    "QT_MESSAGE_PATTERN": "[%{time process} %{threadid} %{category}] %{message}"
+  },
+  "traces": [
+    {
+      "name": "linux-heavy-legacy",
+      "baseline_report": "corrected-large-linux.json",
+      "identity": {
+        "revision": "5ee9b05c729cd931f8478021279415a69a9a3ba0",
+        "worktree_status": "M .clang-tidy\n M .github/workflows/ci.yml\n M .github/workflows/windows-ci.yml\n M AGENTS.md\n M CMakeLists.txt\n M CMakePresets.json\n M Cargo.lock\n M Cargo.toml\n M DEVELOPING.md\n M README.md\n M cmake/StaticAnalysis.cmake\n M engine/qimgv-engine-ffi/include/qimgv_engine.h\n M engine/qimgv-engine-ffi/src/file_ops.rs\n M engine/qimgv-engine-ffi/src/lib.rs\n M engine/qimgv-engine-ffi/tests/ffi_contract.rs\n M engine/qimgv-engine/Cargo.toml\n M engine/qimgv-engine/src/engine.rs\n M engine/qimgv-engine/src/file_ops.rs\n M engine/qimgv-engine/src/lib.rs\n M engine/qimgv-engine/tests/engine_tests.rs\n M engine/qimgv-engine/tests/watcher_live_tests.rs\n D scripts/install-llvm.sh\n M scripts/lint.py\n M scripts/lint_jobs.py\n M scripts/package_windows.py\n M scripts/windows_exit_diagnostic.py\n M src/CMakeLists.txt\n M src/base/settings.cpp\n M src/engine_access/components/directorymanager/enginebridge.cpp\n M src/engine_access/components/directorymanager/enginebridge.h\n M src/engine_adapters/utils/fileprimitives.cpp\n M src/engine_adapters/utils/fileprimitives.h\n M src/engine_adapters/utils/pngtext.cpp\n M src/engine_adapters/utils/pngtext.h\n M src/image_backend/components/workerpool/workerpool.cpp\n M src/image_backend/components/workerpool/workerpool.h\n D src/model/3rdparty/QtOpenCV/CMakeLists.txt\n D src/model/3rdparty/QtOpenCV/cvmatandqimage.cpp\n D src/model/3rdparty/QtOpenCV/cvmatandqimage.h\n M src/model/components/fileopsservice.cpp\n M src/model/components/loader/loader.cpp\n M src/model/components/loader/loaderrunnable.cpp\n M src/model/components/loader/loaderrunnable.h\n M src/model/components/scaler/scaler.cpp\n M src/model/components/scaler/scalerrunnable.cpp\n M src/model/components/scaler/scalerrunnable.h\n M src/model/components/thumbnailer/thumbnailer.cpp\n M src/model/components/thumbnailer/thumbnailerrunnable.h\n M src/model/sourcecontainers/documentinfo.cpp\n M src/model/sourcecontainers/documentinfo.h\n M src/model/sourcecontainers/imagestatic.cpp\n M src/model/utils/filelog.cpp\n M src/model/utils/filelog.h\n M src/model/utils/fileoperations.cpp\n M src/model/utils/fileoperations.h\n M src/model/utils/imagefactory.cpp\n M src/model/utils/imagelib.cpp\n M src/model/utils/imagelib.h\n M src/tests/CMakeLists.txt\n M src/tests/analysis_policy_rules.py\n M src/tests/architecture_rules.py\n M src/tests/filelog_tests.cpp\n M src/tests/fileops_tests.cpp\n M src/tests/flipbench.cpp\n M src/tests/layer_compile.py\n M src/tests/layer_roots.py\n M src/tests/lint_driver_test.py\n M src/tests/lint_jobs_test.py\n?? .dsh/\n?? cmake/CheckResources.cmake\n?? docs/\n?? engine/qimgv-engine/src/logging.rs\n?? packaging/notices/\n?? scripts/analysis_full.py\n?? scripts/benchmark.py\n?? scripts/check_resources.py\n?? scripts/checks.py\n?? scripts/install-llvm-release.sh\n?? scripts/native_analysis.py\n?? scripts/run_ctest.py\n?? src/base/threadcontracts.h\n?? src/codec_adapter/\n?? src/codec_adapter_api/\n?? src/engine_adapters/utils/callbackboundary.h\n?? src/engine_seam/\n?? src/engine_seam_api/\n?? src/image_backend/components/workerpool/poolmutex.h\n?? src/tests/assert_contract.py\n?? src/tests/benchmark_report_test.py\n?? src/tests/boundary_compile.py\n?? src/tests/boundary_tests.cpp\n?? src/tests/check_infrastructure_test.py\n?? src/tests/filelog_probe.cpp\n?? src/tests/startup_contract_probe.cpp\n?? src/tests/startup_contract_test.py\n?? src/tests/windows_exit_diagnostic_test.py",
+        "source_sha256": "419eb789177e885e8ce9c083d68e34bcb2251be28c8b4b858fbf163e22b8e0fb",
+        "binary_sha256": "46c4d7e9ab818c0a08cd346519b38410d9b8409f12f4e75f66abd022c8cd4f0f",
+        "cmake_cache_sha256": "dfbd2e3c1d0e9ea5a783466834aa91b8e4c6275c193aa78cf8b4f4e2de10191a",
+        "compiler": "clang version 23.1.7 (https://github.com/llvm/llvm-project 6532c21545b74e8dbc62183785d397da73e2442e)\nTarget: x86_64-unknown-linux-gnu\nThread model: posix\nInstalledDir: /home/dropguard/.local/share/toolchains/llvm-23.1.7/bin",
+        "rust": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+        "cmake": "cmake version 4.2.3\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake)."
+      },
+      "host": {
+        "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43",
+        "machine": "x86_64",
+        "logical_cpus": 16,
+        "python": "3.14.6",
+        "cpu": "Intel(R) Core(TM) i7-10700KF CPU @ 3.80GHz",
+        "memory": [
+          "MemTotal:       16285028 kB",
+          "MemFree:          902836 kB",
+          "MemAvailable:    5390388 kB"
+        ]
+      },
+      "fixture": {
+        "image_recipe": "integer tiles + gradient + caption, 6000x4000, JPEG quality 90 / PNG",
+        "final_file": "img000015.png",
+        "final_file_sha256": "2e25260f539bdde02e0d15381fd30c0d3fde491e93e44b200e12d4d4bac673c8",
+        "final_file_bytes": 72119569,
+        "png_quality": 90
+      },
+      "command": {
+        "scenario": "flight",
+        "interval_ms": 25,
+        "flips": 15,
+        "fixture_directory": "build/benchmarks/large-linux-20261212/images"
+      },
+      "sample": {
+        "build_options": "Enabled build options:\n    USE_MPV\n    USE_EXIV2\n    USE_OPENCV\n",
+        "desktop_checks": [],
+        "files": 26,
+        "formats": [
+          "3fr",
+          "ani",
+          "arw",
+          "avif",
+          "avifs",
+          "bmp",
+          "bw",
+          "cr2",
+          "cr3",
+          "crw",
+          "cur",
+          "dcr",
+          "dds",
+          "dng",
+          "eps",
+          "epsf",
+          "epsi",
+          "erf",
+          "exr",
+          "fff",
+          "gif",
+          "hdr",
+          "heic",
+          "heif",
+          "hej2",
+          "icns",
+          "ico",
+          "iff",
+          "iiq",
+          "ilbm",
+          "im1",
+          "im24",
+          "im32",
+          "im8",
+          "j2k",
+          "jfif",
+          "jp2",
+          "jpeg",
+          "jpf",
+          "jpg",
+          "jxl",
+          "k25",
+          "kdc",
+          "kra",
+          "lbm",
+          "mdc",
+          "mef",
+          "mng",
+          "mos",
+          "mrw",
+          "nef",
+          "nrw",
+          "ora",
+          "orf",
+          "pbm",
+          "pcx",
+          "pdd",
+          "pef",
+          "pfm",
+          "pgm",
+          "phm",
+          "pic",
+          "png",
+          "ppm",
+          "psb",
+          "psd",
+          "psdt",
+          "pxr",
+          "qoi",
+          "raf",
+          "ras",
+          "raw",
+          "rgb",
+          "rgba",
+          "rw2",
+          "rwl",
+          "sct",
+          "sgi",
+          "sr2",
+          "srf",
+          "srw",
+          "sti",
+          "sun",
+          "svg",
+          "svgz",
+          "tga",
+          "tif",
+          "tiff",
+          "wbmp",
+          "webp",
+          "x3f",
+          "xbm",
+          "xcf",
+          "xpm"
+        ],
+        "interval_ms": 25,
+        "logical_cpus": 16,
+        "navigation": [
+          {
+            "command_duration_ms": 0.189806,
+            "delivery_ms": 0.082297,
+            "file": "img000001.jpg",
+            "view_duration_ms": 0.029214
+          },
+          {
+            "command_duration_ms": 0.499296,
+            "delivery_ms": 0.294556,
+            "file": "img000002.jpg",
+            "view_duration_ms": 0.058392
+          },
+          {
+            "command_duration_ms": 0.295984,
+            "delivery_ms": null,
+            "file": "img000003.png",
+            "view_duration_ms": null
+          },
+          {
+            "command_duration_ms": 0.349621,
+            "delivery_ms": 0.132446,
+            "file": "img000004.jpg",
+            "view_duration_ms": 0.059467
+          },
+          {
+            "command_duration_ms": 0.319863,
+            "delivery_ms": 0.142432,
+            "file": "img000005.jpg",
+            "view_duration_ms": 0.061748
+          },
+          {
+            "command_duration_ms": 0.314802,
+            "delivery_ms": 0.146542,
+            "file": "img000006.jpg",
+            "view_duration_ms": 0.062395
+          },
+          {
+            "command_duration_ms": 0.43833,
+            "delivery_ms": null,
+            "file": "img000007.png",
+            "view_duration_ms": null
+          },
+          {
+            "command_duration_ms": 1.162842,
+            "delivery_ms": 0.960221,
+            "file": "img000008.jpg",
+            "view_duration_ms": 0.87073
+          },
+          {
+            "command_duration_ms": 5.630168,
+            "delivery_ms": 5.711408,
+            "file": "img000009.jpg",
+            "view_duration_ms": 0.057476
+          },
+          {
+            "command_duration_ms": 0.298071,
+            "delivery_ms": 0.127345,
+            "file": "img000010.jpg",
+            "view_duration_ms": 0.059782
+          },
+          {
+            "command_duration_ms": 1.138396,
+            "delivery_ms": null,
+            "file": "img000011.png",
+            "view_duration_ms": null
+          },
+          {
+            "command_duration_ms": 0.34539,
+            "delivery_ms": 2.55098,
+            "file": "img000012.jpg",
+            "view_duration_ms": 0.047752
+          },
+          {
+            "command_duration_ms": 5.155786,
+            "delivery_ms": 4.986874,
+            "file": "img000013.jpg",
+            "view_duration_ms": 0.061277
+          },
+          {
+            "command_duration_ms": 0.270444,
+            "delivery_ms": 5.753636,
+            "file": "img000014.jpg",
+            "view_duration_ms": 0.064695
+          },
+          {
+            "command_duration_ms": 0.376811,
+            "delivery_ms": 141.422006,
+            "file": "img000015.png",
+            "view_duration_ms": 0.091953
+          }
+        ],
+        "open_to_first_delivery_ms": 18.755984,
+        "open_to_listing_ms": 2.555899,
+        "process_entry_to_first_delivery_ms": 104.702275,
+        "qpa": "offscreen",
+        "qt": "6.10.2",
+        "scenario": "flight",
+        "schema": 1
+      },
+      "final_file_log_lines": [
+        "[     0.396 722111 qimgv.sched.loader] flip window \"/home/dropguard/qimgv/build/benchmarks/large-linux-20261212/images/img000015.png\" kept 0 promoted false dropped 0",
+        "[     0.396 722111 qimgv.sched.loader] already loading \"/home/dropguard/qimgv/build/benchmarks/large-linux-20261212/images/img000015.png\" tier-1",
+        "[     0.400 722130 qimgv.perf.image] path \"/home/dropguard/qimgv/build/benchmarks/large-linux-20261212/images/img000015.png\" capture_ms 29.3545",
+        "[     0.401 722130 qimgv.perf.image] path \"/home/dropguard/qimgv/build/benchmarks/large-linux-20261212/images/img000015.png\" metadata_ms 0.974939",
+        "[     0.534 722130 qimgv.perf.static] path \"/home/dropguard/qimgv/build/benchmarks/large-linux-20261212/images/img000015.png\" reader_ms 132.584 postprocess_ms 0.011166",
+        "[     0.536 722130 qimgv.perf.loader] path \"/home/dropguard/qimgv/build/benchmarks/large-linux-20261212/images/img000015.png\" queue_ms 0.085648 work_ms 165.659 [full]"
+      ],
+      "full_log_sha256": "b8a877657280daa86bd18db5f974e0b64da5116bc3fc1eb19c448545cb449250",
+      "local_full_log": "build/performance-followup/legacy-final-trace.log"
+    },
+    {
+      "name": "linux-heavy-corrected",
+      "baseline_report": "corrected-large-linux.json",
+      "identity": {
+        "revision": "5ee9b05c729cd931f8478021279415a69a9a3ba0",
+        "worktree_status": "M .clang-tidy\n M .github/workflows/ci.yml\n M .github/workflows/windows-ci.yml\n M AGENTS.md\n M CMakeLists.txt\n M CMakePresets.json\n M Cargo.lock\n M Cargo.toml\n M DEVELOPING.md\n M README.md\n M cmake/StaticAnalysis.cmake\n M engine/qimgv-engine-ffi/include/qimgv_engine.h\n M engine/qimgv-engine-ffi/src/file_ops.rs\n M engine/qimgv-engine-ffi/src/lib.rs\n M engine/qimgv-engine-ffi/tests/ffi_contract.rs\n M engine/qimgv-engine/Cargo.toml\n M engine/qimgv-engine/src/engine.rs\n M engine/qimgv-engine/src/file_ops.rs\n M engine/qimgv-engine/src/lib.rs\n M engine/qimgv-engine/tests/engine_tests.rs\n M engine/qimgv-engine/tests/watcher_live_tests.rs\n D scripts/install-llvm.sh\n M scripts/lint.py\n M scripts/lint_jobs.py\n M scripts/package_windows.py\n M scripts/windows_exit_diagnostic.py\n M src/CMakeLists.txt\n M src/base/settings.cpp\n M src/engine_access/components/directorymanager/enginebridge.cpp\n M src/engine_access/components/directorymanager/enginebridge.h\n M src/engine_adapters/utils/fileprimitives.cpp\n M src/engine_adapters/utils/fileprimitives.h\n M src/engine_adapters/utils/pngtext.cpp\n M src/engine_adapters/utils/pngtext.h\n M src/image_backend/components/workerpool/workerpool.cpp\n M src/image_backend/components/workerpool/workerpool.h\n D src/model/3rdparty/QtOpenCV/CMakeLists.txt\n D src/model/3rdparty/QtOpenCV/cvmatandqimage.cpp\n D src/model/3rdparty/QtOpenCV/cvmatandqimage.h\n M src/model/components/fileopsservice.cpp\n M src/model/components/loader/loader.cpp\n M src/model/components/loader/loaderrunnable.cpp\n M src/model/components/loader/loaderrunnable.h\n M src/model/components/scaler/scaler.cpp\n M src/model/components/scaler/scalerrunnable.cpp\n M src/model/components/scaler/scalerrunnable.h\n M src/model/components/thumbnailer/thumbnailer.cpp\n M src/model/components/thumbnailer/thumbnailerrunnable.h\n M src/model/sourcecontainers/documentinfo.cpp\n M src/model/sourcecontainers/documentinfo.h\n M src/model/sourcecontainers/imagestatic.cpp\n M src/model/utils/filelog.cpp\n M src/model/utils/filelog.h\n M src/model/utils/fileoperations.cpp\n M src/model/utils/fileoperations.h\n M src/model/utils/imagefactory.cpp\n M src/model/utils/imagelib.cpp\n M src/model/utils/imagelib.h\n M src/tests/CMakeLists.txt\n M src/tests/analysis_policy_rules.py\n M src/tests/architecture_rules.py\n M src/tests/filelog_tests.cpp\n M src/tests/fileops_tests.cpp\n M src/tests/flipbench.cpp\n M src/tests/layer_compile.py\n M src/tests/layer_roots.py\n M src/tests/lint_driver_test.py\n M src/tests/lint_jobs_test.py\n?? .dsh/\n?? cmake/CheckResources.cmake\n?? docs/\n?? engine/qimgv-engine/src/logging.rs\n?? packaging/notices/\n?? scripts/analysis_full.py\n?? scripts/benchmark.py\n?? scripts/check_resources.py\n?? scripts/checks.py\n?? scripts/install-llvm-release.sh\n?? scripts/native_analysis.py\n?? scripts/run_ctest.py\n?? src/base/threadcontracts.h\n?? src/codec_adapter/\n?? src/codec_adapter_api/\n?? src/engine_adapters/utils/callbackboundary.h\n?? src/engine_seam/\n?? src/engine_seam_api/\n?? src/image_backend/components/workerpool/poolmutex.h\n?? src/tests/assert_contract.py\n?? src/tests/benchmark_report_test.py\n?? src/tests/boundary_compile.py\n?? src/tests/boundary_tests.cpp\n?? src/tests/check_infrastructure_test.py\n?? src/tests/filelog_probe.cpp\n?? src/tests/startup_contract_probe.cpp\n?? src/tests/startup_contract_test.py\n?? src/tests/windows_exit_diagnostic_test.py",
+        "source_sha256": "419eb789177e885e8ce9c083d68e34bcb2251be28c8b4b858fbf163e22b8e0fb",
+        "binary_sha256": "46c4d7e9ab818c0a08cd346519b38410d9b8409f12f4e75f66abd022c8cd4f0f",
+        "cmake_cache_sha256": "dfbd2e3c1d0e9ea5a783466834aa91b8e4c6275c193aa78cf8b4f4e2de10191a",
+        "compiler": "clang version 23.1.7 (https://github.com/llvm/llvm-project 6532c21545b74e8dbc62183785d397da73e2442e)\nTarget: x86_64-unknown-linux-gnu\nThread model: posix\nInstalledDir: /home/dropguard/.local/share/toolchains/llvm-23.1.7/bin",
+        "rust": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+        "cmake": "cmake version 4.2.3\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake)."
+      },
+      "host": {
+        "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43",
+        "machine": "x86_64",
+        "logical_cpus": 16,
+        "python": "3.14.6",
+        "cpu": "Intel(R) Core(TM) i7-10700KF CPU @ 3.80GHz",
+        "memory": [
+          "MemTotal:       16285028 kB",
+          "MemFree:          902836 kB",
+          "MemAvailable:    5390388 kB"
+        ]
+      },
+      "fixture": {
+        "image_recipe": "integer tiles + gradient + caption, 6000x4000, JPEG quality 90 / Qt PNG quality -1",
+        "final_file": "img000015.png",
+        "final_file_sha256": "d71b2784f78d9fa3e463014526965f5290a88cb73016c61e2839f76d8e3b60a1",
+        "final_file_bytes": 603161,
+        "png_quality": -1
+      },
+      "command": {
+        "scenario": "flight",
+        "interval_ms": 25,
+        "flips": 15,
+        "fixture_directory": "/mnt/ssd1t/impulse-caches/qimgv/build/benchmarks/corrected-large-linux-001/images"
+      },
+      "sample": {
+        "build_options": "Enabled build options:\n    USE_MPV\n    USE_EXIV2\n    USE_OPENCV\n",
+        "desktop_checks": [],
+        "files": 26,
+        "formats": [
+          "3fr",
+          "ani",
+          "arw",
+          "avif",
+          "avifs",
+          "bmp",
+          "bw",
+          "cr2",
+          "cr3",
+          "crw",
+          "cur",
+          "dcr",
+          "dds",
+          "dng",
+          "eps",
+          "epsf",
+          "epsi",
+          "erf",
+          "exr",
+          "fff",
+          "gif",
+          "hdr",
+          "heic",
+          "heif",
+          "hej2",
+          "icns",
+          "ico",
+          "iff",
+          "iiq",
+          "ilbm",
+          "im1",
+          "im24",
+          "im32",
+          "im8",
+          "j2k",
+          "jfif",
+          "jp2",
+          "jpeg",
+          "jpf",
+          "jpg",
+          "jxl",
+          "k25",
+          "kdc",
+          "kra",
+          "lbm",
+          "mdc",
+          "mef",
+          "mng",
+          "mos",
+          "mrw",
+          "nef",
+          "nrw",
+          "ora",
+          "orf",
+          "pbm",
+          "pcx",
+          "pdd",
+          "pef",
+          "pfm",
+          "pgm",
+          "phm",
+          "pic",
+          "png",
+          "ppm",
+          "psb",
+          "psd",
+          "psdt",
+          "pxr",
+          "qoi",
+          "raf",
+          "ras",
+          "raw",
+          "rgb",
+          "rgba",
+          "rw2",
+          "rwl",
+          "sct",
+          "sgi",
+          "sr2",
+          "srf",
+          "srw",
+          "sti",
+          "sun",
+          "svg",
+          "svgz",
+          "tga",
+          "tif",
+          "tiff",
+          "wbmp",
+          "webp",
+          "x3f",
+          "xbm",
+          "xcf",
+          "xpm"
+        ],
+        "interval_ms": 25,
+        "logical_cpus": 16,
+        "navigation": [
+          {
+            "command_duration_ms": 0.244675,
+            "delivery_ms": 0.095421,
+            "file": "img000001.jpg",
+            "view_duration_ms": 0.039388
+          },
+          {
+            "command_duration_ms": 0.512636,
+            "delivery_ms": 0.304782,
+            "file": "img000002.jpg",
+            "view_duration_ms": 0.06357
+          },
+          {
+            "command_duration_ms": 0.453964,
+            "delivery_ms": null,
+            "file": "img000003.png",
+            "view_duration_ms": null
+          },
+          {
+            "command_duration_ms": 0.4319,
+            "delivery_ms": 0.14317,
+            "file": "img000004.jpg",
+            "view_duration_ms": 0.071759
+          },
+          {
+            "command_duration_ms": 0.388717,
+            "delivery_ms": 0.144813,
+            "file": "img000005.jpg",
+            "view_duration_ms": 0.074
+          },
+          {
+            "command_duration_ms": 0.382768,
+            "delivery_ms": 0.144246,
+            "file": "img000006.jpg",
+            "view_duration_ms": 0.069372
+          },
+          {
+            "command_duration_ms": 0.449088,
+            "delivery_ms": null,
+            "file": "img000007.png",
+            "view_duration_ms": null
+          },
+          {
+            "command_duration_ms": 0.458638,
+            "delivery_ms": 0.169405,
+            "file": "img000008.jpg",
+            "view_duration_ms": 0.077393
+          },
+          {
+            "command_duration_ms": 8.637022,
+            "delivery_ms": 8.407582,
+            "file": "img000009.jpg",
+            "view_duration_ms": 0.071592
+          },
+          {
+            "command_duration_ms": 0.27392,
+            "delivery_ms": 0.108802,
+            "file": "img000010.jpg",
+            "view_duration_ms": 0.047963
+          },
+          {
+            "command_duration_ms": 0.295805,
+            "delivery_ms": null,
+            "file": "img000011.png",
+            "view_duration_ms": null
+          },
+          {
+            "command_duration_ms": 0.394569,
+            "delivery_ms": 0.187623,
+            "file": "img000012.jpg",
+            "view_duration_ms": 0.105856
+          },
+          {
+            "command_duration_ms": 0.328589,
+            "delivery_ms": 0.126985,
+            "file": "img000013.jpg",
+            "view_duration_ms": 0.060867
+          },
+          {
+            "command_duration_ms": 5.991065,
+            "delivery_ms": 5.804645,
+            "file": "img000014.jpg",
+            "view_duration_ms": 0.11866
+          },
+          {
+            "command_duration_ms": 0.272083,
+            "delivery_ms": 152.148805,
+            "file": "img000015.png",
+            "view_duration_ms": 0.088865
+          }
+        ],
+        "open_to_first_delivery_ms": 19.668346,
+        "open_to_listing_ms": 2.471293,
+        "process_entry_to_first_delivery_ms": 105.533926,
+        "qpa": "offscreen",
+        "qt": "6.10.2",
+        "scenario": "flight",
+        "schema": 1
+      },
+      "final_file_log_lines": [
+        "[     0.377 722187 qimgv.perf.image] path \"/home/dropguard/qimgv/build/benchmarks/corrected-large-linux-001/images/img000015.png\" capture_ms 0.373635",
+        "[     0.377 722187 qimgv.perf.image] path \"/home/dropguard/qimgv/build/benchmarks/corrected-large-linux-001/images/img000015.png\" metadata_ms 0.195078",
+        "[     0.397 722168 qimgv.sched.loader] flip window \"/home/dropguard/qimgv/build/benchmarks/corrected-large-linux-001/images/img000015.png\" kept 0 promoted false dropped 0",
+        "[     0.397 722168 qimgv.sched.loader] already loading \"/home/dropguard/qimgv/build/benchmarks/corrected-large-linux-001/images/img000015.png\" tier-1",
+        "[     0.549 722187 qimgv.perf.static] path \"/home/dropguard/qimgv/build/benchmarks/corrected-large-linux-001/images/img000015.png\" reader_ms 171.638 postprocess_ms 0.007129",
+        "[     0.549 722187 qimgv.perf.loader] path \"/home/dropguard/qimgv/build/benchmarks/corrected-large-linux-001/images/img000015.png\" queue_ms 0.078315 work_ms 172.255 [full]"
+      ],
+      "full_log_sha256": "e25daac705c1005895c26bf73d152618723d9ea511c3676ab8baf79c4e468b5a",
+      "local_full_log": "build/performance-followup/corrected-final-trace.log"
+    },
+    {
+      "name": "windows-default-corrected",
+      "baseline_report": "corrected-windows.json",
+      "identity": {
+        "revision": null,
+        "worktree_status": "source export without Git metadata",
+        "source_sha256": "04c4943a7d54df49a2b586cf7a7bae200e03fda41138bf2740325f2b85985a21",
+        "binary_sha256": "9813fcf3f0ca085b002ef0e997761b69e2da7d3ba006fa82bef26794c98bec0d",
+        "cmake_cache_sha256": "8e7392f36848ab09ccfeb2274eea67a1334851d3fff02be2be9f282f7fa924d6",
+        "compiler": "clang version 23.1.6 (https://github.com/msys2/MINGW-packages 03e598cfadcd42a83086ab14036dcf1bdd81fd4e)\nTarget: x86_64-w64-windows-gnu\nThread model: posix\nInstalledDir: D:/dev/msys64/clang64/bin",
+        "rust": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+        "cmake": "cmake version 4.5.1\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake)."
+      },
+      "host": {
+        "platform": "Windows-11-10.0.26100-SP0",
+        "machine": "AMD64",
+        "logical_cpus": 8,
+        "python": "3.14.10"
+      },
+      "fixture": {
+        "image_recipe": "integer tiles + gradient + caption, 3000x2000, JPEG quality 90 / Qt PNG quality -1",
+        "final_file": "img000015.png",
+        "final_file_sha256": "cf1bb0c5e5575f95e3439b8b44074fe09119dfaec53c4c25bb6035313cc23ad6",
+        "final_file_bytes": 199531,
+        "png_quality": -1
+      },
+      "command": {
+        "scenario": "flight",
+        "interval_ms": 60,
+        "flips": 15,
+        "fixture_directory": "D:/dev/impulse-baseline-20261212/build/benchmarks/corrected-windows-001/images"
+      },
+      "sample": {
+        "build_options": "Enabled build options:\n    USE_MPV\n    USE_EXIV2\n    USE_OPENCV\n",
+        "desktop_checks": [],
+        "files": 26,
+        "formats": [
+          "bmp",
+          "cur",
+          "gif",
+          "icns",
+          "ico",
+          "jfif",
+          "jpeg",
+          "jpg",
+          "pbm",
+          "pgm",
+          "png",
+          "ppm",
+          "svg",
+          "svgz",
+          "tga",
+          "tif",
+          "tiff",
+          "wbmp",
+          "webp",
+          "xbm",
+          "xpm"
+        ],
+        "interval_ms": 60,
+        "logical_cpus": 8,
+        "navigation": [
+          {
+            "command_duration_ms": 0.6298,
+            "delivery_ms": 0.3728,
+            "file": "img000001.jpg",
+            "view_duration_ms": 0.1089
+          },
+          {
+            "command_duration_ms": 0.7387,
+            "delivery_ms": 0.4894,
+            "file": "img000002.jpg",
+            "view_duration_ms": 0.0719
+          },
+          {
+            "command_duration_ms": 1.0131,
+            "delivery_ms": 1.2694,
+            "file": "img000003.png",
+            "view_duration_ms": 0.1932
+          },
+          {
+            "command_duration_ms": 1.0451,
+            "delivery_ms": 0.7564,
+            "file": "img000004.jpg",
+            "view_duration_ms": 0.2367
+          },
+          {
+            "command_duration_ms": 2.0704,
+            "delivery_ms": 1.762,
+            "file": "img000005.jpg",
+            "view_duration_ms": 0.1101
+          },
+          {
+            "command_duration_ms": 0.7782,
+            "delivery_ms": 0.5214,
+            "file": "img000006.jpg",
+            "view_duration_ms": 0.0813
+          },
+          {
+            "command_duration_ms": 0.7435,
+            "delivery_ms": 2.3351,
+            "file": "img000007.png",
+            "view_duration_ms": 1.5421
+          },
+          {
+            "command_duration_ms": 1.4125,
+            "delivery_ms": 1.0082,
+            "file": "img000008.jpg",
+            "view_duration_ms": 0.2816
+          },
+          {
+            "command_duration_ms": 2.0326,
+            "delivery_ms": 1.7519,
+            "file": "img000009.jpg",
+            "view_duration_ms": 0.0947
+          },
+          {
+            "command_duration_ms": 0.9908,
+            "delivery_ms": 0.6607,
+            "file": "img000010.jpg",
+            "view_duration_ms": 0.1191
+          },
+          {
+            "command_duration_ms": 0.7442,
+            "delivery_ms": 2.3823,
+            "file": "img000011.png",
+            "view_duration_ms": 1.5761
+          },
+          {
+            "command_duration_ms": 0.9894,
+            "delivery_ms": 0.687,
+            "file": "img000012.jpg",
+            "view_duration_ms": 0.2181
+          },
+          {
+            "command_duration_ms": 1.9332,
+            "delivery_ms": 1.6539,
+            "file": "img000013.jpg",
+            "view_duration_ms": 0.1067
+          },
+          {
+            "command_duration_ms": 0.7844,
+            "delivery_ms": 0.5321,
+            "file": "img000014.jpg",
+            "view_duration_ms": 0.0985
+          },
+          {
+            "command_duration_ms": 0.7463,
+            "delivery_ms": 2.3056,
+            "file": "img000015.png",
+            "view_duration_ms": 1.4988
+          }
+        ],
+        "open_to_first_delivery_ms": 431.236,
+        "open_to_listing_ms": 446.794,
+        "process_entry_to_first_delivery_ms": 488.1208,
+        "qpa": "offscreen",
+        "qt": "6.12.1",
+        "scenario": "flight",
+        "schema": 1
+      },
+      "final_file_log_lines": [
+        "[     1.367 7832 qimgv.perf.image] path \"D:/dev/impulse-baseline-20261212/build/benchmarks/corrected-windows-001/images/img000015.png\" capture_ms 0.6231",
+        "[     1.367 7832 qimgv.perf.image] path \"D:/dev/impulse-baseline-20261212/build/benchmarks/corrected-windows-001/images/img000015.png\" metadata_ms 0.2879",
+        "[     1.427 7832 qimgv.perf.static] path \"D:/dev/impulse-baseline-20261212/build/benchmarks/corrected-windows-001/images/img000015.png\" reader_ms 59.4127 postprocess_ms 0.0154",
+        "[     1.427 7832 qimgv.perf.loader] path \"D:/dev/impulse-baseline-20261212/build/benchmarks/corrected-windows-001/images/img000015.png\" queue_ms 0.0861 work_ms 60.4391 [full]",
+        "[     1.430 10464 qimgv.sched.loader] flip window \"D:/dev/impulse-baseline-20261212/build/benchmarks/corrected-windows-001/images/img000015.png\" kept 0 promoted false dropped 0",
+        "[     1.431 11504 qimgv.perf.image] path \"D:/dev/impulse-baseline-20261212/build/benchmarks/corrected-windows-001/images/img000015.png\" capture_ms 0.6319",
+        "[     1.431 11504 qimgv.perf.image] path \"D:/dev/impulse-baseline-20261212/build/benchmarks/corrected-windows-001/images/img000015.png\" metadata_ms 0.2897",
+        "[     1.496 11504 qimgv.perf.static] path \"D:/dev/impulse-baseline-20261212/build/benchmarks/corrected-windows-001/images/img000015.png\" reader_ms 64.7282 postprocess_ms 0.0154",
+        "[     1.496 11504 qimgv.perf.loader] path \"D:/dev/impulse-baseline-20261212/build/benchmarks/corrected-windows-001/images/img000015.png\" queue_ms 0.0805 work_ms 65.7612 [full]"
+      ],
+      "full_log_sha256": "8738d63e6a952cb450b8f32609d6298d414fbd19b4344dcdbf034e61f7b99604",
+      "local_full_log": "build/windows-validation/final-trace.log"
+    }
+  ]
+}

@@ -1,0 +1,51 @@
+{
+  "build_options": "Enabled build options:\n    USE_MPV\n    USE_EXIV2\n    USE_OPENCV\n",
+  "desktop_checks": [
+    "document Right advances and settles",
+    "Enter opens folder view",
+    "Enter opens selected document",
+    "F11 enters and leaves fullscreen"
+  ],
+  "files": 26,
+  "formats": [
+    "bmp",
+    "cur",
+    "gif",
+    "icns",
+    "ico",
+    "jfif",
+    "jpeg",
+    "jpg",
+    "pbm",
+    "pgm",
+    "png",
+    "ppm",
+    "svg",
+    "svgz",
+    "tga",
+    "tif",
+    "tiff",
+    "wbmp",
+    "webp",
+    "xbm",
+    "xpm"
+  ],
+  "interval_ms": 60,
+  "logical_cpus": 8,
+  "navigation": [],
+  "open_to_first_delivery_ms": 62.3812,
+  "open_to_listing_ms": 487.5229,
+  "process_entry_to_first_delivery_ms": 135.9707,
+  "qpa": "windows",
+  "qt": "6.12.1",
+  "scenario": "capture",
+  "schema": 1,
+  "validation": {
+    "platform": "Windows 11 Enterprise LTSC 10.0.26100, x64",
+    "cpu": "Intel Core i7-6700HQ, 8 logical CPUs",
+    "binary_sha256": "05bc61cd52289d1c1422b04f58b85acbfc78ac012c234583f10a992d3d74b1a0",
+    "source_export_sha256": "55bf87945a73d17b92ac21869b50d7778b744b84ef70e7b8950b69f1f09ca292",
+    "date": "2026-12-12",
+    "scope": "source build, native Windows interactive desktop, Qt-injected window keys; no physical-input acceptance"
+  }
+}

@@ -25,32 +25,58 @@ sudo apt install build-essential cmake ninja-build libgl1-mesa-dev libxkbcommon-
                  libopencv-dev libexiv2-dev libmpv-dev libgtest-dev libgmock-dev
 ```
 
-The `linux`, `asan` and `miri` presets select `clang-24` / `clang++-24`.
-On Ubuntu 26.04 x86_64, install the matched compiler and compiler-rt snapshot:
+The `linux`, `dev-linux`, `asan` and `miri` presets use the official
+[LLVM 23.1.7 Linux X64 release](https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.7)
+at `$HOME/.local/share/toolchains/llvm-23.1.7`. Install the complete release on
+Linux x86-64 with glibc ≥ 2.34 and the system libstdc++/zlib runtime
+(Ubuntu 26.04 is the CI baseline):
 
 ```bash
-sudo apt install curl ca-certificates gnupg gpgv libxml2-16 libffi8 libedit2 libz3-4 \
-                 libzstd1 liblzma5 libtinfo6
-bash scripts/install-llvm.sh
-source "${XDG_DATA_HOME:-$HOME/.local/share}/toolchains/llvm-24/env.sh"
-clang++-24 --version
+sudo apt install curl ca-certificates xz-utils gh clang-format-21 clang-tidy-21 clazy cppcheck
+sudo ln -sf /usr/bin/clang-format-21 /usr/local/bin/clang-format
+sudo ln -sf /usr/bin/clang-tidy-21 /usr/local/bin/clang-tidy
+# gh must support `attestation verify`, including --source-ref and --signer-workflow.
+# If the distro CLI is too old, use the official CLI release shown below first.
+gh attestation verify --help
+bash scripts/install-llvm-release.sh
 ```
 
-The installer verifies apt.llvm.org's signed `InRelease` with the pinned
-repository-key fingerprint, checks the package-index digest from that release,
-then selects all six LLVM 24 packages from one amd64 index entry set and checks
-their versions, sizes and SHA-256 hashes before extraction. This follows the
-repository's current LLVM 24 snapshot because apt.llvm.org rotates old package
-files out of its pool; the recorded `toolchain-evidence.txt` captures the exact
-release, package hashes and compiler/runtime used for a build. It accepts an
-alternate install root as its first argument; source that root's `env.sh`. Its
-LLVM libraries are scoped to compiler/symbolizer processes. The selected build
-contains the
-[`pthread_clockjoin_np` interceptor fix](https://github.com/llvm/llvm-project/commit/60cd43d2cecff2b9ca9bf6c45bccadb878f545d7).
-Other hosts need a matched toolchain with that fix; the installer rejects
-unsupported hosts. Do not substitute a newer sanitizer runtime using
-`LD_PRELOAD` or `-resource-dir`. Coverage and the AppImage compatibility build
-use their explicit GCC toolchains; the formatter/tidy baseline remains version 21.
+For an older distro CLI, install a verified official CLI in a separate user path
+and use it only for the installer (no shell configuration change is required):
+
+```bash
+mkdir -p "$HOME/.local/share/toolchains"
+cli_download=$(mktemp -d)
+cli_root=$(mktemp -d "$HOME/.local/share/toolchains/gh-2.107.0.XXXXXX")
+curl -fL --retry 3 https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_amd64.tar.gz -o "$cli_download/gh.tar.gz"
+echo "3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270  $cli_download/gh.tar.gz" | sha256sum --check &&
+tar -xzf "$cli_download/gh.tar.gz" -C "$cli_root" --strip-components=1 &&
+PATH="$cli_root/bin:$PATH" bash scripts/install-llvm-release.sh
+rm -rf "$cli_download"
+```
+
+The installer downloads the official archive and its attestation into a separate
+temporary directory, checks the pinned SHA256, and verifies the LLVM repository,
+release tag and signing workflow with GitHub CLI before extraction. It installs
+into a new directory without sudo and saves verification and compiler/runtime
+evidence there. An existing destination is rejected. Update the explicit release,
+checksum and preset paths together when adopting a newer official release.
+apt.llvm.org branch snapshots are not this toolchain.
+
+Presets select the absolute `bin/clang` and `bin/clang++` paths. Do not prepend
+this release's `bin` to PATH: clang-format and clang-tidy must remain at 21 with
+the existing Clazy analysis baseline. Check `clang-format --version` and
+`clang-tidy --version`; both unversioned commands must resolve to 21. Local paths
+can be overridden in `CMakeUserPresets.json` or on the CMake command line.
+Coverage and AppImage retain their explicit GCC toolchains.
+
+After replacing a compiler, configure each affected existing tree with
+`cmake --preset linux --fresh` (or `dev-linux`, `asan`, `miri`) before building.
+This clears compiler and symbolizer detection from previous installations.
+Sanitizers require `llvm-symbolizer` beside the selected compiler and rediscover
+it on configure. Keep compiler-rt from the same verified release; do not replace
+it with `LD_PRELOAD`, `-resource-dir` or a distro runtime. CI retains archive
+provenance, compiler version, resource directory and ASan runtime hash.
 
 ### Windows: MSYS2 CLANG64
 
@@ -89,9 +115,15 @@ is `build/windows-clang64/src/impulse.exe`. `check-linux`, `check-windows-clang6
 and `check-asan` build the application and tests, then run the registered suites and gates.
 Local presets omit whole-tree static analysis. CI explicitly adds the `full`
 profile for every PR, branch push, weekly, manual and release-tag run.
-Shared presets set `LINT_JOBS=4`; the existing memory limit may reduce this.
-`QIMGV_TEST_JOBS` controls test-process parallelism; choose build parallelism on
-the command line. Optional tools skipped by the gate are reported by name.
+Use `python3 scripts/checks.py check linux` (or `windows-clang64`) for a
+budgeted build and complete functional check. `QIMGV_JOBS` is the shared positive
+integer CPU override; the default is half the available CPUs, at least one,
+with a conservative available-memory cap on Linux and Windows. Heavy analyzer
+and Cargo CTest checks run exclusively; ordinary tests retain parallelism.
+Native compile/analysis edges also use a Ninja pool; nested Cargo builds use one
+worker. This bounds one invocation, not unrelated terminals. `LINT_JOBS` may
+only lower the AST pass budget. Direct `cmake --parallel` remains an explicit
+build override; the budgeted entry is recommended for daily use. Optional tools skipped by the gate are reported by name.
 
 Keep Qt paths, compiler launchers, install prefixes and local environment in
 ignored `CMakeUserPresets.json` or command-line options. Start with
@@ -109,15 +141,46 @@ cmake --build --preset linux --parallel 4
 cmake --install build/linux
 ```
 
+Qt messages keep Qt category filtering and reach a synchronous spdlog rotating
+sink under the cache `logs/` directory, retaining severity, category and thread ID.
+Each session retains its latest four 5 MiB parts rather than stopping at capacity;
+startup prunes older application parts. Sink errors go directly to stderr. Install
+once at startup; the process sink remains alive for late destructor messages.
+CMake fetches SHA256-pinned spdlog with bundled fmt, header-only and private to the
+model; its MIT notices are installed with the application (no extra runtime DLL).
+Rust uses `log` with an `env_logger` stderr backend, defaulting to warnings;
+`QIMGV_RUST_LOG` overrides its filter. An embedding Rust logger takes precedence.
+Rust warnings are not copied into the Qt session file. `QIMGV_ENGINE_TRACE`
+remains the separate opt-in event trace.
+
 ## Architecture contracts
 
 **The Rust engine is the listing's only writer.** It owns directory membership,
 metadata, order and file-header sniffing. The C++ mirror pulls versioned snapshots
 through `DirectoryManager`; row IDs, rather than paths or positions, bind UI state.
+`Engine` keeps the backing lock private. Rust consumers use `read_state()` for
+a consistent read-only borrow or `export_listing()` for serialized snapshots;
+neither exposes write access. Drop read guards before waits or sleeps. Compile-fail
+doctests reject both direct lock access and mutation through the read-only borrow.
+
+**Thread contracts are checked at ownership entrances.** Settings permits
+single-threaded access before an application exists; display-policy capture
+requires a live GUI application. Model service mutation and result delivery
+require the receiving QObject's owner thread, including without an application.
+`threadcontracts.h` provides always-on fail-fast checks for these programming
+errors; expected operation failures remain return values. Workers and the serial
+lane execute captured requests, not GUI state. A serial lane is not a GUI thread
+contract. `STARTUP_THREAD_CONTRACT` and `boundary_tests` exercise these boundaries.
 
 **WorkerPool owns C++ job execution.** Jobs run on its ordinary or serial lanes;
 consumers own result staleness and cancellation policy. Priority is not a
-synchronization barrier. See `WorkerPool`, `Core` and `AnimationSession`.
+synchronization barrier. QObject jobs transfer affinity at the pool boundary;
+parent/child ownership is rejected there. Consumer continuations use explicit
+queued connections with the receiving QObject as context. Destructors join
+borrowed-resource jobs before QObject teardown cancels late deliveries.
+`EngineBridge` destroys its joining handle before other bridge members. Scaler
+jobs receive immutable pixels rather than a mutable/lazy Image model object.
+See `WorkerPool`, `Core` and `AnimationSession`.
 
 **Workers consume captured values.** GUI settings and display state are captured
 at dispatch and carried in requests; decode workers do not query GUI state.
@@ -132,8 +195,45 @@ workers start. See `LoadPolicy`, `loadpolicycapture.h`, `DocumentInfo` and `main
 **Rust owns the migrated file and PNG parsing logic.** Per-entry file transfer
 transactions and PNG text-chunk parsing cross the C ABI through the adapters in
 `src/engine_adapters/utils/`; C++ retains directory plans, conflict UI and
-scheduling. Rust does not depend on Qt. See `file_ops.rs`, `png_text.rs` and
+scheduling. Directory convenience calls use the same entry semantics: copy
+preserves symlinks, move prefers native rename and falls back only across
+filesystems, and overwrite replaces the destination entry without following a
+symlink. C++ transaction enums are shared by the Qt adapter and no-EH seam;
+sharing those types does not authorize business code to bypass the adapter.
+Rust does not depend on Qt. See `file_ops.rs`, `png_text.rs` and
 those adapters.
+
+**Third-party codec objects stay inside `qimgv_codec_adapter`.** The public
+`codec_adapter_api` carries Qt values, with OpenCV/Exiv2 headers and libraries
+private to the implementation. Recoverable codec failures preserve their existing
+fallback and diagnostic; allocation failure and unexpected exceptions terminate.
+Layer include/whole-archive checks and the architecture vocabulary rule prevent
+business code from bypassing the adapter.
+
+**`qimgv_engine_seam` is the no-exception file/PNG protocol boundary.** This
+production target uses PRIVATE `-fno-exceptions` on GCC/Clang (including Windows
+CLANG64). It dispatches synchronous Rust operations, validates borrowed callback
+spans and exactly-one file-result delivery, and preserves ABI status, native
+errors and payloads. Its public API contains trivial borrowed views, typed
+operation selectors, nodiscard status and noexcept sinks. It allocates nothing,
+owns no Qt objects and retains no callbacks. Qt value construction/conversion,
+return-value ownership and cleanup stay in the EH-enabled `engine_adapters`;
+its sink barriers contain exceptions before control returns through the seam
+or Rust. Expected domain errors remain payloads; allocation failure, unexpected
+conversion exceptions and protocol violations fail fast. The compile option
+constrains this target's TUs, not arbitrary callees: Rust exports and each sink
+must independently uphold their non-unwinding contract. Include/layer rules,
+production-command flag checks and throw/catch/throwing-sink compile failures
+pin this boundary. Business targets and codec adapters retain EH support.
+
+**C ABI callbacks contain C++ exceptions before returning to Rust.** PNG and
+file-result callbacks use `CallbackBoundary::invoke`; the engine notification
+callback has its own exception barrier. Payload construction and copying occur
+inside the barrier. Normal engine status/payloads remain distinct from fatal
+allocation failures or programming errors. Rust's `catch_unwind` handles Rust
+unwinding panics; it cannot recover foreign exceptions or aborts. Callback
+exception injection is exercised by `boundary_tests`; it does not simulate a
+real allocator exhaustion.
 
 **Cache leases protect entries from eviction, not image lifetime.** Lease copies
 share a pin token; its destruction does not access the cache. `Scaler` retains
@@ -196,7 +296,7 @@ warnings cannot be baselined.
 For a local analysis gate:
 
 ```bash
-python3 scripts/lint.py build/linux --profile full --gate --show-sites
+python3 scripts/analysis_full.py build/linux
 ```
 
 `review` is a local shortcut. It does not certify the full bugprone profile.
@@ -213,11 +313,10 @@ Cppcheck copy with a UTF-8 active-code-page manifest. This requires the MSYS2
 The development presets provide native incremental feedback:
 
 ```bash
-cmake --preset dev-linux
-cmake --build --preset dev-linux --parallel 4
+python3 scripts/checks.py feedback dev-linux
 ```
 
-Use `dev-windows-clang64` on Windows. CMake reruns analysis for rebuilt sources
+Use `python3 scripts/checks.py feedback dev-windows-clang64` on Windows. CMake reruns analysis for rebuilt sources
 and for consumers of changed headers. Set `QIMGV_CLAZY_TIDY_PLUGIN` when a
 specific module is needed. Local feedback does not replace the full gate.
 
@@ -232,16 +331,75 @@ python3 scripts/lint.py build/linux --profile full --show-sites --files src/mode
 non-gate runs; gate runs always use current locations. `CPPCHECK_CACHE`,
 `LINT_DRIVER`, `CLANG_BUNDLE` and `ANALYSIS_POLICY` test these contracts.
 
+The pinned spdlog/fmt sources are external analysis scope. Cppcheck uses their
+active header configuration, with one exact-site workaround for its 2.19 false
+positive on fmt's back-inserter container reference. Project diagnostics and
+parser errors still fail the gate; update the workaround when changing spdlog.
+
 The shared CTest lint entry is opt-in:
 
 ```bash
-cmake --preset linux -DLINT_TESTS=ON -DLINT_PROFILE=full
+cmake --preset linux -DLINT_TESTS=ON
 ctest --test-dir build/linux -R '^LINT$' -V
 ```
+
+`analysis-full` is the equivalent build target (it first builds application and
+test prerequisites). CTest `LINT` and both CI platforms use the same fixed
+`analysis_full.py` entry: full rules, every compilation configuration, no source
+selection and no analysis result cache. `LINT_TESTS=ON` rejects a review profile.
+CI requirements for merging still need GitHub required checks/rulesets; repository
+contracts do not configure remote branch protection.
+
+Reports live in `<build-dir>/analysis/full-report.json`, or
+`feedback-report.json` for direct local lint. Functional runs record expected/completed
+CTest counts and wall time in `<build-dir>/analysis/functional-report.json`, with
+JUnit details beside it. Native invocations record commands,
+status and wall time in `<build-dir>/analysis/incremental/`. The budgeted feedback
+entry groups invocation reports under `build/check-reports/incremental/` and writes
+its scope/budget/stage report to `build/check-reports/feedback-<preset>.json`;
+functional checks use `check-<preset>.json`. Counts for feedback describe invoked
+native edges, including a valid no-op build, and never certify whole-tree coverage.
+Running/failed/interrupted reports replace old success; a hard kill can leave
+`running`, which is incomplete. No process-tree peak memory is claimed.
+Native dependency feedback covers C++ consumers and configured policy/tool changes;
+it does not certify Rust/FFI contracts. Changes to the owned header inventory
+conservatively invalidate all native analysis commands. External SDK/include
+search changes require reconfiguration (and a clean rebuild if the external
+dependency layout changed); timestamps alone cannot detect restored old mtimes. Run the functional check for those changes.
 
 Keep the process alive until CTest exits and inspect `Testing/Temporary/LastTest.log`
 when diagnosing a failure. A local `--files` run is feedback only; the full gate
 scans every compilation entry.
+
+### Local contract diagnostics
+
+`BOUNDARY_COMPILE` runs actual production compiler flags against positive and
+negative WorkerPool lock examples, including wait and explicit unlock/relock.
+The Clang capability pilot covers the pool registry, retirement and observation
+counts through `PoolMutex`/`PoolLock`; condition-variable waits release and
+reacquire the same underlying mutex. Only the WorkerPool source enables
+`-Wthread-safety`, initially without promoting it to a global error. The contract
+probes use `-Werror=thread-safety`; GCC builds still exercise runtime behavior.
+This does not prove QObject affinity, Rust single-writer ownership or deadlock
+freedom. The same check compiles the real WorkerPool source with
+`-Werror=thread-safety`, in addition to its negative probes.
+
+`BOUNDARY_COMPILE` uses the standard clang-tidy `bugprone-assert-side-effect`
+rule as the only judge of assertion side effects. Its thin adapter runs that
+single rule on every owned production compilation-database entry with
+`QT_FORCE_ASSERTS` (Qt's supported assertion override) and `-UNDEBUG` for standard
+assertions. The original `QT_NO_DEBUG` remains intact. This extra AST pass is
+necessary because the rule does not diagnose Qt's disabled Release assertions.
+Clang resolves
+active headers, macro includes and platform branches; no custom include walk
+or assertion-site heuristic is used. All configured production entries are
+checked, including repeated sources under different flags. Header branches
+inactive in this build still require the corresponding platform/configuration.
+The cost is one extra rule-only AST pass per production entry, bounded by the
+shared lint process budget. Qt macro positive/negative examples use a macro
+include and two preprocessor configurations, plus an assertion-free TU.
+The rule does not prove arbitrary function-call purity. Keep required operations
+outside assertions in every configuration.
 
 ### Sanitizers and Miri
 
@@ -263,6 +421,26 @@ cmake --build --preset check-miri --parallel 4
 
 Miri checks the pure Rust layer and an armed race self-check. CI runs only `MIRI`
 under this preset; local `check-miri` also runs the other registered checks.
+
+## Performance and desktop validation
+
+Run `python3 scripts/benchmark.py --output build/benchmarks/<new-name>` after
+configuring the Release build. The runner builds its instrument, retains fixture
+hashes, raw process samples, build identity and memory measurements, and reports
+first delivery, directory readiness and continuous navigation. See
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md) for metric boundaries, repeatability,
+large-image runs and comparison instructions. `BENCHMARK_REPORT` checks the
+report contract with small real fixtures; timing thresholds are not CTest gates.
+Add `--trace` for per-path scheduling, queue, capture, metadata and static-reader
+diagnostics in the child logs. Tracing adds overhead and stays off in normal
+baselines. Reports also group navigation by extension and record command/window
+call durations. PNG fixtures use the Qt codec default; `--png-quality 90`
+reproduces the initial reports' unusually large legacy PNG encoding.
+
+Use [docs/DESKTOP_ACCEPTANCE.md](docs/DESKTOP_ACCEPTANCE.md) for native window,
+input, playback, editing and package acceptance. Offscreen suites and Core view
+delivery measurements do not replace desktop presentation checks. Record the
+platform, source/package identity and each untested capability before release.
 
 ## Release packages
 

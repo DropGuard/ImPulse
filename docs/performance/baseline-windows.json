@@ -1,0 +1,1039 @@
+{
+  "schema": 1,
+  "status": "passed",
+  "started_utc": "2026-12-12T12:20:02.915461+00:00",
+  "method": "fresh process, isolated app cache, OS page cache uncontrolled, Core view delivery",
+  "parameters": {
+    "build_dir": "D:/dev/impulse-baseline-20261212/build/windows-clang64",
+    "output": "D:/dev/impulse-baseline-20261212/build/benchmarks/windows-002",
+    "repeats": 5,
+    "directory_files": 100000,
+    "interval": 60,
+    "flips": 15,
+    "width": 3000,
+    "height": 2000,
+    "jobs": 4
+  },
+  "runs": [
+    {
+      "build_options": "Enabled build options:\n    USE_MPV\n    USE_EXIV2\n    USE_OPENCV\n",
+      "desktop_checks": [],
+      "files": 26,
+      "formats": [
+        "bmp",
+        "cur",
+        "gif",
+        "icns",
+        "ico",
+        "jfif",
+        "jpeg",
+        "jpg",
+        "pbm",
+        "pgm",
+        "png",
+        "ppm",
+        "svg",
+        "svgz",
+        "tga",
+        "tif",
+        "tiff",
+        "wbmp",
+        "webp",
+        "xbm",
+        "xpm"
+      ],
+      "interval_ms": 60,
+      "logical_cpus": 8,
+      "navigation": [],
+      "open_to_first_delivery_ms": 421.5547,
+      "open_to_listing_ms": 426.3459,
+      "process_entry_to_first_delivery_ms": 477.6038,
+      "qpa": "offscreen",
+      "qt": "6.12.1",
+      "scenario": "open",
+      "schema": 1,
+      "repeat": 1,
+      "child_wall_seconds": 0.7519606000023487,
+      "peak_process_rss_mib": null
+    },
+    {
+      "build_options": "Enabled build options:\n    USE_MPV\n    USE_EXIV2\n    USE_OPENCV\n",
+      "desktop_checks": [],
+      "files": 100000,
+      "formats": [
+        "bmp",
+        "cur",
+        "gif",
+        "icns",
+        "ico",
+        "jfif",
+        "jpeg",
+        "jpg",
+        "pbm",
+        "pgm",
+        "png",
+        "ppm",
+        "svg",
+        "svgz",
+        "tga",
+        "tif",
+        "tiff",
+        "wbmp",
+        "webp",
+        "xbm",
+        "xpm"
+      ],
+      "interval_ms": 60,
+      "logical_cpus": 8,
+      "navigation": [],
+      "open_to_first_delivery_ms": 175.5242,
+      "open_to_listing_ms": 3533.8853,
+      "process_entry_to_first_delivery_ms": 510.2538,
+      "qpa": "offscreen",
+      "qt": "6.12.1",
+      "scenario": "listing",
+      "schema": 1,
+      "repeat": 1,
+      "child_wall_seconds": 4.190375099999073,
+      "peak_process_rss_mib": null
+    },
+    {
+      "build_options": "Enabled build options:\n    USE_MPV\n    USE_EXIV2\n    USE_OPENCV\n",
+      "desktop_checks": [],
+      "files": 26,
+      "formats": [
+        "bmp",
+        "cur",
+        "gif",
+        "icns",
+        "ico",
+        "jfif",
+        "jpeg",
+        "jpg",
+        "pbm",
+        "pgm",
+        "png",
+        "ppm",
+        "svg",
+        "svgz",
+        "tga",
+        "tif",
+        "tiff",
+        "wbmp",
+        "webp",
+        "xbm",
+        "xpm"
+      ],
+      "interval_ms": 60,
+      "logical_cpus": 8,
+      "navigation": [
+        {
+          "delivery_ms": 0.6904,
+          "file": "img000001.jpg"
+        },
+        {
+          "delivery_ms": 0.4664,
+          "file": "img000002.jpg"
+        },
+        {
+          "delivery_ms": 1.1933,
+          "file": "img000003.png"
+        },
+        {
+          "delivery_ms": 0.5717,
+          "file": "img000004.jpg"
+        },
+        {
+          "delivery_ms": 3.3374,
+          "file": "img000005.jpg"
+        },
+        {
+          "delivery_ms": 0.4624,
+          "file": "img000006.jpg"
+        },
+        {
+          "delivery_ms": 2.3576,
+          "file": "img000007.png"
+        },
+        {
+          "delivery_ms": 0.6088,
+          "file": "img000008.jpg"
+        },
+        {
+          "delivery_ms": 3.5326,
+          "file": "img000009.jpg"
+        },
+        {
+          "delivery_ms": 0.5218,
+          "file": "img000010.jpg"
+        },
+        {
+          "delivery_ms": 17.5059,
+          "file": "img000011.png"
+        },
+        {
+          "delivery_ms": 0.7738,
+          "file": "img000012.jpg"
+        },
+        {
+          "delivery_ms": 0.2873,
+          "file": "img000013.jpg"
+        },
+        {
+          "delivery_ms": 1.0463,
+          "file": "img000014.jpg"
+        },
+        {
+          "delivery_ms": 17.4111,
+          "file": "img000015.png"
+        }
+      ],
+      "open_to_first_delivery_ms": 215.5654,
+      "open_to_listing_ms": 220.7968,
+      "process_entry_to_first_delivery_ms": 271.7536,
+      "qpa": "offscreen",
+      "qt": "6.12.1",
+      "scenario": "flight",
+      "schema": 1,
+      "repeat": 1,
+      "child_wall_seconds": 1.736924299999373,
+      "peak_process_rss_mib": null
+    },
+    {
+      "build_options": "Enabled build options:\n    USE_MPV\n    USE_EXIV2\n    USE_OPENCV\n",
+      "desktop_checks": [],
+      "files": 26,
+      "formats": [
+        "bmp",
+        "cur",
+        "gif",
+        "icns",
+        "ico",
+        "jfif",
+        "jpeg",
+        "jpg",
+        "pbm",
+        "pgm",
+        "png",
+        "ppm",
+        "svg",
+        "svgz",
+        "tga",
+        "tif",
+        "tiff",
+        "wbmp",
+        "webp",
+        "xbm",
+        "xpm"
+      ],
+      "interval_ms": 60,
+      "logical_cpus": 8,
+      "navigation": [],
+      "open_to_first_delivery_ms": 270.4803,
+      "open_to_listing_ms": 275.2378,
+      "process_entry_to_first_delivery_ms": 326.0603,
+      "qpa": "offscreen",
+      "qt": "6.12.1",
+      "scenario": "open",
+      "schema": 1,
+      "repeat": 2,
+      "child_wall_seconds": 0.6153509999967355,
+      "peak_process_rss_mib": null
+    },
+    {
+      "build_options": "Enabled build options:\n    USE_MPV\n    USE_EXIV2\n    USE_OPENCV\n",
+      "desktop_checks": [],
+      "files": 100000,
+      "formats": [
+        "bmp",
+        "cur",
+        "gif",
+        "icns",
+        "ico",
+        "jfif",
+        "jpeg",
+        "jpg",
+        "pbm",
+        "pgm",
+        "png",
+        "ppm",
+        "svg",
+        "svgz",
+        "tga",
+        "tif",
+        "tiff",
+        "wbmp",
+        "webp",
+        "xbm",
+        "xpm"
+      ],
+      "interval_ms": 60,
+      "logical_cpus": 8,
+      "navigation": [],
+      "open_to_first_delivery_ms": 191.5871,
+      "open_to_listing_ms": 2493.8377,
+      "process_entry_to_first_delivery_ms": 512.7545,
+      "qpa": "offscreen",
+      "qt": "6.12.1",
+      "scenario": "listing",
+      "schema": 1,
+      "repeat": 2,
+      "child_wall_seconds": 3.1369476999971084,
+      "peak_process_rss_mib": null
+    },
+    {
+      "build_options": "Enabled build options:\n    USE_MPV\n    USE_EXIV2\n    USE_OPENCV\n",
+      "desktop_checks": [],
+      "files": 26,
+      "formats": [
+        "bmp",
+        "cur",
+        "gif",
+        "icns",
+        "ico",
+        "jfif",
+        "jpeg",
+        "jpg",
+        "pbm",
+        "pgm",
+        "png",
+        "ppm",
+        "svg",
+        "svgz",
+        "tga",
+        "tif",
+        "tiff",
+        "wbmp",
+        "webp",
+        "xbm",
+        "xpm"
+      ],
+      "interval_ms": 60,
+      "logical_cpus": 8,
+      "navigation": [
+        {
+          "delivery_ms": 0.5654,
+          "file": "img000001.jpg"
+        },
+        {
+          "delivery_ms": 0.5004,
+          "file": "img000002.jpg"
+        },
+        {
+          "delivery_ms": 1.0308,
+          "file": "img000003.png"
+        },
+        {
+          "delivery_ms": 0.5764,
+          "file": "img000004.jpg"
+        },
+        {
+          "delivery_ms": 2.9271,
+          "file": "img000005.jpg"
+        },
+        {
+          "delivery_ms": 1.0527,
+          "file": "img000006.jpg"
+        },
+        {
+          "delivery_ms": 17.4916,
+          "file": "img000007.png"
+        },
+        {
+          "delivery_ms": 0.7373,
+          "file": "img000008.jpg"
+        },
+        {
+          "delivery_ms": 0.579,
+          "file": "img000009.jpg"
+        },
+        {
+          "delivery_ms": 0.4747,
+          "file": "img000010.jpg"
+        },
+        {
+          "delivery_ms": 2.3091,
+          "file": "img000011.png"
+        },
+        {
+          "delivery_ms": 0.5874,
+          "file": "img000012.jpg"
+        },
+        {
+          "delivery_ms": 3.9601,
+          "file": "img000013.jpg"
+        },
+        {
+          "delivery_ms": 0.5223,
+          "file": "img000014.jpg"
+        },
+        {
+          "delivery_ms": 2.3009,
+          "file": "img000015.png"
+        }
+      ],
+      "open_to_first_delivery_ms": 203.5737,
+      "open_to_listing_ms": 221.1036,
+      "process_entry_to_first_delivery_ms": 259.375,
+      "qpa": "offscreen",
+      "qt": "6.12.1",
+      "scenario": "flight",
+      "schema": 1,
+      "repeat": 2,
+      "child_wall_seconds": 1.6899393000021519,
+      "peak_process_rss_mib": null
+    },
+    {
+      "build_options": "Enabled build options:\n    USE_MPV\n    USE_EXIV2\n    USE_OPENCV\n",
+      "desktop_checks": [],
+      "files": 26,
+      "formats": [
+        "bmp",
+        "cur",
+        "gif",
+        "icns",
+        "ico",
+        "jfif",
+        "jpeg",
+        "jpg",
+        "pbm",
+        "pgm",
+        "png",
+        "ppm",
+        "svg",
+        "svgz",
+        "tga",
+        "tif",
+        "tiff",
+        "wbmp",
+        "webp",
+        "xbm",
+        "xpm"
+      ],
+      "interval_ms": 60,
+      "logical_cpus": 8,
+      "navigation": [],
+      "open_to_first_delivery_ms": 203.438,
+      "open_to_listing_ms": 210.9801,
+      "process_entry_to_first_delivery_ms": 258.9692,
+      "qpa": "offscreen",
+      "qt": "6.12.1",
+      "scenario": "open",
+      "schema": 1,
+      "repeat": 3,
+      "child_wall_seconds": 0.5316835000012361,
+      "peak_process_rss_mib": null
+    },
+    {
+      "build_options": "Enabled build options:\n    USE_MPV\n    USE_EXIV2\n    USE_OPENCV\n",
+      "desktop_checks": [],
+      "files": 100000,
+      "formats": [
+        "bmp",
+        "cur",
+        "gif",
+        "icns",
+        "ico",
+        "jfif",
+        "jpeg",
+        "jpg",
+        "pbm",
+        "pgm",
+        "png",
+        "ppm",
+        "svg",
+        "svgz",
+        "tga",
+        "tif",
+        "tiff",
+        "wbmp",
+        "webp",
+        "xbm",
+        "xpm"
+      ],
+      "interval_ms": 60,
+      "logical_cpus": 8,
+      "navigation": [],
+      "open_to_first_delivery_ms": 250.3901,
+      "open_to_listing_ms": 2616.977,
+      "process_entry_to_first_delivery_ms": 562.4376,
+      "qpa": "offscreen",
+      "qt": "6.12.1",
+      "scenario": "listing",
+      "schema": 1,
+      "repeat": 3,
+      "child_wall_seconds": 3.2711882000003243,
+      "peak_process_rss_mib": null
+    },
+    {
+      "build_options": "Enabled build options:\n    USE_MPV\n    USE_EXIV2\n    USE_OPENCV\n",
+      "desktop_checks": [],
+      "files": 26,
+      "formats": [
+        "bmp",
+        "cur",
+        "gif",
+        "icns",
+        "ico",
+        "jfif",
+        "jpeg",
+        "jpg",
+        "pbm",
+        "pgm",
+        "png",
+        "ppm",
+        "svg",
+        "svgz",
+        "tga",
+        "tif",
+        "tiff",
+        "wbmp",
+        "webp",
+        "xbm",
+        "xpm"
+      ],
+      "interval_ms": 60,
+      "logical_cpus": 8,
+      "navigation": [
+        {
+          "delivery_ms": 0.692,
+          "file": "img000001.jpg"
+        },
+        {
+          "delivery_ms": 0.599,
+          "file": "img000002.jpg"
+        },
+        {
+          "delivery_ms": 1.2211,
+          "file": "img000003.png"
+        },
+        {
+          "delivery_ms": 0.6455,
+          "file": "img000004.jpg"
+        },
+        {
+          "delivery_ms": 4.3173,
+          "file": "img000005.jpg"
+        },
+        {
+          "delivery_ms": 0.5689,
+          "file": "img000006.jpg"
+        },
+        {
+          "delivery_ms": 2.6965,
+          "file": "img000007.png"
+        },
+        {
+          "delivery_ms": 0.6135,
+          "file": "img000008.jpg"
+        },
+        {
+          "delivery_ms": 3.9401,
+          "file": "img000009.jpg"
+        },
+        {
+          "delivery_ms": 0.5079,
+          "file": "img000010.jpg"
+        },
+        {
+          "delivery_ms": 17.7754,
+          "file": "img000011.png"
+        },
+        {
+          "delivery_ms": 0.7652,
+          "file": "img000012.jpg"
+        },
+        {
+          "delivery_ms": 0.6639,
+          "file": "img000013.jpg"
+        },
+        {
+          "delivery_ms": 0.4489,
+          "file": "img000014.jpg"
+        },
+        {
+          "delivery_ms": 2.4315,
+          "file": "img000015.png"
+        }
+      ],
+      "open_to_first_delivery_ms": 196.5143,
+      "open_to_listing_ms": 200.1719,
+      "process_entry_to_first_delivery_ms": 251.5845,
+      "qpa": "offscreen",
+      "qt": "6.12.1",
+      "scenario": "flight",
+      "schema": 1,
+      "repeat": 3,
+      "child_wall_seconds": 1.691425099998014,
+      "peak_process_rss_mib": null
+    },
+    {
+      "build_options": "Enabled build options:\n    USE_MPV\n    USE_EXIV2\n    USE_OPENCV\n",
+      "desktop_checks": [],
+      "files": 26,
+      "formats": [
+        "bmp",
+        "cur",
+        "gif",
+        "icns",
+        "ico",
+        "jfif",
+        "jpeg",
+        "jpg",
+        "pbm",
+        "pgm",
+        "png",
+        "ppm",
+        "svg",
+        "svgz",
+        "tga",
+        "tif",
+        "tiff",
+        "wbmp",
+        "webp",
+        "xbm",
+        "xpm"
+      ],
+      "interval_ms": 60,
+      "logical_cpus": 8,
+      "navigation": [],
+      "open_to_first_delivery_ms": 205.4601,
+      "open_to_listing_ms": 213.2193,
+      "process_entry_to_first_delivery_ms": 261.202,
+      "qpa": "offscreen",
+      "qt": "6.12.1",
+      "scenario": "open",
+      "schema": 1,
+      "repeat": 4,
+      "child_wall_seconds": 0.5546916999992391,
+      "peak_process_rss_mib": null
+    },
+    {
+      "build_options": "Enabled build options:\n    USE_MPV\n    USE_EXIV2\n    USE_OPENCV\n",
+      "desktop_checks": [],
+      "files": 100000,
+      "formats": [
+        "bmp",
+        "cur",
+        "gif",
+        "icns",
+        "ico",
+        "jfif",
+        "jpeg",
+        "jpg",
+        "pbm",
+        "pgm",
+        "png",
+        "ppm",
+        "svg",
+        "svgz",
+        "tga",
+        "tif",
+        "tiff",
+        "wbmp",
+        "webp",
+        "xbm",
+        "xpm"
+      ],
+      "interval_ms": 60,
+      "logical_cpus": 8,
+      "navigation": [],
+      "open_to_first_delivery_ms": 166.8941,
+      "open_to_listing_ms": 2458.0444,
+      "process_entry_to_first_delivery_ms": 483.3385,
+      "qpa": "offscreen",
+      "qt": "6.12.1",
+      "scenario": "listing",
+      "schema": 1,
+      "repeat": 4,
+      "child_wall_seconds": 3.1363481000007596,
+      "peak_process_rss_mib": null
+    },
+    {
+      "build_options": "Enabled build options:\n    USE_MPV\n    USE_EXIV2\n    USE_OPENCV\n",
+      "desktop_checks": [],
+      "files": 26,
+      "formats": [
+        "bmp",
+        "cur",
+        "gif",
+        "icns",
+        "ico",
+        "jfif",
+        "jpeg",
+        "jpg",
+        "pbm",
+        "pgm",
+        "png",
+        "ppm",
+        "svg",
+        "svgz",
+        "tga",
+        "tif",
+        "tiff",
+        "wbmp",
+        "webp",
+        "xbm",
+        "xpm"
+      ],
+      "interval_ms": 60,
+      "logical_cpus": 8,
+      "navigation": [
+        {
+          "delivery_ms": 0.5004,
+          "file": "img000001.jpg"
+        },
+        {
+          "delivery_ms": 0.9429,
+          "file": "img000002.jpg"
+        },
+        {
+          "delivery_ms": 16.2014,
+          "file": "img000003.png"
+        },
+        {
+          "delivery_ms": 1.0411,
+          "file": "img000004.jpg"
+        },
+        {
+          "delivery_ms": 0.2646,
+          "file": "img000005.jpg"
+        },
+        {
+          "delivery_ms": 0.9891,
+          "file": "img000006.jpg"
+        },
+        {
+          "delivery_ms": 33.117,
+          "file": "img000007.png"
+        },
+        {
+          "delivery_ms": 0.743,
+          "file": "img000008.jpg"
+        },
+        {
+          "delivery_ms": 0.5985,
+          "file": "img000009.jpg"
+        },
+        {
+          "delivery_ms": 0.4626,
+          "file": "img000010.jpg"
+        },
+        {
+          "delivery_ms": 2.4651,
+          "file": "img000011.png"
+        },
+        {
+          "delivery_ms": 0.6411,
+          "file": "img000012.jpg"
+        },
+        {
+          "delivery_ms": 3.9751,
+          "file": "img000013.jpg"
+        },
+        {
+          "delivery_ms": 0.5248,
+          "file": "img000014.jpg"
+        },
+        {
+          "delivery_ms": 2.3447,
+          "file": "img000015.png"
+        }
+      ],
+      "open_to_first_delivery_ms": 239.5137,
+      "open_to_listing_ms": 259.2834,
+      "process_entry_to_first_delivery_ms": 295.173,
+      "qpa": "offscreen",
+      "qt": "6.12.1",
+      "scenario": "flight",
+      "schema": 1,
+      "repeat": 4,
+      "child_wall_seconds": 1.690380500000174,
+      "peak_process_rss_mib": null
+    },
+    {
+      "build_options": "Enabled build options:\n    USE_MPV\n    USE_EXIV2\n    USE_OPENCV\n",
+      "desktop_checks": [],
+      "files": 26,
+      "formats": [
+        "bmp",
+        "cur",
+        "gif",
+        "icns",
+        "ico",
+        "jfif",
+        "jpeg",
+        "jpg",
+        "pbm",
+        "pgm",
+        "png",
+        "ppm",
+        "svg",
+        "svgz",
+        "tga",
+        "tif",
+        "tiff",
+        "wbmp",
+        "webp",
+        "xbm",
+        "xpm"
+      ],
+      "interval_ms": 60,
+      "logical_cpus": 8,
+      "navigation": [],
+      "open_to_first_delivery_ms": 184.369,
+      "open_to_listing_ms": 188.7138,
+      "process_entry_to_first_delivery_ms": 240.0253,
+      "qpa": "offscreen",
+      "qt": "6.12.1",
+      "scenario": "open",
+      "schema": 1,
+      "repeat": 5,
+      "child_wall_seconds": 0.5060425999981817,
+      "peak_process_rss_mib": null
+    },
+    {
+      "build_options": "Enabled build options:\n    USE_MPV\n    USE_EXIV2\n    USE_OPENCV\n",
+      "desktop_checks": [],
+      "files": 100000,
+      "formats": [
+        "bmp",
+        "cur",
+        "gif",
+        "icns",
+        "ico",
+        "jfif",
+        "jpeg",
+        "jpg",
+        "pbm",
+        "pgm",
+        "png",
+        "ppm",
+        "svg",
+        "svgz",
+        "tga",
+        "tif",
+        "tiff",
+        "wbmp",
+        "webp",
+        "xbm",
+        "xpm"
+      ],
+      "interval_ms": 60,
+      "logical_cpus": 8,
+      "navigation": [],
+      "open_to_first_delivery_ms": 177.4579,
+      "open_to_listing_ms": 2590.5697,
+      "process_entry_to_first_delivery_ms": 494.4009,
+      "qpa": "offscreen",
+      "qt": "6.12.1",
+      "scenario": "listing",
+      "schema": 1,
+      "repeat": 5,
+      "child_wall_seconds": 3.2913282999979856,
+      "peak_process_rss_mib": null
+    },
+    {
+      "build_options": "Enabled build options:\n    USE_MPV\n    USE_EXIV2\n    USE_OPENCV\n",
+      "desktop_checks": [],
+      "files": 26,
+      "formats": [
+        "bmp",
+        "cur",
+        "gif",
+        "icns",
+        "ico",
+        "jfif",
+        "jpeg",
+        "jpg",
+        "pbm",
+        "pgm",
+        "png",
+        "ppm",
+        "svg",
+        "svgz",
+        "tga",
+        "tif",
+        "tiff",
+        "wbmp",
+        "webp",
+        "xbm",
+        "xpm"
+      ],
+      "interval_ms": 60,
+      "logical_cpus": 8,
+      "navigation": [
+        {
+          "delivery_ms": 0.3675,
+          "file": "img000001.jpg"
+        },
+        {
+          "delivery_ms": 0.6173,
+          "file": "img000002.jpg"
+        },
+        {
+          "delivery_ms": 1.0521,
+          "file": "img000003.png"
+        },
+        {
+          "delivery_ms": 0.5361,
+          "file": "img000004.jpg"
+        },
+        {
+          "delivery_ms": 2.4431,
+          "file": "img000005.jpg"
+        },
+        {
+          "delivery_ms": 0.6695,
+          "file": "img000006.jpg"
+        },
+        {
+          "delivery_ms": 2.1695,
+          "file": "img000007.png"
+        },
+        {
+          "delivery_ms": 0.5848,
+          "file": "img000008.jpg"
+        },
+        {
+          "delivery_ms": 2.2076,
+          "file": "img000009.jpg"
+        },
+        {
+          "delivery_ms": 0.4724,
+          "file": "img000010.jpg"
+        },
+        {
+          "delivery_ms": 2.5325,
+          "file": "img000011.png"
+        },
+        {
+          "delivery_ms": 0.5752,
+          "file": "img000012.jpg"
+        },
+        {
+          "delivery_ms": 1.7235,
+          "file": "img000013.jpg"
+        },
+        {
+          "delivery_ms": 0.4472,
+          "file": "img000014.jpg"
+        },
+        {
+          "delivery_ms": 2.5356,
+          "file": "img000015.png"
+        }
+      ],
+      "open_to_first_delivery_ms": 199.2336,
+      "open_to_listing_ms": 214.005,
+      "process_entry_to_first_delivery_ms": 264.8555,
+      "qpa": "offscreen",
+      "qt": "6.12.1",
+      "scenario": "flight",
+      "schema": 1,
+      "repeat": 5,
+      "child_wall_seconds": 1.6138608000001113,
+      "peak_process_rss_mib": null
+    }
+  ],
+  "identity": {
+    "revision": null,
+    "worktree_status": "source export without Git metadata",
+    "source_sha256": "a7b2a782c7f683e9d5e84ce7c5b6cf954be52e72a717cab71f4d9e7261e4ad66",
+    "binary_sha256": "05bc61cd52289d1c1422b04f58b85acbfc78ac012c234583f10a992d3d74b1a0",
+    "cmake_cache_sha256": "8e7392f36848ab09ccfeb2274eea67a1334851d3fff02be2be9f282f7fa924d6",
+    "compiler": "clang version 23.1.6 (https://github.com/msys2/MINGW-packages 03e598cfadcd42a83086ab14036dcf1bdd81fd4e)\nTarget: x86_64-w64-windows-gnu\nThread model: posix\nInstalledDir: D:/dev/msys64/clang64/bin",
+    "rust": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "cmake": "cmake version 4.5.1\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake)."
+  },
+  "host": {
+    "platform": "Windows-11-10.0.26100-SP0",
+    "machine": "AMD64",
+    "logical_cpus": 8,
+    "python": "3.14.10",
+    "cpu": "Intel Core i7-6700HQ CPU @ 2.60GHz"
+  },
+  "fixtures": {
+    "image_recipe": "integer tiles + gradient + caption, 3000x2000, JPEG quality 90 / PNG",
+    "images": {
+      "img000000.jpg": "15284e5aca8667f604f3e57102fbd6fe6a68502c7e66d42da884ae77ee76dd25",
+      "img000001.jpg": "15284e5aca8667f604f3e57102fbd6fe6a68502c7e66d42da884ae77ee76dd25",
+      "img000002.jpg": "15284e5aca8667f604f3e57102fbd6fe6a68502c7e66d42da884ae77ee76dd25",
+      "img000003.png": "f08c779ebc170a79617deeeffb27c848d0e1a4f4cb26aa78b2d6cd7aab672c47",
+      "img000004.jpg": "15284e5aca8667f604f3e57102fbd6fe6a68502c7e66d42da884ae77ee76dd25",
+      "img000005.jpg": "15284e5aca8667f604f3e57102fbd6fe6a68502c7e66d42da884ae77ee76dd25",
+      "img000006.jpg": "15284e5aca8667f604f3e57102fbd6fe6a68502c7e66d42da884ae77ee76dd25",
+      "img000007.png": "f08c779ebc170a79617deeeffb27c848d0e1a4f4cb26aa78b2d6cd7aab672c47",
+      "img000008.jpg": "15284e5aca8667f604f3e57102fbd6fe6a68502c7e66d42da884ae77ee76dd25",
+      "img000009.jpg": "15284e5aca8667f604f3e57102fbd6fe6a68502c7e66d42da884ae77ee76dd25",
+      "img000010.jpg": "15284e5aca8667f604f3e57102fbd6fe6a68502c7e66d42da884ae77ee76dd25",
+      "img000011.png": "f08c779ebc170a79617deeeffb27c848d0e1a4f4cb26aa78b2d6cd7aab672c47",
+      "img000012.jpg": "15284e5aca8667f604f3e57102fbd6fe6a68502c7e66d42da884ae77ee76dd25",
+      "img000013.jpg": "15284e5aca8667f604f3e57102fbd6fe6a68502c7e66d42da884ae77ee76dd25",
+      "img000014.jpg": "15284e5aca8667f604f3e57102fbd6fe6a68502c7e66d42da884ae77ee76dd25",
+      "img000015.png": "f08c779ebc170a79617deeeffb27c848d0e1a4f4cb26aa78b2d6cd7aab672c47",
+      "img000016.jpg": "15284e5aca8667f604f3e57102fbd6fe6a68502c7e66d42da884ae77ee76dd25",
+      "img000017.jpg": "15284e5aca8667f604f3e57102fbd6fe6a68502c7e66d42da884ae77ee76dd25",
+      "img000018.jpg": "15284e5aca8667f604f3e57102fbd6fe6a68502c7e66d42da884ae77ee76dd25",
+      "img000019.png": "f08c779ebc170a79617deeeffb27c848d0e1a4f4cb26aa78b2d6cd7aab672c47",
+      "img000020.jpg": "15284e5aca8667f604f3e57102fbd6fe6a68502c7e66d42da884ae77ee76dd25",
+      "img000021.jpg": "15284e5aca8667f604f3e57102fbd6fe6a68502c7e66d42da884ae77ee76dd25",
+      "img000022.jpg": "15284e5aca8667f604f3e57102fbd6fe6a68502c7e66d42da884ae77ee76dd25",
+      "img000023.png": "f08c779ebc170a79617deeeffb27c848d0e1a4f4cb26aa78b2d6cd7aab672c47",
+      "img000024.jpg": "15284e5aca8667f604f3e57102fbd6fe6a68502c7e66d42da884ae77ee76dd25",
+      "img000025.jpg": "15284e5aca8667f604f3e57102fbd6fe6a68502c7e66d42da884ae77ee76dd25"
+    },
+    "listing_image_sha256": "9bd2b2d2627e3931f5c7e75013bd699184c6baf67d26e0cfe300962c8bc0c09e",
+    "directory_files": 100000
+  },
+  "memory_method": "unavailable on this host; reported as null",
+  "summary": {
+    "open": {
+      "process_entry_to_first_delivery_ms": {
+        "samples": 5,
+        "median": 261.202,
+        "p95": 477.6038,
+        "max": 477.6038
+      },
+      "open_to_first_delivery_ms": {
+        "samples": 5,
+        "median": 205.4601,
+        "p95": 421.5547,
+        "max": 421.5547
+      },
+      "peak_process_rss_mib": null
+    },
+    "listing": {
+      "open_to_listing_ms": {
+        "samples": 5,
+        "median": 2590.5697,
+        "p95": 3533.8853,
+        "max": 3533.8853
+      },
+      "peak_process_rss_mib": null
+    },
+    "flight": {
+      "delivery_ms": {
+        "samples": 75,
+        "median": 0.743,
+        "p95": 17.4916,
+        "max": 33.117
+      },
+      "superseded_without_delivery": 0,
+      "commands": 75,
+      "last_command_to_delivery_ms": {
+        "samples": 5,
+        "median": 2.4315,
+        "p95": 17.4111,
+        "max": 17.4111
+      },
+      "peak_process_rss_mib": null
+    }
+  },
+  "finished_utc": "2026-12-12T12:21:29.309706+00:00",
+  "validation": {
+    "date": "2026-12-12",
+    "initial_source_export_sha256": "55bf87945a73d17b92ac21869b50d7778b744b84ef70e7b8950b69f1f09ca292",
+    "note": "Isolated source export. The benchmark runner was updated after extraction to identify the Rust compiler from CMake; identity.source_sha256 records the measured source tree. No production code changed after export."
+  }
+}

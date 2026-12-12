@@ -389,13 +389,15 @@ add_test(NAME TEST_ENV_REACHES_EVERY_CASE
          WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
 set_tests_properties(TEST_ENV_REACHES_EVERY_CASE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT ${QIMGV_TEST_RULE_TIMEOUT})
 
-# The flip-flight instrument drives real navigation over a large-image directory
-# at keyboard rate and prints stop-point latency plus delivery classification.
-# Its measurements remain manual; check only compiles it so compiler warnings
-# cover this source too, without running the fixture-generation-bound benchmark.
+# Core view delivery, first-frame and listing measurements. The runner retains
+# raw samples; check compiles the instrument without timing-sensitive thresholds.
 add_executable(flipbench EXCLUDE_FROM_ALL flipbench.cpp)
 target_link_libraries(flipbench PRIVATE Qt6::Test qimgv_app qimgv_resources)
 add_dependencies(check flipbench)
+add_test(NAME BENCHMARK_REPORT COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_SOURCE_DIR}/src/tests/benchmark_report_test.py $<TARGET_FILE:flipbench>)
+set_tests_properties(BENCHMARK_REPORT PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 45)
+
 # Compiler/analyzer contract tests take the same exclusive boundary as Cargo/LINT.
 set_tests_properties(LAYER_COMPILE LINT_DRIVER CLANG_BUNDLE CPPCHECK_CACHE
     PROPERTIES RUN_SERIAL TRUE RESOURCE_LOCK qimgv_heavy)

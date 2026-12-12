@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QElapsedTimer>
 #include <future>
 #include <optional>
 #include "components/workerpool/workerpool.h"
@@ -32,6 +33,7 @@ class LoaderRunnable : public QObject, public PoolJob {
     const LoadPolicy m_policy;
     const quint64 m_generation;
     std::promise<Result> m_result;
+    QElapsedTimer m_queued;
   signals:
     void finished();
 };

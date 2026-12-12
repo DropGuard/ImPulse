@@ -8,6 +8,8 @@ Q_LOGGING_CATEGORY(lcLoaderPerf, "qimgv.perf.loader", QtInfoMsg)
 
 LoaderRunnable::LoaderRunnable(QString _path, bool _scaled, const LoadPolicy &_policy, quint64 _generation)
     : m_path(_path), m_scaled(_scaled), m_policy(_policy), m_generation(_generation) {
+    if(lcLoaderPerf().isDebugEnabled())
+        m_queued.start();
 }
 
 void LoaderRunnable::run() {
@@ -19,6 +21,7 @@ void LoaderRunnable::run() {
     // ever real decode failures.
     QElapsedTimer t;
     t.start();
+    const qint64 queuedNs = m_queued.isValid() ? m_queued.nsecsElapsed() : -1;
     auto image = ImageFactory::createImage(m_path, m_scaled, m_policy);
     // the metadata rides with the pixels: an Exiv2 open and parse of the file
     // is disk work like the decode, and read lazily it ran on the UI thread
@@ -29,7 +32,8 @@ void LoaderRunnable::run() {
     // the RESULT decides the tier: only formats with native scaled decode
     // (JPEG) produce a tier-1 image; everything else decodes full here
     bool resultScaled = m_scaled && image.has_value() && (*image)->isScaledResult();
-    qCDebug(lcLoaderPerf) << "L:" << t.elapsed() << "ms" << (resultScaled ? "[scaled]" : "[full]");
+    qCDebug(lcLoaderPerf) << "path" << m_path << "queue_ms" << double(queuedNs) / 1e6 << "work_ms"
+                          << double(t.nsecsElapsed()) / 1e6 << (resultScaled ? "[scaled]" : "[full]");
     m_result.set_value({std::move(image), resultScaled});
     emit finished();
 }

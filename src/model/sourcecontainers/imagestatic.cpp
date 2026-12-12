@@ -4,8 +4,12 @@
 
 #include <QBuffer>
 #include <QImageIOHandler>
+#include <QElapsedTimer>
+#include <QLoggingCategory>
 #include <time.h>
 #include <utility>
+
+Q_LOGGING_CATEGORY(lcStaticPerf, "qimgv.perf.static", QtInfoMsg)
 
 ImageStatic::ImageStatic(std::unique_ptr<DocumentInfo> _info, QByteArray bytes, bool scaled, const LoadPolicy &policy)
     : Image(std::move(_info)), m_scaledRequest(scaled), m_scaledDecodeSize(policy.scaledDecodeSize),
@@ -41,6 +45,9 @@ void ImageStatic::load() {
 }
 
 void ImageStatic::loadGeneric(const QByteArray &bytes) {
+    QElapsedTimer timer;
+    if(lcStaticPerf().isDebugEnabled())
+        timer.start();
     // two-tier decode: scaled target = primary screen at devicePixelRatio
     /* QImageReader::read() seems more reliable than just reading via QImage.
      * For example: "Invalid JPEG file structure: two SOF markers"
@@ -76,6 +83,7 @@ void ImageStatic::loadGeneric(const QByteArray &bytes) {
     }
     QImage *tmp = new QImage();
     r.read(tmp);
+    const qint64 decodedNs = timer.isValid() ? timer.nsecsElapsed() : 0;
     std::unique_ptr<const QImage> img(tmp);
     img = ImageLib::exifRotated(std::move(img), m_docInfo.get()->exifOrientation());
     // scaling this format via qt results in transparent background
@@ -93,6 +101,9 @@ void ImageStatic::loadGeneric(const QByteArray &bytes) {
         m_image = std::move(img);
     }
     m_display = ImageLib::displayFormOf(m_image);
+    if(timer.isValid())
+        qCDebug(lcStaticPerf) << "path" << m_path << "reader_ms" << double(decodedNs) / 1e6 << "postprocess_ms"
+                              << double(timer.nsecsElapsed() - decodedNs) / 1e6;
     m_loadAttempted = true;
 }
 

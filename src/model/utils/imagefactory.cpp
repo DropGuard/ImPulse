@@ -2,8 +2,12 @@
 
 #include <QCoreApplication>
 #include <QThread>
+#include <QElapsedTimer>
+#include <QLoggingCategory>
 #include <atomic>
 #include <utility>
+
+Q_LOGGING_CATEGORY(lcImagePerf, "qimgv.perf.image", QtInfoMsg)
 
 namespace {
 thread_local int t_permits = 0;
@@ -42,7 +46,12 @@ int UiDecodePermit::unpermittedDecodes() {
 namespace {
 std::optional<std::shared_ptr<Image>> createCapturedImage(DocumentInfo::Source source, bool scaled,
                                                           const LoadPolicy &policy) {
+    QElapsedTimer timer;
+    if(lcImagePerf().isDebugEnabled())
+        timer.start();
     std::unique_ptr<DocumentInfo> docInfo(new DocumentInfo(source, policy));
+    if(timer.isValid())
+        qCDebug(lcImagePerf) << "path" << docInfo->filePath() << "metadata_ms" << double(timer.nsecsElapsed()) / 1e6;
     auto type = docInfo->type();
     if(type == NONE) {
         qDebug() << "ImageFactory: cannot load " << docInfo->filePath();
@@ -79,7 +88,12 @@ std::optional<std::shared_ptr<Image>> createCapturedImage(DocumentInfo::Source s
 std::optional<std::shared_ptr<Image>> ImageFactory::createImage(const QString &path, bool scaled,
                                                                 const LoadPolicy &policy) {
     guardUiDecode(path);
+    QElapsedTimer timer;
+    if(lcImagePerf().isDebugEnabled())
+        timer.start();
     auto source = DocumentInfo::capture(path, policy);
+    if(timer.isValid())
+        qCDebug(lcImagePerf) << "path" << path << "capture_ms" << double(timer.nsecsElapsed()) / 1e6;
     if(!source) {
         qDebug() << "ImageFactory: cannot load " << path;
         return std::nullopt;
