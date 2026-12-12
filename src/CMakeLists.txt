@@ -168,7 +168,11 @@ target_include_directories(qimgv_model PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/model)
 # PRIVATE: see above. The archive still reaches every link line (a static
 # library's private links are carried link-only).
 target_link_libraries(qimgv_model PUBLIC qimgv_base qimgv_image_backend
-    PRIVATE qimgv_engine_access qimgv_engine_adapters qimgv_animation_decode)
+    PRIVATE qimgv_engine_access qimgv_engine_adapters qimgv_animation_decode
+    spdlog::spdlog_header_only)
+
+target_compile_definitions(qimgv_model PRIVATE
+    "$<$<PLATFORM_ID:Windows>:SPDLOG_WCHAR_FILENAMES>")
 
 add_library(qimgv_widgets_api INTERFACE)
 target_include_directories(qimgv_widgets_api INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/widgets_api)

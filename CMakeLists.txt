@@ -92,6 +92,20 @@ FetchContent_Declare(
     GIT_TAG v0.6.1
 )
 FetchContent_MakeAvailable(Corrosion)
+include(GNUInstallDirs)
+# Header-only, with bundled fmt: one pinned implementation across native builds,
+# no extra DLL or distribution-specific spdlog/fmt ABI combination.
+FetchContent_Declare(spdlog
+    URL https://codeload.github.com/gabime/spdlog/tar.gz/refs/tags/v1.17.0
+    URL_HASH SHA256=d8862955c6d74e5846b3f580b1605d2428b11d97a410d86e2fb13e857cd3a744
+    EXCLUDE_FROM_ALL)
+set(SPDLOG_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(spdlog)
+install(FILES "${spdlog_SOURCE_DIR}/LICENSE"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/impulse/spdlog")
+install(FILES "${CMAKE_SOURCE_DIR}/packaging/notices/fmt-LICENSE"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/impulse/spdlog")
+
 # Compiler diagnostics are enforced during normal incremental compilation.
 add_compile_options(-Wall -Wextra -Wpedantic)
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Werror;-Wold-style-cast;-Wsuggest-override>")

@@ -9,6 +9,7 @@ description = "UI-agnostic filesystem engine and metadata utilities for qimgv"
 crossbeam-channel = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
+env_logger = { workspace = true }
 imagesize = { workspace = true }
 kamadak-exif = { workspace = true }
 flate2 = { workspace = true }

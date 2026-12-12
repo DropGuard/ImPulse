@@ -209,6 +209,7 @@ impl Engine {
     /// down (command channel closes → loop breaks → job channel closes →
     /// workers exit; watcher is joined explicitly).
     pub fn spawn(cfg: EngineConfig, notify: Notify) -> Engine {
+        crate::logging::install();
         let (cmd_tx, cmd_rx) = unbounded();
         let (ev_tx, ev_rx) = unbounded::<Event>();
         let state = Arc::new(RwLock::new(DirectoryState::new(cfg.initial_sort)));

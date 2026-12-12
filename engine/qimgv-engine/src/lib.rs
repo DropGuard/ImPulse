@@ -7,6 +7,7 @@ pub mod engine;
 pub mod error;
 pub mod file_ops;
 pub mod filter;
+mod logging;
 pub mod meta;
 pub mod model;
 pub mod png_text;

@@ -6,6 +6,7 @@ members = ["engine/qimgv-engine", "engine/qimgv-engine-ffi"]
 crossbeam-channel = "0.5"
 thiserror = "2.0"
 log = "0.4"
+env_logger = { version = "0.11", default-features = false }
 tempfile = "3"
 proptest = "1"
 imagesize = "0.13"

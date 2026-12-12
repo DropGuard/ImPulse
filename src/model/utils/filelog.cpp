@@ -1,107 +1,143 @@
 #include "filelog.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QLoggingCategory>
+#include <QUuid>
+#include <atomic>
 #include <cstdio>
+#include <mutex>
+#include <spdlog/logger.h>
+#include <spdlog/sinks/rotating_file_sink.h>
 
 namespace FileLog {
 
-static QtMessageHandler gPrevHandler = nullptr;
-// Meyers singleton: construction on first use instead of static-init
-// order, which is what clazy non-pod-global-static flags
+static std::atomic<QtMessageHandler> gPrevHandler{nullptr};
+
 static SessionLog &session() {
-    static SessionLog s;
-    return s;
+    // Qt can log during static destruction. The bounded sink lives until exit.
+    static auto *const sink = new SessionLog;
+    return *sink;
 }
 
-QString formatLine(QtMsgType type, const QString &msg) {
-    const char lvl[] = "DWCFI"; // enum order: Debug Warning Critical Fatal Info
-    return QString("%1 %2 %3\n")
-        .arg(QDateTime::currentDateTime().toString("MM-dd hh:mm:ss.zzz"), QString(QChar(lvl[type])), msg);
+static spdlog::level::level_enum level(QtMsgType type) {
+    switch(type) {
+    case QtDebugMsg: return spdlog::level::debug;
+    case QtInfoMsg: return spdlog::level::info;
+    case QtWarningMsg: return spdlog::level::warn;
+    case QtCriticalMsg: return spdlog::level::err;
+    case QtFatalMsg: return spdlog::level::critical;
+    }
+    return spdlog::level::err;
 }
 
 void pruneOldSessions(const QString &dir, int keep) {
     if(keep < 1)
         return;
-    // the legacy glob ages out the logs the identity migration did not carry
-    const QStringList logs =
-        QDir(dir).entryList(QStringList() << "impulse-*.log*" << "qimgv-*.log*", QDir::Files, QDir::Name);
+    const auto logs = QDir(dir).entryList({"impulse-*.log*", "qimgv-*.log*"}, QDir::Files, QDir::Time | QDir::Reversed);
     for(int i = 0; i + keep < logs.size(); ++i)
         QFile::remove(dir + "/" + logs.at(i));
 }
 
-SessionLog::SessionLog(qint64 partLimitBytes, int maxParts) : m_partLimit(partLimitBytes), m_maxParts(maxParts) {
+struct SessionLog::Impl {
+    qint64 limit;
+    int parts;
+    QString error;
+    std::unique_ptr<spdlog::logger> logger;
+};
+
+SessionLog::SessionLog(qint64 partLimitBytes, int maxParts)
+    : m_impl(std::make_unique<Impl>(partLimitBytes, maxParts, QString{}, nullptr)) {
 }
+SessionLog::~SessionLog() = default;
 
 bool SessionLog::open(const QString &basePath) {
-    m_base = basePath;
-    m_bytes = 0;
-    m_part = 1;
-    m_stopped = false;
-    m_file.setFileName(m_base);
-    if(!m_file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
-        return false;
-    m_file.write("=== session start ===\n");
-    m_file.flush();
-    return true;
-}
-
-bool SessionLog::isWriting() const {
-    return m_file.isOpen() && !m_stopped;
-}
-
-int SessionLog::part() const {
-    return m_part;
-}
-
-qint64 SessionLog::bytesInPart() const {
-    return m_bytes;
-}
-
-QString SessionLog::lastError() const {
-    return m_file.errorString();
-}
-
-void SessionLog::write(const QString &line) {
-    if(m_stopped || !m_file.isOpen())
-        return;
-    m_bytes += m_file.write(line.toUtf8());
-    m_file.flush();
-    if(m_bytes >= m_partLimit) {
-        if(m_part >= m_maxParts) {
-            m_stopped = true; // console keeps working
-            return;
+    try {
+        // filename_t is UTF-8 on Unix and wide on Windows: do not go through the
+        // Windows ANSI codepage when the cache directory contains Unicode.
+#ifdef Q_OS_WIN
+        const auto filename = basePath.toStdWString();
+#else
+        const auto filename = basePath.toStdString();
+#endif
+        if(m_impl->limit <= 0 || m_impl->parts < 1) {
+            m_impl->error = "Invalid log rotation limits";
+            return false;
         }
-        ++m_part;
-        m_file.close();
-        m_file.setFileName(m_base + QString(".part%1").arg(m_part));
-        if(!m_file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
-            m_stopped = true; // rotation target unopenable: stop writing, console keeps working
-        m_bytes = 0;
+        auto sink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
+            filename, static_cast<std::size_t>(m_impl->limit), static_cast<std::size_t>(m_impl->parts - 1));
+        auto logger = std::make_unique<spdlog::logger>("qt", std::move(sink));
+        logger->set_pattern("%Y-%m-%d %H:%M:%S.%e %L [tid=%t] %v");
+        logger->set_level(spdlog::level::trace); // Qt already filtered the message.
+        logger->flush_on(spdlog::level::trace);
+        logger->set_error_handler([](const std::string &error) {
+            // Never log a sink error through Qt or through the same sink.
+            fprintf(stderr, "[log] %s\n", error.c_str());
+        });
+        m_impl->logger = std::move(logger);
+        return true;
+    } catch(const spdlog::spdlog_ex &error) {
+        m_impl->error = QString::fromUtf8(error.what());
+        return false;
+    }
+}
+
+const QString &SessionLog::lastError() const {
+    return m_impl->error;
+}
+
+void SessionLog::write(QtMsgType type, const QString &message, const char *category) {
+    if(m_impl->logger) {
+        const auto utf8 = message.toUtf8();
+        m_impl->logger->log(level(type), "[{}] {}", category ? category : "default",
+                            spdlog::string_view_t(utf8.constData(), static_cast<std::size_t>(utf8.size())));
     }
 }
 
 static void fileLogHandler(QtMsgType type, const QMessageLogContext &ctx, const QString &msg) {
-    if(gPrevHandler)
-        gPrevHandler(type, ctx, msg); // console keeps working
-    session().write(formatLine(type, msg));
+    static thread_local bool active = false;
+    if(active) {
+        fprintf(stderr, "[log recursive] %s\n", msg.toUtf8().constData());
+        return;
+    }
+    active = true;
+    // Logging must never unwind through Qt, including allocation/conversion and
+    // a previously installed handler. Unexpected exceptions are fatal errors.
+    try {
+        if(const auto previous = gPrevHandler.load())
+            previous(type, ctx, msg);
+        else
+            fprintf(stderr, "%s\n", msg.toUtf8().constData());
+        session().write(type, msg, ctx.category);
+    } catch(...) {
+        fprintf(stderr, "[log] unexpected exception in Qt message handler\n");
+        std::terminate();
+    }
+    active = false;
 }
 
 bool install(const QString &dir) {
+    static std::mutex installMutex;
+    const std::lock_guard lock(installMutex);
+    static bool installed = false;
+    if(installed)
+        return true;
     QDir().mkpath(dir);
     pruneOldSessions(dir, 10);
-    const QString base = dir + "/impulse-" + QDateTime::currentDateTime().toString("MMdd-hhmmss") + ".log";
+    const auto base = dir + "/impulse-" + QDateTime::currentDateTime().toString("yyyyMMdd-hhmmsszzz") + "-" +
+                      QString::number(QCoreApplication::applicationPid()) + "-" +
+                      QUuid::createUuid().toString(QUuid::WithoutBraces) + ".log";
     if(!session().open(base)) {
         fprintf(stderr, "[log] open failed: %s\n", session().lastError().toLocal8Bit().constData());
         return false;
     }
     fprintf(stderr, "[log] handler installed: %s\n", base.toLocal8Bit().constData());
     if(!qEnvironmentVariableIsEmpty("QIMGV_DEBUG"))
-        // only our categories — a bare "*.debug = true" would also flood the
-        // file with Qt-internal plugin scanning noise
         QLoggingCategory::setFilterRules("qimgv.perf.*.debug = true\n");
-    gPrevHandler = qInstallMessageHandler(fileLogHandler);
+    gPrevHandler.store(qInstallMessageHandler(fileLogHandler));
+    installed = true;
     return true;
 }
 

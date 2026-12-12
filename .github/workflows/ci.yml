@@ -242,6 +242,8 @@ jobs:
           cp src/distrib/impulse.appdata.xml "$APPDIR/usr/share/metainfo/"
           cp src/distrib/hicolor/scalable/apps/impulse.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/"
           cp build/appimage/src/translations/*.qm "$APPDIR/usr/bin/translations/"
+          mkdir -p "$APPDIR/usr/share/licenses/impulse/spdlog"
+          cp build/appimage/_deps/spdlog-src/LICENSE packaging/notices/fmt-LICENSE "$APPDIR/usr/share/licenses/impulse/spdlog/"
       - name: linuxdeploy with the Qt plugin deployer (one 6.10.2 world inside)
         run: |
           curl -sL --retry 5 --retry-all-errors -o linuxdeploy.AppImage \

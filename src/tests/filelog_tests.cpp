@@ -1,5 +1,9 @@
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
+#include <thread>
+#include <vector>
+#include <QSet>
+#include <QProcess>
 
 // the file logging machinery in utils/filelog
 class TestFileLog : public ::testing::Test, protected EngineStackFixture {
@@ -8,41 +12,43 @@ class TestFileLog : public ::testing::Test, protected EngineStackFixture {
     }
 };
 
-// install() is thin glue verified by every session's first log lines; the
-// pieces it composes are drivable here with tiny limits.
-TEST_F(TestFileLog, fileLogFormatCarriesLevelCharAndTimestamp) {
-    static const QRegularExpression shape("^\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d\\.\\d+ I hello\\n$");
-    QString info = FileLog::formatLine(QtInfoMsg, "hello");
-    if(!shape.match(info).hasMatch())
-        qWarning() << "formatLine produced:" << info;
-    EXPECT_TRUE(shape.match(info).hasMatch());
-    EXPECT_EQ(FileLog::formatLine(QtDebugMsg, "x").section(' ', 2, 2), QStringLiteral("D"));
-    EXPECT_EQ(FileLog::formatLine(QtWarningMsg, "x").section(' ', 2, 2), QStringLiteral("W"));
-    EXPECT_EQ(FileLog::formatLine(QtCriticalMsg, "x").section(' ', 2, 2), QStringLiteral("C"));
-    EXPECT_EQ(FileLog::formatLine(QtFatalMsg, "x").section(' ', 2, 2), QStringLiteral("F"));
+// Validate our adapter's retention policy, not spdlog's internal algorithm.
+TEST_F(TestFileLog, rotationRetainsRecentRecordsWithinTheCap) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    FileLog::SessionLog log(160, 3);
+    ASSERT_TRUE(log.open(dir.path() + "/impulse-test.log"));
+    for(int i = 0; i < 30; ++i)
+        log.write(QtWarningMsg, QString("record-%1").arg(i), "rotation.contract");
+    const auto files = QDir(dir.path()).entryList({"impulse-*.log"}, QDir::Files);
+    ASSERT_EQ(files.size(), 3);
+    QFile current(dir.path() + "/impulse-test.log");
+    ASSERT_TRUE(current.open(QIODevice::ReadOnly));
+    const auto content = current.readAll();
+    EXPECT_TRUE(content.contains("record-29"));
+    EXPECT_TRUE(content.contains("[rotation.contract]"));
+    EXPECT_TRUE(content.contains(" W [tid="));
+    current.close(); // Release the reader before Windows rotation renames it.
+    log.write(QtCriticalMsg, "critical-record");
+    log.write(QtFatalMsg, "fatal-record"); // Sink adapter only; no Qt fatal abort.
+    QByteArray retained;
+    for(const auto &name : files) {
+        QFile part(dir.path() + "/" + name);
+        ASSERT_TRUE(part.open(QIODevice::ReadOnly));
+        retained += part.readAll();
+    }
+    EXPECT_TRUE(retained.contains(" E [tid="));
+    EXPECT_TRUE(retained.contains(" C [tid="));
+    EXPECT_TRUE(retained.contains("critical-record"));
+    EXPECT_TRUE(retained.contains("fatal-record"));
 }
 
-TEST_F(TestFileLog, fileLogRotatesPartsAndStopsAtTheCap) {
+TEST_F(TestFileLog, openFailureIsReturnedWithAReason) {
     QTemporaryDir dir;
-    EXPECT_TRUE(dir.isValid());
-    // 31 bytes per line (30 'x' + '\n'); the banner is never counted, so
-    // the rotation boundary is exactly where the handler's bytes land
-    FileLog::SessionLog log(100, 3);
-    EXPECT_TRUE(log.open(dir.path() + "/qimgv-test.log"));
-    const QString line(30, 'x');
-    for(int i = 0; i < 3; ++i)
-        log.write(line);
-    EXPECT_EQ(log.part(), 1);
-    log.write(line); // 124 >= 100 -> part 2
-    EXPECT_EQ(log.part(), 2);
-    EXPECT_EQ(log.bytesInPart(), qint64(0));
-    for(int i = 0; i < 4; ++i)
-        log.write(line); // the 4th write rotates -> part 3
-    EXPECT_EQ(log.part(), 3);
-    for(int i = 0; i < 4; ++i)
-        log.write(line); // at the cap: this write lands, then stop
-    EXPECT_TRUE(!log.isWriting());
-    EXPECT_EQ(QDir(dir.path()).entryList(QStringList() << "qimgv-test.log*", QDir::Files).size(), 3);
+    ASSERT_TRUE(dir.isValid());
+    FileLog::SessionLog log;
+    EXPECT_FALSE(log.open(dir.path())); // A directory cannot be a log file.
+    EXPECT_FALSE(log.lastError().isEmpty());
 }
 
 TEST_F(TestFileLog, fileLogPruneKeepsTheNewestTenSessions) {
@@ -50,11 +56,61 @@ TEST_F(TestFileLog, fileLogPruneKeepsTheNewestTenSessions) {
     EXPECT_TRUE(dir.isValid());
     for(int i = 1; i <= 12; ++i) {
         QFile f(dir.path() + QString("/qimgv-0101-%1.log").arg(i, 2, 10, QChar('0')));
-        EXPECT_TRUE(f.open(QIODevice::WriteOnly));
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        ASSERT_TRUE(f.setFileTime(QDateTime::fromSecsSinceEpoch(1700000000 + i), QFileDevice::FileModificationTime));
     }
     FileLog::pruneOldSessions(dir.path(), 10);
     QStringList left = QDir(dir.path()).entryList(QStringList() << "qimgv-*.log*", QDir::Files, QDir::Name);
     EXPECT_EQ(left.size(), 10);
     EXPECT_EQ(left.first(), QStringLiteral("qimgv-0101-03.log"));
     EXPECT_EQ(left.last(), QStringLiteral("qimgv-0101-12.log"));
+}
+
+TEST_F(TestFileLog, concurrentWritersKeepEveryRecordAcrossRotation) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString base = dir.path() + "/impulse-concurrent.log";
+    FileLog::SessionLog log(256, 100);
+    ASSERT_TRUE(log.open(base));
+    std::vector<std::thread> writers;
+    for(int worker = 0; worker < 4; ++worker) {
+        writers.emplace_back([&log, worker] {
+            for(int row = 0; row < 100; ++row)
+                log.write(QtInfoMsg, QString("record-%1-%2").arg(worker).arg(row));
+        });
+    }
+    for(auto &writer : writers)
+        writer.join();
+    QSet<QByteArray> records;
+    int count = 0;
+    const auto files = QDir(dir.path()).entryList(QDir::Files);
+    for(const auto &name : files) {
+        QFile file(dir.path() + "/" + name);
+        ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+        while(!file.atEnd()) {
+            const QByteArray line = file.readLine().trimmed();
+            EXPECT_TRUE(line.contains("[default] record-"));
+            records.insert(line);
+            ++count;
+        }
+    }
+    EXPECT_EQ(count, 400);
+    EXPECT_EQ(records.size(), 400);
+}
+
+TEST_F(TestFileLog, installedHandlerWritesConcurrentCategoriesAndInstallsOnlyOnce) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QProcess child;
+    child.start(QString::fromUtf8(FILELOG_PROBE_PATH), {dir.path()});
+    ASSERT_TRUE(child.waitForFinished(10000));
+    ASSERT_EQ(child.exitStatus(), QProcess::NormalExit);
+    ASSERT_EQ(child.exitCode(), 0) << child.readAllStandardError().constData();
+    const auto files = QDir(dir.path()).entryList(QStringList{"impulse-*.log"}, QDir::Files);
+    ASSERT_EQ(files.size(), 1);
+    QFile file(dir.path() + "/" + files.first());
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    const auto content = file.readAll();
+    EXPECT_EQ(content.count("[handler.contract]"), 100);
+    EXPECT_EQ(content.count("record-"), 100);
 }

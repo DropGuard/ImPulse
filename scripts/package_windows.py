@@ -354,6 +354,13 @@ def main() -> None:
         shutil.copy2(ROOT / 'LICENSE', licenses / 'ImPulse-GPL-3.0.txt')
         inventory = license_inventory(binary_dir, prefix, licenses)
         inventory['rust'] = write_rust_notices(ROOT, licenses / 'rust', 'x86_64-pc-windows-gnullvm')
+        # Header-only dependencies have no PE import to discover above.
+        spdlog_notice = package / 'share/licenses/impulse/spdlog/LICENSE'
+        if not spdlog_notice.is_file():
+            raise RuntimeError('Installed spdlog notice is missing')
+        shutil.copytree(spdlog_notice.parent, licenses / 'spdlog')
+        inventory['spdlog'] = {'version': '1.17.0', 'licenses': ['spdlog/LICENSE', 'spdlog/fmt-LICENSE']}
+
         manifest = {'version': version, 'architecture': 'x86_64',
                     'sourceCommit': run(tool('git'), '-C', ROOT, 'rev-parse', 'HEAD'),
                     'dependencies': imports, **inventory}
