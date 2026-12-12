@@ -44,14 +44,14 @@ target_include_directories(engine_contract_tests PRIVATE ${CMAKE_SOURCE_DIR}/eng
 # configure too, which is the same policy: a test runs against what the tree
 # was configured with, not with whatever the invoking shell has. List
 # separation survives as \; inside the element; ctest unescapes on delivery.
-set(TEST_ENV)
+set(TEST_ENV ${QIMGV_RESOURCE_ENV})
 if(WIN32)
     get_filename_component(_toolchain_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
     # Keep discovery and explicit CTest registrations byte-for-byte identical.
     # The configured CLANG64 bin contains the Qt/Clang DLLs and analyzers; adding
     # the shell's inherited PATH here makes CMake launcher escaping differ from
     # CTest's ENVIRONMENT expansion on Windows.
-    set(TEST_ENV "PATH=${_toolchain_bin}")
+    list(APPEND TEST_ENV "PATH=${_toolchain_bin}")
 endif()
 # Use a deterministic built-in style, including cases that need minimal QPA.
 # Desktop style plugins can start unrelated services during QApplication init.
@@ -180,10 +180,10 @@ set(CPP_TEST_TARGETS
     shortcut_persistence_tests shortcut_registry_tests shortcut_dialog_tests
     harness_sanity_tests)
 
-set(QIMGV_TEST_JOBS 4 CACHE STRING "Parallel CTest processes used by the check target")
+set(QIMGV_TEST_JOBS ${QIMGV_CHECK_JOBS})
 add_custom_target(check
-    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure --no-tests=error
-            -C "$<CONFIG>" -j${QIMGV_TEST_JOBS}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/run_ctest.py
+            ${CMAKE_BINARY_DIR} "$<CONFIG>"
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
     DEPENDS ${CPP_TEST_TARGETS} qimgv
     USES_TERMINAL VERBATIM)
@@ -297,6 +297,11 @@ add_test(NAME ARCH_RULES
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/architecture_rules.py)
 set_tests_properties(ARCH_RULES PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT ${QIMGV_TEST_RULE_TIMEOUT})
 
+add_test(NAME WINDOWS_EXIT_DIAGNOSTIC
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/windows_exit_diagnostic_test.py)
+set_tests_properties(WINDOWS_EXIT_DIAGNOSTIC PROPERTIES ENVIRONMENT "${PY_TEST_ENV}"
+    TIMEOUT 45 SKIP_RETURN_CODE 77)
+
 # Include direction between the layers: each layer is a directory and an
 # include root, so what a layer can include is its set of include directories
 # (src/CMakeLists.txt). CMake knows that set at generate time, transitive
@@ -387,3 +392,13 @@ set_tests_properties(TEST_ENV_REACHES_EVERY_CASE PROPERTIES ENVIRONMENT "${PY_TE
 add_executable(flipbench EXCLUDE_FROM_ALL flipbench.cpp)
 target_link_libraries(flipbench PRIVATE Qt6::Test qimgv_app qimgv_resources)
 add_dependencies(check flipbench)
+
+# Compiler/analyzer contract tests take the same exclusive boundary as Cargo/LINT.
+set_tests_properties(LAYER_COMPILE LINT_DRIVER CLANG_BUNDLE CPPCHECK_CACHE
+    PROPERTIES RUN_SERIAL TRUE RESOURCE_LOCK qimgv_heavy)
+
+add_test(NAME CHECK_INFRASTRUCTURE
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/check_infrastructure_test.py ${CMAKE_BINARY_DIR})
+set_tests_properties(CHECK_INFRASTRUCTURE PROPERTIES
+    ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 240 SKIP_RETURN_CODE 77
+    RUN_SERIAL TRUE RESOURCE_LOCK qimgv_heavy)

@@ -1,46 +1,40 @@
 #!/usr/bin/env python3
-# Pins scripts/lint_jobs.lint_workers, the one place every lint pass asks how
-# many workers to run. The incident it guards: LINT_JOBS capped the gcc pass
-# only, while clazy and clang-tidy hard-coded 8. The cap must reach every pass.
-# Pure arithmetic, no tools: it never skips.
-import os, sys
+"""Shared CPU/memory arithmetic and nested AST limits; no external tools."""
+import os
+import sys
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'scripts'))
-from lint_jobs import lint_workers  # noqa: E402
-
-failures = []
-
-
-def expect(got, want, what):
-    if got != want:
-        failures.append(f'{what}: got {got}, want {want}')
+from check_resources import budget, child_environment
+from lint_jobs import lint_workers
 
 
-# no knob: cores, under the pass ceiling
-expect(lint_workers(env={}, cpus=16), 16, 'gcc pass, no LINT_JOBS, 16 cores')
-expect(lint_workers(ceiling=8, env={}, cpus=16), 8, 'AST pass ceiling on 16 cores')
-expect(lint_workers(ceiling=8, env={}, cpus=4), 4, 'AST pass on 4 cores')
-# the knob reaches the AST passes too — the bug this file exists for
-expect(lint_workers(ceiling=8, env={'LINT_JOBS': '2'}, cpus=16), 2, 'LINT_JOBS=2 caps the AST pass')
-expect(lint_workers(env={'LINT_JOBS': '3'}, cpus=16), 3, 'LINT_JOBS=3 caps the gcc pass')
-# the knob never raises past the pass ceiling
-expect(lint_workers(ceiling=8, env={'LINT_JOBS': '32'}, cpus=64), 8, 'LINT_JOBS above the ceiling')
-# unset, empty, 0, garbage and negatives all mean "no knob", as documented
-for raw in ('', '0', 'abc', '-4'):
-    expect(lint_workers(env={'LINT_JOBS': raw}, cpus=6), 6, f'LINT_JOBS={raw!r} means full cores')
-# memory: what is free right now bounds the AST passes
-expect(lint_workers(ceiling=8, per_worker_mib=450, env={}, cpus=16, avail=6 * 1024), 8, '6 GiB free fits 8')
-expect(lint_workers(ceiling=8, per_worker_mib=450, env={}, cpus=16, avail=2048), 4, '2 GiB free fits 4')
-expect(lint_workers(ceiling=8, per_worker_mib=450, env={}, cpus=16, avail=100), 1, 'starved: one, never zero')
-# no meminfo (Windows): the memory limit is unknown, not zero
-with patch('lint_jobs.available_mib', return_value=None):
-    expect(lint_workers(ceiling=8, per_worker_mib=450, env={}, cpus=16), 8, 'unknown memory')
-# every limit together: the smallest wins
-expect(lint_workers(ceiling=8, per_worker_mib=450, env={'LINT_JOBS': '6'}, cpus=16, avail=2048), 4,
-       'memory below LINT_JOBS below ceiling')
+def jobs(cpus, memory=65536, **env):
+    return budget(env=env, cpus=cpus, memory=memory)['jobs']
 
-for f in failures:
-    print('FAIL', f)
-print(f'lint_workers: {len(failures)} failure(s)')
-sys.exit(1 if failures else 0)
+
+assert jobs(1) == 1
+assert jobs(3) == 1
+assert jobs(16) == 8
+assert jobs(16, QIMGV_JOBS='3') == 3
+assert jobs(2, QIMGV_JOBS='12') == 12  # explicit CPU override, still memory bounded
+assert jobs(32, memory=2560) == 2
+assert jobs(32, memory=20) == 1
+for raw in ('0', '-1', 'abc', '1.5'):
+    try:
+        jobs(8, QIMGV_JOBS=raw)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f'invalid QIMGV_JOBS accepted: {raw}')
+with patch('check_resources.available_mib', return_value=None):
+    assert budget(env={}, cpus=8)['jobs'] == 4
+    assert 'unknown' in budget(env={}, cpus=8)['reason']
+assert lint_workers(env={'QIMGV_JOBS': '4', 'LINT_JOBS': '20'}, cpus=32, avail=65536) == 4
+assert lint_workers(env={'QIMGV_JOBS': '4', 'LINT_JOBS': '2'}, cpus=32, avail=65536) == 2
+assert lint_workers(env={}, cpus=8, avail=100, per_worker_mib=450) == 1
+assert lint_workers(env={'QIMGV_JOBS': '16'}, cpus=32, avail=65536, ceiling=8) == 8
+for key in ('LINT_JOBS', 'CARGO_BUILD_JOBS', 'CMAKE_BUILD_PARALLEL_LEVEL', 'CTEST_PARALLEL_LEVEL'):
+    assert child_environment(3)[key] == '3'
+assert child_environment(3)['RUST_TEST_THREADS'] == '1'
+print('shared check budget contracts hold')

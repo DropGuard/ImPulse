@@ -49,9 +49,8 @@ jobs:
     # 18, and an Exiv2 0.27 that rejected API the code uses. None of that is
     # about the code — it was the runner, and this runner exists.
     #
-    # Keep the distro Qt/analysis baseline, but select the same signed-index
-    # LLVM 24 package set as local Linux presets. Formatter/tidy stay at 21
-    # until their diagnostic baselines are deliberately migrated.
+    # Use the official LLVM 23.1.7 release with the distro Qt/analysis baseline.
+    # Formatter/tidy stay at 21 until their diagnostic baselines are deliberately migrated.
     runs-on: ubuntu-26.04
     env:
       # Full Qt, naming and bugprone rules run before every merge and release.
@@ -68,26 +67,37 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential ninja-build cmake file python3-venv curl ca-certificates gnupg gpgv \
-            libxml2-16 libffi8 libedit2 libz3-4 libzstd1 liblzma5 libtinfo6 \
+            build-essential ninja-build cmake file python3-venv curl ca-certificates gh xz-utils \
             qt6-base-dev qt6-tools-dev libqt6svg6-dev libgl1-mesa-dev libxkbcommon-dev \
             libopencv-dev libexiv2-dev libmpv-dev libgtest-dev libgmock-dev \
             clang-format-21 clang-tidy-21 clazy cppcheck ccache
           # the tree calls them by their unversioned names
           sudo ln -sf /usr/bin/clang-format-21 /usr/local/bin/clang-format
           sudo ln -sf /usr/bin/clang-tidy-21 /usr/local/bin/clang-tidy
-      - name: install matched Clang24 and compiler-rt
+      - name: install and verify official LLVM 23.1.7
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          root="$HOME/.local/share/toolchains/impulse-llvm-24"
-          bash scripts/install-llvm.sh "$root"
-          echo "$root/bin" >> "$GITHUB_PATH"
-          printf '%s\n' "ASAN_SYMBOLIZER_PATH=$root/bin/llvm-symbolizer" >> "$GITHUB_ENV"
+          # Ubuntu's gh may predate attestation support. Use the official CLI release.
+          cli_download=$(mktemp -d)
+          cli_root=$(mktemp -d)
+          curl -fL --retry 3 https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_amd64.tar.gz -o "$cli_download/gh.tar.gz"
+          echo "3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270  $cli_download/gh.tar.gz" | sha256sum --check
+          tar -xzf "$cli_download/gh.tar.gz" -C "$cli_root" --strip-components=1
+          PATH="$cli_root/bin:$PATH" bash scripts/install-llvm-release.sh
+          rm -rf "$cli_download" "$cli_root"
+          root="$HOME/.local/share/toolchains/llvm-23.1.7"
           cp "$root/toolchain-evidence.txt" llvm-toolchain-evidence.txt
+          cp "$root/attestation-verification.json" llvm-attestation-verification.json
+          clang-format --version | tee -a llvm-toolchain-evidence.txt
+          [[ $(clang-format --version) == *"version 21."* ]]
       - name: retain compiler and runtime evidence
         uses: actions/upload-artifact@v4
         with:
           name: llvm-toolchain-build-test
-          path: llvm-toolchain-evidence.txt
+          path: |
+            llvm-toolchain-evidence.txt
+            llvm-attestation-verification.json
       # ccache: every run used to compile the whole tree from scratch. The key
       # carries the commit, but restore-keys falls back to the newest cache from
       # this workflow — a key of the commit alone would never hit, and a key
@@ -96,16 +106,28 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ccache
-          key: ccache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml', 'scripts/install-llvm.sh') }}-${{ github.sha }}
+          key: ccache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml', 'CMakePresets.json', 'scripts/install-llvm-release.sh') }}-${{ github.sha }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml', 'scripts/install-llvm.sh') }}-
+            ccache-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml', 'CMakePresets.json', 'scripts/install-llvm-release.sh') }}-
       - name: configure
         run: |
+          clang-tidy --version
+          [[ $(clang-tidy --version) == *"version 21."* ]]
           ccache --set-config=max_size=2G
           cmake --preset linux -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DLINT_TESTS=ON "-DLINT_PROFILE=$LINT_PROFILE"
       - name: build, suites and gates
-        run: cmake --build --preset check-linux --parallel "$(nproc)"
+        run: python3 scripts/checks.py check linux
+      - name: retain check scope and timing reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-reports-linux
+          path: |
+            build/check-reports/*.json
+            build/linux/analysis/*report.json
+            build/linux/analysis/functional-results.xml
+          if-no-files-found: warn
 
   deep-checks:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -124,24 +146,35 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential ninja-build cmake file python3-venv curl ca-certificates gnupg gpgv \
-            libxml2-16 libffi8 libedit2 libz3-4 libzstd1 liblzma5 libtinfo6 \
+            build-essential ninja-build cmake file python3-venv curl ca-certificates gh xz-utils \
             qt6-base-dev qt6-tools-dev libqt6svg6-dev libgl1-mesa-dev libxkbcommon-dev \
             libopencv-dev libexiv2-dev libmpv-dev libgtest-dev libgmock-dev \
             clang-format-21
           sudo ln -sf /usr/bin/clang-format-21 /usr/local/bin/clang-format
-      - name: install matched Clang24 and compiler-rt
+      - name: install and verify official LLVM 23.1.7
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          root="$HOME/.local/share/toolchains/impulse-llvm-24"
-          bash scripts/install-llvm.sh "$root"
-          echo "$root/bin" >> "$GITHUB_PATH"
-          printf '%s\n' "ASAN_SYMBOLIZER_PATH=$root/bin/llvm-symbolizer" >> "$GITHUB_ENV"
+          # Ubuntu's gh may predate attestation support. Use the official CLI release.
+          cli_download=$(mktemp -d)
+          cli_root=$(mktemp -d)
+          curl -fL --retry 3 https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_amd64.tar.gz -o "$cli_download/gh.tar.gz"
+          echo "3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270  $cli_download/gh.tar.gz" | sha256sum --check
+          tar -xzf "$cli_download/gh.tar.gz" -C "$cli_root" --strip-components=1
+          PATH="$cli_root/bin:$PATH" bash scripts/install-llvm-release.sh
+          rm -rf "$cli_download" "$cli_root"
+          root="$HOME/.local/share/toolchains/llvm-23.1.7"
           cp "$root/toolchain-evidence.txt" llvm-toolchain-evidence.txt
+          cp "$root/attestation-verification.json" llvm-attestation-verification.json
+          clang-format --version | tee -a llvm-toolchain-evidence.txt
+          [[ $(clang-format --version) == *"version 21."* ]]
       - name: retain compiler and runtime evidence
         uses: actions/upload-artifact@v4
         with:
           name: llvm-toolchain-deep-checks-${{ matrix.preset }}
-          path: llvm-toolchain-evidence.txt
+          path: |
+            llvm-toolchain-evidence.txt
+            llvm-attestation-verification.json
       - name: sanitizer configure
         if: matrix.preset != 'miri'
         run: |

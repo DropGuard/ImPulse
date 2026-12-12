@@ -83,7 +83,11 @@ def main():
         timeline.write(f'{time.monotonic() - started:.3f} child exit={process.returncode}\n')
     reader.join(timeout=1)
     # Keep successful captures too: they can explain a slow exit that recovered.
-    if not captured and process.returncode == 0:
+    # A detached grandchild can inherit stdout and keep the pipe open after the
+    # test exits. The reader still owns output.log then: retain the evidence
+    # instead of racing its writer (Windows refuses to unlink the open file).
+    # Launcher exit closes the job and contains those remaining descendants.
+    if not captured and process.returncode == 0 and not reader.is_alive():
         shutil.rmtree(directory)
     assert job  # Keep the job handle alive until the launcher exits.
     return process.returncode

@@ -56,6 +56,14 @@ def run(build, *args, script=LINT, env=CHILD_ENV, tus=2, files=2, profile='full'
               f'{name} must report command coverage and honor LINT_JOBS=1:\n{p.stderr}')
     check(re.search(rf'\bprofile[ =]+{profile}\b', p.stdout) is not None,
           f'the report must name the analyzed profile {profile}:\n{p.stdout}')
+    if p.returncode == 0:
+        report_name = 'full-report.json' if '--gate' in args and profile == 'full' else 'feedback-report.json'
+        with open(os.path.join(build, 'analysis', report_name), encoding='utf-8') as stream:
+            machine_report = json.load(stream)
+        check(machine_report['status'] == 'passed' and machine_report['configurations'] == tus,
+              'machine report must retain all actual compile configurations')
+        check(all(row['expected_configurations'] == tus for row in machine_report['coverage']),
+              'each analyzer must report complete multi-configuration coverage')
     return p
 
 def logged_commands(path):
@@ -558,7 +566,7 @@ int numeric_macro() { CHECK(called(1, 2)); return 0; }
     baseline_root = os.path.join(tmp, 'baseline-fixture')
     baseline_scripts = os.path.join(baseline_root, 'scripts')
     os.makedirs(baseline_scripts)
-    for name in ('lint.py', 'lint_jobs.py', 'clang_bundle.py'):
+    for name in ('lint.py', 'lint_jobs.py', 'clang_bundle.py', 'check_resources.py'):
         shutil.copyfile(os.path.join(os.path.dirname(LINT), name), os.path.join(baseline_scripts, name))
     shutil.copyfile(os.path.join(ROOT, '.clang-tidy'), os.path.join(baseline_root, '.clang-tidy'))
     baseline_lint = os.path.join(baseline_scripts, 'lint.py')
@@ -630,7 +638,7 @@ int numeric_macro() { CHECK(called(1, 2)); return 0; }
         profile_root = os.path.join(tmp, 'profile-fixture')
         profile_scripts = os.path.join(profile_root, 'scripts')
         os.makedirs(profile_scripts)
-        for name in ('lint.py', 'lint_jobs.py', 'clang_bundle.py'):
+        for name in ('lint.py', 'lint_jobs.py', 'clang_bundle.py', 'check_resources.py'):
             shutil.copyfile(os.path.join(os.path.dirname(LINT), name), os.path.join(profile_scripts, name))
         config = os.path.join(profile_root, '.clang-tidy')
         shutil.copyfile(os.path.join(ROOT, '.clang-tidy'), config)

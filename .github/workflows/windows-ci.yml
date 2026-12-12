@@ -106,8 +106,8 @@ jobs:
       - name: record the build environment
         run: |
           set -euo pipefail
-          # Keep Qt, compiler and runtime in the rolling CLANG64 ABI. The Linux
-          # LLVM24 snapshot is not a Windows package; never substitute MSVC LLVM.
+          # Keep Qt, compiler and runtime in the rolling CLANG64 ABI.
+          # Linux release binaries and MSVC LLVM cannot replace these packages.
           [[ $MSYSTEM == CLANG64 ]]
           [[ $(command -v clang) == /clang64/bin/clang ]]
           [[ $(command -v clang++) == /clang64/bin/clang++ ]]
@@ -154,7 +154,17 @@ jobs:
             -DLINT_TESTS=ON "-DLINT_PROFILE=$LINT_PROFILE" \
             -DQIMGV_PACKAGE_NATIVE_TEST=ON
       - name: build, suites and gates
-        run: cmake --build --preset check-windows-clang64 --parallel "$(nproc)"
+        run: python3 scripts/checks.py check windows-clang64
+      - name: retain check scope and timing reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-reports-windows-clang64
+          path: |
+            build/check-reports/*.json
+            build/windows-clang64/analysis/*report.json
+            build/windows-clang64/analysis/functional-results.xml
+          if-no-files-found: warn
       - name: record configured test commands and environments
         if: always()
         run: ctest --test-dir build/windows-clang64 --show-only=json-v1 > build/windows-clang64/dist/test-inventory.json

@@ -21,7 +21,8 @@ if(QIMGV_INCREMENTAL_ANALYSIS)
     set(_bundle_status 1)
     set(_bundle_error "ClazyClangTidy is not installed")
     set(_analysis_inputs "${CMAKE_SOURCE_DIR}/.clang-tidy" "${_bundle}"
-                         "${QIMGV_CLANG_TIDY}" "${QIMGV_CLAZY_STANDALONE}")
+                         "${QIMGV_CLANG_TIDY}" "${QIMGV_CLAZY_STANDALONE}"
+                         "${CMAKE_CXX_COMPILER}" "${CMAKE_SOURCE_DIR}/scripts/native_analysis.py")
     if(QIMGV_CLAZY_TIDY_PLUGIN)
         execute_process(
             COMMAND "${Python3_EXECUTABLE}" "${_bundle}"
@@ -121,6 +122,44 @@ class Derived : public Sender { Q_OBJECT signals: void changed(); };
         string(APPEND _identity "\n${_real_input}:${_hash}")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_real_input}" "${_input}")
     endforeach()
+    # Builtin headers can differ between the build compiler and tidy's LLVM.
+    # Track both resource trees, including additions, on the next configure.
+    get_filename_component(_tidy_real "${QIMGV_CLANG_TIDY}" REALPATH)
+    get_filename_component(_tidy_bin "${_tidy_real}" DIRECTORY)
+    find_program(_tidy_resource_compiler NAMES clang clang.exe
+        PATHS "${_tidy_bin}" NO_DEFAULT_PATH NO_CACHE)
+    foreach(_resource_compiler "${CMAKE_CXX_COMPILER}" "${_tidy_resource_compiler}")
+        if(NOT EXISTS "${_resource_compiler}")
+            continue()
+        endif()
+        execute_process(COMMAND "${_resource_compiler}" -print-resource-dir
+            RESULT_VARIABLE _resource_status OUTPUT_VARIABLE _resource_dir
+            ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
+        if(_resource_status EQUAL 0 AND IS_DIRECTORY "${_resource_dir}/include")
+            file(GLOB_RECURSE _resource_headers CONFIGURE_DEPENDS "${_resource_dir}/include/*")
+            foreach(_header IN LISTS _resource_headers)
+                if(NOT IS_DIRECTORY "${_header}")
+                    file(SHA256 "${_header}" _hash)
+                    string(APPEND _identity "\n${_header}:${_hash}")
+                    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_header}")
+                endif()
+            endforeach()
+        endif()
+    endforeach()
+    # New/deleted headers may change include lookup without appearing in an
+    # old depfile (for example __has_include or a newly shadowing project header).
+    file(GLOB_RECURSE _owned_headers CONFIGURE_DEPENDS
+        "${CMAKE_SOURCE_DIR}/src/*.h" "${CMAKE_SOURCE_DIR}/src/*.hpp"
+        "${CMAKE_SOURCE_DIR}/plugins/*.h" "${CMAKE_SOURCE_DIR}/plugins/*.hpp"
+        "${CMAKE_SOURCE_DIR}/engine/qimgv-engine-ffi/include/*")
+    string(APPEND _identity "\nowned-header-inventory:${_owned_headers}")
+    # Fingerprint configured compile environment as part of the native command.
+    foreach(_env CPATH CPLUS_INCLUDE_PATH C_INCLUDE_PATH SDKROOT INCLUDE
+                 CLAZY_CHECKS CLAZY_IGNORE_DIRS CLAZY_NO_WERROR)
+        string(APPEND _identity "\n${_env}=$ENV{${_env}}")
+    endforeach()
     string(SHA256 _policy_hash "${_identity}")
     set(CMAKE_CXX_CLANG_TIDY_EXPORT_FIXES_DIR "${CMAKE_BINARY_DIR}/analysis/${_policy_hash}")
+    list(PREPEND CMAKE_CXX_CLANG_TIDY "${Python3_EXECUTABLE}"
+        "${CMAKE_SOURCE_DIR}/scripts/native_analysis.py" "${CMAKE_BINARY_DIR}")
 endif()

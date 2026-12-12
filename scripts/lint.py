@@ -26,6 +26,7 @@ import xml.etree.ElementTree as ET
 
 from clang_bundle import clazy_checks
 from lint_jobs import lint_workers
+from check_resources import budget
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 parser = argparse.ArgumentParser(description=__doc__)
@@ -44,6 +45,7 @@ if ARGS.gate and ARGS.files:
 BUILD = os.path.abspath(ARGS.build_dir)
 GATE = ARGS.gate
 SHOW_SITES = ARGS.show_sites
+REPORT = {"status": "running", "phases": [], "coverage": []}
 BASELINE = os.path.join(ROOT, 'scripts', 'lint-baseline.txt')
 CONFIG = os.path.join(ROOT, '.clang-tidy')
 TIMEOUT_STATUS = 124
@@ -53,7 +55,7 @@ FROZEN = {'duplInheritedMember'}
 # Test harness dataflow is outside tidy's model; production stays checked.
 TEST_NOISE = {'bugprone-unchecked-optional-access', 'bugprone-unchecked-string-to-number-conversion',
               'bugprone-exception-escape'}
-SKIP = ('/3rdparty/', '_autogen/', '/corrosion/', '.rc')
+SKIP = ('/3rdparty/', '_autogen/', '/corrosion/', '/_deps/spdlog-src/', '.rc')
 CLAZY = re.compile(r'^(.+?):(\d+):\d+: .* \[-Wclazy-([a-zA-Z0-9_-]+)\]$')
 TIDY = re.compile(r'^(.+?):(\d+):\d+: .* \[((?:bugprone|readability)-[a-zA-Z0-9_-]+)(?:,.*)?\]$')
 COMBINED = re.compile(r'^(.+?):(\d+):\d+: .* \[((?:(?:clazy|bugprone|readability)-[a-zA-Z0-9_-]+)(?:, ?(?:clazy|bugprone|readability)-[a-zA-Z0-9_-]+)*)\]$')
@@ -166,7 +168,11 @@ def phase(name, **details):
     try:
         yield
     finally:
-        print(f'lint: {name} end elapsed={time.monotonic() - started:.2f}s',
+        elapsed = time.monotonic() - started
+        REPORT['phases'].append(dict(name=name, wall_seconds=round(elapsed, 3), **details))
+        if 'save_report' in globals():
+            save_report()
+        print(f'lint: {name} end elapsed={elapsed:.2f}s',
               file=sys.stderr, flush=True)
 
 
@@ -234,6 +240,7 @@ def scan(srcs, tool, command, diagnostic):
         report_status(tool, rel_to_root(e['file']), status, out)
         return e, out, status
     tasks = srcs
+    completed_count = 0
     if tool in ('clazy', 'clang-tidy', 'clang-combined'):
         # ClangTool looks up ALL commands for each requested source in BUILD.
         # Launching once per database row repeats every configuration N times.
@@ -245,6 +252,7 @@ def scan(srcs, tool, command, diagnostic):
         pending = [ex.submit(one, e) for e in tasks]
         for completed, future in enumerate(concurrent.futures.as_completed(pending), 1):
             e, out, status = future.result()
+            completed_count += 1
             print(f'lint: {tool} progress={completed}/{len(tasks)} {rel_to_root(e["file"])}',
                   file=sys.stderr, flush=True)
             if status:
@@ -269,6 +277,9 @@ def scan(srcs, tool, command, diagnostic):
                         continue
                     key = (family, tag) if tool == 'clang-combined' else tag
                     found[key].add((path, number))
+    REPORT['coverage'].append(dict(tool=tool, expected_configurations=len(srcs),
+                                   expected_invocations=len(tasks), completed_invocations=completed_count,
+                                   failed_invocations=len(crashes)))
     return found, crashes
 
 
@@ -360,6 +371,16 @@ def cppcheck_counts(srcs):
                '--max-configs=12',
                '--suppress=missingIncludeSystem', '--enable=warning,performance,portability',
                '--inline-suppr', '--xml', '--xml-version=2']
+        # Pinned spdlog's bundled fmt is external, not project analysis scope.
+        # Avoid inventing inactive SDK macro configurations (Clang _BitInt etc.).
+        # Cppcheck 2.19 also mistakes fmt's back-inserter container reference for
+        # a temporary: accessor(it).container points to the caller's container.
+        # Suppress that single third-party site, never project/parser errors.
+        spdlog = os.path.join(BUILD, '_deps', 'spdlog-src')
+        if os.path.isfile(os.path.join(spdlog, 'include', 'spdlog', 'version.h')):
+            cmd += ['--config-exclude=' + spdlog,
+                    '--suppress=returnTempReference:' + os.path.join(
+                        spdlog, 'include', 'spdlog', 'fmt', 'bundled', 'base.h') + ':508']
         qt_model = os.path.join(BUILD, 'cppcheck-qt.cfg')
         if os.path.isfile(qt_model):
             cmd.append('--library=' + qt_model)
@@ -378,6 +399,9 @@ def cppcheck_counts(srcs):
                for line in stdout.splitlines()
                if (m := re.match(r'^Checking (.+) \.{3}$', line))}
     expected = {e['file'] for e in srcs}
+    REPORT['coverage'].append(dict(tool='cppcheck', expected_sources=len(expected),
+                                   completed_sources=len(expected & checked),
+                                   expected_configurations=len(srcs)))
     missing = sorted(expected - checked)
     if missing:
         raise ValueError(f'cppcheck did not scan the whole tree; unchecked: {missing[:5]}')
@@ -428,6 +452,11 @@ def rel_to_root(path):
         return path
     return os.path.relpath(path, ROOT)
 
+def database_hash():
+    with open(os.path.join(BUILD, 'compile_commands.json'), 'rb') as stream:
+        return hashlib.sha256(stream.read()).hexdigest()
+
+
 def main():
     # Keep redirected diagnostics and non-ASCII source paths readable on Windows.
     sys.stdout.reconfigure(encoding='utf-8', line_buffering=True)
@@ -446,6 +475,12 @@ def main():
         if module:
             versions['ClazyClangTidy'] = json.dumps(module)
         fp = fingerprint(srcs, versions)
+        REPORT.update(scope='selected-sources' if ARGS.files else 'complete-database',
+                      profile=ARGS.profile, full_analysis_gate=bool(GATE and ARGS.profile == 'full' and not ARGS.files),
+                      analysis_cache='bypassed' if GATE or ARGS.no_cache else 'cppcheck-native',
+                      instrument=fp, configurations=len(srcs), sources=len({e['file'] for e in srcs}),
+                      resources=budget(),
+                      database_sha256=database_hash())
     print(f'{len(srcs)} translation units, build dir {BUILD}, profile {ARGS.profile}, instrument {fp}')
     if ARGS.files:
         print('LOCAL FEEDBACK ONLY: selected sources; headers and other translation units may remain unchecked. '
@@ -567,4 +602,24 @@ def main():
     print(f'\nlint baseline holds (profile={ARGS.profile})')
 
 if __name__ == '__main__':
-    main()
+    report_path = os.path.join(BUILD, 'analysis', 'full-report.json' if GATE and ARGS.profile == 'full'
+                               else 'feedback-report.json')
+    os.makedirs(os.path.dirname(report_path), exist_ok=True)
+    def save_report():
+        temporary = report_path + '.tmp'
+        with open(temporary, 'w', encoding='utf-8') as stream:
+            json.dump(REPORT, stream, indent=2)
+        os.replace(temporary, report_path)
+    save_report()  # Replace any old success before the first tool runs.
+    started = time.monotonic()
+    try:
+        main()
+        REPORT['status'] = 'passed'
+    except BaseException as error:
+        REPORT['status'] = 'interrupted' if isinstance(error, KeyboardInterrupt) else 'failed'
+        REPORT['error'] = str(error)
+        raise
+    finally:
+        REPORT['wall_seconds'] = round(time.monotonic() - started, 3)
+        save_report()
+        print('lint report: ' + report_path, file=sys.stderr, flush=True)

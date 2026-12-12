@@ -27,7 +27,7 @@ On Windows, use `windows-clang64` and `check-windows-clang64` from an MSYS2
 CLANG64 shell. Local presets omit whole-tree static analysis. Linux and Windows
 merge/release gates run the full profile; scheduled/manual ASan and Miri checks
 are separate. Use
-`python3 scripts/lint.py build/linux --profile full --gate --show-sites` for an
+`python3 scripts/analysis_full.py build/linux` for an
 explicit local analysis gate. The `dev-*` presets enable native incremental
 full Clazy/tidy feedback. Targeted tests, combined Clazy/tidy analysis, ASan
 and Miri are documented in `DEVELOPING.md`.

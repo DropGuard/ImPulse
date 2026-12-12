@@ -84,8 +84,8 @@ for platform in ('linux', 'windows-clang64'):
 cmake = read('CMakeLists.txt')
 check('-Werror;-Wold-style-cast;-Wsuggest-override' in cmake,
       'the normal C++ build must enforce the compiler warnings retired from lint')
-check('--profile ${LINT_PROFILE} --gate --show-sites ${CMAKE_CURRENT_BINARY_DIR}' in cmake,
-      'the CTest analyzer gate must use the selected profile and baseline')
+check('scripts/analysis_full.py' in cmake and 'LINT_TESTS AND NOT LINT_PROFILE STREQUAL "full"' in cmake,
+      'CTest must use the fixed full entry and reject review gates')
 check('NOT LINT_PROFILE MATCHES "^(review|full)$"' in cmake,
       'unknown CMake analyzer profiles must fail during configuration')
 check('set(LINT_PROFILE "full" CACHE STRING' in cmake,
@@ -126,7 +126,8 @@ check('file(SHA256 "${_real_input}" _hash)' in analysis
 functional = re.search(r'add_custom_target\(check\s+(.*?)\n\s*USES_TERMINAL VERBATIM\)',
                        read('src/tests/CMakeLists.txt'), re.S)
 check(functional is not None and 'DEPENDS ${CPP_TEST_TARGETS} qimgv' in functional[1]
-      and '--no-tests=error' in functional[1]
+      and 'scripts/run_ctest.py' in functional[1]
+      and '--no-tests=error' in read('scripts/run_ctest.py')
       and not re.search(r'(?:^|\s)-(?:R|E|L|LE)(?:\s|$)', functional[1]),
       'check must build and execute ordinary functional suites without analyzer-only filters')
 
@@ -157,13 +158,36 @@ for platform, job in (('linux', linux), ('windows-clang64', windows)):
     check('cmake --preset ' + platform in configure_step and '-DLINT_TESTS=ON' in configure_step
           and '"-DLINT_PROFILE=$LINT_PROFILE"' in configure_step,
           f'{platform}: CI must explicitly enable the selected whole-tree analyzer gate')
-    check('cmake --build --preset check-' + platform in gate and not re.search(r'^\s*if:', gate, re.M)
+    check(gate.strip() == 'run: python3 scripts/checks.py check ' + platform and not re.search(r'^\s*if:', gate, re.M)
           and not re.search(r'^    if:', job, re.M),
           f'{platform}: every PR must retain the unconditional complete functional gate')
 release = block(ci, 'release', 2)
 needs = re.search(r'^    needs: \[(.*?)\]', release, re.M)
 check(needs is not None and {'build-test', 'windows'} <= {name.strip() for name in needs[1].split(',')},
       'release publication must wait for both platforms full analysis and functional gates')
+
+entry = read('scripts/analysis_full.py')
+check("'--profile', 'full', '--gate', '--no-cache', '--show-sites'" in entry
+      and "parser.add_argument('build_dir')" in entry
+      and '--files' not in entry and "parser.add_argument('--" not in entry,
+      'formal entry must accept only a build directory and fix full/no-cache/all-source semantics')
+resources = read('cmake/CheckResources.cmake')
+check('scripts/check_resources.py' in resources and 'CMAKE_JOB_POOL_COMPILE' in resources
+      and 'CMAKE_AUTOGEN_PARALLEL 1' in resources,
+      'native feedback must share the process budget, including autogen')
+check('RUN_SERIAL TRUE RESOURCE_LOCK qimgv_heavy' in cmake
+      and 'set(_heavy_checks ENGINE_RUST RUST_CLIPPY)' in cmake
+      and 'set_tests_properties(LAYER_COMPILE LINT_DRIVER CLANG_BUNDLE CPPCHECK_CACHE' in read('src/tests/CMakeLists.txt')
+      and 'list(APPEND _heavy_checks LINT)' in cmake
+      and 'list(APPEND _heavy_checks MIRI)' in cmake,
+      'all analyzer/Cargo heavy tests must retain the exclusive boundary')
+check('scripts/native_analysis.py' in analysis and 'list(PREPEND CMAKE_CXX_CLANG_TIDY' in analysis,
+      'native analysis must record its actual invocation scope')
+check('if(QIMGV_INCREMENTAL_ANALYSIS)\n    add_custom_target(feedback' in cmake
+      and "'feedback' if args.mode == 'feedback' else 'check'" in read('scripts/checks.py'),
+      'feedback must fail if the preset does not actually enable native analysis')
+check('corrosion_set_env_vars(qimgv_engine_ffi CARGO_BUILD_JOBS=1)' in cmake,
+      'nested Cargo builds must not take the native build budget again')
 
 for failure in failures:
     print('FAIL', failure)

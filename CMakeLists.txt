@@ -6,6 +6,7 @@ project(impulse
     LANGUAGES CXX)
 
 message(STATUS "Build configuration: " ${CMAKE_BUILD_TYPE})
+include(cmake/CheckResources.cmake)
 
 # All project targets use ISO C++20, including plugins and compile probes.
 # Reject a toolchain that cannot select it instead of silently falling back to
@@ -151,6 +152,8 @@ if(RUST_SANITIZER)
 endif()
 
 corrosion_import_crate(MANIFEST_PATH ${CMAKE_CURRENT_SOURCE_DIR}/engine/qimgv-engine-ffi/Cargo.toml)
+# Cargo can overlap C++ build edges; give this nested build only one worker.
+corrosion_set_env_vars(qimgv_engine_ffi CARGO_BUILD_JOBS=1)
 if(RUST_SANITIZER)
     # Explicit --target keeps sanitizer flags out of host build scripts.
     corrosion_add_target_rustflags(qimgv_engine_ffi ${RUST_SANITIZER_FLAGS})
@@ -170,8 +173,10 @@ if(QIMGV_SANITIZERS)
     # Shared by the Qt suites and Rust/C ABI tests.
     # Symbolize locally: synchronous debuginfod downloads can stall reports.
     get_filename_component(_compiler_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    # Always use the selected compiler's tools, including after a compiler change.
+    unset(QIMGV_SANITIZER_SYMBOLIZER CACHE)
     find_program(QIMGV_SANITIZER_SYMBOLIZER NAMES llvm-symbolizer
-        HINTS "${_compiler_bin}" REQUIRED)
+        PATHS "${_compiler_bin}" NO_DEFAULT_PATH REQUIRED)
     list(APPEND SANITIZER_TEST_ENV "DEBUGINFOD_URLS="
         "ASAN_SYMBOLIZER_PATH=${QIMGV_SANITIZER_SYMBOLIZER}")
 endif()
@@ -213,7 +218,7 @@ else()
     set(_rust_path_sep ":")
 endif()
 set(RUST_TEST_ENV
-    "RUSTC=${Rust_COMPILER_CACHED};PATH=${_rust_toolchain_bin}${_rust_path_sep}${_rust_configure_path}${_rust_path_sep}${_rust_cargo_home_bin}")
+    "${QIMGV_RESOURCE_ENV};RUSTC=${Rust_COMPILER_CACHED};PATH=${_rust_toolchain_bin}${_rust_path_sep}${_rust_configure_path}${_rust_path_sep}${_rust_cargo_home_bin}")
 set(RUST_TEST_ARGS)
 set(RUST_ENGINE_TEST_ENV "${RUST_TEST_ENV}" ${SANITIZER_TEST_ENV})
 if(RUST_SANITIZER)
@@ -251,6 +256,20 @@ set_property(CACHE LINT_PROFILE PROPERTY STRINGS review full)
 if(NOT LINT_PROFILE MATCHES "^(review|full)$")
     message(FATAL_ERROR "LINT_PROFILE must be review or full")
 endif()
+if(LINT_TESTS AND NOT LINT_PROFILE STREQUAL "full")
+    message(FATAL_ERROR "LINT_TESTS is a formal full gate; review is feedback only")
+endif()
+if(QIMGV_INCREMENTAL_ANALYSIS)
+    add_custom_target(feedback
+        COMMAND ${CMAKE_COMMAND} -E echo "LOCAL INCREMENTAL FEEDBACK: native dependency graph; no full gate verdict"
+        DEPENDS ${CPP_TEST_TARGETS} qimgv USES_TERMINAL VERBATIM)
+    if(TARGET player_mpv)
+        add_dependencies(feedback player_mpv)
+    endif()
+endif()
+add_custom_target(analysis-full
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/analysis_full.py ${CMAKE_BINARY_DIR}
+    DEPENDS ${CPP_TEST_TARGETS} qimgv USES_TERMINAL VERBATIM)
 if(LINT_TESTS)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     # --show-sites: a red LINT in CI has to name the file:line it is about.
@@ -258,8 +277,8 @@ if(LINT_TESTS)
     # more is to reproduce locally — which, on a different compiler, may not
     # reproduce at all.
     add_test(NAME LINT
-             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lint.py
-                     --profile ${LINT_PROFILE} --gate --show-sites ${CMAKE_CURRENT_BINARY_DIR})
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/analysis_full.py
+                     ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(LINT PROPERTIES LABELS lint TIMEOUT ${QIMGV_TEST_LINT_TIMEOUT})
 endif()
 
@@ -273,3 +292,14 @@ if(MIRI_TESTS)
     add_test(NAME MIRI COMMAND sh ${CMAKE_SOURCE_DIR}/scripts/miri.sh)
     set_tests_properties(MIRI PROPERTIES TIMEOUT ${QIMGV_TEST_MIRI_TIMEOUT})
 endif()
+
+# These checks spawn compilers/analyzers or Cargo. Exclusive execution also
+# protects direct ctest invocations whose -j differs from the shared budget.
+set(_heavy_checks ENGINE_RUST RUST_CLIPPY)
+if(LINT_TESTS)
+    list(APPEND _heavy_checks LINT)
+endif()
+if(MIRI_TESTS)
+    list(APPEND _heavy_checks MIRI)
+endif()
+set_tests_properties(${_heavy_checks} PROPERTIES RUN_SERIAL TRUE RESOURCE_LOCK qimgv_heavy)
