@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread;
 use std::time::Instant;
 
@@ -187,7 +187,7 @@ pub struct Engine {
     loop_join: Option<thread::JoinHandle<()>>,
     show_hidden: Arc<AtomicBool>,
     epoch: Arc<AtomicU64>,
-    pub state: Arc<RwLock<DirectoryState>>,
+    state: Arc<RwLock<DirectoryState>>,
 }
 
 fn state_write(lock: &RwLock<DirectoryState>) -> RwLockWriteGuard<'_, DirectoryState> {
@@ -519,6 +519,27 @@ impl Engine {
         }
     }
 
+    /// Borrows a consistent, read-only view of the published directory state.
+    /// Drop the guard before sleeping, waiting or sending work whose completion
+    /// needs the engine: the loop is the only writer and needs this lock.
+    ///
+    /// The backing lock is private; callers cannot acquire write access.
+    ///
+    /// ```compile_fail
+    /// fn replace(engine: &qimgv_engine::Engine) {
+    ///     engine.state.write().unwrap();
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// fn resort(engine: &qimgv_engine::Engine) {
+    ///     engine.read_state().resort(qimgv_engine::SortMode::Name);
+    /// }
+    /// ```
+    pub fn read_state(&self) -> RwLockReadGuard<'_, DirectoryState> {
+        self.state.read().unwrap_or_else(|p| p.into_inner())
+    }
+
     /// Serializes the whole current listing in ONE read-lock pass
     /// (see DirectoryState::write_listing for the wire format).
     /// Returns (needed_bytes, file_count, dir_count, revision).
@@ -528,7 +549,7 @@ impl Engine {
     /// to wonder whether something moved between them. Sampling it separately
     /// would leave exactly that window, which is the bug this closes.
     pub fn export_listing(&self, buf: &mut [u8]) -> (usize, usize, usize, u64) {
-        let st = self.state.read().unwrap_or_else(|p| p.into_inner());
+        let st = self.read_state();
         let (needed, files, dirs) = st.write_listing(buf);
         (needed, files, dirs, st.revision())
     }

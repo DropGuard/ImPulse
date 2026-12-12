@@ -1,4 +1,5 @@
 #include "imagelib.h"
+#include "codecadapter.h"
 
 void ImageLib::recolor(QImage &image, QColor color) {
     QPainter p(&image);
@@ -163,16 +164,17 @@ std::unique_ptr<QImage> ImageLib::scaled(const std::shared_ptr<const QImage> &so
         scaleTarget = std::make_shared<const QImage>(source->convertToFormat(newFmt));
     }
 #ifdef USE_OPENCV
-    if(filter > 1 && !QtOcv::isSupported(scaleTarget->format()))
+    if(filter > 1 && !CodecAdapter::supports(scaleTarget->format()))
         filter = QI_FILTER_BILINEAR;
 #endif
     switch(filter) {
     case QI_FILTER_NEAREST: return scaled_Qt(scaleTarget, destSize, false);
     case QI_FILTER_BILINEAR: return scaled_Qt(scaleTarget, destSize, true);
 #ifdef USE_OPENCV
-    case QI_FILTER_CV_BILINEAR_SHARPEN: return scaled_CV(scaleTarget, destSize, cv::INTER_LINEAR, 0);
-    case QI_FILTER_CV_CUBIC: return scaled_CV(scaleTarget, destSize, cv::INTER_CUBIC, 0);
-    case QI_FILTER_CV_CUBIC_SHARPEN: return scaled_CV(scaleTarget, destSize, cv::INTER_CUBIC, 1);
+    case QI_FILTER_CV_BILINEAR_SHARPEN:
+        return CodecAdapter::scaled(scaleTarget, destSize, CodecAdapter::Filter::Linear, 0);
+    case QI_FILTER_CV_CUBIC: return CodecAdapter::scaled(scaleTarget, destSize, CodecAdapter::Filter::Cubic, 0);
+    case QI_FILTER_CV_CUBIC_SHARPEN: return CodecAdapter::scaled(scaleTarget, destSize, CodecAdapter::Filter::Cubic, 1);
 #endif
     default: return scaled_Qt(scaleTarget, destSize, true);
     }
@@ -184,45 +186,3 @@ std::unique_ptr<QImage> ImageLib::scaled_Qt(const std::shared_ptr<const QImage> 
     Qt::TransformationMode mode = smooth ? Qt::SmoothTransformation : Qt::FastTransformation;
     return std::make_unique<QImage>(source->scaled(destSize.width(), destSize.height(), Qt::IgnoreAspectRatio, mode));
 }
-
-#ifdef USE_OPENCV
-// this probably leaks, needs checking
-std::unique_ptr<QImage> ImageLib::scaled_CV(const std::shared_ptr<const QImage> &source, QSize destSize,
-                                            cv::InterpolationFlags filter, int sharpen) {
-    if(!source)
-        return std::make_unique<QImage>();
-    QtOcv::MatColorOrder order;
-    cv::Mat srcMat = QtOcv::image2Mat_shared(*source.get(), &order);
-    cv::Size destSizeCv(destSize.width(), destSize.height());
-    QImage dest;
-    if(destSize == source->size()) {
-        // TODO: should this return a copy?
-        //result.reset(new StaticImageContainer(std::make_shared<cv::Mat>(srcMat)));
-    } else if(destSize.width() > source.get()->width()) { // upscale
-        cv::Mat dstMat(destSizeCv, srcMat.type());
-        cv::resize(srcMat, dstMat, destSizeCv, 0, 0, filter);
-        dest = QtOcv::mat2Image(dstMat, order, source->format());
-    } else { // downscale
-        float scale = static_cast<float>(destSize.width()) / source->width();
-        if(scale < 0.5f && filter != cv::INTER_NEAREST) {
-            if(filter == cv::INTER_CUBIC)
-                sharpen = 1;
-            filter = cv::INTER_AREA;
-        }
-        cv::Mat dstMat(destSizeCv, srcMat.type());
-        cv::resize(srcMat, dstMat, destSizeCv, 0, 0, filter);
-        if(!sharpen || filter == cv::INTER_NEAREST) {
-            dest = QtOcv::mat2Image(dstMat, order, source->format());
-        } else {
-            // todo: tweak this
-            double amount = 0.25 * sharpen;
-            // unsharp mask
-            cv::Mat dstMat_sharpened;
-            cv::GaussianBlur(dstMat, dstMat_sharpened, cv::Size(0, 0), 2);
-            cv::addWeighted(dstMat, 1.0 + amount, dstMat_sharpened, -amount, 0, dstMat_sharpened);
-            dest = QtOcv::mat2Image(dstMat_sharpened, order, source->format());
-        }
-    }
-    return std::make_unique<QImage>(std::move(dest));
-}
-#endif

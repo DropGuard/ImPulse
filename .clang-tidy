@@ -30,6 +30,8 @@ Checks: >-
 # checkout name. Third-party and generated code is filtered by the driver.
 HeaderFilterRegex: '(^|[\\/])(src|plugins)[\\/]'
 CheckOptions:
+  - key: bugprone-assert-side-effect.AssertMacros
+    value: 'assert,NSAssert,NSCAssert,Q_ASSERT,Q_ASSERT_X'
   - key: readability-identifier-naming.PrivateMemberPrefix
     value: 'm_'
   - key: readability-identifier-naming.ProtectedMemberPrefix

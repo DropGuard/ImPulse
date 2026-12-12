@@ -1,7 +1,7 @@
 #include <type_traits>
 #include <algorithm>
 #include "settings.h"
-#include <QThread>
+#include "threadcontracts.h"
 
 // Every read and write of the three QSettings objects goes through here, and
 // only the UI thread may make one. One QSettings instance shared across threads
@@ -14,9 +14,7 @@
 // LoaderRunnable::run was caught. Before a QCoreApplication exists there is no
 // UI thread to compare with, and startup is single-threaded.
 QSettings *Settings::uiThreadOnly(QSettings *conf, const char *caller) {
-    const QCoreApplication *app = QCoreApplication::instance();
-    if(app && QThread::currentThread() != app->thread())
-        qFatal("Settings::%s: QSettings touched off the UI thread; carry the value in the request instead", caller);
+    ThreadContract::requireApplication(caller, true);
     return conf;
 }
 

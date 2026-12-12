@@ -1,5 +1,6 @@
 #pragma once
 
+#include "poolmutex.h"
 #include <QtGlobal>
 #include <QObject>
 #include <QThreadPool>
@@ -24,7 +25,8 @@
 //     it until completion and destroys it on the worker thread. The adapter
 //     uses autoDelete(false), so drain() can safely return that same job even
 //     when Qt has dequeued the adapter but its run() has not started the job.
-//     Parentless, childless, timerless QObject jobs carry copied signal
+//     Parentless, childless, timerless QObject jobs detach on submit and
+//     acquire the actual worker affinity before run/deletion. They carry copied signal
 //     arguments, so queued delivery survives the sender.
 //   - drain() hands queued-but-unstarted jobs of one owner back to the caller,
 //     which decides whether to delete or re-submit them. Empty adapters already
@@ -250,22 +252,22 @@ class WorkerPool {
     bool anyQueuedOrRunning(PoolOwner owner, const std::function<bool(const PoolJob &)> &match) const;
     void enqueue(PoolOwner owner, int priority, std::unique_ptr<PoolJob> job, bool serial);
     void execute(Task &task);
-    bool ownerIdle(PoolOwner owner) const; // mutex held
-    bool allIdle() const;                  // mutex held
+    bool ownerIdle(PoolOwner owner) const POOL_REQUIRES(m_mutex); // mutex held
+    bool allIdle() const POOL_REQUIRES(m_mutex);                  // mutex held
 
     int m_threadCount = 1; // as constructed; see threadCount()
     QThreadPool m_workers;
     QThreadPool m_serialWorker;
-    mutable std::mutex m_mutex;
-    std::condition_variable m_idle; // waitForOwner/waitForAll wait here
+    mutable PoolMutex m_mutex;
+    std::condition_variable_any m_idle; // waitForOwner/waitForAll wait here
     // Ownership/cancellation registry, not a scheduling queue. Qt alone chooses
     // which task starts next. An adapter enters running under m_mutex, so drain
     // can still take its job if Qt has dequeued it but execute() has not begun.
-    std::list<Task *> m_tasks;
+    std::list<Task *> m_tasks POOL_GUARDED_BY(m_mutex);
     // A job leaves m_tasks before its destructor runs: cancellation and dedup
     // must never access a partially destroyed object. Waiters still account for
     // it until destruction finishes outside m_mutex.
-    std::unordered_map<PoolOwner, unsigned> m_retiring;
+    std::unordered_map<PoolOwner, unsigned> m_retiring POOL_GUARDED_BY(m_mutex);
     // The completion observation lands here. A QObject member rather than a
     // base: the pool itself stays a plain object, and the observer carries
     // only the thread affinity the queued functor dispatches through.
@@ -274,6 +276,6 @@ class WorkerPool {
     // constructing thread — the hasOutstandingWork leg beyond queued/running.
     // A map rather than an array over the enum so a PoolOwner added later
     // cannot silently index past a fixed size.
-    std::unordered_map<PoolOwner, unsigned> m_unobserved;
-    bool m_stopping = false;
+    std::unordered_map<PoolOwner, unsigned> m_unobserved POOL_GUARDED_BY(m_mutex);
+    bool m_stopping POOL_GUARDED_BY(m_mutex) = false;
 };

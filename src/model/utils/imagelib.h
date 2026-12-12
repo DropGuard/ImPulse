@@ -8,11 +8,6 @@
 #include "sourcecontainers/documentinfo.h"
 #include "scalingfilter.h"
 
-#ifdef USE_OPENCV
-#include "3rdparty/QtOpenCV/cvmatandqimage.h"
-#include <opencv2/imgproc.hpp>
-#endif
-
 class ImageLib {
   public:
     static std::unique_ptr<QImage> rotatedRaw(const QImage &src, int grad);
@@ -36,10 +31,6 @@ class ImageLib {
 
     static std::unique_ptr<QImage> scaled_Qt(const std::shared_ptr<const QImage> &source, QSize destSize, bool smooth);
 
-#ifdef USE_OPENCV
-    static std::unique_ptr<QImage> scaled_CV(const std::shared_ptr<const QImage> &source, QSize destSize,
-                                             cv::InterpolationFlags filter, int sharpen);
-#endif
     static std::unique_ptr<const QImage> exifRotated(std::unique_ptr<const QImage> src, int orientation);
     static std::unique_ptr<QImage> exifRotated(std::unique_ptr<QImage> src, int orientation);
     static void recolor(QImage &image, QColor color);

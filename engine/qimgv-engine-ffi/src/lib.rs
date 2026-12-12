@@ -552,7 +552,7 @@ fn count(engine: *mut QimgvEngine, dirs: bool) -> c_int {
     }
     let r = catch_unwind(AssertUnwindSafe(|| {
         with_engine(engine, |e| {
-            let st = e.state.read().unwrap_or_else(|p| p.into_inner());
+            let st = e.read_state();
             (if dirs {
                 st.dir_count()
             } else {
@@ -601,7 +601,7 @@ fn entry_at(
     }
     let r = catch_unwind(AssertUnwindSafe(|| {
         with_engine(engine, |e| {
-            let st = e.state.read().unwrap_or_else(|p| p.into_inner());
+            let st = e.read_state();
             let entry = if dirs {
                 st.dir_at(index as usize)
             } else {

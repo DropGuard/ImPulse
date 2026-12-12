@@ -16,7 +16,7 @@ fn config(extensions: &[&str]) -> EngineConfig {
 fn wait_for(engine: &Engine, pred: impl Fn(&qimgv_engine::DirectoryState) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if pred(&engine.state.read().unwrap()) {
+        if pred(&engine.read_state()) {
             return;
         }
         assert!(
@@ -64,7 +64,7 @@ fn open_dir_lists_filtered_files() {
 
     let ev = engine.try_event().expect("no event");
     assert!(matches!(ev, Event::DirListed { .. }));
-    let st = engine.state.read().unwrap();
+    let st = engine.read_state();
     assert_eq!(st.dir(), Some(dir.path()));
     assert_eq!(st.file_count(), 1);
     assert_eq!(st.dir_count(), 1);
@@ -301,7 +301,7 @@ fn mutated_event_carries_the_engine_position() {
             }
         }
     }
-    let st = engine.state.read().unwrap();
+    let st = engine.read_state();
     assert_eq!(st.file_at(1).unwrap().name, "b.jpg");
 }
 
@@ -319,7 +319,7 @@ fn listed_with_named(engine: &Engine, dir: &std::path::Path, named: &str) -> Vec
     // this open's own listing: reopening the same folder leaves the previous
     // session's rows (a.jpg included) in place until the new scan commits
     wait_for(engine, |st| st.session() == epoch && st.dir() == Some(dir));
-    let st = engine.state.read().unwrap();
+    let st = engine.read_state();
     (0..st.file_count())
         .map(|i| st.file_at(i).unwrap().name.clone())
         .collect()

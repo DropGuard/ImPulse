@@ -31,7 +31,7 @@ fn config() -> EngineConfig {
 fn wait_for(engine: &Engine, pred: impl Fn(&qimgv_engine::DirectoryState) -> bool, secs: u64) {
     let deadline = std::time::Instant::now() + Duration::from_secs(secs);
     loop {
-        if pred(&engine.state.read().unwrap()) {
+        if pred(&engine.read_state()) {
             return;
         }
         assert!(
@@ -236,7 +236,7 @@ fn the_named_file_is_listed_past_the_whitelist_and_the_hidden_rule_for_its_sessi
     std::fs::write(dir.path().join(".cover.jpg"), b"x").unwrap();
     std::fs::write(dir.path().join(".other.jpg"), b"x").unwrap();
     let listed = |engine: &Engine| -> Vec<String> {
-        let st = engine.state.read().unwrap();
+        let st = engine.read_state();
         (0..st.file_count())
             .map(|i| st.file_at(i).unwrap().name.clone())
             .collect()
@@ -356,7 +356,7 @@ fn operations_on_a_settled_folder_all_land_in_the_listing() {
         // deadline (std's RwLock has no writer priority), and the state this
         // loop is waiting for can never land
         let v: Vec<String> = {
-            let st = engine.state.read().unwrap();
+            let st = engine.read_state();
             (0..st.file_count())
                 .filter_map(|i| st.file_at(i).map(|r| r.name.clone()))
                 .collect()

@@ -301,9 +301,7 @@ int qimgv_file_displace(int operation, const char *source_utf8, const char *dest
 enum qimgv_file_transfer_operation {
     QIMGV_FILE_TRANSFER_COPY = 0,
     QIMGV_FILE_TRANSFER_MOVE = 1,
-    QIMGV_FILE_TRANSFER_RENAME = 2,
-    QIMGV_FILE_TRANSFER_LEGACY_COPY_REMOVE_MOVE = 3,
-    QIMGV_FILE_TRANSFER_LEGACY_COPY_TO_DIRECTORY = 4
+    QIMGV_FILE_TRANSFER_RENAME = 2
 };
 int qimgv_file_transfer(const char *source_utf8, const char *destination_utf8, int operation, int overwrite,
     qimgv_file_result_fn callback, void *user);

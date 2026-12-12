@@ -161,7 +161,7 @@ qimgv_gtest_discover(core_nav_tests TEST_FILTER "TestCoreNav.theFullResUpgradeWa
 # layer is pulled in, so a call into a layer it does not link (a higher one)
 # is an undefined symbol and the build fails. A normal static link would only
 # pull the objects something references and could not see it.
-foreach(layer base engine_access engine_adapters animation_decode image_backend model widgets controllers app)
+foreach(layer base engine_access engine_adapters engine_seam animation_decode image_backend codec_adapter model widgets controllers app)
     add_executable(layer_link_${layer} layer_link_main.cpp)
     target_link_libraries(layer_link_${layer} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,qimgv_${layer}>")
 endforeach()
@@ -182,7 +182,7 @@ set(CPP_TEST_TARGETS
     crop_tests grid_tests shortcut_resolver_tests shortcut_delivery_tests overlay_keys_tests
     presenter_tests edit_save_tests slideshow_tests clipboard_tests print_tests
     shortcut_persistence_tests shortcut_registry_tests shortcut_dialog_tests
-    harness_sanity_tests)
+    harness_sanity_tests boundary_tests)
 
 set(QIMGV_TEST_JOBS ${QIMGV_CHECK_JOBS})
 add_custom_target(check
@@ -191,7 +191,7 @@ add_custom_target(check
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
     DEPENDS ${CPP_TEST_TARGETS} qimgv
     USES_TERMINAL VERBATIM)
-foreach(layer base engine_access engine_adapters animation_decode image_backend model widgets controllers app)
+foreach(layer base engine_access engine_adapters engine_seam animation_decode image_backend codec_adapter model widgets controllers app)
     add_dependencies(check layer_link_${layer})
 endforeach()
 
@@ -314,7 +314,7 @@ set_tests_properties(WINDOWS_EXIT_DIAGNOSTIC PROPERTIES ENVIRONMENT "${PY_TEST_E
 # enforces the set on every include line; the spellings that get around it
 # ("../", absolute, macro) are R20 in architecture_rules.py.
 set(_layer_roots "")
-foreach(layer base engine_access engine_adapters animation_decode image_backend model widgets controllers app)
+foreach(layer base engine_access engine_adapters engine_seam animation_decode image_backend codec_adapter model widgets controllers app)
     string(APPEND _layer_roots
         "${layer}\t$<JOIN:$<TARGET_PROPERTY:qimgv_${layer},INCLUDE_DIRECTORIES>,\t>\n")
 endforeach()
@@ -396,7 +396,6 @@ set_tests_properties(TEST_ENV_REACHES_EVERY_CASE PROPERTIES ENVIRONMENT "${PY_TE
 add_executable(flipbench EXCLUDE_FROM_ALL flipbench.cpp)
 target_link_libraries(flipbench PRIVATE Qt6::Test qimgv_app qimgv_resources)
 add_dependencies(check flipbench)
-
 # Compiler/analyzer contract tests take the same exclusive boundary as Cargo/LINT.
 set_tests_properties(LAYER_COMPILE LINT_DRIVER CLANG_BUNDLE CPPCHECK_CACHE
     PROPERTIES RUN_SERIAL TRUE RESOURCE_LOCK qimgv_heavy)
@@ -406,3 +405,24 @@ add_test(NAME CHECK_INFRASTRUCTURE
 set_tests_properties(CHECK_INFRASTRUCTURE PROPERTIES
     ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 240 SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE RESOURCE_LOCK qimgv_heavy)
+
+if(EXIV2)
+    target_link_libraries(engine_stack_tests PRIVATE PkgConfig::Exiv2)
+    target_link_libraries(core_nav_tests PRIVATE PkgConfig::Exiv2)
+    target_link_libraries(edit_save_tests PRIVATE PkgConfig::Exiv2)
+endif()
+
+add_executable(boundary_tests boundary_tests.cpp)
+target_link_libraries(boundary_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_model qimgv_engine_adapters qimgv_engine_seam qimgv_codec_adapter)
+qimgv_gtest_discover(boundary_tests)
+add_dependencies(check boundary_tests)
+add_test(NAME BOUNDARY_COMPILE COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_SOURCE_DIR}/src/tests/boundary_compile.py ${CMAKE_BINARY_DIR})
+set_tests_properties(BOUNDARY_COMPILE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}"
+    TIMEOUT ${QIMGV_TEST_LINT_TIMEOUT} RUN_SERIAL TRUE RESOURCE_LOCK qimgv_heavy)
+add_executable(startup_contract_probe startup_contract_probe.cpp)
+target_link_libraries(startup_contract_probe PRIVATE Qt6::Core qimgv_base)
+add_dependencies(check startup_contract_probe)
+add_test(NAME STARTUP_THREAD_CONTRACT COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_SOURCE_DIR}/src/tests/startup_contract_test.py $<TARGET_FILE:startup_contract_probe>)
+set_tests_properties(STARTUP_THREAD_CONTRACT PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 30)

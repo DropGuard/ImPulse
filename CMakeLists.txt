@@ -198,8 +198,8 @@ endif()
 add_subdirectory(src)
 # Match the acceptance driver's exclusion of the vendored bridge source.
 set_source_files_properties(
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/model/3rdparty/QtOpenCV/cvmatandqimage.cpp"
-    TARGET_DIRECTORY qimgv_model PROPERTIES SKIP_LINTING ON)
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/codec_adapter/3rdparty/cvmatandqimage.cpp"
+    TARGET_DIRECTORY qimgv_codec_adapter PROPERTIES SKIP_LINTING ON)
 
 if(VIDEO_SUPPORT)
     add_subdirectory(plugins/player_mpv)

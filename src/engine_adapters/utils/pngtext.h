@@ -4,4 +4,4 @@
 #include <QString>
 
 // Synchronous metadata-only reader, callable from any worker.
-QHash<QString, QString> pngTextKeys(const QString &path);
+QHash<QString, QString> pngTextKeys(const QString &path) noexcept;

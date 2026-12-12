@@ -1,3 +1,4 @@
+#include "threadcontracts.h"
 #include "components/loadpolicycapture.h"
 #include "thumbnailer.h"
 
@@ -58,11 +59,13 @@ Thumbnailer::Thumbnailer(WorkerPool &_pool, const QString &cacheRoot) : m_pool(_
 }
 
 void Thumbnailer::scheduleSweep(int idleDays, qint64 byteCap, SweepObserver beforePurge) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     m_pool.submit(PoolOwner::Maintenance, 0,
                   std::make_unique<CacheSweepJob>(m_cache, idleDays, byteCap, std::move(beforePurge)));
 }
 
 Thumbnailer::~Thumbnailer() {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     s_liveThumbnailers.fetch_sub(1);
     m_pool.drain(PoolOwner::Thumbnailer); // the queued jobs die with the returned vector
     // A frame extraction in progress would otherwise be waited out for its whole
@@ -78,7 +81,7 @@ Thumbnailer::~Thumbnailer() {
 }
 
 void Thumbnailer::clearTasks() {
-    Q_ASSERT(QThread::currentThread() == thread());
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     // Invalidate even results already queued for delivery before cancel/drain.
     // The generation check and clear run serially on this object's thread.
     ++m_batch;
@@ -87,7 +90,7 @@ void Thumbnailer::clearTasks() {
 }
 
 void Thumbnailer::getThumbnailAsync(const QString &path, int size, bool crop, bool force) {
-    Q_ASSERT(QThread::currentThread() == thread());
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     // Deduplicate against the pool's queued and running jobs. A canceled job
     // remains tracked until run() retires, but cannot satisfy a new request.
     if(m_pool.hasQueuedOrRunning<ThumbnailerRunnable>(PoolOwner::Thumbnailer, [&](const ThumbnailerRunnable &job) {
@@ -105,10 +108,11 @@ void Thumbnailer::startThumbnailerThread(QString filePath, int size, bool crop, 
 }
 
 void Thumbnailer::submitThumbnailJob(std::unique_ptr<ThumbnailerRunnable> job) {
-    Q_ASSERT(QThread::currentThread() == thread());
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     connect(
         job.get(), &ThumbnailerRunnable::taskEnd, this,
         [this, batch = m_batch](const std::shared_ptr<Thumbnail> &thumbnail, const QString &filePath) {
+            ThreadContract::requireOwner(this, "Thumbnailer result");
             if(batch == m_batch)
                 emit thumbnailReady(thumbnail, filePath);
         },

@@ -91,8 +91,8 @@ add_library(qimgv_base STATIC
     base/utils/script.cpp
 )
 target_include_directories(qimgv_base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/base)
-# The external dependencies ride on the bottom layer, PUBLIC, exactly as they
-# rode on qimgv_nongui: narrowing them per layer is a separate change.
+# Qt usage requirements remain on the base; third-party codecs are private
+# dependencies of qimgv_codec_adapter.
 target_link_libraries(qimgv_base PUBLIC
     Qt6::Core
     Qt6::Gui
@@ -103,10 +103,9 @@ target_link_libraries(qimgv_base PUBLIC
     qimgv_sanitizers)
 if(EXIV2)
     # PUBLIC, not PRIVATE: this macro is a property of "is Exiv2 available",
-    # and every consumer that compiles a TU including exiv2 headers (the test
-    # binaries among them) needs the same answer. Declared once here, it
+    # and metadata fixture tests need the same answer. Declared once here, it
     # reaches every layer, the executable and the tests by inheritance.
-    target_link_libraries(qimgv_base PUBLIC PkgConfig::Exiv2)
+    # Availability is a value contract; the library itself belongs to the adapter.
     target_compile_definitions(qimgv_base PUBLIC USE_EXIV2)
 endif()
 if(KDE_SUPPORT)
@@ -117,14 +116,25 @@ if(VIDEO_SUPPORT)
     # tests need the answer the video.cpp TU got.
     target_compile_definitions(qimgv_base PUBLIC USE_MPV)
 endif()
-if(OPENCV_SUPPORT)
-    target_link_libraries(qimgv_base PUBLIC ${OpenCV_LIBS})
-endif()
 
 add_library(qimgv_engine_access STATIC engine_access/components/directorymanager/enginebridge.cpp)
 target_include_directories(qimgv_engine_access PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../engine/qimgv-engine-ffi/include)
 target_link_libraries(qimgv_engine_access PUBLIC Qt6::Core Qt6::Gui PRIVATE qimgv_base qimgv_engine_ffi)
 target_include_directories(qimgv_engine_access PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/engine_access ${CMAKE_CURRENT_SOURCE_DIR}/base)
+
+# Allocation-free file/PNG protocol and synchronous result validation. Only
+# noexcept sinks can enter; Qt conversions live in the EH-enabled adapters.
+add_library(qimgv_engine_seam STATIC engine_seam/engineoperations.cpp)
+set_target_properties(qimgv_engine_seam PROPERTIES AUTOMOC OFF)
+target_include_directories(qimgv_engine_seam
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/engine_seam_api ${CMAKE_CURRENT_SOURCE_DIR}/engine_seam_api/types
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/engine_seam ${CMAKE_CURRENT_SOURCE_DIR}/../engine/qimgv-engine-ffi/include)
+target_link_libraries(qimgv_engine_seam PRIVATE qimgv_engine_ffi qimgv_sanitizers)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(qimgv_engine_seam PRIVATE -fno-exceptions)
+else()
+    message(FATAL_ERROR "engine_seam requires the supported GCC/Clang toolchain")
+endif()
 
 # Stateless adapters keep utility calls out of the QObject bridge. Their public
 # headers use QtCore value types only; both the C header and Rust archive remain
@@ -135,8 +145,8 @@ add_library(qimgv_engine_adapters STATIC
     engine_adapters/utils/fileprimitives.cpp)
 target_include_directories(qimgv_engine_adapters
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../engine/qimgv-engine-ffi/include
-    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/engine_adapters)
-target_link_libraries(qimgv_engine_adapters PUBLIC Qt6::Core PRIVATE qimgv_engine_ffi qimgv_sanitizers)
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/engine_adapters ${CMAKE_CURRENT_SOURCE_DIR}/engine_seam_api/types)
+target_link_libraries(qimgv_engine_adapters PUBLIC Qt6::Core PRIVATE qimgv_engine_ffi qimgv_engine_seam qimgv_sanitizers)
 
 # Codec objects never leave this private, independently linked backend. Only
 # model sees its narrow API; neither GUI usage requirements nor Qt's plugin
@@ -158,6 +168,27 @@ add_library(qimgv_image_backend STATIC
 )
 target_include_directories(qimgv_image_backend PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/image_backend)
 target_link_libraries(qimgv_image_backend PUBLIC Qt6::Core Qt6::Gui qimgv_sanitizers)
+# Pilot only: annotate WorkerPool's registry; unrelated targets keep their policy.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set_source_files_properties(image_backend/components/workerpool/workerpool.cpp
+        PROPERTIES COMPILE_OPTIONS "-Wthread-safety;-Wno-error=thread-safety")
+endif()
+
+# Exceptions stay enabled in this implementation-only third-party boundary.
+add_library(qimgv_codec_adapter STATIC codec_adapter/metadata.cpp codec_adapter/scaling.cpp)
+target_include_directories(qimgv_codec_adapter PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/codec_adapter_api
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/codec_adapter)
+target_link_libraries(qimgv_codec_adapter PUBLIC Qt6::Core Qt6::Gui PRIVATE qimgv_sanitizers)
+if(EXIV2)
+    target_link_libraries(qimgv_codec_adapter PRIVATE PkgConfig::Exiv2)
+    target_compile_definitions(qimgv_codec_adapter PRIVATE USE_EXIV2)
+endif()
+if(OPENCV_SUPPORT)
+    target_sources(qimgv_codec_adapter PRIVATE codec_adapter/3rdparty/cvmatandqimage.cpp)
+    target_link_libraries(qimgv_codec_adapter PRIVATE ${OpenCV_LIBS})
+    target_include_directories(qimgv_codec_adapter PRIVATE ${OpenCV_INCLUDE_DIRS})
+    target_compile_definitions(qimgv_codec_adapter PRIVATE USE_OPENCV)
+endif()
 
 add_library(qimgv_model STATIC
     model/components/documentinput.cpp
@@ -168,7 +199,7 @@ target_include_directories(qimgv_model PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/model)
 # PRIVATE: see above. The archive still reaches every link line (a static
 # library's private links are carried link-only).
 target_link_libraries(qimgv_model PUBLIC qimgv_base qimgv_image_backend
-    PRIVATE qimgv_engine_access qimgv_engine_adapters qimgv_animation_decode
+    PRIVATE qimgv_engine_access qimgv_engine_adapters qimgv_animation_decode qimgv_codec_adapter
     spdlog::spdlog_header_only)
 
 target_compile_definitions(qimgv_model PRIVATE
@@ -229,9 +260,6 @@ add_subdirectory(model/sourcecontainers)
 add_subdirectory(model/utils)
 add_subdirectory(widgets/gui)
 add_subdirectory(tests)
-if(OPENCV_SUPPORT)
-    add_subdirectory(model/3rdparty/QtOpenCV)
-endif()
 
 # C++ STANDARD
 
@@ -241,9 +269,6 @@ target_link_libraries(qimgv PRIVATE Qt6::Core Qt6::Widgets Qt6::Svg Qt6::PrintSu
 # The Rust engine arrives through qimgv_engine_access (link-only): main.cpp does
 # not compile against its C ABI.
 # OPTION DEFINITIONS, LINKING
-if(EXIV2)
-    target_link_libraries(qimgv PRIVATE PkgConfig::Exiv2)
-endif()
 if(KDE_SUPPORT)
     target_link_libraries(qimgv PRIVATE KF6::WindowSystem)
     target_compile_definitions(qimgv PRIVATE USE_KDE_BLUR)
@@ -259,7 +284,6 @@ if(VIDEO_SUPPORT)
     endif()
 endif()
 if(OPENCV_SUPPORT)
-    target_link_libraries(qimgv PRIVATE ${OpenCV_LIBS})
     target_compile_definitions(qimgv PRIVATE USE_OPENCV)
 endif()
 

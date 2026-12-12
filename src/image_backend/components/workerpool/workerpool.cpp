@@ -1,6 +1,7 @@
 #include "workerpool.h"
 #include <algorithm>
 #include <QRunnable>
+#include <QThread>
 #include "utils/schedlog.h"
 
 namespace {
@@ -81,7 +82,7 @@ WorkerPool::WorkerPool(int threadCount) : m_threadCount(std::max(1, threadCount)
 WorkerPool::~WorkerPool() {
     assertNoPoolLockCallbackReentry(this, "destructor");
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        PoolLock lock(m_mutex);
         m_stopping = true;
         // Unlike finite jobs, a pipeline can be asleep waiting for demand.
         // Its cancellation hook changes that predicate and wakes it explicitly.
@@ -108,9 +109,22 @@ void WorkerPool::submitSerial(PoolOwner owner, std::unique_ptr<PoolJob> job) {
 
 void WorkerPool::enqueue(PoolOwner owner, int priority, std::unique_ptr<PoolJob> job, bool serial) {
     assertNoPoolLockCallbackReentry(this, "submit");
+    if(!job)
+        qFatal("WorkerPool: null job");
+    // Transfer a QObject job out of its submitting thread while that thread
+    // still owns it. A detached job has no event loop or parent owner; drain
+    // can return it safely, or the selected worker can adopt it below.
+    if(auto *object = dynamic_cast<QObject *>(job.get())) {
+        if(object->parent() || !object->children().isEmpty() ||
+           (object->thread() && object->thread() != QThread::currentThread()))
+            qFatal("WorkerPool: QObject job must be childless and owned by the submitting thread");
+        object->moveToThread(nullptr);
+        if(object->thread())
+            qFatal("WorkerPool: QObject job detach failed");
+    }
     auto task = std::make_unique<Task>(*this, owner, std::move(job), serial);
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        PoolLock lock(m_mutex);
         m_tasks.push_back(task.get());
         ++m_unobserved[owner]; // outstanding until observed, however it ends
         (serial ? m_serialWorker : m_workers).start(task.release(), priority);
@@ -123,7 +137,7 @@ std::vector<std::unique_ptr<PoolJob>> WorkerPool::drain(PoolOwner owner) {
     assertNoPoolLockCallbackReentry(this, "drain");
     std::vector<std::unique_ptr<PoolJob>> taken;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        PoolLock lock(m_mutex);
         for(auto it = m_tasks.begin(); it != m_tasks.end();) {
             Task *task = *it;
             if(task->owner != owner || task->running) {
@@ -148,7 +162,7 @@ std::vector<std::unique_ptr<PoolJob>> WorkerPool::drain(PoolOwner owner) {
 
 void WorkerPool::cancel(PoolOwner owner) {
     assertNoPoolLockCallbackReentry(this, "cancel");
-    std::lock_guard<std::mutex> lock(m_mutex);
+    PoolLock lock(m_mutex);
     for(const Task *task : m_tasks)
         if(task->owner == owner) {
             PoolLockCallbackScope callbackScope(this);
@@ -160,7 +174,7 @@ void WorkerPool::cancel(PoolOwner owner) {
 
 bool WorkerPool::anyQueuedOrRunning(PoolOwner owner, const std::function<bool(const PoolJob &)> &match) const {
     assertNoPoolLockCallbackReentry(this, "hasQueuedOrRunning");
-    std::lock_guard<std::mutex> lock(m_mutex);
+    PoolLock lock(m_mutex);
     for(const Task *task : m_tasks) {
         if(task->owner != owner)
             continue;
@@ -174,7 +188,7 @@ bool WorkerPool::anyQueuedOrRunning(PoolOwner owner, const std::function<bool(co
 bool WorkerPool::hasOutstandingWork(PoolOwner owner) const {
     assertNoPoolLockCallbackReentry(this, "hasOutstandingWork");
     // One lock for the whole answer: observation and retirement share it.
-    std::lock_guard<std::mutex> lock(m_mutex);
+    PoolLock lock(m_mutex);
     const auto it = m_unobserved.find(owner);
     if(it != m_unobserved.end() && it->second > 0)
         return true;
@@ -183,22 +197,20 @@ bool WorkerPool::hasOutstandingWork(PoolOwner owner) const {
 
 void WorkerPool::waitForOwner(PoolOwner owner) {
     assertNoPoolLockCallbackReentry(this, "waitForOwner");
-    std::unique_lock<std::mutex> lock(m_mutex);
-    m_idle.wait(lock, [this, owner] {
-        return ownerIdle(owner);
-    });
+    PoolLock lock(m_mutex);
+    while(!ownerIdle(owner))
+        lock.wait(m_idle);
 }
 
 void WorkerPool::waitForAll() {
     assertNoPoolLockCallbackReentry(this, "waitForAll");
-    std::unique_lock<std::mutex> lock(m_mutex);
-    m_idle.wait(lock, [this] {
-        return allIdle();
-    });
+    PoolLock lock(m_mutex);
+    while(!allIdle())
+        lock.wait(m_idle);
 }
 
 void WorkerPool::execute(Task &task) {
-    std::unique_lock<std::mutex> lock(m_mutex);
+    PoolLock lock(m_mutex);
     if(!task.job)
         return; // drain() already handed this job back; only its adapter remains
     const PoolOwner owner = task.owner;
@@ -212,6 +224,11 @@ void WorkerPool::execute(Task &task) {
         task.running = true;
         lock.unlock(); // never hold application state across run()
         qCDebug(lcSchedPool) << "run owner" << static_cast<int>(owner);
+        if(auto *object = dynamic_cast<QObject *>(task.job.get())) {
+            object->moveToThread(QThread::currentThread());
+            if(object->thread() != QThread::currentThread())
+                qFatal("WorkerPool: QObject job adoption failed");
+        }
         task.job->run();
         // The same worker posts this after the job's own queued delivery. The
         // constructing thread therefore observes its result before this count
@@ -219,7 +236,7 @@ void WorkerPool::execute(Task &task) {
         QMetaObject::invokeMethod(
             &m_completionObserver,
             [this, owner] {
-                std::lock_guard<std::mutex> completionLock(m_mutex);
+                PoolLock completionLock(m_mutex);
                 --m_unobserved[owner];
             },
             Qt::QueuedConnection);

@@ -38,9 +38,7 @@ static_assert(int(FileOpResult::OTHER_ERROR) == int(EngineFilePrimitives::Result
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
-#ifdef USE_EXIV2
-#include <exiv2/exiv2.hpp>
-#endif
+#include "codecadapter.h"
 
 #include <cerrno>
 #include <limits>
@@ -275,22 +273,21 @@ FileOpResult FileOperations::restoreEntryTimestamps(const QString &path, const Q
         EngineFilePrimitives::restoreTimestamps(path, modified.toMSecsSinceEpoch(), accessed.toMSecsSinceEpoch()));
 }
 
-// The legacy directory-model entry points preserve their copy/remove semantics,
-// while the filesystem transaction itself is owned by the Rust backend.
+// Directory convenience calls use the same entry transaction as explicit paths.
 void FileOperations::copyFileTo(const QString &srcFilePath, const QString &destDirPath, bool force,
                                 FileOpResult &result) {
     const QFileInfo source(srcFilePath);
     const QString destination = QDir(destDirPath).filePath(source.fileName());
-    result = transactionResult(EngineFilePrimitives::transfer(
-        srcFilePath, destination, EngineFilePrimitives::TransferOperation::LegacyCopyToDirectory, force));
+    result = transactionResult(
+        EngineFilePrimitives::transfer(srcFilePath, destination, EngineFilePrimitives::TransferOperation::Copy, force));
 }
 
 void FileOperations::moveFileTo(const QString &srcFilePath, const QString &destDirPath, bool force,
                                 FileOpResult &result) {
     const QFileInfo source(srcFilePath);
     const QString destination = QDir(destDirPath).filePath(source.fileName());
-    result = transactionResult(EngineFilePrimitives::transfer(
-        srcFilePath, destination, EngineFilePrimitives::TransferOperation::LegacyCopyRemoveMove, force));
+    result = transactionResult(
+        EngineFilePrimitives::transfer(srcFilePath, destination, EngineFilePrimitives::TransferOperation::Move, force));
 }
 
 FileOpResult FileOperations::backupEntry(const QString &path, QString &backupPath) {
@@ -358,24 +355,17 @@ bool FileOperations::isCrossDeviceError(const FileOpResult &result) {
 
 FileOpResult FileOperations::transferEntryToPath(const QString &sourcePath, const QString &destinationPath, bool move,
                                                  bool overwrite, bool *sourceRemoved) {
-    return transferEntry(sourcePath, destinationPath, move ? EntryOperation::Move : EntryOperation::Copy, overwrite,
-                         sourceRemoved);
+    return transactionResult(EngineFilePrimitives::transfer(sourcePath, destinationPath,
+                                                            move ? EngineFilePrimitives::TransferOperation::Move
+                                                                 : EngineFilePrimitives::TransferOperation::Copy,
+                                                            overwrite),
+                             sourceRemoved);
 }
 
 FileOpResult FileOperations::renameEntryToPath(const QString &sourcePath, const QString &destinationPath,
                                                bool overwrite, bool *sourceRemoved) {
-    return transferEntry(sourcePath, destinationPath, EntryOperation::Rename, overwrite, sourceRemoved);
-}
-
-FileOpResult FileOperations::transferEntry(const QString &sourcePath, const QString &destinationPath,
-                                           EntryOperation operation, bool overwrite, bool *sourceRemoved) {
-    auto transferOperation = EngineFilePrimitives::TransferOperation::Copy;
-    switch(operation) {
-    case EntryOperation::Copy: transferOperation = EngineFilePrimitives::TransferOperation::Copy; break;
-    case EntryOperation::Move: transferOperation = EngineFilePrimitives::TransferOperation::Move; break;
-    case EntryOperation::Rename: transferOperation = EngineFilePrimitives::TransferOperation::Rename; break;
-    }
-    return transactionResult(EngineFilePrimitives::transfer(sourcePath, destinationPath, transferOperation, overwrite),
+    return transactionResult(EngineFilePrimitives::transfer(sourcePath, destinationPath,
+                                                            EngineFilePrimitives::TransferOperation::Rename, overwrite),
                              sourceRemoved);
 }
 
@@ -456,60 +446,7 @@ bool FileOperations::saveWithBackup(const QImage &image, const QString &destPath
 // drops more than it keeps. The only tag that must change is Orientation.
 std::optional<QByteArray> FileOperations::carryMetadata(const QByteArray &source, const QByteArray &pixels,
                                                         bool resetOrientation) {
-#ifdef USE_EXIV2
-    if(source.isEmpty() || pixels.isEmpty())
-        return std::nullopt;
-    try {
-        const std::unique_ptr<Exiv2::Image> from =
-            Exiv2::ImageFactory::open(reinterpret_cast<const Exiv2::byte *>(source.constData()), source.size());
-        if(!from)
-            return std::nullopt;
-        from->readMetadata();
-        if(from->exifData().empty() && from->xmpData().empty() && from->iptcData().empty())
-            return std::nullopt;
-
-        const std::unique_ptr<Exiv2::Image> to =
-            Exiv2::ImageFactory::open(reinterpret_cast<const Exiv2::byte *>(pixels.constData()), pixels.size());
-        if(!to)
-            return std::nullopt;
-        to->readMetadata();
-        to->setExifData(from->exifData());
-        to->setXmpData(from->xmpData());
-        to->setIptcData(from->iptcData());
-        if(resetOrientation) {
-            Exiv2::ExifData &exif = to->exifData();
-            auto it = exif.findKey(Exiv2::ExifKey("Exif.Image.Orientation"));
-            if(it != exif.end())
-                it->setValue("1"); // normal: the pixels already carry the rotation
-            // the XMP twin: Lightroom-class tools sync tiff:Orientation into the
-            // XMP block, and a stale one would double-rotate in XMP-respecting
-            // viewers too. Absent = end = no touch, same as the EXIF reset
-            auto xmpOrientation = to->xmpData().findKey(Exiv2::XmpKey("Xmp.tiff.Orientation"));
-            if(xmpOrientation != to->xmpData().end())
-                xmpOrientation->setValue("1");
-        }
-        // MemIo writes to its own storage. Copy the complete result before
-        // destroying Exiv2; the caller's pixel encoding remains a safe fallback.
-        to->writeMetadata();
-        const auto size = to->io().size();
-        if(size == 0 || static_cast<quint64>(size) > static_cast<quint64>(std::numeric_limits<qsizetype>::max()))
-            return std::nullopt;
-        const auto *data = to->io().mmap();
-        if(!data)
-            return std::nullopt;
-        return QByteArray(reinterpret_cast<const char *>(data), static_cast<qsizetype>(size));
-    } catch(const Exiv2::Error &e) {
-        // Keep the untouched pixel encoding if this format or metadata block
-        // cannot be rewritten. Nothing has been committed to the destination.
-        qDebug() << "[FileOperations] metadata carry failed:" << e.what();
-        return std::nullopt;
-    }
-#else
-    Q_UNUSED(source)
-    Q_UNUSED(pixels)
-    Q_UNUSED(resetOrientation)
-    return std::nullopt;
-#endif
+    return CodecAdapter::carryMetadata(source, pixels, resetOrientation);
 }
 
 bool FileOperations::createSymlink(const QString &target, const QString &linkPath) {

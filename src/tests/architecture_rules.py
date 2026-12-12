@@ -37,8 +37,7 @@ scanned = {}
 # exposed FFI types and transitive references in public headers and comments.
 ALLOWED_FFI_CALLERS = {
     'engine_access/components/directorymanager/enginebridge.cpp',
-    'engine_adapters/utils/pngtext.cpp',
-    'engine_adapters/utils/fileprimitives.cpp',
+    'engine_seam/engineoperations.cpp',
     'engine_adapters/utils/metaprobe.cpp',
 }
 # the FFI vocabulary as it appears in code or prose: the type name in any form,
@@ -108,7 +107,7 @@ R22_CAPTURE_OWNERS = {
     'model/components/fullpixelscoordinator.cpp',
 }
 _R22_CAPTURE = re.compile(r'\bcaptureLoadPolicy\b|\bloadpolicycapture\.h\b')
-_R22_GUI = re.compile(r'\b(?:qGuiApp|qApp|QScreen|QGuiApplication)\b')
+_R22_GUI = re.compile(r'\b(?:qGuiApp|qApp|QScreen|QGuiApplication|QPointer|QPixmap|QSettings|Settings|settings)\b')
 _R22_SETTER = re.compile(r'\bsetAllocationLimit\s*\(')
 
 # Exercise the lexer and predicates together: prose must not trip the rule,
@@ -123,6 +122,8 @@ for snippet, expected in (
     ("'\\\"'; captureLoadPolicy();", (True, False, False)),
     ('#if 0\nreader.setAllocationLimit(1);\n#endif', (False, False, True)),
     ('#include "QScreen"', (False, True, False)),
+    ('QPointer<QObject> receiver; settings->value();', (False, True, False)),
+    ('#include "settings.h"', (False, True, False)),
     ('/*\n#include "QScreen"\n*/', (False, False, False)),
     ("L'QScreen';", (False, False, False)),
 ):
@@ -149,7 +150,7 @@ for path, rel in sources():
         scanned['R22.gui'] += 1
     for rule, enabled, reason in (
         (_R22_CAPTURE, rel not in R22_CAPTURE_OWNERS, 'capture API outside request dispatch — backend/shared headers expose only LoadPolicy values'),
-        (_R22_GUI, worker, 'worker borrows GUI state — carry display values in the request'),
+        (_R22_GUI, worker, 'worker borrows GUI/settings/weak QObject state — carry immutable request values'),
         (_R22_SETTER, rel != 'main.cpp', 'allocation limit write outside startup owner — keep the process-global setter in main.cpp'),
     ):
         hit = rule.search(code) if enabled else None
@@ -245,12 +246,11 @@ except OSError as error:
 # Operation selectors cross the same boundary as result codes. The Rust FFI
 # constants are compile-time pinned to the backend repr(i32) enums; compare the
 # C header to those constants here, and the C++ adapter enum to the header with
-# static_asserts in fileprimitives.cpp.
+# static_asserts in engineoperations.cpp.
 FILE_OPERATION_FFI = os.path.join(ROOT, 'engine/qimgv-engine-ffi/src/file_ops.rs')
 FILE_OPERATION_NAMES = (
     'DISPLACE_RENAME_NO_REPLACE', 'DISPLACE_BACKUP', 'DISPLACE_RESTORE',
     'TRANSFER_COPY', 'TRANSFER_MOVE', 'TRANSFER_RENAME',
-    'TRANSFER_LEGACY_COPY_REMOVE_MOVE', 'TRANSFER_LEGACY_COPY_TO_DIRECTORY',
 )
 try:
     operation_header = text_of(HEADER)
@@ -530,3 +530,55 @@ if failures:
         print("  ", f)
     sys.exit(1)
 print("architecture rules OK — " + ", ".join(f"{k} ({scanned.get(k, 0)} files)" for k in sorted(scanned)))
+
+# Codec adapter is the only production owner of third-party C++ codec types.
+CODEC_VOCABULARY = re.compile(r'\b(?:Exiv2|cv|QtOcv)::|^\s*#\s*include\s*[<"](?:exiv2/|opencv2/)', re.M)
+def codec_bypass(text):
+    return CODEC_VOCABULARY.search(_r22_code(text)) is not None
+
+for snippet, forbidden in [('#include <exiv2/exiv2.hpp>', True), ('cv::Mat image;', True),
+                           ('Exiv2::Image image;', True), ('// cv::Mat image;', False),
+                           ('CodecAdapter::scaled();', False)]:
+    if codec_bypass(snippet) != forbidden:
+        print('codec boundary scanner self-check failed:', snippet)
+        sys.exit(1)
+codec_failures = []
+for path, rel in sources():
+    if not rel.startswith(('tests/', 'codec_adapter/')) and codec_bypass(text_of(path)):
+        codec_failures.append(rel)
+if codec_failures:
+    print('third-party codec vocabulary outside adapter:', ', '.join(codec_failures))
+    sys.exit(1)
+print('codec adapter vocabulary boundary holds')
+
+# The no-EH target's closed API is allocation-free. Include-root compilation
+# prevents project-layer bypass; this small vocabulary rule also prevents a
+# caller already authorized for the probe ABI from bypassing file/PNG delivery.
+SEAM_ABI = re.compile(r'\bqimgv_(?:file_|png_)\w*')
+for snippet, forbidden in [('qimgv_file_transfer();', True), ('qimgv_png_text_keys();', True),
+                           ('// qimgv_file_transfer();', False), ('EngineSeam::transfer();', False)]:
+    if bool(SEAM_ABI.search(_r22_code(snippet))) != forbidden:
+        print('seam ABI scanner self-check failed:', snippet)
+        sys.exit(1)
+for path, rel in sources():
+    if not rel.startswith(('tests/', 'engine_seam/')) and SEAM_ABI.search(_r22_code(text_of(path))):
+        print('file/PNG ABI bypasses no-EH protocol:', rel)
+        sys.exit(1)
+print('file/PNG ABI belongs to the no-EH seam')
+
+# Scaling's worker may not regain access to the Image model via a declaration
+# or include. Other jobs decode their own Image values, so this is deliberately
+# scoped to the scaler rather than a whole-application type ban.
+SCALER_MODEL = re.compile(r'\b(?:Image|ScalerRequest)\b|sourcecontainers/image\.h|scalerrequest\.h')
+for snippet, forbidden in [('std::shared_ptr<Image> source;', True),
+                           ('#include "scalerrequest.h"', True),
+                           ('std::shared_ptr<const QImage> source;', False)]:
+    if bool(SCALER_MODEL.search(_r22_code(snippet))) != forbidden:
+        print('scaler snapshot scanner self-check failed:', snippet)
+        sys.exit(1)
+for suffix in ('.cpp', '.h'):
+    rel = 'model/components/scaler/scalerrunnable' + suffix
+    if SCALER_MODEL.search(_r22_code(text_of(os.path.join(SRC, rel)))):
+        print('scaler worker borrows model state:', rel)
+        sys.exit(1)
+print('scaler worker consumes pixel snapshots')

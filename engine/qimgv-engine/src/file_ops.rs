@@ -194,22 +194,15 @@ pub enum TransferOperation {
     Move = 1,
     /// Rename only; never copy after a native failure.
     Rename = 2,
-    /// Legacy copy/remove behavior, following the source symlink.
-    LegacyCopyRemoveMove = 3,
-    /// Legacy copy-to-directory behavior, following the source symlink.
-    LegacyCopyToDirectory = 4,
 }
 
 impl TryFrom<i32> for TransferOperation {
     type Error = ();
-
     fn try_from(value: i32) -> Result<Self, Self::Error> {
         match value {
             0 => Ok(Self::Copy),
             1 => Ok(Self::Move),
             2 => Ok(Self::Rename),
-            3 => Ok(Self::LegacyCopyRemoveMove),
-            4 => Ok(Self::LegacyCopyToDirectory),
             _ => Err(()),
         }
     }
@@ -217,31 +210,11 @@ impl TryFrom<i32> for TransferOperation {
 
 impl TransferOperation {
     fn moves_source(self) -> bool {
-        matches!(self, Self::Move | Self::Rename | Self::LegacyCopyRemoveMove)
+        matches!(self, Self::Move | Self::Rename)
     }
-
     fn is_rename_only(self) -> bool {
         self == Self::Rename
     }
-
-    fn uses_copy_remove_move(self) -> bool {
-        self == Self::LegacyCopyRemoveMove
-    }
-
-    fn follows_source_symlink(self) -> bool {
-        matches!(
-            self,
-            Self::LegacyCopyRemoveMove | Self::LegacyCopyToDirectory
-        )
-    }
-
-    fn checks_canonical_identity(self) -> bool {
-        matches!(self, Self::Copy | Self::Move | Self::Rename)
-    }
-}
-
-fn entry_exists(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok()
 }
 
 fn access_writable(path: &Path) -> bool {
@@ -266,13 +239,8 @@ fn access_writable(path: &Path) -> bool {
     }
 }
 
-fn copy_entry(
-    source: &Path,
-    destination: &Path,
-    metadata: &fs::Metadata,
-    follow_source_symlink: bool,
-) -> io::Result<()> {
-    if metadata.file_type().is_symlink() && !follow_source_symlink {
+fn copy_entry(source: &Path, destination: &Path, metadata: &fs::Metadata) -> io::Result<()> {
+    if metadata.file_type().is_symlink() {
         let target = fs::read_link(source)?;
         #[cfg(unix)]
         {
@@ -641,15 +609,7 @@ pub fn transfer(
     operation: TransferOperation,
     overwrite: bool,
 ) -> Outcome {
-    // The legacy copy-to-directory methods use QFile::copy, which follows a
-    // source symlink and copies its target. Explicit one-entry transactions
-    // copy symlink entries themselves instead.
-    let follow_source_symlink = operation.follows_source_symlink();
-    let metadata = match if follow_source_symlink {
-        fs::metadata(source)
-    } else {
-        fs::symlink_metadata(source)
-    } {
+    let metadata = match fs::symlink_metadata(source) {
         Ok(value) => value,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Outcome::code(SOURCE_DOES_NOT_EXIST);
@@ -676,10 +636,11 @@ pub fn transfer(
     if same_path && !case_only_rename {
         return Outcome::code(NOTHING_TO_DO);
     }
-    if operation.checks_canonical_identity()
-        && !case_only_rename
+    // A final destination symlink is an entry to replace, even if it points
+    // back to the source. Only parent-directory aliases make this a no-op.
+    if !case_only_rename
         && !metadata.file_type().is_symlink()
-        && entry_exists(destination)
+        && fs::symlink_metadata(destination).is_ok_and(|entry| !entry.file_type().is_symlink())
         && let (Ok(source_real), Ok(destination_real)) =
             (fs::canonicalize(source), fs::canonicalize(destination))
         && source_real == destination_real
@@ -712,16 +673,10 @@ pub fn transfer(
     if destination_entry_exists {
         let existing = destination_meta.as_ref().expect("present");
         #[cfg(windows)]
-        if let Ok(target) = fs::metadata(destination)
-            && target.permissions().readonly()
-        {
+        if !existing.file_type().is_symlink() && existing.permissions().readonly() {
             return Outcome::code(DESTINATION_NOT_WRITABLE);
         }
-        let target_is_directory = (existing.is_dir() && !existing.file_type().is_symlink())
-            || (follow_source_symlink
-                && fs::metadata(destination)
-                    .map(|target| target.is_dir())
-                    .unwrap_or(false));
+        let target_is_directory = existing.is_dir() && !existing.file_type().is_symlink();
         if target_is_directory {
             return Outcome::code(DESTINATION_DIR_EXISTS);
         }
@@ -743,7 +698,7 @@ pub fn transfer(
     let accessed = metadata.accessed().ok();
     let mut result = Outcome::code(SUCCESS);
     let mut renamed = false;
-    if operation.moves_source() && !operation.uses_copy_remove_move() {
+    if operation.moves_source() {
         result = rename_no_replace(source, destination);
         renamed = result.code == SUCCESS;
         if renamed {
@@ -765,7 +720,7 @@ pub fn transfer(
         // do not leak its EXDEV result into the successful copy/remove
         // outcome (or misreport it if only source removal later fails).
         result = Outcome::code(SUCCESS);
-        if let Err(error) = copy_entry(source, destination, &metadata, follow_source_symlink) {
+        if let Err(error) = copy_entry(source, destination, &metadata) {
             result = Outcome::error(error);
             if let Some(backup_path) = &backup {
                 let restored = restore(backup_path, destination);
@@ -832,6 +787,9 @@ pub fn transfer(
 
 #[cfg(test)]
 mod tests {
+    fn entry_exists(path: &std::path::Path) -> bool {
+        std::fs::symlink_metadata(path).is_ok()
+    }
     use super::*;
     #[test]
     fn millisecond_timestamp_adapter_preserves_signed_times_and_native_failures() {
@@ -948,26 +906,18 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn legacy_directory_copy_follows_file_symlinks_and_move_removes_only_the_link() {
+    fn copy_and_move_preserve_symlink_entries_and_leave_targets_untouched() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("target");
         let copy_link = dir.path().join("copy-link");
         let copied = dir.path().join("copied");
-        let entry_link = dir.path().join("entry-link");
-        let entry_copy = dir.path().join("entry-copy");
         let move_link = dir.path().join("move-link");
         let moved = dir.path().join("moved");
         fs::write(&target, b"target bytes").unwrap();
         std::os::unix::fs::symlink("target", &copy_link).unwrap();
-        std::os::unix::fs::symlink("target", &entry_link).unwrap();
         std::os::unix::fs::symlink("target", &move_link).unwrap();
 
-        let copied_result = transfer(
-            &copy_link,
-            &copied,
-            TransferOperation::LegacyCopyToDirectory,
-            false,
-        );
+        let copied_result = transfer(&copy_link, &copied, TransferOperation::Copy, false);
         assert_eq!(copied_result.code, SUCCESS);
         assert!(
             fs::symlink_metadata(&copy_link)
@@ -976,34 +926,21 @@ mod tests {
                 .is_symlink()
         );
         assert!(
-            !fs::symlink_metadata(&copied)
+            fs::symlink_metadata(&copied)
                 .unwrap()
                 .file_type()
                 .is_symlink()
         );
         assert_eq!(fs::read(&copied).unwrap(), b"target bytes");
 
-        let entry_result = transfer(&entry_link, &entry_copy, TransferOperation::Copy, false);
-        assert_eq!(entry_result.code, SUCCESS);
-        assert!(
-            fs::symlink_metadata(&entry_copy)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
-        assert_eq!(fs::read_link(&entry_copy).unwrap(), Path::new("target"));
+        assert_eq!(fs::read_link(&copied).unwrap(), Path::new("target"));
 
-        let moved_result = transfer(
-            &move_link,
-            &moved,
-            TransferOperation::LegacyCopyRemoveMove,
-            false,
-        );
+        let moved_result = transfer(&move_link, &moved, TransferOperation::Move, false);
         assert_eq!(moved_result.code, SUCCESS);
         assert!(moved_result.source_removed);
         assert!(!entry_exists(&move_link));
         assert!(
-            !fs::symlink_metadata(&moved)
+            fs::symlink_metadata(&moved)
                 .unwrap()
                 .file_type()
                 .is_symlink()
@@ -1013,7 +950,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_copy_treats_a_hardlink_as_a_collision_instead_of_a_noop() {
+    fn copy_to_distinct_hardlink_obeys_collision_and_overwrite() {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
 
@@ -1023,21 +960,11 @@ mod tests {
         fs::write(&source, b"source bytes").unwrap();
         fs::hard_link(&source, &destination).unwrap();
 
-        let refused = transfer(
-            &source,
-            &destination,
-            TransferOperation::LegacyCopyToDirectory,
-            false,
-        );
+        let refused = transfer(&source, &destination, TransferOperation::Copy, false);
         assert_eq!(refused.code, DESTINATION_FILE_EXISTS);
         #[cfg(unix)]
         let source_inode = fs::metadata(&source).unwrap().ino();
-        let replaced = transfer(
-            &source,
-            &destination,
-            TransferOperation::LegacyCopyToDirectory,
-            true,
-        );
+        let replaced = transfer(&source, &destination, TransferOperation::Copy, true);
         assert_eq!(replaced.code, SUCCESS, "{}", replaced.detail);
         assert_eq!(fs::read(&source).unwrap(), b"source bytes");
         assert_eq!(fs::read(&destination).unwrap(), b"source bytes");
@@ -1049,7 +976,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn legacy_copy_refuses_a_destination_symlink_to_a_directory() {
+    fn overwrite_replaces_destination_directory_symlink_without_following_it() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("source");
         let target = dir.path().join("target-directory");
@@ -1058,20 +985,31 @@ mod tests {
         fs::create_dir(&target).unwrap();
         std::os::unix::fs::symlink(&target, &destination).unwrap();
 
-        let refused = transfer(
-            &source,
-            &destination,
-            TransferOperation::LegacyCopyToDirectory,
-            true,
-        );
-        assert_eq!(refused.code, DESTINATION_DIR_EXISTS);
+        let replaced = transfer(&source, &destination, TransferOperation::Copy, true);
+        assert_eq!(replaced.code, SUCCESS);
+        assert_eq!(fs::read(&destination).unwrap(), b"source bytes");
         assert!(
-            fs::symlink_metadata(&destination)
+            !fs::symlink_metadata(&destination)
                 .unwrap()
                 .file_type()
                 .is_symlink()
         );
         assert!(fs::read_dir(&target).unwrap().next().is_none());
+
+        fs::remove_file(&destination).unwrap();
+        std::os::unix::fs::symlink(&source, &destination).unwrap();
+        let refused = transfer(&source, &destination, TransferOperation::Copy, false);
+        assert_eq!(refused.code, DESTINATION_FILE_EXISTS);
+        let replaced = transfer(&source, &destination, TransferOperation::Copy, true);
+        assert_eq!(replaced.code, SUCCESS);
+        assert!(
+            !fs::symlink_metadata(&destination)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        fs::write(&destination, b"independent copy").unwrap();
+        assert_eq!(fs::read(&source).unwrap(), b"source bytes");
     }
 
     #[cfg(windows)]

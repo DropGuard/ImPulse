@@ -9,7 +9,6 @@
 #include "components/workerpool/workerpool.h"
 #include "utils/imagefactory.h"
 #include "utils/imagelib.h"
-#include "settings.h"
 #include <memory>
 #include <QImageWriter>
 

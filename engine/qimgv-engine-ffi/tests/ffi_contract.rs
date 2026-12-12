@@ -295,21 +295,24 @@ fn file_transfer_ffi_rejects_unknown_operation_codes() {
         code: -1,
         ..FileResult::default()
     };
-    let status = unsafe {
-        qimgv_file_transfer(
-            source.as_ptr(),
-            destination.as_ptr(),
-            99,
-            0,
-            Some(collect_file_result),
-            &mut result as *mut _ as *mut c_void,
-        )
-    };
-    assert_eq!(status, QIMGV_ERR_INVALID);
-    assert_eq!(
-        result.code, -1,
-        "invalid calls must not invoke the result callback"
-    );
+    // Removed historical selectors must not revive implicit QFile behavior.
+    for operation in [3, 4, 99] {
+        let status = unsafe {
+            qimgv_file_transfer(
+                source.as_ptr(),
+                destination.as_ptr(),
+                operation,
+                0,
+                Some(collect_file_result),
+                &mut result as *mut _ as *mut c_void,
+            )
+        };
+        assert_eq!(status, QIMGV_ERR_INVALID);
+        assert_eq!(
+            result.code, -1,
+            "invalid calls must not invoke the result callback"
+        );
+    }
 }
 
 #[cfg(windows)]
@@ -376,7 +379,7 @@ fn windows_transfer_ffi_preserves_sharing_errors_recovery_and_case_only_rename()
 
 #[cfg(unix)]
 #[test]
-fn legacy_file_copy_ffi_follows_a_source_symlink() {
+fn file_copy_ffi_preserves_a_source_symlink() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("target");
     let source = dir.path().join("source-link");
@@ -392,7 +395,7 @@ fn legacy_file_copy_ffi_follows_a_source_symlink() {
             qimgv_file_transfer(
                 source_c.as_ptr(),
                 destination_c.as_ptr(),
-                qimgv_engine::file_ops::TransferOperation::LegacyCopyToDirectory as c_int,
+                qimgv_engine::file_ops::TransferOperation::Copy as c_int,
                 0,
                 Some(collect_file_result),
                 &mut result as *mut _ as *mut c_void,
@@ -408,7 +411,7 @@ fn legacy_file_copy_ffi_follows_a_source_symlink() {
             .is_symlink()
     );
     assert!(
-        !std::fs::symlink_metadata(&destination)
+        std::fs::symlink_metadata(&destination)
             .unwrap()
             .file_type()
             .is_symlink()

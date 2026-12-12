@@ -1,23 +1,26 @@
+#include "callbackboundary.h"
 #include "pngtext.h"
-
-#include "qimgv_engine.h"
+#include "engineoperations.h"
 
 namespace {
-extern "C" void collectPngText(void *opaque, const uint8_t *key, size_t keyLength, const uint8_t *value,
-                               size_t valueLength) {
-    auto *values = static_cast<QHash<QString, QString> *>(opaque);
-    values->insert(QString::fromLatin1(reinterpret_cast<const char *>(key), int(keyLength)),
-                   QString::fromUtf8(reinterpret_cast<const char *>(value), int(valueLength)));
+void collectPngText(void *opaque, EngineSeam::Bytes key, EngineSeam::Bytes value) noexcept {
+    CallbackBoundary::invoke([&] {
+        auto *values = static_cast<QHash<QString, QString> *>(opaque);
+        values->insert(QString::fromLatin1(reinterpret_cast<const char *>(key.data), qsizetype(key.size)),
+                       QString::fromUtf8(reinterpret_cast<const char *>(value.data), qsizetype(value.size)));
+    });
+}
 }
 
-} // namespace
-
-QHash<QString, QString> pngTextKeys(const QString &path) {
+QHash<QString, QString> pngTextKeys(const QString &path) noexcept try {
     QHash<QString, QString> keys;
     const QByteArray encoded = path.toUtf8();
-    // Rust owns chunk framing and decompression. The callback is synchronous;
-    // its borrowed spans never escape this call, so the C++ store owns only the
-    // converted QString values.
-    (void)qimgv_png_text_keys(encoded.constData(), &collectPngText, &keys);
+    // The seam never retains borrowed spans or the sink. All allocating value
+    // conversion and cleanup stays on this EH-enabled side of the call.
+    const auto status = EngineSeam::pngText(encoded.constData(), &collectPngText, &keys);
+    if(!status.ok())
+        qWarning("PNG text read failed: %s", status.detail ? status.detail : "unknown engine error");
     return keys;
+} catch(...) {
+    qFatal("PNG text value conversion failed");
 }

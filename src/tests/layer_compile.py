@@ -25,6 +25,11 @@ from layer_roots import ALLOWED, FFI, ROOT, key, under
 # The animation implementation is cpp-only; the roots manifest guards that
 # private directory. If it acquires a header, give it a representative here.
 HEADERS = {
+    'src/engine_seam': (),
+    'src/engine_seam_api': ('engineoperations.h',),
+    'src/engine_seam_api/types': ('fileoperationtypes.h',),
+    'src/codec_adapter': ('codecimplementation.h',),
+    'src/codec_adapter_api': ('codecadapter.h',),
     'src/image_backend': ('components/imageexportjob.h',),
     'src/base': ('appversion.h',),
     'src/engine_access': ('components/directorymanager/enginebridge.h',),

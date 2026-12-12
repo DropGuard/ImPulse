@@ -1,4 +1,5 @@
 #include "documentinfo.h"
+#include "codecadapter.h"
 
 #include "utils/metaprobe.h"
 #include "utils/fileoperations.h"
@@ -230,101 +231,12 @@ int DocumentInfo::guiThreadExifReads() {
 }
 
 void DocumentInfo::loadExifTags(const QByteArray &bytes) {
-    m_exifTags.clear();
 #ifdef USE_EXIV2
-    if(bytes.isEmpty())
-        return;
-    if(const auto *app = QCoreApplication::instance(); app && QThread::currentThread() == app->thread())
-        s_guiThreadExifReads.fetch_add(1, std::memory_order_relaxed);
-    try {
-        std::unique_ptr<Exiv2::Image> image;
-
-        // Both Exiv2 0.27 and 0.28 accept this memory overload. Metadata and
-        // pixels see the same capture even if its path was replaced meanwhile.
-        image = Exiv2::ImageFactory::open(reinterpret_cast<const Exiv2::byte *>(bytes.constData()), bytes.size());
-
-        assert(image.get() != 0);
-        image->readMetadata();
-        Exiv2::ExifData &exifData = image->exifData();
-        if(exifData.empty())
-            return;
-
-        Exiv2::ExifKey make("Exif.Image.Make");
-        Exiv2::ExifKey model("Exif.Image.Model");
-        Exiv2::ExifKey dateTime("Exif.Image.DateTime");
-        Exiv2::ExifKey exposureTime("Exif.Photo.ExposureTime");
-        Exiv2::ExifKey fnumber("Exif.Photo.FNumber");
-        Exiv2::ExifKey isoSpeedRatings("Exif.Photo.ISOSpeedRatings");
-        Exiv2::ExifKey flash("Exif.Photo.Flash");
-        Exiv2::ExifKey focalLength("Exif.Photo.FocalLength");
-        Exiv2::ExifKey userComment("Exif.Photo.UserComment");
-
-        Exiv2::ExifData::const_iterator it;
-
-        it = exifData.findKey(make);
-        if(it != exifData.end() /* && it->count() */)
-            m_exifTags.insert(QObject::tr("Make"), QString::fromStdString(it->value().toString()));
-
-        it = exifData.findKey(model);
-        if(it != exifData.end())
-            m_exifTags.insert(QObject::tr("Model"), QString::fromStdString(it->value().toString()));
-
-        it = exifData.findKey(dateTime);
-        if(it != exifData.end())
-            m_exifTags.insert(QObject::tr("Date/Time"), QString::fromStdString(it->value().toString()));
-
-        it = exifData.findKey(exposureTime);
-        if(it != exifData.end()) {
-            Exiv2::Rational r = it->toRational();
-            if(r.first < r.second) {
-                qreal exp = round(static_cast<qreal>(r.second) / r.first);
-                m_exifTags.insert(QObject::tr("ExposureTime"), "1/" + QString::number(exp) + QObject::tr(" sec"));
-            } else {
-                qreal exp = round(static_cast<qreal>(r.first) / r.second);
-                m_exifTags.insert(QObject::tr("ExposureTime"), QString::number(exp) + QObject::tr(" sec"));
-            }
-        }
-
-        it = exifData.findKey(fnumber);
-        if(it != exifData.end()) {
-            Exiv2::Rational r = it->toRational();
-            qreal fn = static_cast<qreal>(r.first) / r.second;
-            m_exifTags.insert(QObject::tr("F Number"), "f/" + QString::number(fn, 'g', 3));
-        }
-
-        it = exifData.findKey(isoSpeedRatings);
-        if(it != exifData.end())
-            m_exifTags.insert(QObject::tr("ISO Speed ratings"), QString::fromStdString(it->value().toString()));
-
-        it = exifData.findKey(flash);
-        if(it != exifData.end())
-            m_exifTags.insert(QObject::tr("Flash"), QString::fromStdString(it->value().toString()));
-
-        it = exifData.findKey(focalLength);
-        if(it != exifData.end()) {
-            Exiv2::Rational r = it->toRational();
-            qreal fn = static_cast<qreal>(r.first) / r.second;
-            m_exifTags.insert(QObject::tr("Focal Length"), QString::number(fn, 'g', 3) + QObject::tr(" mm"));
-        }
-
-        it = exifData.findKey(userComment);
-        if(it != exifData.end()) {
-            // crop out 'charset=ascii' etc"
-            auto comment = QString::fromStdString(it->value().toString());
-            if(comment.startsWith("charset="))
-                comment.remove(0, comment.indexOf(" ") + 1);
-            m_exifTags.insert(QObject::tr("UserComment"), comment);
-        }
-    }
-
-    // Exiv2 0.27 and 0.28 expose read failures through this common base.
-    catch(Exiv2::Error &e) {
-        qDebug() << "Caught Exiv2 exception:\n" << e.what() << "\n";
-        return;
-    }
-#else
-    Q_UNUSED(bytes)
+    if(!bytes.isEmpty())
+        if(const auto *app = QCoreApplication::instance(); app && QThread::currentThread() == app->thread())
+            s_guiThreadExifReads.fetch_add(1, std::memory_order_relaxed);
 #endif
+    m_exifTags = CodecAdapter::exifTags(bytes);
 }
 
 const QMap<QString, QString> &DocumentInfo::getExifTags() const {

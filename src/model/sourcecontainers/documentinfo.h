@@ -15,15 +15,6 @@
 #include "settings.h"
 #include "sourcecontainers/loadpolicy.h"
 
-#ifdef USE_EXIV2
-
-#include <exiv2/exiv2.hpp>
-#include <iostream>
-#include <iomanip>
-#include <cassert>
-
-#endif
-
 #include <QImageReader>
 
 enum DocumentType {

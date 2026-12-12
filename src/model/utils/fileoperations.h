@@ -82,15 +82,9 @@ struct FileOpResult {
 };
 
 class FileOperations {
-    enum class EntryOperation {
-        Copy,
-        Move,
-        Rename
-    };
-    static FileOpResult transferEntry(const QString &sourcePath, const QString &destinationPath,
-                                      EntryOperation operation, bool overwrite, bool *sourceRemoved);
-
   public:
+    // Directory convenience only: preserve the source entry (including links),
+    // and use the same copy/move transaction as explicit destination paths.
     static void copyFileTo(const QString &srcFilePath, const QString &destDirPath, bool force, FileOpResult &result);
     static void moveFileTo(const QString &srcFilePath, const QString &destDirPath, bool force, FileOpResult &result);
     // A single regular file or symlink, never its target. Moves try a native

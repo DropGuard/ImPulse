@@ -1,3 +1,4 @@
+#include "threadcontracts.h"
 #include "fileopsservice.h"
 
 #include "components/workerpool/workerpool.h"
@@ -826,6 +827,7 @@ FileOpsService::FileOpsService(WorkerPool &pool, QObject *parent) : QObject(pare
 }
 
 FileOpsService::~FileOpsService() {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     try {
         m_closing = true;
         // No worker ever waits for a conflict reply. Drain first: the pool may
@@ -891,7 +893,7 @@ FileOpsService::OperationId FileOpsService::startRename(const QString &source, c
 }
 
 FileOpsService::OperationId FileOpsService::beginOperation(std::shared_ptr<WorkerState> state) {
-    Q_ASSERT(QThread::currentThread() == thread());
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     if(m_closing || busy() || state->sources.isEmpty())
         return 0;
     m_operation = std::make_unique<Operation>();
@@ -920,7 +922,7 @@ void FileOpsService::submitNext() {
 }
 
 void FileOpsService::cancel(OperationId operationId) {
-    Q_ASSERT(QThread::currentThread() == thread());
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     if(!m_operation || (operationId && operationId != m_operation->id) || m_operation->cancelled)
         return;
     m_operation->cancelled = true;
@@ -948,7 +950,7 @@ void FileOpsService::cancel(OperationId operationId) {
 
 void FileOpsService::resolve(OperationId operationId, quint64 conflictId, Resolution resolution, bool all,
                              const QString &newName) {
-    Q_ASSERT(QThread::currentThread() == thread());
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     if(!m_operation || m_operation->id != operationId || !m_operation->waiting ||
        m_operation->waiting->id != conflictId || m_operation->cancelled)
         return;
@@ -963,6 +965,7 @@ void FileOpsService::resolve(OperationId operationId, quint64 conflictId, Resolu
 }
 
 void FileOpsService::acceptReport() {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     if(m_closing || !m_operation)
         return;
     const auto report = m_operation->pendingReport;

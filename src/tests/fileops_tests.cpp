@@ -303,6 +303,27 @@ TEST_F(TestFileOps, copyFileToReportsAnUnwritableDestination) {
     QFile::setPermissions(destDir, QFile::Permissions(0x7755));
 }
 
+TEST_F(TestFileOps, directoryConvenienceCallsPreserveDanglingSymlinkEntries) {
+    resetFixture();
+    const QString source = m_fixtureDir + QStringLiteral("/source-link");
+    const QString copyDirectory = m_fixtureDir + QStringLiteral("/copy");
+    const QString moveDirectory = m_fixtureDir + QStringLiteral("/move");
+    ASSERT_TRUE(QDir().mkpath(copyDirectory));
+    ASSERT_TRUE(QDir().mkpath(moveDirectory));
+    if(!FileOperations::createSymlink(QStringLiteral("missing-target"), source))
+        GTEST_SKIP() << coretest::kSymlinkPrivilegeSkip;
+    const auto linkText = std::filesystem::read_symlink(coretest::nativePath(source));
+    FileOpResult result;
+    FileOperations::copyFileTo(source, copyDirectory, false, result);
+    ASSERT_EQ(result, FileOpResult::SUCCESS) << qPrintable(result.detail);
+    EXPECT_EQ(std::filesystem::read_symlink(coretest::nativePath(copyDirectory + "/source-link")), linkText);
+    EXPECT_TRUE(QFileInfo(source).isSymLink());
+    FileOperations::moveFileTo(source, moveDirectory, false, result);
+    ASSERT_EQ(result, FileOpResult::SUCCESS) << qPrintable(result.detail);
+    EXPECT_EQ(std::filesystem::read_symlink(coretest::nativePath(moveDirectory + "/source-link")), linkText);
+    EXPECT_FALSE(QFileInfo(source).isSymLink());
+}
+
 TEST_F(TestFileOps, moveFileToMovesContentAndRemovesTheSource) {
     resetFixture();
     QString src = writeTestFile(m_fixtureDir + "/a.txt", "content");
@@ -342,14 +363,9 @@ TEST_F(TestFileOps, moveFileToNamesItsRefusals) {
     EXPECT_EQ(result, FileOpResult::DESTINATION_DOES_NOT_EXIST);
 }
 
-// A cross-directory move is a copy followed by a source removal, and those two
-// steps can disagree. The old contract answered that disagreement by undoing
-// the copy — the destination went back to its previous contents and the user
-// was told "Other error", while the file they had just seen move was gone from
-// the destination again. The new contract reports the half that actually
-// completed: the destination holds the file, the source is still there, and
-// SOURCE_NOT_REMOVED says so in those words.
-TEST_F(TestFileOps, moveFileToReportsASourceItCouldNotRemove) {
+// A same-device move must not silently copy when rename is denied. Forced
+// replacement restores the old destination if the native move cannot land.
+TEST_F(TestFileOps, moveFileToRestoresDestinationWhenNativeRenameIsDenied) {
     // Same empirical premise as copyFileToReportsAnUnwritableDestination:
     // the probe stages the bit and answers on the host's actual behavior.
     const coretest::Capability unwritable = coretest::unwritableDirectories();
@@ -363,16 +379,17 @@ TEST_F(TestFileOps, moveFileToReportsASourceItCouldNotRemove) {
     EXPECT_TRUE(QDir().mkpath(destDir));
     writeTestFile(destDir + "/a.txt", "old");
 
-    // the removal happens through removeFile(), which needs a writable source
-    // directory on Linux — a read-only one forces the post-copy removal to fail
+    // Removing the source name requires write permission on its directory.
     EXPECT_TRUE(QFile::setPermissions(srcDir, QFile::Permissions(0x5555)));
 
     FileOpResult result = FileOpResult::OTHER_ERROR;
     FileOperations::moveFileTo(src, destDir, true, result);
     EXPECT_TRUE(QFile::setPermissions(srcDir, QFile::Permissions(0x7755)));
 
-    EXPECT_EQ(result, FileOpResult::SOURCE_NOT_REMOVED);
-    EXPECT_EQ(readTestFile(destDir + "/a.txt"), QByteArray("new")); // the copy stands
+    EXPECT_EQ(result, FileOpResult::OTHER_ERROR);
+    EXPECT_NE(result.nativeError, 0);
+    EXPECT_FALSE(result.detail.isEmpty());
+    EXPECT_EQ(readTestFile(destDir + "/a.txt"), QByteArray("old")); // replacement rolled back
     EXPECT_EQ(readTestFile(src), QByteArray("new"));                // the source is still there
     // and nothing else was left in the destination directory
     const QStringList trail = QDir(destDir).entryList(QDir::Files, QDir::Name);
@@ -455,7 +472,7 @@ TEST_F(TestFileOps, backupAndRestoreNeverCopyThroughAnOccupiedDanglingPath) {
     FileOperations::copyFileTo(copySource, copyDirectory, true, copyResult);
     EXPECT_EQ(copyResult, FileOpResult::SUCCESS) << qPrintable(copyResult.detail);
     EXPECT_EQ(readTestFile(copyDestination), QByteArray("copy source"));
-    EXPECT_FALSE(QFileInfo::exists(trap)) << "legacy copy must displace the dangling link, not write its target";
+    EXPECT_FALSE(QFileInfo::exists(trap)) << "copy must displace the dangling link, not write its target";
 }
 
 TEST_F(TestFileOps, restoreEntryTimestampsWorksOnReadOnlyFilesAndReportsInvalidTimes) {

@@ -179,14 +179,16 @@ class EngineBridge : public QObject {
     void openFailed(const QString &dirPath, int statusCode);
 
   private:
-    static void notifyCb(void *user);
+    static void notifyCb(void *user) noexcept;
 
   private slots:
     void drainEvents();
 
   private:
-    EngineHandle m_engine;
     quint64 m_sessionEpoch = 0;
     QString m_requestedDir;
     QString m_listedDir;
+    // Last declared, first destroyed: join notification producers before any
+    // bridge state is torn down. QObject cancels queued calls after members.
+    EngineHandle m_engine;
 };

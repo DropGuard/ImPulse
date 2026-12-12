@@ -1,3 +1,4 @@
+#include "threadcontracts.h"
 #include "enginebridge.h"
 
 #include <QDebug>
@@ -21,30 +22,34 @@ QByteArray EngineBridge::extensionListFor(const QList<QByteArray> &formats) {
     return out.join('\n').toUtf8();
 }
 
-void EngineBridge::notifyCb(void *user) {
-    // Runs on an engine thread. The queued call is the whole wake: drainEvents
-    // drains until the engine is empty, so N callbacks cost N idempotent drains
-    // and no event is ever lost. (The Linux tree used an eventfd and a
-    // QSocketNotifier for this hop; the queued invoke is the same hop in Qt's
-    // own vocabulary, which is why this file carries no platform branch.)
-    //
-    // LIFETIME, in one place: `user` is the bridge, and this callback may run
-    // on any engine thread until qimgv_engine_free returns. That free lives in
-    // ~EngineHandle, a by-value member, so it runs as part of the bridge's own
-    // destruction — and it JOINS the loop thread (which joins the watcher)
-    // before returning. After that join no engine thread can be inside this
-    // function, and the queued metacalls already posted to the bridge were
-    // cancelled with it. Holding the handle by value is what makes that
-    // ordering true by construction: there is no path that destroys the
-    // bridge without first stopping the threads that call back into it.
-    auto *bridge = static_cast<EngineBridge *>(user);
-    Q_ASSERT(bridge);
-    QMetaObject::invokeMethod(
-        bridge,
-        [bridge] {
-            bridge->drainEvents();
-        },
-        Qt::QueuedConnection);
+void EngineBridge::notifyCb(void *user) noexcept {
+    try {
+        // Runs on an engine thread. The queued call is the whole wake: drainEvents
+        // drains until the engine is empty, so N callbacks cost N idempotent drains
+        // and no event is ever lost. (The Linux tree used an eventfd and a
+        // QSocketNotifier for this hop; the queued invoke is the same hop in Qt's
+        // own vocabulary, which is why this file carries no platform branch.)
+        //
+        // LIFETIME, in one place: `user` is the bridge, and this callback may run
+        // on any engine thread until qimgv_engine_free returns. That free lives in
+        // ~EngineHandle, a by-value member, so it runs as part of the bridge's own
+        // destruction — and it JOINS the loop thread (which joins the watcher)
+        // before returning. After that join no engine thread can be inside this
+        // function, and the queued metacalls already posted to the bridge were
+        // cancelled with it. Holding the handle by value is what makes that
+        // ordering true by construction: there is no path that destroys the
+        // bridge without first stopping the threads that call back into it.
+        auto *bridge = static_cast<EngineBridge *>(user);
+        Q_ASSERT(bridge);
+        QMetaObject::invokeMethod(
+            bridge,
+            [bridge] {
+                bridge->drainEvents();
+            },
+            Qt::QueuedConnection);
+    } catch(...) {
+        qFatal("EngineBridge notification callback threw");
+    }
 }
 
 EngineBridge::EngineBridge(QObject *parent) : QObject(parent) {
@@ -58,11 +63,13 @@ EngineBridge::EngineBridge(QObject *parent) : QObject(parent) {
     qDebug() << "[EngineBridge] ctor done";
 }
 
-EngineBridge::~EngineBridge() = default;
+EngineBridge::~EngineBridge() {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
+}
 
-// The handle's destructor runs as the LAST member teardown, and qimgv_engine_free
+// The handle's destructor runs as the FIRST member teardown, and qimgv_engine_free
 // joins the engine's loop thread (which in turn joins the watcher). The order is
-// therefore: this object stops being reachable -> engine threads joined -> queued
+// therefore: engine threads joined -> bridge value state destroyed -> queued
 // metacalls already posted to `this` were cancelled by QObject's own destruction.
 // Nothing can call back into a half-destroyed bridge.
 // The engine's C type lives here and nowhere else in the tree — not in the
@@ -95,6 +102,7 @@ EngineHandle::operator bool() const {
 }
 
 bool EngineBridge::openDir(const QString &path, int sortMode, bool showHidden, const QString &named) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     if(!m_engine)
         return false;
     setShowHidden(showHidden);
@@ -118,11 +126,13 @@ bool EngineBridge::openDir(const QString &path, int sortMode, bool showHidden, c
 }
 
 void EngineBridge::setSort(int sortMode) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     if(m_engine)
         qimgv_engine_set_sort(m_engine.m_d->engine, sortMode);
 }
 
 void EngineBridge::setShowHidden(bool show) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     if(m_engine)
         qimgv_engine_set_show_hidden(m_engine.m_d->engine, show ? 1 : 0);
 }
@@ -156,6 +166,7 @@ bool EngineBridge::traceEnabled() {
 }
 
 void EngineBridge::stopWatch() {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     if(m_engine)
         qimgv_engine_stop_watch(m_engine.m_d->engine);
 }
@@ -332,6 +343,7 @@ bool EngineBridge::entryAt(int index, bool dirs, EngineEntry &out) const {
 }
 
 void EngineBridge::drainEvents() {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     if(!m_engine)
         return;
     const auto session = m_sessionEpoch;

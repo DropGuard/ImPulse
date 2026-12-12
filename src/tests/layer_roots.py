@@ -32,13 +32,15 @@ FFI = 'engine/qimgv-engine-ffi/include'
 # engine_access (R1), the controllers see widgets_api but neither widgets nor
 # app (R17), and only the engine bridge/adapter targets see the FFI header.
 ALLOWED = {
+    'codec_adapter': {'src/codec_adapter', 'src/codec_adapter_api'},
     'image_backend': {'src/image_backend'},
     'base':          {'src/base'},
     'engine_access': {'src/engine_access', 'src/base', FFI},
-    'engine_adapters': {'src/engine_adapters', FFI},
+    'engine_adapters': {'src/engine_adapters', 'src/engine_seam_api', 'src/engine_seam_api/types', FFI},
+    'engine_seam': {'src/engine_seam', 'src/engine_seam_api', 'src/engine_seam_api/types', FFI},
     'animation_decode': {'src/animation_decode', 'src/animation_decode_api', 'src/base'},
-    'model':         {'src/image_backend', 'src/model', 'src/engine_access', 'src/engine_adapters',
-                      'src/animation_decode_api', 'src/base'},
+    'model':         {'src/image_backend', 'src/model', 'src/engine_access', 'src/engine_adapters', 'src/engine_seam_api/types',
+                      'src/animation_decode_api', 'src/codec_adapter_api', 'src/base'},
     'widgets':       {'src/image_backend', 'src/widgets', 'src/widgets_api', 'src/model', 'src/base'},
     'controllers':   {'src/image_backend', 'src/controllers', 'src/widgets_api', 'src/model', 'src/engine_access', 'src/base'},
     'app':           {'src/image_backend', 'src/app', 'src/controllers', 'src/widgets', 'src/widgets_api', 'src/model',

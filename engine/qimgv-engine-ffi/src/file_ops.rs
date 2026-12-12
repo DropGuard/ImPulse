@@ -6,8 +6,6 @@ pub const QIMGV_FILE_DISPLACE_RESTORE: c_int = 2;
 pub const QIMGV_FILE_TRANSFER_COPY: c_int = 0;
 pub const QIMGV_FILE_TRANSFER_MOVE: c_int = 1;
 pub const QIMGV_FILE_TRANSFER_RENAME: c_int = 2;
-pub const QIMGV_FILE_TRANSFER_LEGACY_COPY_REMOVE_MOVE: c_int = 3;
-pub const QIMGV_FILE_TRANSFER_LEGACY_COPY_TO_DIRECTORY: c_int = 4;
 
 const _: () = {
     assert!(QIMGV_FILE_RESULT_SUCCESS == qimgv_engine::file_ops::SUCCESS);
@@ -48,14 +46,6 @@ const _: () = {
     assert!(QIMGV_FILE_TRANSFER_MOVE == qimgv_engine::file_ops::TransferOperation::Move as c_int);
     assert!(
         QIMGV_FILE_TRANSFER_RENAME == qimgv_engine::file_ops::TransferOperation::Rename as c_int
-    );
-    assert!(
-        QIMGV_FILE_TRANSFER_LEGACY_COPY_REMOVE_MOVE
-            == qimgv_engine::file_ops::TransferOperation::LegacyCopyRemoveMove as c_int
-    );
-    assert!(
-        QIMGV_FILE_TRANSFER_LEGACY_COPY_TO_DIRECTORY
-            == qimgv_engine::file_ops::TransferOperation::LegacyCopyToDirectory as c_int
     );
 };
 
@@ -158,9 +148,11 @@ pub unsafe extern "C" fn qimgv_file_transfer(
             .map_err(|_| QIMGV_ERR_INVALID)?;
         let source = read_path(source)?;
         let destination = read_path(destination)?;
-        let result =
-            qimgv_engine::file_ops::transfer(&source, &destination, operation, overwrite != 0);
-        publish_file_result(callback, user, result);
+        publish_file_result(
+            callback,
+            user,
+            qimgv_engine::file_ops::transfer(&source, &destination, operation, overwrite != 0),
+        );
         Ok(())
     };
     match catch_unwind(AssertUnwindSafe(attempt)) {

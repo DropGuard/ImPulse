@@ -1,3 +1,4 @@
+#include "threadcontracts.h"
 #include "loader.h"
 #include "utils/schedlog.h"
 
@@ -8,6 +9,7 @@ Loader::Loader(WorkerPool &_pool) : m_pool(_pool) {
 }
 
 Loader::~Loader() {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     // submitted jobs are the pool's to destroy: the unstarted ones come back
     // from drain() and die here, running ones the pool destroys on the worker
     // thread when run() returns
@@ -23,10 +25,12 @@ quint64 Loader::currentGeneration(const QString &path) const {
 }
 
 void Loader::invalidate(const QString &path) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     m_generations.insert(path, ++m_nextGeneration);
 }
 
 void Loader::invalidate() {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     clearPool();
     m_baseGeneration = ++m_nextGeneration;
     m_generations.clear();
@@ -82,16 +86,20 @@ void Loader::reloadAsync(const QString &path, bool scaled, const LoadPolicy &pol
     }
     auto job = std::make_unique<LoaderRunnable>(path, scaled, policy, currentGeneration(path));
     // This continuation belongs to the request, even after a later invalidation.
-    connect(job.get(), &LoaderRunnable::finished, this,
-            [path, completion = std::move(completion), result = job->result()]() mutable {
-                auto loaded = result.get();
-                completion(std::move(loaded.image), path, loaded.scaled);
-            });
+    connect(
+        job.get(), &LoaderRunnable::finished, this,
+        [this, path, completion = std::move(completion), result = job->result()]() mutable {
+            ThreadContract::requireOwner(this, "Loader continuation");
+            auto loaded = result.get();
+            completion(std::move(loaded.image), path, loaded.scaled);
+        },
+        Qt::QueuedConnection);
     m_pool.submit(PoolOwner::SaveReload, 2, std::move(job));
 }
 
 void Loader::loadWindow(const QString &target, const QSet<QString> &window, const LoadPolicy &policy,
                         bool decodeTarget) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     auto dropped = m_pool.drain(PoolOwner::Loader);
     std::unique_ptr<LoaderRunnable> promote;
     std::vector<std::unique_ptr<LoaderRunnable>> kept;
@@ -124,6 +132,7 @@ void Loader::resubmit(std::unique_ptr<LoaderRunnable> job, int priority) {
 }
 
 void Loader::doLoadAsync(const QString &path, int priority, bool scaled, const LoadPolicy &policy) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     if(isLoading(path)) {
         qCDebug(lcSchedLoader) << "already loading" << path << (scaled ? "tier-1" : "full");
         return;
@@ -133,18 +142,23 @@ void Loader::doLoadAsync(const QString &path, int priority, bool scaled, const L
     auto job = std::make_unique<LoaderRunnable>(path, scaled, policy, generation);
     // The future outlives the sender, which the pool destroys on the worker.
     // Promotion retains this one connection and its original generation.
-    connect(job.get(), &LoaderRunnable::finished, this, [this, path, generation, result = job->result()]() mutable {
-        auto loaded = result.get();
-        if(generation == currentGeneration(path))
-            onLoadFinished(std::move(loaded.image), path, loaded.scaled);
-        else
-            qCDebug(lcSchedLoader) << "stale result dropped" << path << "generation" << generation << "current"
-                                   << currentGeneration(path);
-    });
+    connect(
+        job.get(), &LoaderRunnable::finished, this,
+        [this, path, generation, result = job->result()]() mutable {
+            ThreadContract::requireOwner(this, "Loader result");
+            auto loaded = result.get();
+            if(generation == currentGeneration(path))
+                onLoadFinished(std::move(loaded.image), path, loaded.scaled);
+            else
+                qCDebug(lcSchedLoader) << "stale result dropped" << path << "generation" << generation << "current"
+                                       << currentGeneration(path);
+        },
+        Qt::QueuedConnection);
     resubmit(std::move(job), priority);
 }
 
 void Loader::onLoadFinished(std::optional<std::shared_ptr<Image>> image, const QString &path, bool scaled) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     // this is where absence stops travelling: loadFinished() only ever fires
     // with an image, and the caller that cannot show one gets loadFailed()
     if(!image)
@@ -154,6 +168,7 @@ void Loader::onLoadFinished(std::optional<std::shared_ptr<Image>> image, const Q
 }
 
 void Loader::clearPool() {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     // drain() is tryTake() for the whole owner: everything still queued comes
     // back and dies with the vector; a job already inside run() stays out
     // there and reports through the queued onLoadFinished like any other

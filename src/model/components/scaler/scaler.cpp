@@ -1,3 +1,4 @@
+#include "threadcontracts.h"
 #include "scaler.h"
 
 /* What this should do in theory:
@@ -10,11 +11,12 @@
 
 Scaler::Scaler(Cache *_cache, WorkerPool &_pool, QObject *parent)
     : QObject(parent), m_pool(_pool), m_buffered(false), m_running(false), m_cache(_cache) {
-    // AutoConnection queues `finished` from a pool thread to this object's
+    // Queued delivery carries `finished` from a pool thread to this object's
     // thread, keeping the state machine and cache access on their owner thread.
 }
 
 Scaler::~Scaler() {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     // Drain queued work and join running work before releasing owner-thread
     // leases. Their tokens never access the cache during destruction.
     m_pool.drain(PoolOwner::Scaler);
@@ -22,7 +24,7 @@ Scaler::~Scaler() {
 }
 
 void Scaler::requestScaled(const ScalerRequest &req) {
-    Q_ASSERT(QThread::currentThread() == thread());
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     if(!m_running) {
         m_bufferedRequest = req;
         m_bufferedLease = m_cache->lease(req.image->filePath());
@@ -39,7 +41,7 @@ void Scaler::requestScaled(const ScalerRequest &req) {
 }
 
 void Scaler::onTaskFinish(const std::shared_ptr<const QImage> &scaled, const ScalerRequest &req) {
-    Q_ASSERT(QThread::currentThread() == thread());
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     m_running = false;
     m_startedLease.reset();
     if(m_buffered) {
@@ -69,9 +71,14 @@ void Scaler::startRequest(const ScalerRequest &req) {
         m_buffered = false;
         m_bufferedLease.reset();
     }
-    auto job = std::make_unique<ScalerRunnable>(req);
-    connect(job.get(), &ScalerRunnable::finished, this, [this, req, result = job->result()]() mutable {
-        onTaskFinish(result.get(), req);
-    });
+    // Image is an owner-side model object; only immutable pixels and values
+    // cross into the worker, never its virtual/lazy accessors.
+    auto job = std::make_unique<ScalerRunnable>(req.image->getImage(), req.size, req.filter, req.smoothUpscaling);
+    connect(
+        job.get(), &ScalerRunnable::finished, this,
+        [this, req, result = job->result()]() mutable {
+            onTaskFinish(result.get(), req);
+        },
+        Qt::QueuedConnection);
     m_pool.submit(PoolOwner::Scaler, 1, std::move(job));
 }
