@@ -560,7 +560,10 @@ TEST_F(TestImageOps, imageLibTransformsFollowTheConventions) {
     // case is a failure rather than a shared misunderstanding of an integer.
     using T = QImageIOHandler::Transformation;
     auto E = [&](T code) {
-        return ImageLib::exifRotated(std::make_unique<const QImage>(src), int(code));
+        auto immutable = ImageLib::exifRotated(std::make_unique<const QImage>(src), int(code));
+        auto mutablePixels = ImageLib::exifRotated(std::make_unique<QImage>(src), int(code));
+        EXPECT_EQ(*mutablePixels, *immutable);
+        return immutable;
     };
     EXPECT_EQ(*E(T::TransformationNone), src);
     EXPECT_EQ(*E(T::TransformationMirror), *ImageLib::flippedH(S()));
@@ -577,6 +580,33 @@ TEST_F(TestImageOps, imageLibTransformsFollowTheConventions) {
     QImage flipThen90 = src.flipped(Qt::Vertical).transformed(QTransform().rotate(90), Qt::SmoothTransformation);
     EXPECT_EQ(*E(T::TransformationFlipAndRotate90), flipThen90);
     EXPECT_EQ(*E(T::TransformationRotate270), *ImageLib::rotated(S(), -90));
+}
+
+TEST_F(TestImageOps, orientationPreservesOwnershipForNoOpAndReturnsAnImageForNullInput) {
+    for(const int orientation : {int(QImageIOHandler::TransformationNone), -1, 8}) {
+        SCOPED_TRACE(orientation);
+        auto mutablePixels = std::make_unique<QImage>(2, 3, QImage::Format_RGB32);
+        mutablePixels->fill(Qt::red);
+        const auto *mutableAddress = mutablePixels.get();
+        auto mutableResult = ImageLib::exifRotated(std::move(mutablePixels), orientation);
+        EXPECT_EQ(mutableResult.get(), mutableAddress);
+        EXPECT_EQ(mutableResult->pixelColor(0, 0), QColor(Qt::red));
+
+        auto immutablePixels = std::make_unique<const QImage>(*mutableResult);
+        const auto *immutableAddress = immutablePixels.get();
+        auto immutableResult = ImageLib::exifRotated(std::move(immutablePixels), orientation);
+        EXPECT_EQ(immutableResult.get(), immutableAddress);
+        EXPECT_EQ(*immutableResult, *mutableResult);
+    }
+    for(int orientation = 0; orientation < 8; ++orientation) {
+        SCOPED_TRACE(orientation);
+        auto mutableResult = ImageLib::exifRotated(std::unique_ptr<QImage>{}, orientation);
+        ASSERT_NE(mutableResult, nullptr);
+        EXPECT_TRUE(mutableResult->isNull());
+        auto immutableResult = ImageLib::exifRotated(std::unique_ptr<const QImage>{}, orientation);
+        ASSERT_NE(immutableResult, nullptr);
+        EXPECT_TRUE(immutableResult->isNull());
+    }
 }
 
 TEST_F(TestImageOps, capturedExifAndPixelsIgnoreAReplacementAndTagsStayCached) {

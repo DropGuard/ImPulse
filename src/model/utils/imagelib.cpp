@@ -1,5 +1,7 @@
 #include "imagelib.h"
 #include "codecadapter.h"
+#include <QImageIOHandler>
+#include <utility>
 
 void ImageLib::recolor(QImage &image, QColor color) {
     QPainter p(&image);
@@ -54,74 +56,43 @@ std::unique_ptr<const QImage> ImageLib::flippedV(const std::shared_ptr<const QIm
     return flippedVRaw(*src);
 }
 //------------------------------------------------------------------------------
-std::unique_ptr<const QImage> ImageLib::exifRotated(std::unique_ptr<const QImage> src, int orientation) {
+namespace {
+// Both ownership forms use Qt's transformation flags, not raw EXIF 1–8.
+// Keep the order of combined operations in one place without copying pixels
+// for a no-op or changing the mutability of the caller's owned image.
+template <typename Image> std::unique_ptr<Image> applyOrientation(std::unique_ptr<Image> src, int orientation) {
     if(!src)
-        // the empty-image answer the old raw-pointer guards used to return
-        return std::make_unique<const QImage>();
+        return std::make_unique<Image>();
+    using T = QImageIOHandler::Transformation;
     switch(orientation) {
-    case 1: {
-        src = ImageLib::flippedHRaw(*src);
-    } break;
-    case 2: {
-        src = ImageLib::flippedVRaw(*src);
-    } break;
-    case 3: {
+    case T::TransformationMirror: src = ImageLib::flippedHRaw(*src); break;
+    case T::TransformationFlip: src = ImageLib::flippedVRaw(*src); break;
+    case T::TransformationRotate180:
         src = ImageLib::flippedHRaw(*src);
         src = ImageLib::flippedVRaw(*src);
-    } break;
-    case 4: {
-        src = ImageLib::rotatedRaw(*src, 90);
-    } break;
-    case 5: {
+        break;
+    case T::TransformationRotate90: src = ImageLib::rotatedRaw(*src, 90); break;
+    case T::TransformationMirrorAndRotate90:
         src = ImageLib::flippedHRaw(*src);
         src = ImageLib::rotatedRaw(*src, 90);
-    } break;
-    case 6: {
+        break;
+    case T::TransformationFlipAndRotate90:
         src = ImageLib::flippedVRaw(*src);
         src = ImageLib::rotatedRaw(*src, 90);
-    } break;
-    case 7: {
-        src = ImageLib::rotatedRaw(*src, -90);
-    } break;
-    default: {
-    } break;
+        break;
+    case T::TransformationRotate270: src = ImageLib::rotatedRaw(*src, -90); break;
+    default: break;
     }
     return src;
 }
-//------------------------------------------------------------------------------
+} // namespace
+
+std::unique_ptr<const QImage> ImageLib::exifRotated(std::unique_ptr<const QImage> src, int orientation) {
+    return applyOrientation(std::move(src), orientation);
+}
+
 std::unique_ptr<QImage> ImageLib::exifRotated(std::unique_ptr<QImage> src, int orientation) {
-    if(!src)
-        // the empty-image answer the old raw-pointer guards used to return
-        return std::make_unique<QImage>();
-    switch(orientation) {
-    case 1: {
-        src = ImageLib::flippedHRaw(*src);
-    } break;
-    case 2: {
-        src = ImageLib::flippedVRaw(*src);
-    } break;
-    case 3: {
-        src = ImageLib::flippedHRaw(*src);
-        src = ImageLib::flippedVRaw(*src);
-    } break;
-    case 4: {
-        src = ImageLib::rotatedRaw(*src, 90);
-    } break;
-    case 5: {
-        src = ImageLib::flippedHRaw(*src);
-        src = ImageLib::rotatedRaw(*src, 90);
-    } break;
-    case 6: {
-        src = ImageLib::flippedVRaw(*src);
-        src = ImageLib::rotatedRaw(*src, 90);
-    } break;
-    case 7: {
-        src = ImageLib::rotatedRaw(*src, -90);
-    } break;
-    default: {
-    } break;
-    }
-    return src;
+    return applyOrientation(std::move(src), orientation);
 }
 //------------------------------------------------------------------------------
 /*
