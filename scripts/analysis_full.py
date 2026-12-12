@@ -32,7 +32,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('build_dir')
     args = parser.parse_args()
-    build = Path(args.build_dir).resolve()
+    # Preserve a caller's symlink spelling. CMake may write that same spelling
+    # into compile_commands.json, and Cppcheck path exclusions/suppressions need
+    # to match the paths used by those compiler arguments.
+    build = Path(os.path.abspath(args.build_dir))
     report_path = build / 'analysis' / 'full-report.json'
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text('{"status":"running","entry":"analysis_full"}\n', encoding='utf-8')

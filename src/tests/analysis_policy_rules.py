@@ -169,8 +169,10 @@ check(needs is not None and {'build-test', 'windows'} <= {name.strip() for name 
 entry = read('scripts/analysis_full.py')
 check("'--profile', 'full', '--gate', '--no-cache', '--show-sites'" in entry
       and "parser.add_argument('build_dir')" in entry
+      and 'Path(os.path.abspath(args.build_dir))' in entry
+      and 'Path(args.build_dir).resolve()' not in entry
       and '--files' not in entry and "parser.add_argument('--" not in entry,
-      'formal entry must accept only a build directory and fix full/no-cache/all-source semantics')
+      'formal entry must preserve build path aliases and fix full/no-cache/all-source semantics')
 resources = read('cmake/CheckResources.cmake')
 check('scripts/check_resources.py' in resources and 'CMAKE_JOB_POOL_COMPILE' in resources
       and 'CMAKE_AUTOGEN_PARALLEL 1' in resources,

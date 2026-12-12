@@ -25,58 +25,39 @@ sudo apt install build-essential cmake ninja-build libgl1-mesa-dev libxkbcommon-
                  libopencv-dev libexiv2-dev libmpv-dev libgtest-dev libgmock-dev
 ```
 
-The `linux`, `dev-linux`, `asan` and `miri` presets use the official
-[LLVM 23.1.7 Linux X64 release](https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.7)
-at `$HOME/.local/share/toolchains/llvm-23.1.7`. Install the complete release on
-Linux x86-64 with glibc ≥ 2.34 and the system libstdc++/zlib runtime
-(Ubuntu 26.04 is the CI baseline):
+The `linux`, `dev-linux`, `asan` and `miri` presets use the distro's modular
+LLVM 21 packages (Ubuntu 26.04 is the CI baseline). Install only the compiler,
+compiler-rt, LLVM tools and analysis tools with their required dependencies:
 
 ```bash
-sudo apt install curl ca-certificates xz-utils gh clang-format-21 clang-tidy-21 clazy cppcheck
+sudo apt install --no-install-recommends clang-21 libclang-rt-21-dev llvm-21 \
+                 clang-format-21 clang-tidy-21 clazy cppcheck
 sudo ln -sf /usr/bin/clang-format-21 /usr/local/bin/clang-format
 sudo ln -sf /usr/bin/clang-tidy-21 /usr/local/bin/clang-tidy
-# gh must support `attestation verify`, including --source-ref and --signer-workflow.
-# If the distro CLI is too old, use the official CLI release shown below first.
-gh attestation verify --help
-bash scripts/install-llvm-release.sh
+bash scripts/record-linux-toolchain.sh
 ```
 
-For an older distro CLI, install a verified official CLI in a separate user path
-and use it only for the installer (no shell configuration change is required):
+The presets select `/usr/lib/llvm-21/bin/clang` and `clang++`; `llvm-21` supplies
+`llvm-symbolizer` beside them for sanitizer reports. compiler-rt must come from
+the same distro version as Clang. Clazy's plugin and clang-tidy must share their
+LLVM ABI; the Ubuntu 26.04 Clazy package uses LLVM 21. Check the unversioned
+`clang-format` and `clang-tidy` commands resolve to 21. This preserves the existing
+analysis rules without installing the complete upstream LLVM SDK, Flang or MLIR.
+The build does not require lld or LLVM development/static libraries.
 
-```bash
-mkdir -p "$HOME/.local/share/toolchains"
-cli_download=$(mktemp -d)
-cli_root=$(mktemp -d "$HOME/.local/share/toolchains/gh-2.107.0.XXXXXX")
-curl -fL --retry 3 https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_amd64.tar.gz -o "$cli_download/gh.tar.gz"
-echo "3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270  $cli_download/gh.tar.gz" | sha256sum --check &&
-tar -xzf "$cli_download/gh.tar.gz" -C "$cli_root" --strip-components=1 &&
-PATH="$cli_root/bin:$PATH" bash scripts/install-llvm-release.sh
-rm -rf "$cli_download"
-```
-
-The installer downloads the official archive and its attestation into a separate
-temporary directory, checks the pinned SHA256, and verifies the LLVM repository,
-release tag and signing workflow with GitHub CLI before extraction. It installs
-into a new directory without sudo and saves verification and compiler/runtime
-evidence there. An existing destination is rejected. Update the explicit release,
-checksum and preset paths together when adopting a newer official release.
-apt.llvm.org branch snapshots are not this toolchain.
-
-Presets select the absolute `bin/clang` and `bin/clang++` paths. Do not prepend
-this release's `bin` to PATH: clang-format and clang-tidy must remain at 21 with
-the existing Clazy analysis baseline. Check `clang-format --version` and
-`clang-tidy --version`; both unversioned commands must resolve to 21. Local paths
-can be overridden in `CMakeUserPresets.json` or on the CMake command line.
-Coverage and AppImage retain their explicit GCC toolchains.
+CI records package versions, compiler/resource paths and the ASan runtime hash
+with `record-linux-toolchain.sh`. Linux and MSYS2 Windows each use their native
+package ecosystem; they do not need the same Clang patch version. Another local
+compiler can be selected in ignored `CMakeUserPresets.json` or on the CMake
+command line. Coverage and AppImage retain their explicit GCC toolchains.
+The optional `install-llvm-release.sh` remains available for verified upstream
+release experiments; normal builds and CI do not download that full archive.
 
 After replacing a compiler, configure each affected existing tree with
 `cmake --preset linux --fresh` (or `dev-linux`, `asan`, `miri`) before building.
 This clears compiler and symbolizer detection from previous installations.
-Sanitizers require `llvm-symbolizer` beside the selected compiler and rediscover
-it on configure. Keep compiler-rt from the same verified release; do not replace
-it with `LD_PRELOAD`, `-resource-dir` or a distro runtime. CI retains archive
-provenance, compiler version, resource directory and ASan runtime hash.
+Keep compiler-rt paired with the selected compiler; do not substitute a runtime
+with `LD_PRELOAD` or `-resource-dir`.
 
 ### Windows: MSYS2 CLANG64
 
