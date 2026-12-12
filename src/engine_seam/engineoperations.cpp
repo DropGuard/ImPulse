@@ -26,8 +26,8 @@ void requireSpan(const std::uint8_t *data, std::size_t size) noexcept {
         std::abort(); // Rust violated the borrowed-span protocol; no recovery.
 }
 struct FileDelivery {
-    EngineSeam::FileSink sink;
-    void *context;
+    EngineSeam::FileSink sink = nullptr;
+    void *context = nullptr;
     bool received = false;
 };
 extern "C" void receive(void *opaque, int code, int nativeError, const uint8_t *detail, size_t detailLength,
@@ -55,8 +55,8 @@ FileDelivery delivery(EngineSeam::FileSink sink, void *context) noexcept {
     return {sink, context};
 }
 struct TextDelivery {
-    EngineSeam::TextSink sink;
-    void *context;
+    EngineSeam::TextSink sink = nullptr;
+    void *context = nullptr;
 };
 extern "C" void receiveText(void *opaque, const uint8_t *key, size_t keyLength, const uint8_t *value,
                             size_t valueLength) noexcept {

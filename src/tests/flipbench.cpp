@@ -94,7 +94,7 @@ QImage fixtureImage(QSize size) {
         for(int x = 0; x < size.width(); ++x) {
             const unsigned int tile = (unsigned(x / 16) * 2654435761U) ^ (unsigned(y / 16) * 2246822519U);
             row[x] = qRgb((x * 180 / size.width() + (tile & 63U)) % 256,
-                          (y * 180 / size.height() + ((tile >> 8) & 63U)) % 256, 70 + ((tile >> 16) & 127U));
+                          (y * 180 / size.height() + ((tile >> 8U) & 63U)) % 256, 70 + ((tile >> 16U) & 127U));
         }
     }
     QPainter painter(&image);

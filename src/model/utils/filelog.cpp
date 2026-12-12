@@ -42,8 +42,8 @@ void pruneOldSessions(const QString &dir, int keep) {
 }
 
 struct SessionLog::Impl {
-    qint64 limit;
-    int parts;
+    qint64 limit = 0;
+    int parts = 0;
     QString error;
     std::unique_ptr<spdlog::logger> logger;
 };
