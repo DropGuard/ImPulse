@@ -37,6 +37,7 @@ jobs:
     runs-on: windows-latest
     env:
       LINT_PROFILE: full
+      QIMGV_EXIT_DIAGNOSTICS: ${{ github.workspace }}/build/windows-clang64/exit-diagnostics
     defaults:
       run:
         shell: msys2 {0}
@@ -87,6 +88,7 @@ jobs:
             mingw-w64-clang-x86_64-llvm-tools
             mingw-w64-clang-x86_64-clazy
             mingw-w64-clang-x86_64-ccache
+            mingw-w64-clang-x86_64-gdb
       - name: locate ccache directory
         id: ccache-directory
         run: |
@@ -137,6 +139,13 @@ jobs:
             rustc -vV
             cargo --version
             python --version
+            gdb --version
+            printf 'Key runtime DLL paths:\n'
+            find /clang64/bin -maxdepth 1 \( -name 'Qt6Core.dll' -o -name 'Qt6Gui.dll' -o -name 'Qt6Widgets.dll' -o -name 'libc++.dll' -o -name 'libwinpthread-1.dll' \) -print
+            uname -a
+            cmd //c ver
+            printf 'CPU/concurrency: %s\n' "$(nproc)"
+            printf 'Image: %s %s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
           } > build/windows-clang64/dist/windows-build-environment.txt
       - name: configure
         run: |
@@ -146,6 +155,20 @@ jobs:
             -DQIMGV_PACKAGE_NATIVE_TEST=ON
       - name: build, suites and gates
         run: cmake --build --preset check-windows-clang64 --parallel "$(nproc)"
+      - name: record configured test commands and environments
+        if: always()
+        run: ctest --test-dir build/windows-clang64 --show-only=json-v1 > build/windows-clang64/dist/test-inventory.json
+      - name: upload test exit diagnostics and environment
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-test-exit-diagnostics
+          path: |
+            build/windows-clang64/exit-diagnostics/
+            build/windows-clang64/dist/windows-build-environment.txt
+            build/windows-clang64/dist/test-inventory.json
+            build/windows-clang64/Testing/Temporary/
+          if-no-files-found: warn
       - name: locate or install the Inno Setup compiler
         shell: pwsh
         run: |

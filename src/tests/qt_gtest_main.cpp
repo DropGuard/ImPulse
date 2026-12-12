@@ -11,9 +11,13 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdio>
+#include <memory>
+
 int main(int argc, char **argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
-    QApplication app(argc, argv);
+    const bool diagnose = qEnvironmentVariableIsSet("QIMGV_EXIT_DIAGNOSTICS");
+    auto app = std::make_unique<QApplication>(argc, argv);
     // The scheduling trail (utils/schedlog.h), on in every test, with process
     // time and thread id: a case that fails once already holds the order of
     // its decisions in its own output, so the first failure is diagnosable and
@@ -24,5 +28,15 @@ int main(int argc, char **argv) {
     QLoggingCategory::setFilterRules(QStringLiteral("qimgv.sched.*.debug=true"));
     qSetMessagePattern(QStringLiteral("%{time process} t%{threadid} %{if-category}%{category}: %{endif}%{message}"));
     ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
+    const int result = RUN_ALL_TESTS();
+    if(diagnose) {
+        std::fputs("EXIT_DIAGNOSTIC tests_returned\nEXIT_DIAGNOSTIC application_destructor_begin\n", stderr);
+        std::fflush(stderr);
+    }
+    app.reset();
+    if(diagnose) {
+        std::fputs("EXIT_DIAGNOSTIC application_destructor_complete\n", stderr);
+        std::fflush(stderr);
+    }
+    return result;
 }
