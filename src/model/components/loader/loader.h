@@ -46,7 +46,9 @@ class Loader : public QObject {
     // UI-thread result invalidation only: neither overload waits for a decode
     // or discards a request-bound completion. The whole-loader form also drops
     // ordinary queued work and releases the previous directory's path table.
-    void invalidate(const QString &path);
+    // Returns whether this generation still owns an ordinary result, including
+    // one already posted for delivery. Callers may replace invalidated work.
+    bool invalidate(const QString &path);
     void invalidate();
     void clearTasks();
     bool isBusy() const;
@@ -59,6 +61,9 @@ class Loader : public QObject {
     quint64 m_nextGeneration = 0;
     quint64 m_baseGeneration = 0;
     QHash<QString, quint64> m_generations;
+    // The queued connection owns its token until delivery or queue pruning.
+    // Weak observation distinguishes outstanding work from an evicted cache.
+    QHash<QString, std::weak_ptr<const quint64>> m_pendingResults;
     quint64 currentGeneration(const QString &path) const;
     void clearPool();
     // Both fresh and drained ordinary jobs use current-generation pool records

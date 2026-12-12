@@ -444,6 +444,90 @@ TEST_F(TestDecode, aDirectoryEpochInvalidatesAlreadyPostedLoaderResults) {
     EXPECT_EQ(finished.at(0).at(1).toString(), path);
 }
 
+// Apply the engine publication before processing the decode's posted result.
+// Even a replacement row with the same path and stamp retires the old job;
+// path equality alone must not repopulate a removed or replaced cache entry.
+TEST_F(TestDecode, aDisplacedSourceRowRejectsPostedPixelsBeforePublication) {
+    for(bool replaced : {false, true}) {
+        SCOPED_TRACE(replaced);
+        resetFixture();
+        const QString path = m_fixtureDir + "/displaced.png";
+        ASSERT_TRUE(writeBigImage(path, "png", QSize(16, 8)));
+        WorkerPool pool(1);
+        DirectoryModel model(pool, m_bridge);
+        ASSERT_TRUE(model.setDirectory(m_fixtureDir));
+        ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(path) && model.listing().isSettled(), 10000);
+        QSignalBlocker notifications(&m_bridge);
+        EngineBridge::Snapshot snapshot;
+        ASSERT_TRUE(m_bridge.readSnapshot(snapshot));
+        QSignalSpy ready(&model, &DirectoryModel::imageReady);
+        QSignalSpy failed(&model, &DirectoryModel::loadFailed);
+        model.loadFocused(path, true, false);
+        pool.waitForOwner(PoolOwner::Loader);
+        ASSERT_EQ(ready.count(), 0);
+        ASSERT_TRUE(model.loaderBusy());
+        auto row = std::find_if(snapshot.files.begin(), snapshot.files.end(), [&path](const auto &entry) {
+            return entry.path == path;
+        });
+        ASSERT_NE(row, snapshot.files.end());
+        const auto oldId = row->id;
+        if(replaced) {
+            quint64 nextId = 1;
+            for(const auto &entry : snapshot.files)
+                nextId = std::max(nextId, entry.id + 1);
+            for(const auto &entry : snapshot.dirs)
+                nextId = std::max(nextId, entry.id + 1);
+            row->id = nextId;
+        } else {
+            snapshot.files.erase(row);
+        }
+        ++snapshot.revision;
+        DirectoryManagerTestPeer::publish(model.listing(), std::move(snapshot));
+        EXPECT_NE(model.listing().fileEntryAt(model.listing().indexOfFile(path)).id, oldId);
+        ASSERT_TRY_TRUE_TIMEOUT(!model.loaderBusy(), 10000);
+        EXPECT_EQ(ready.count(), 0);
+        EXPECT_EQ(failed.count(), 0);
+        EXPECT_FALSE(model.cachedImage(path));
+    }
+}
+
+TEST_F(TestDecode, anObservedContentRevisionRetiresPostedPixelsEvenWhenTheTimestampIsUnchanged) {
+    resetFixture();
+    const QString path = m_fixtureDir + "/same-stamp.png";
+    ASSERT_TRUE(writeBigImage(path, "png", QSize(16, 8)));
+    const QDateTime modified = QFileInfo(path).lastModified();
+    WorkerPool pool(1);
+    DirectoryModel model(pool, m_bridge);
+    ASSERT_TRUE(model.setDirectory(m_fixtureDir));
+    ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(path) && model.listing().isSettled(), 10000);
+    QSignalBlocker notifications(&m_bridge);
+    EngineBridge::Snapshot snapshot;
+    ASSERT_TRUE(m_bridge.readSnapshot(snapshot));
+    QSignalSpy ready(&model, &DirectoryModel::imageReady);
+    model.loadFocused(path, true, false);
+    pool.waitForOwner(PoolOwner::Loader);
+    ASSERT_EQ(ready.count(), 0);
+    ASSERT_TRUE(writeBigImage(path, "png", QSize(20, 10)));
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::ReadWrite));
+    ASSERT_TRUE(file.setFileTime(modified, QFileDevice::FileModificationTime));
+    file.close();
+    ASSERT_EQ(QFileInfo(path).lastModified(), modified);
+    auto row = std::find_if(snapshot.files.begin(), snapshot.files.end(), [&path](const auto &entry) {
+        return entry.path == path;
+    });
+    ASSERT_NE(row, snapshot.files.end());
+    ++row->contentRevision;
+    row->size = static_cast<quint64>(QFileInfo(path).size());
+    ++snapshot.revision;
+    DirectoryManagerTestPeer::publish(model.listing(), std::move(snapshot));
+    ASSERT_TRY_TRUE_TIMEOUT(ready.count() == 1 && !model.loaderBusy(), 10000);
+    ASSERT_EQ(ready.count(), 1);
+    EXPECT_EQ(spyImage(ready, 0)->size(), QSize(20, 10));
+    ASSERT_TRUE(model.cachedImage(path));
+    EXPECT_EQ(model.cachedImage(path)->size(), QSize(20, 10));
+}
+
 TEST_F(TestDecode, cachedFullImageReflipsWithoutRedecoding) {
     resetFixture();
     const QSize screen = offscreenScreenPixels();

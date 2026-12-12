@@ -24,9 +24,12 @@ quint64 Loader::currentGeneration(const QString &path) const {
     return m_generations.value(path, m_baseGeneration);
 }
 
-void Loader::invalidate(const QString &path) {
+bool Loader::invalidate(const QString &path) {
     ThreadContract::requireOwner(this, Q_FUNC_INFO);
+    const auto pending = m_pendingResults.value(path).lock();
+    const bool outstanding = pending && *pending == currentGeneration(path);
     m_generations.insert(path, ++m_nextGeneration);
+    return outstanding;
 }
 
 void Loader::invalidate() {
@@ -34,6 +37,7 @@ void Loader::invalidate() {
     clearPool();
     m_baseGeneration = ++m_nextGeneration;
     m_generations.clear();
+    m_pendingResults.clear();
 }
 
 void Loader::clearTasks() {
@@ -140,17 +144,21 @@ void Loader::doLoadAsync(const QString &path, int priority, bool scaled, const L
 
     const auto generation = currentGeneration(path);
     auto job = std::make_unique<LoaderRunnable>(path, scaled, policy, generation);
+    auto token = m_pendingResults.value(path).lock();
+    if(!token || *token != generation)
+        token = std::make_shared<const quint64>(generation);
+    m_pendingResults.insert(path, token);
     // The future outlives the sender, which the pool destroys on the worker.
     // Promotion retains this one connection and its original generation.
     connect(
         job.get(), &LoaderRunnable::finished, this,
-        [this, path, generation, result = job->result()]() mutable {
+        [this, path, token, result = job->result()]() mutable {
             ThreadContract::requireOwner(this, "Loader result");
             auto loaded = result.get();
-            if(generation == currentGeneration(path))
+            if(*token == currentGeneration(path))
                 onLoadFinished(std::move(loaded.image), path, loaded.scaled);
             else
-                qCDebug(lcSchedLoader) << "stale result dropped" << path << "generation" << generation << "current"
+                qCDebug(lcSchedLoader) << "stale result dropped" << path << "generation" << *token << "current"
                                        << currentGeneration(path);
         },
         Qt::QueuedConnection);

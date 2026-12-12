@@ -416,8 +416,15 @@ void DirectoryModel::onFilesChanged(const ListingFileChanges &changes) {
     }
     if(detached)
         emit editDraftDetached();
-    for(const auto &path : changes.contentChanged)
+    for(const auto &path : changes.contentChanged) {
+        // An observed content revision retires ordinary results even when
+        // the source kept its timestamp. Request-bound reloads own their
+        // separate continuation and are not discarded by invalidation.
+        const bool pending = m_loader.invalidate(path);
+        if(pending && !m_cache.contains(path) && !editedImageAt(path) && !redisplayHeld(path))
+            m_loader.loadAsync(path, captureLoadPolicy());
         onFileModified(path);
+    }
     emit filesReconciled(changes);
 }
 

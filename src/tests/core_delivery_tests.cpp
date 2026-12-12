@@ -544,6 +544,132 @@ TEST_F(TestCoreDelivery, aReloadForACompletingOrFailingAfterSwitchToBDoesNotTouc
     EXPECT_EQ(m_overlays.errorCalls, errorBaseline);
 }
 
+// Ordinary navigation also leaves completed decodes queued for UI delivery.
+// Keep that delivery posted while B becomes current: a valid A result belongs
+// in the cache, whereas neither its pixels nor its failure belongs on B.
+TEST_F(TestCoreDelivery, postedOrdinaryResultsForADoNotDisturbBAndValidPixelsRemainCached) {
+    for(bool succeeds : {true, false}) {
+        SCOPED_TRACE(succeeds);
+        WorkerPool pool(1);
+        PixelRecordingView view;
+        ManualScheduler scheduler;
+        Core::Deps deps = headlessDeps();
+        deps.pool = &pool;
+        deps.view = &view;
+        deps.scheduler = &scheduler;
+        Core core(deps);
+        const QString dir = uniqueDir(succeeds ? "ordinary-success" : "ordinary-failure");
+        const QString a = QDir(dir).filePath("a.png");
+        const QString b = QDir(dir).filePath("b.png");
+        ASSERT_TRUE(writeSolidImage(a, Qt::red));
+        ASSERT_TRUE(writeSolidImage(b, Qt::blue));
+        auto model = core.directoryModel();
+        ASSERT_TRUE(model->setDirectory(dir));
+        ASSERT_TRY_TRUE_TIMEOUT(model->listing().containsFile(a) && model->listing().containsFile(b) &&
+                                    model->listing().isSettled(),
+                                10000);
+        model->load(b, false);
+        ASSERT_TRY_TRUE_TIMEOUT(model->cachedImage(b) && !model->loaderBusy(), 10000);
+        if(!succeeds) {
+            QFile broken(a);
+            ASSERT_TRUE(broken.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            ASSERT_GT(broken.write("not an image"), 0);
+        }
+        ASSERT_TRUE(core.loadPath(a));
+        pool.waitForOwner(PoolOwner::Loader);
+        ASSERT_TRUE(view.displayedColors.isEmpty()) << "A's delivery must still be posted";
+        ASSERT_TRUE(core.loadPath(b));
+        ASSERT_EQ(core.currentFilePath(), b);
+        ASSERT_EQ(view.displayedColors.size(), 1);
+        ASSERT_EQ(view.displayedColors.constLast(), QColor(Qt::blue));
+        const int closed = view.closeImageCalls;
+        const int messages = m_overlays.messageCalls;
+        const int errors = m_overlays.errorCalls;
+        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+        EXPECT_EQ(view.displayedColors.size(), 1);
+        EXPECT_EQ(view.closeImageCalls, closed);
+        EXPECT_EQ(m_overlays.messageCalls, messages);
+        EXPECT_EQ(m_overlays.errorCalls, errors);
+        EXPECT_EQ(bool(model->cachedImage(a)), succeeds);
+        if(succeeds)
+            EXPECT_EQ(model->cachedImage(a)->getImage()->pixelColor(0, 0), QColor(Qt::red));
+    }
+}
+
+TEST_F(TestCoreDelivery, switchingDirectoriesRejectsPostedOrdinaryPixelsBeforeCacheAndViewDelivery) {
+    WorkerPool pool(1);
+    PixelRecordingView view;
+    ManualScheduler scheduler;
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    deps.view = &view;
+    deps.scheduler = &scheduler;
+    Core core(deps);
+    const QString first = uniqueDir("posted-first");
+    const QString second = uniqueDir("posted-second");
+    const QString a = QDir(first).filePath("a.png");
+    const QString b = QDir(second).filePath("b.png");
+    ASSERT_TRUE(writeSolidImage(a, Qt::red));
+    ASSERT_TRUE(writeSolidImage(b, Qt::blue));
+    auto model = core.directoryModel();
+    ASSERT_TRUE(model->setDirectory(first));
+    ASSERT_TRY_TRUE_TIMEOUT(model->listing().containsFile(a) && model->listing().isSettled(), 10000);
+    ASSERT_TRUE(core.loadPath(a));
+    pool.waitForOwner(PoolOwner::Loader);
+    ASSERT_TRUE(view.displayedColors.isEmpty());
+    QSignalSpy ready(model.get(), &DirectoryModel::imageReady);
+    ASSERT_TRUE(core.loadPath(b));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && core.currentFilePath() == b, 10000);
+    ASSERT_EQ(view.displayedColors.size(), 1);
+    EXPECT_EQ(view.displayedColors.constLast(), QColor(Qt::blue));
+    EXPECT_FALSE(model->cachedImage(a)) << "the retired directory repopulated the cache";
+    ASSERT_EQ(ready.count(), 1);
+    EXPECT_EQ(ready.at(0).at(1).toString(), b);
+}
+
+TEST_F(TestCoreDelivery, anObservedSameTimestampRevisionReplacesPostedPixelsBeforeTheViewSeesThem) {
+    WorkerPool pool(1);
+    EngineBridge bridge;
+    PixelRecordingView view;
+    ManualScheduler scheduler;
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    deps.bridge = &bridge;
+    deps.view = &view;
+    deps.scheduler = &scheduler;
+    Core core(deps);
+    const QString dir = uniqueDir("posted-revision");
+    const QString path = QDir(dir).filePath("a.png");
+    ASSERT_TRUE(writeSolidImage(path, Qt::red));
+    const QDateTime modified = QFileInfo(path).lastModified();
+    auto model = core.directoryModel();
+    ASSERT_TRUE(model->setDirectory(dir));
+    ASSERT_TRY_TRUE_TIMEOUT(model->listing().containsFile(path) && model->listing().isSettled(), 10000);
+    QSignalBlocker notifications(&bridge);
+    EngineBridge::Snapshot snapshot;
+    ASSERT_TRUE(bridge.readSnapshot(snapshot));
+    ASSERT_TRUE(core.loadPath(path));
+    pool.waitForOwner(PoolOwner::Loader);
+    ASSERT_TRUE(view.displayedColors.isEmpty());
+    ASSERT_TRUE(writeSolidImage(path, Qt::blue, QSize(20, 10)));
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::ReadWrite));
+    ASSERT_TRUE(file.setFileTime(modified, QFileDevice::FileModificationTime));
+    file.close();
+    ASSERT_EQ(QFileInfo(path).lastModified(), modified);
+    ASSERT_EQ(snapshot.files.size(), 1u);
+    ++snapshot.files.front().contentRevision;
+    snapshot.files.front().size = static_cast<quint64>(QFileInfo(path).size());
+    ++snapshot.revision;
+    DirectoryManagerTestPeer::publish(model->listing(), std::move(snapshot));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    ASSERT_EQ(view.displayedColors.size(), 1);
+    EXPECT_EQ(view.displayedColors.constLast(), QColor(Qt::blue));
+    EXPECT_EQ(view.lastImageSize, QSize(20, 10));
+    ASSERT_TRUE(model->cachedImage(path));
+    EXPECT_EQ(model->cachedImage(path)->size(), QSize(20, 10));
+}
+
 // The reload-switch case above pins the tracked reload; this pins the leg that
 // flaked: an ordinary load for an already-displayed file. Navigating to a
 // cached file clears framePending with the cache frame, and the upgrade decode
