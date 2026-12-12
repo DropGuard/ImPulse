@@ -123,7 +123,20 @@ def execute(cmd, cwd, timeout=1800):
 
 
 def run_status(cmd, cwd):
-    stdout, stderr, status = execute(cmd, cwd)
+    # MSYS2 Clazy converts its narrow argv using the system code page. LLVM's
+    # response-file reader accepts UTF-8 without that lossy conversion.
+    if os.name == 'nt' and os.path.basename(cmd[0]).lower() == 'clazy-standalone.exe' and any(
+            not arg.isascii() for arg in cmd[1:]):
+        with tempfile.TemporaryDirectory(prefix='impulse-clazy-') as tmp:
+            response = os.path.join(tmp, 'arguments.rsp')
+            with open(response, 'w', encoding='utf-8') as stream:
+                for arg in cmd[1:]:
+                    stream.write('"' + arg.replace('\\', '\\\\').replace('"', '\\"') + '"\n')
+            # A relative response filename also works when TEMP itself is
+            # non-ASCII; CreateProcess accepts the working directory as UTF-16.
+            stdout, stderr, status = execute([cmd[0], '@arguments.rsp'], tmp)
+    else:
+        stdout, stderr, status = execute(cmd, cwd)
     out = stdout + stderr
     # Clazy can return zero for driver errors before a TU is parsed. A printed
     # frontend error is never a successful verdict (or cacheable output).
@@ -301,6 +314,35 @@ def cppcheck_cache(srcs, cmd, probe, cleanup):
         return []
 
 
+def cppcheck_executable(srcs, cleanup):
+    executable = resolve('cppcheck')
+    if os.name != 'nt' or all(path.isascii() for path in
+            [BUILD, *(e['file'] for e in srcs), *(e['directory'] for e in srcs),
+             *(arg for e in srcs for arg in e['argv'])]):
+        return executable
+    # Cppcheck uses narrow file I/O even for UTF-8 compilation databases.
+    # Keep the installed tool untouched and preserve its relocatable MSYS2
+    # bin/../share/cppcheck layout (including the implicit std.cfg lookup).
+    models = os.path.join(os.path.dirname(os.path.dirname(executable)), 'share', 'cppcheck')
+    if not os.path.isfile(os.path.join(models, 'cfg', 'std.cfg')):
+        raise ValueError('cannot deploy UTF-8 cppcheck: missing share/cppcheck/cfg/std.cfg beside ' + executable)
+    directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix='impulse-cppcheck-utf8-'))
+    binary = os.path.join(directory, 'bin', 'cppcheck.exe')
+    os.makedirs(os.path.dirname(binary))
+    shutil.copy2(executable, binary)
+    shutil.copytree(models, os.path.join(directory, 'share', 'cppcheck'))
+    with open(binary + '.manifest', 'w', encoding='utf-8') as stream:
+        stream.write('''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+ <assemblyIdentity type="win32" name="ImPulse.Lint.Cppcheck" version="1.0.0.0"/>
+ <application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings>
+  <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+ </windowsSettings></application>
+</assembly>
+''')
+    return binary
+
+
 def cppcheck_counts(srcs):
     # Use a filtered native database rather than hand-built compiler flags.
     # Generated moc TUs are excluded consistently from every analyzer.
@@ -314,7 +356,7 @@ def cppcheck_counts(srcs):
             json.dump(kept, f)
         # Preserve the default configuration search despite per-command -D.
         # Project sanitizer guards also test GCC's macros, covering both arms.
-        cmd = [resolve('cppcheck'), '--project=' + db, '--library=qt,googletest',
+        cmd = [cppcheck_executable(srcs, cleanup), '--project=' + db, '--library=qt,googletest',
                '--max-configs=12',
                '--suppress=missingIncludeSystem', '--enable=warning,performance,portability',
                '--inline-suppr', '--xml', '--xml-version=2']

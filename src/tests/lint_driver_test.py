@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Every invocation must measure current inputs and reject incomplete verdicts.
-import json, os, re, shlex, shutil, subprocess, sys, tempfile
+import ctypes, json, os, re, shlex, shutil, subprocess, sys, tempfile
 import xml.etree.ElementTree as ET
 
 LINT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'scripts', 'lint.py')
@@ -9,6 +9,23 @@ for tool in ('c++', 'clazy-standalone', 'clang-tidy', 'cppcheck'):
     if not shutil.which(tool):
         print(f'{tool} not installed — lint driver test skipped')
         sys.exit(77)
+
+# Record the interpreter actually selected by CTest, rather than assuming the
+# shell's `python` is the same interpreter. ASCII JSON survives inherited pipes.
+evidence = {'python': sys.executable, 'python_version': sys.version,
+            'platform': sys.platform, 'unicode_clang_mode': 'standalone',
+            'tools': {tool: shutil.which(tool)
+                      for tool in ('c++', 'clazy-standalone', 'clang-tidy', 'cppcheck')}}
+evidence['tool_versions'] = {}
+for tool, executable in evidence['tools'].items():
+    version = subprocess.run([executable, '--version'], capture_output=True,
+                             text=True, encoding='utf-8', errors='replace')
+    evidence['tool_versions'][tool] = {'exit': version.returncode,
+                                      'output': (version.stdout + version.stderr).strip()}
+if os.name == 'nt':
+    evidence['active_code_page'] = ctypes.windll.kernel32.GetACP()
+    evidence['oem_code_page'] = ctypes.windll.kernel32.GetOEMCP()
+print('lint driver environment: ' + json.dumps(evidence, ensure_ascii=True), flush=True)
 
 failures = []
 CHILD_ENV = dict(os.environ, PYTHONIOENCODING='utf-8', LINT_JOBS='1')
@@ -138,9 +155,9 @@ with tempfile.TemporaryDirectory(prefix='lint-driver-') as tmp:
 
     # Redirected reports and progress must keep real Unicode paths even when
     # the caller forces Python's inherited pipe encoding to ASCII.
-    unicode_build = os.path.join(tmp, 'unicode-路径')
+    unicode_build = os.path.join(tmp, 'unicode 路径')
     os.makedirs(unicode_build)
-    unicode_path = os.path.join(unicode_build, '源.cpp')
+    unicode_path = os.path.join(unicode_build, '源 file.cpp')
     write(unicode_path, 'class NamingFixture { int value = 1; public: int get() const { return value; } };\n')
     write(os.path.join(unicode_build, 'compile_commands.json'), json.dumps([
         {'directory': unicode_build, 'file': unicode_path,
@@ -156,41 +173,16 @@ with tempfile.TemporaryDirectory(prefix='lint-driver-') as tmp:
           f'inherited pipe encoding must not change findings or incomplete verdicts:\n'
           f'UTF-8:\n{control.stdout}\nASCII:\n{encoded.stdout}')
 
-    # MSYS2 Clazy's CP936 narrow argv can be misread as UTF-8 independently
-    # of Python's pipe encoding. Only this exact, independently reproduced
-    # missing-source diagnostic permits testing the fail-closed result instead.
-    mangled_path = unicode_path.replace('\\', '/').replace('路径', '·<0xBE><0xB6>').replace('源', 'Դ')
-    clazy_error = f"error: no such file or directory: '{mangled_path}'"
-    clazy_failure = re.search(
-        rf'^   UNFINISHED clazy: (.+) exited 1, so it produced no verdict — {re.escape(clazy_error)}$',
-        control.stdout, re.M)
-    windows_path_limit = (os.name == 'nt' and control.returncode == 1 and clazy_failure is not None
-                          and os.path.abspath(os.path.join(ROOT, clazy_failure[1])) == unicode_path)
-    control_tools = re.findall(r'^   UNFINISHED (\S+):', control.stdout, re.M)
     for encoding, report in unicode_runs.items():
         check(f'build dir {unicode_build},' in report.stdout and f'{unicode_path}:1' in report.stdout,
               f'{encoding}: redirected reports must retain UTF-8 build and finding paths:\n{report.stdout}')
         for tool in ('clazy', 'clang-tidy'):
             check(any(line.startswith(f'lint: {tool} progress=1/1 ')
-                      and line.endswith(os.path.join('unicode-路径', '源.cpp'))
+                      and line.endswith(os.path.join('unicode 路径', '源 file.cpp'))
                       for line in report.stderr.splitlines()),
                   f'{encoding}: {tool} progress must retain the UTF-8 source path:\n{report.stderr}')
-        if windows_path_limit:
-            tools = re.findall(r'^   UNFINISHED (\S+):', report.stdout, re.M)
-            check(report.returncode == 1 and tools == control_tools
-                  and {'clazy'} <= set(tools) <= {'clazy', 'cppcheck'} and len(tools) == len(set(tools)),
-                  f'{encoding}: unsupported Unicode paths must fail closed for the same tools:\n'
-                  f'{report.stdout}{report.stderr}')
-            unfinished(report, ('clazy',), 1, (os.path.join('unicode-路径', '源.cpp'),))
-            check(f'lint: clazy: {clazy_failure[1]} exited 1 — {clazy_error}' in report.stderr.splitlines(),
-                  f'{encoding}: Clazy must report the proven narrow-argv path failure:\n{report.stderr}')
-            if 'cppcheck' in tools:
-                check('   UNFINISHED cppcheck: cppcheck did not scan the whole tree; '
-                      f'unchecked: {[unicode_path]}' in report.stdout.splitlines(),
-                      f'{encoding}: unchecked Unicode TUs must remain incomplete:\n{report.stdout}')
-        else:
-            check(report.returncode == 0 and 'UNFINISHED' not in report.stdout and 'exited ' not in report.stderr,
-                  f'analysis under inherited {encoding} encoding must complete:\n{report.stdout}{report.stderr}')
+        check(report.returncode == 0 and 'UNFINISHED' not in report.stdout and 'exited ' not in report.stderr,
+              f'analysis under inherited {encoding} encoding must complete:\n{report.stdout}{report.stderr}')
 
     # Native executable stand-ins work with CreateProcess on Windows as well
     # as POSIX. Record analysis and version probes separately: compilers still

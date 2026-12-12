@@ -205,9 +205,10 @@ Clazy and clang-tidy passes. On MSYS2 CLANG64, the installed Clazy module may
 load without registering checks; this fallback is the supported Windows path.
 The combined mode checks the installed level 0/1 Clazy check set before use.
 An explicitly requested invalid module is an error. Gate mode scans the
-complete source database in either mode. The tested MSYS2 standalone Clazy
-requires an ASCII checkout/build path because its narrow argument handling can
-misread non-ASCII source names.
+complete source database in either mode. For non-ASCII Windows paths, the lint
+driver passes Clazy arguments through a UTF-8 response file and runs an isolated
+Cppcheck copy with a UTF-8 active-code-page manifest. This requires the MSYS2
+`bin/../share/cppcheck` configuration layout; installed tools remain untouched.
 
 The development presets provide native incremental feedback:
 
