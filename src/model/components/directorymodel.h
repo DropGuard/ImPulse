@@ -295,6 +295,7 @@ class DirectoryModel : public QObject {
     // that skips it lands a stale frame over the save's own redisplay.
     bool redisplayHeld(const QString &path) const;
     bool publishImage(const std::shared_ptr<Image> &img, const QString &path, bool scaled);
+    void refreshModifiedFile(const QString &filePath, bool contentChanged);
     // The load body the public entries share; `allowUnlisted` is the named
     // open's single exception to membership (loadNamed).
     void loadPathImpl(const QString &filePath, bool forward, bool withPreload, bool allowUnlisted);

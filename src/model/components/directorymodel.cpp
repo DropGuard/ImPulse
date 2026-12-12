@@ -423,12 +423,16 @@ void DirectoryModel::onFilesChanged(const ListingFileChanges &changes) {
         const bool pending = m_loader.invalidate(path);
         if(pending && !m_cache.contains(path) && !editedImageAt(path) && !redisplayHeld(path))
             m_loader.loadAsync(path, captureLoadPolicy());
-        onFileModified(path);
+        refreshModifiedFile(path, true);
     }
     emit filesReconciled(changes);
 }
 
 void DirectoryModel::onFileModified(const QString &filePath) {
+    refreshModifiedFile(filePath, false);
+}
+
+void DirectoryModel::refreshModifiedFile(const QString &filePath, bool contentChanged) {
     QDateTime modTime = m_dirManager.lastModified(filePath);
     if(!modTime.isValid())
         return;
@@ -442,7 +446,9 @@ void DirectoryModel::onFileModified(const QString &filePath) {
         emit fileModified(filePath);
         return;
     }
-    if(modTime == img->lastModified())
+    // A distinct engine content revision is an edge even when the writer
+    // preserved mtime. Draft divergence keeps its existing timestamp policy.
+    if(modTime == img->lastModified() && (!contentChanged || img->isEdited()))
         return; // a re-report of a state the entry already reflects — no edge
     // an edited image IS uncommitted work: the disk does not write over
     // memory, exactly as bare keys do not write over disk. reload() would

@@ -670,6 +670,85 @@ TEST_F(TestCoreDelivery, anObservedSameTimestampRevisionReplacesPostedPixelsBefo
     EXPECT_EQ(model->cachedImage(path)->size(), QSize(20, 10));
 }
 
+// The engine has already observed a new content version here. Its publication
+// must refresh both displayed and preloaded pixels even when the writer kept
+// the timestamp; repeated snapshots of that version must not reload again.
+TEST_F(TestCoreDelivery, anObservedSameTimestampRevisionRefreshesDisplayedAndPreloadedCache) {
+    WorkerPool pool(1);
+    EngineBridge bridge;
+    PixelRecordingView view;
+    ManualScheduler scheduler;
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    deps.bridge = &bridge;
+    deps.view = &view;
+    deps.scheduler = &scheduler;
+    Core core(deps);
+    const QString dir = uniqueDir("cached-revision");
+    const QString a = QDir(dir).filePath("a.png");
+    const QString b = QDir(dir).filePath("b.png");
+    ASSERT_TRUE(writeSolidImage(a, Qt::red));
+    ASSERT_TRUE(writeSolidImage(b, Qt::yellow));
+    auto model = core.directoryModel();
+    ASSERT_TRUE(model->setDirectory(dir));
+    ASSERT_TRY_TRUE_TIMEOUT(
+        model->listing().containsFile(a) && model->listing().containsFile(b) && model->listing().isSettled(), 10000);
+    QSignalBlocker notifications(&bridge);
+    EngineBridge::Snapshot snapshot;
+    ASSERT_TRUE(bridge.readSnapshot(snapshot));
+    ASSERT_TRUE(core.loadPath(a));
+    model->preload(b);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->cachedImage(b) && !model->loaderBusy(), 10000);
+    ASSERT_EQ(view.displayedColors.size(), 1);
+    ASSERT_EQ(view.displayedColors.constLast(), QColor(Qt::red));
+    ASSERT_EQ(model->cachedImage(b)->getImage()->pixelColor(0, 0), QColor(Qt::yellow));
+    QSignalSpy ready(model.get(), &DirectoryModel::imageReady);
+    QSignalSpy modified(model.get(), &DirectoryModel::fileModified);
+    for(auto &entry : snapshot.files) {
+        const QString path = entry.path;
+        const QDateTime stamp = QFileInfo(path).lastModified();
+        ASSERT_TRUE(writeSolidImage(path, path == a ? Qt::blue : Qt::green));
+        QFile file(path);
+        ASSERT_TRUE(file.open(QIODevice::ReadWrite));
+        ASSERT_TRUE(file.setFileTime(stamp, QFileDevice::FileModificationTime));
+        file.close();
+        ASSERT_EQ(QFileInfo(path).lastModified(), stamp);
+        ++entry.contentRevision;
+        entry.size = static_cast<quint64>(QFileInfo(path).size());
+    }
+    {
+        testpool::PoolHold hold(pool);
+        ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+        ++snapshot.revision;
+        DirectoryManagerTestPeer::publish(model->listing(), snapshot);
+        ++snapshot.revision;
+        DirectoryManagerTestPeer::publish(model->listing(), snapshot);
+        EXPECT_EQ(ready.count(), 0) << "reload must remain asynchronous";
+        hold.release();
+    }
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !model->loaderBusy(), 10000);
+    EXPECT_EQ(modified.count(), 2);
+    EXPECT_EQ(ready.count(), 2) << "each changed cache entry needs one refresh";
+    ASSERT_TRUE(model->cachedImage(a));
+    ASSERT_TRUE(model->cachedImage(b));
+    EXPECT_EQ(model->cachedImage(a)->getImage()->pixelColor(0, 0), QColor(Qt::blue));
+    EXPECT_EQ(model->cachedImage(b)->getImage()->pixelColor(0, 0), QColor(Qt::green));
+    ASSERT_EQ(view.displayedColors.size(), 2) << "noncurrent B must not repaint A";
+    EXPECT_EQ(view.displayedColors.constLast(), QColor(Qt::blue));
+
+    ++snapshot.revision;
+    DirectoryManagerTestPeer::publish(model->listing(), snapshot);
+    EXPECT_FALSE(model->loaderBusy());
+    EXPECT_EQ(modified.count(), 2);
+    EXPECT_EQ(ready.count(), 2);
+    // A cached revisit is synchronous: it must never flash the old preload
+    // while waiting for another decode to repair it.
+    ASSERT_TRUE(core.loadPath(b));
+    ASSERT_EQ(core.currentFilePath(), b);
+    ASSERT_EQ(view.displayedColors.size(), 3);
+    EXPECT_EQ(view.displayedColors.constLast(), QColor(Qt::green));
+}
+
 // The reload-switch case above pins the tracked reload; this pins the leg that
 // flaked: an ordinary load for an already-displayed file. Navigating to a
 // cached file clears framePending with the cache frame, and the upgrade decode
