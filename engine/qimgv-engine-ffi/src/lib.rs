@@ -744,7 +744,10 @@ pub unsafe extern "C" fn qimgv_engine_export_listing(
 }
 
 mod media;
-pub use media::{qimgv_engine_probe, qimgv_engine_probe_bytes, qimgv_png_text_keys};
+pub use media::{
+    qimgv_engine_probe, qimgv_engine_probe_bytes, qimgv_engine_resample, qimgv_engine_sharpen,
+    qimgv_png_text_keys,
+};
 
 // --- watcher ----------------------------------------------------------------
 

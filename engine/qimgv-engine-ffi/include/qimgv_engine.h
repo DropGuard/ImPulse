@@ -262,6 +262,20 @@ int qimgv_engine_probe(const char *path_utf8, qimgv_probe_result *out);
  * QIMGV_OK with FMT_UNKNOWN and zero dimensions. */
 int qimgv_engine_probe_bytes(const uint8_t *data, size_t len, qimgv_probe_result *out);
 
+/* Stateless, worker-safe. Each non-null buffer must contain exactly width *
+ * height * 4 initialized bytes, tightly packed, opaque or premultiplied.
+ * The caller lends src for reading and dst for exclusive writing for this
+ * call only. Buffers must be disjoint. Use dst only on QIMGV_OK. */
+int qimgv_engine_resample(const uint8_t *src, size_t src_len, uint32_t width, uint32_t height,
+                          uint8_t *dst, size_t dst_len, uint32_t dst_width, uint32_t dst_height);
+
+/* Stateless, worker-safe in-place unsharp mask. The caller lends a valid,
+ * readable and writable span containing exactly width * height * 4 tightly
+ * packed bytes for an opaque RGB32 or premultiplied ARGB32 image. The fourth
+ * byte is preserved. Invalid input or a failed blur leaves pixels unchanged.
+ * Returns QIMGV_OK on success and the same status values as resample otherwise. */
+int qimgv_engine_sharpen(uint8_t *pixels, size_t len, uint32_t width, uint32_t height);
+
 /* Walk readable PNG tEXt/zTXt/iTXt chunks through IDAT/IEND. A malformed
  * image is a successful empty result; only an unreadable path returns IO.
  * The callback owns no memory, must not throw/unwind, and returns synchronously. */

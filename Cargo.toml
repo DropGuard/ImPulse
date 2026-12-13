@@ -10,6 +10,10 @@ env_logger = { version = "0.11", default-features = false }
 tempfile = "3"
 proptest = "1"
 imagesize = "0.13"
+fast_image_resize = { version = "6.2.0", features = ["only_u8x4", "rayon"] }
+libblur = "=0.24.4"
+# Use Rayon's lazy global pool for libblur's convolution workers as well.
+novtb = { version = "=0.1.14", features = ["rayon"] }
 kamadak-exif = "0.6"
 flate2 = "1.0"
 inotify = "0.11"

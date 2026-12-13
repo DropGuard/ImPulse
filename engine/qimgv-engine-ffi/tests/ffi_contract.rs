@@ -238,6 +238,47 @@ fn png_text_ffi_reports_borrowed_metadata_and_rejects_nulls() {
 }
 
 #[test]
+fn sharpen_ffi_validates_the_span_and_preserves_alpha_and_input_on_error() {
+    let (width, height) = (24_u32, 20_u32);
+    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let color: u8 = if x < width / 2 { 24 } else { 208 };
+            pixels.extend_from_slice(&[color, color.saturating_sub(y as u8), color / 2, 255]);
+        }
+    }
+    let len = pixels.len();
+    let original = pixels.clone();
+
+    unsafe {
+        assert_eq!(
+            qimgv_engine_sharpen(pixels.as_mut_ptr(), len, width, height),
+            QIMGV_OK
+        );
+    }
+    assert_ne!(pixels, original);
+    let (colors, _) = pixels.as_chunks::<4>();
+    assert!(colors.iter().all(|pixel| pixel[3] == 255));
+
+    let sharpened = pixels.clone();
+    unsafe {
+        assert_eq!(
+            qimgv_engine_sharpen(pixels.as_mut_ptr(), len - 1, width, height),
+            QIMGV_ERR_INVALID
+        );
+        assert_eq!(
+            qimgv_engine_sharpen(std::ptr::null_mut(), len, width, height),
+            QIMGV_ERR_INVALID
+        );
+        assert_eq!(
+            qimgv_engine_sharpen(pixels.as_mut_ptr(), len, u32::MAX, 1),
+            QIMGV_ERR_INVALID
+        );
+    }
+    assert_eq!(pixels, sharpened);
+}
+
+#[test]
 fn file_transfer_ffi_copies_and_reports_the_stable_result_fields() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source.bin");

@@ -75,6 +75,89 @@ pub unsafe extern "C" fn qimgv_engine_probe_bytes(
     }
 }
 
+fn packed_pixels(width: u32, height: u32, len: usize) -> bool {
+    len > 0
+        && len <= isize::MAX as usize
+        && (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            == Some(len)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qimgv_engine_resample(
+    src: *const u8,
+    src_len: usize,
+    width: u32,
+    height: u32,
+    dst: *mut u8,
+    dst_len: usize,
+    dst_width: u32,
+    dst_height: u32,
+) -> c_int {
+    let attempt = || {
+        if src.is_null()
+            || dst.is_null()
+            || !packed_pixels(width, height, src_len)
+            || !packed_pixels(dst_width, dst_height, dst_len)
+        {
+            return false;
+        }
+        // SAFETY: both sizes and non-null pointers were checked above. The caller
+        // lends disjoint initialized spans, with exclusive access to dst.
+        let (input, output) = unsafe {
+            (
+                std::slice::from_raw_parts(src, src_len),
+                std::slice::from_raw_parts_mut(dst, dst_len),
+            )
+        };
+        qimgv_engine::resample::resize(input, (width, height), output, (dst_width, dst_height))
+    };
+    match catch_unwind(attempt) {
+        Ok(true) => QIMGV_OK,
+        Ok(false) => {
+            set_last_error_by_code(QIMGV_ERR_INVALID);
+            QIMGV_ERR_INVALID
+        }
+        Err(_) => {
+            set_last_error("panic in qimgv_engine_resample");
+            QIMGV_ERR_PANIC
+        }
+    }
+}
+
+/// Sharpens one tightly packed, opaque four-channel image in place.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qimgv_engine_sharpen(
+    pixels: *mut u8,
+    len: usize,
+    width: u32,
+    height: u32,
+) -> c_int {
+    let attempt = || {
+        if pixels.is_null() || qimgv_engine::sharpen::required_len(width, height) != Some(len) {
+            return false;
+        }
+
+        // SAFETY: pointer, dimensions, and exact byte length were checked above.
+        // The C caller guarantees that `pixels` is readable and writable for
+        // `len` bytes for the duration of this call.
+        let pixels = unsafe { std::slice::from_raw_parts_mut(pixels, len) };
+        qimgv_engine::sharpen::sharpen(pixels, width, height)
+    };
+    match catch_unwind(attempt) {
+        Ok(true) => QIMGV_OK,
+        Ok(false) => {
+            set_last_error_by_code(QIMGV_ERR_INVALID);
+            QIMGV_ERR_INVALID
+        }
+        Err(_) => {
+            set_last_error("panic in qimgv_engine_sharpen");
+            QIMGV_ERR_PANIC
+        }
+    }
+}
+
 // --- PNG text metadata -----------------------------------------------------
 
 /// Walk PNG metadata chunks through IDAT/IEND and report readable tEXt,

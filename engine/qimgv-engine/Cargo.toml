@@ -11,6 +11,9 @@ thiserror = { workspace = true }
 log = { workspace = true }
 env_logger = { workspace = true }
 imagesize = { workspace = true }
+fast_image_resize = { workspace = true }
+libblur = { workspace = true }
+novtb = { workspace = true }
 kamadak-exif = { workspace = true }
 flate2 = { workspace = true }
 
