@@ -12,7 +12,7 @@ Distro packages named `qimgv` install upstream, not this fork.
 Requirements: CMake ≥ 4.2, Ninja, a C++20 compiler, Qt ≥ 6.9, Python and Rust
 with rustfmt and Clippy. [Corrosion](https://github.com/corrosion-rs/corrosion)
 is fetched by CMake and runs Cargo inside the build. Native dependencies are
-OpenCV, exiv2, libmpv and GoogleTest/GoogleMock; analysis also uses clang-tidy,
+exiv2, libmpv and GoogleTest/GoogleMock. Analysis also uses clang-tidy,
 clazy and cppcheck. Feature switches live in [CMakeLists.txt](CMakeLists.txt).
 
 ### Linux
@@ -22,7 +22,7 @@ On a distro with Qt ≥ 6.9:
 ```bash
 sudo apt install build-essential cmake ninja-build libgl1-mesa-dev libxkbcommon-dev \
                  qt6-base-dev qt6-tools-dev libqt6svg6-dev \
-                 libopencv-dev libexiv2-dev libmpv-dev libgtest-dev libgmock-dev
+                 libexiv2-dev libmpv-dev libgtest-dev libgmock-dev
 ```
 
 The `linux`, `dev-linux`, `asan` and `miri` presets use the distro's modular
@@ -62,7 +62,7 @@ with `LD_PRELOAD` or `-resource-dir`.
 ### Windows: MSYS2 CLANG64
 
 Build from an **MSYS2 CLANG64** shell with its `bin` first on `PATH`. All native
-packages, including Qt, OpenCV, exiv2, libmpv and analysis tools, must come from
+packages, including Qt, exiv2, libmpv and analysis tools, must come from
 CLANG64: mixing UCRT64, MINGW64 or MSVC libraries breaks the runtime ABI.
 The package list is maintained in [windows-ci.yml](.github/workflows/windows-ci.yml).
 Keep Clang and compiler-rt at the same upstream version in that repository;
@@ -184,8 +184,19 @@ sharing those types does not authorize business code to bypass the adapter.
 Rust does not depend on Qt. See `file_ops.rs`, `png_text.rs` and
 those adapters.
 
+**The scaler submits one frame at a time to the worker pool.** `ImageLib`
+lends packed RGB32 or premultiplied ARGB32 buffers to Rust once per operation.
+`fast_image_resize` uses Lanczos3 for reduction and Catmull-Rom for enlargement.
+Qt handles pixel art, fast scaling, high bit depths and interactive previews.
+The viewer only requests a full enlarged frame when it fits the viewport.
+
+The default viewer filter sharpens opaque 8-bit reductions with an unsharp mask
+using `libblur` for the Gaussian blur. Resampling and blur share Rayon's worker
+pool. A saved `scalingFilter` takes precedence over this default. Edit operations
+use the plain high-quality filter, keeping display sharpening out of saved images.
+
 **Third-party codec objects stay inside `qimgv_codec_adapter`.** The public
-`codec_adapter_api` carries Qt values, with OpenCV/Exiv2 headers and libraries
+`codec_adapter_api` carries Qt values, with Exiv2 headers and libraries
 private to the implementation. Recoverable codec failures preserve their existing
 fallback and diagnostic; allocation failure and unexpected exceptions terminate.
 Layer include/whole-archive checks and the architecture vocabulary rule prevent
@@ -425,7 +436,7 @@ platform, source/package identity and each untested capability before release.
 
 ## Release packages
 
-The `appimage` job in [ci.yml](.github/workflows/ci.yml) bundles the engine, OpenCV,
+The `appimage` job in [ci.yml](.github/workflows/ci.yml) bundles the engine,
 exiv2, libmpv and standalone mpv for thumbnails, with translations beside the
 executable. The workflow owns its container, Qt version and triggers.
 

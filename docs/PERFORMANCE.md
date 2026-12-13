@@ -196,8 +196,8 @@ options provide neither native scaled PNG decoding nor a selectable output
 format. The [data-loading implementation](https://github.com/qt/qtbase/blob/v6.10.2/src/gui/image/qimage.cpp)
 also delegates to `QImageReader`. Changing PNG quality affects writing, and
 post-decode scaling cannot remove the existing reader work. An alternative
-decoder was not introduced or benchmarked: the current OpenCV adapter links
-core/imgproc for scaling, and this synthetic RGB workload is insufficient
+decoder was not introduced or benchmarked. At the time, the OpenCV adapter linked
+core/imgproc for scaling, and this synthetic RGB workload was insufficient
 grounds for expanding decoder dependencies or changing PNG semantics.
 
 The outcome is an evidenced decision to retain the production path. There is
