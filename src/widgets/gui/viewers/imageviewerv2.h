@@ -172,7 +172,6 @@ class ImageViewerV2 : public QGraphicsView {
     const qreal m_trackpadScrollMultiplier = 0.7;
     const qreal m_wheelScrollMultiplier = 2.0f;
     const int m_animationSpeed = 150;
-    const float m_fastScaleThreshold = 1.0f;
     const int m_largeViewportSize = 2073600;
     // how many px you can move while holding RMB until it counts as a zoom attempt
     int m_zoomThreshold = 4;

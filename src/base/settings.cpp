@@ -708,23 +708,11 @@ void Settings::setJPEGSaveQuality(int value) {
 }
 //------------------------------------------------------------------------------
 ScalingFilter Settings::scalingFilter() {
-    int defaultFilter = 1;
-#ifdef USE_OPENCV
-    // default to a nicer QI_FILTER_CV_CUBIC
-    defaultFilter = 3;
-#endif
-    int mode = uiThreadOnly(m_settingsConf, __func__)->value("scalingFilter", defaultFilter).toInt();
-#ifndef USE_OPENCV
-    if(mode > 2)
-        mode = 1;
-#endif
-    if(mode < 0 || mode > 4)
-        mode = 1;
-    return static_cast<ScalingFilter>(mode);
+    return static_cast<ScalingFilter>(load<int>(K_ScalingFilter));
 }
 
 void Settings::setScalingFilter(ScalingFilter mode) {
-    writeIfChanged(uiThreadOnly(m_settingsConf, __func__), "scalingFilter", mode);
+    store(K_ScalingFilter, static_cast<qlonglong>(mode));
 }
 //------------------------------------------------------------------------------
 bool Settings::smoothAnimatedImages() {

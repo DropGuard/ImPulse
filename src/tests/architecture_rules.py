@@ -39,6 +39,7 @@ ALLOWED_FFI_CALLERS = {
     'engine_access/components/directorymanager/enginebridge.cpp',
     'engine_seam/engineoperations.cpp',
     'engine_adapters/utils/metaprobe.cpp',
+    'engine_adapters/utils/resample.cpp',
 }
 # the FFI vocabulary as it appears in code or prose: the type name in any form,
 # its functions, and the header
@@ -538,7 +539,7 @@ def codec_bypass(text):
 
 for snippet, forbidden in [('#include <exiv2/exiv2.hpp>', True), ('cv::Mat image;', True),
                            ('Exiv2::Image image;', True), ('// cv::Mat image;', False),
-                           ('CodecAdapter::scaled();', False)]:
+                           ('CodecAdapter::exifTags(bytes);', False)]:
     if codec_bypass(snippet) != forbidden:
         print('codec boundary scanner self-check failed:', snippet)
         sys.exit(1)

@@ -13,9 +13,6 @@ QString buildOptionsText() {
 #ifdef USE_KDE_BLUR
     features << "USE_KDE_BLUR";
 #endif
-#ifdef USE_OPENCV
-    features << "USE_OPENCV";
-#endif
     if(features.isEmpty())
         features << "--";
     return "Enabled build options:\n    " + features.join("\n    ") + "\n";

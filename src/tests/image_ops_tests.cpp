@@ -379,25 +379,81 @@ TEST_F(TestImageOps, imageStaticSaveRoundTripAndQuality) {
     EXPECT_EQ(static_cast<int>(QDir(saveDir).entryList(QDir::Files).size()), 4);
 }
 
-// the OpenCV scale paths plus the Indexed8 pre-conversion the dispatcher
-// performs before handing a paletted image to cv
-TEST_F(TestImageOps, imageLibScaledUsesTheCvPaths) {
-    resetFixture();
-    EXPECT_TRUE(writeBigImage(m_fixtureDir + "/cv-src.png", "png", QSize(64, 64)));
-    auto src = std::make_shared<const QImage>(m_fixtureDir + "/cv-src.png");
-    for(auto filter : {QI_FILTER_CV_BILINEAR_SHARPEN, QI_FILTER_CV_CUBIC, QI_FILTER_CV_CUBIC_SHARPEN}) {
-        auto dst = ImageLib::scaled(src, QSize(32, 32), filter);
-        ASSERT_NE(dst, nullptr);
-        EXPECT_TRUE(!dst->isNull());
-        EXPECT_EQ(dst->size(), QSize(32, 32));
+TEST_F(TestImageOps, scalingRoutesFastAndPixelArtToQtAndResamplesPaddedRows) {
+    QRgb rows[7][12] = {};
+    auto src = std::make_shared<QImage>(reinterpret_cast<uchar *>(rows), 9, 7, sizeof(rows[0]), QImage::Format_RGB32);
+    for(int y = 0; y < src->height(); ++y)
+        for(int x = 0; x < src->width(); ++x)
+            src->setPixel(x, y, qRgb(x * 29, y * 37, x == y ? 255 : 0));
+    const auto packed = std::make_shared<const QImage>(src->copy());
+    for(QSize size : {QSize(4, 3), QSize(19, 13)}) {
+        const QImage fast = src->scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        EXPECT_EQ(*ImageLib::scaled(src, size, QI_FILTER_NEAREST), src->scaled(size));
+        EXPECT_EQ(*ImageLib::scaled(src, size, QI_FILTER_BILINEAR), fast);
+        const auto result = ImageLib::scaled(src, size, QI_FILTER_HIGH_QUALITY);
+        ASSERT_EQ(result->size(), size);
+        EXPECT_NE(*result, fast);
+        EXPECT_EQ(*result, *ImageLib::scaled(packed, size, QI_FILTER_HIGH_QUALITY));
     }
+    EXPECT_TRUE(ImageLib::scaled(src, QSize(-1, 2), QI_FILTER_HIGH_QUALITY)->isNull());
+    EXPECT_EQ(*ImageLib::scaled(src, src->size(), QI_FILTER_HIGH_QUALITY_SHARPEN), *packed);
+}
 
+TEST_F(TestImageOps, sharpeningIncreasesContrastOnlyOnOpaqueReductions) {
+    auto src = std::make_shared<QImage>(80, 40, QImage::Format_RGB32);
+    for(int y = 0; y < src->height(); ++y)
+        for(int x = 0; x < src->width(); ++x) {
+            const int level = x < 40 ? 80 : 170;
+            src->setPixel(x, y, qRgb(level, level, level));
+        }
+    auto transparent = std::make_shared<QImage>(src->convertToFormat(QImage::Format_ARGB32_Premultiplied));
+    for(int y = 0; y < src->height(); ++y)
+        transparent->setPixel(0, y, 0);
+
+    const QSize smaller(40, 20);
+    const QSize larger(160, 80);
+    for(auto [plain, sharpen] : {std::pair{QI_FILTER_BILINEAR, QI_FILTER_BILINEAR_SHARPEN},
+                                 std::pair{QI_FILTER_HIGH_QUALITY, QI_FILTER_HIGH_QUALITY_SHARPEN}}) {
+        const auto normal = ImageLib::scaled(src, smaller, plain);
+        const auto sharp = ImageLib::scaled(src, smaller, sharpen);
+        ASSERT_EQ(normal->size(), smaller);
+        ASSERT_EQ(sharp->size(), smaller);
+        EXPECT_LT(qRed(sharp->pixel(19, 10)), qRed(normal->pixel(19, 10)));
+        EXPECT_GT(qRed(sharp->pixel(20, 10)), qRed(normal->pixel(20, 10)));
+        EXPECT_EQ(*ImageLib::scaled(src, larger, sharpen), *ImageLib::scaled(src, larger, plain));
+        EXPECT_EQ(*ImageLib::scaled(transparent, smaller, sharpen), *ImageLib::scaled(transparent, smaller, plain));
+    }
+}
+
+TEST_F(TestImageOps, resampledAlphaStaysPremultiplied) {
+    auto src = std::make_shared<QImage>(17, 3, QImage::Format_ARGB32);
+    src->fill(Qt::transparent);
+    for(int y = 0; y < src->height(); ++y) {
+        src->setPixel(6, y, qRgba(255, 0, 0, 128));
+        src->setPixel(7, y, qRgba(0, 255, 0, 255));
+    }
+    for(auto filter : {QI_FILTER_BILINEAR_SHARPEN, QI_FILTER_HIGH_QUALITY, QI_FILTER_HIGH_QUALITY_SHARPEN}) {
+        for(QSize size : {QSize(9, 2), QSize(37, 5)}) {
+            auto dst = ImageLib::scaled(src, size, filter);
+            ASSERT_EQ(dst->size(), size);
+            const QImage premultiplied = dst->convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            for(int x = 0; x < size.width(); ++x) {
+                const auto pixel = premultiplied.pixel(x, 0);
+                EXPECT_LE(qRed(pixel), qAlpha(pixel));
+                EXPECT_LE(qGreen(pixel), qAlpha(pixel));
+                EXPECT_EQ(qBlue(pixel), 0);
+            }
+        }
+    }
+}
+
+TEST_F(TestImageOps, resamplingExpandsThePalette) {
     QImage indexed(16, 16, QImage::Format_Indexed8);
     indexed.setColorTable({qRgb(0, 0, 0), qRgb(255, 255, 255)});
     for(int y = 0; y < 16; ++y)
         for(int x = 0; x < 16; ++x)
             indexed.setPixel(x, y, (x + y) % 2);
-    auto dst = ImageLib::scaled(std::make_shared<const QImage>(indexed), QSize(8, 8), QI_FILTER_CV_CUBIC);
+    auto dst = ImageLib::scaled(std::make_shared<const QImage>(indexed), QSize(8, 8), QI_FILTER_HIGH_QUALITY);
     ASSERT_NE(dst, nullptr);
     EXPECT_TRUE(!dst->isNull());
     EXPECT_EQ(dst->size(), QSize(8, 8));

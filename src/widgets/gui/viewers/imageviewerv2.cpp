@@ -140,9 +140,14 @@ void ImageViewerV2::onDPRChanged() {
 }
 
 void ImageViewerV2::readSettings() {
+    const bool wasSmooth = m_smoothUpscaling;
     m_transparencyGrid = settings->transparencyGrid();
     m_smoothAnimatedImages = settings->smoothAnimatedImages();
     m_smoothUpscaling = settings->smoothUpscaling();
+    if(wasSmooth != m_smoothUpscaling && currentScale() > 1.0f) {
+        m_pixmapItem.setTransformationMode(selectTransformationMode());
+        swapToOriginalPixmap();
+    }
     m_expandImage = settings->expandImage();
     m_expandLimit = static_cast<float>(settings->expandLimit());
     if(m_expandLimit < 1.0f)
@@ -603,6 +608,8 @@ void ImageViewerV2::closeImage() {
 void ImageViewerV2::setScaledPixmap(std::unique_ptr<QPixmap> newFrame) {
     if(m_animation || !newFrame || newFrame->size() != scaledSizeR() * m_dpr)
         return;
+    if(currentScale() > 1.0f && (!m_smoothUpscaling || !usesHighQualityResampling(m_scalingFilter)))
+        return;
     m_pixmapScaled = std::move(newFrame);
     m_pixmapScaled->setDevicePixelRatio(m_dpr);
     m_pixmapItemScaled.setPixmap(*m_pixmapScaled);
@@ -645,7 +652,7 @@ void ImageViewerV2::setScalingFilter(ScalingFilter filter) {
         return;
     m_scalingFilter = filter;
     m_pixmapItem.setTransformationMode(selectTransformationMode());
-    if(m_scalingFilter == QI_FILTER_NEAREST)
+    if(m_scalingFilter == QI_FILTER_NEAREST || currentScale() > 1.0f)
         swapToOriginalPixmap();
     requestScaling();
 }
@@ -655,20 +662,11 @@ void ImageViewerV2::setLoopPlayback(bool mode) {
 }
 
 void ImageViewerV2::setFilterNearest() {
-    if(m_scalingFilter != QI_FILTER_NEAREST) {
-        m_scalingFilter = QI_FILTER_NEAREST;
-        m_pixmapItem.setTransformationMode(selectTransformationMode());
-        swapToOriginalPixmap();
-        requestScaling();
-    }
+    setScalingFilter(QI_FILTER_NEAREST);
 }
 
 void ImageViewerV2::setFilterBilinear() {
-    if(m_scalingFilter != QI_FILTER_BILINEAR) {
-        m_scalingFilter = QI_FILTER_BILINEAR;
-        m_pixmapItem.setTransformationMode(selectTransformationMode());
-        requestScaling();
-    }
+    setScalingFilter(QI_FILTER_BILINEAR);
 }
 
 // returns a mode based on current zoom level and a bunch of toggles
@@ -716,9 +714,8 @@ void ImageViewerV2::requestScaling() {
         return;
     if(m_scaleTimer->isActive())
         m_scaleTimer->stop();
-    // request "real" scaling when graphicsscene scaling is insufficient
-    // (it uses a single pass bilinear which is sharp but produces artifacts on low zoom levels)
-    if(currentScale() < m_fastScaleThreshold)
+    // Avoid allocating an entire magnified frame when only a crop is visible.
+    if(currentScale() < 1.0f || (usesHighQualityResampling(m_scalingFilter) && scaledImageFits()))
         emit scalingRequested(scaledSizeR() * m_dpr, m_scalingFilter);
 }
 

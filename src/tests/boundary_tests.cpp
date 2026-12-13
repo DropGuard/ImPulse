@@ -1,5 +1,5 @@
 #include "gtest_qt.h"
-#include "codecadapter.h"
+#include <QImage>
 #include "engineoperations.h"
 #include <QTemporaryDir>
 #include "components/fileopsservice.h"
@@ -8,6 +8,7 @@
 #include <new>
 #include "threadcontracts.h"
 #include "utils/callbackboundary.h"
+#include "utils/resample.h"
 #include "components/workerpool/poolmutex.h"
 #include <QApplication>
 #include <stdexcept>
@@ -91,13 +92,15 @@ TEST(PoolMutex, WaitReleasesAndReacquiresTheMutex) {
     producer.join();
 }
 
-TEST(CodecAdapter, InvalidScaleTranslatesToAnEmptyImage) {
-    if(!CodecAdapter::supports(QImage::Format_RGB32))
-        GTEST_SKIP() << "OpenCV support is disabled";
-    auto source = std::make_shared<QImage>(4, 4, QImage::Format_RGB32);
-    auto result = CodecAdapter::scaled(source, QSize(-1, 2), CodecAdapter::Filter::Linear, 0);
-    ASSERT_TRUE(result);
-    EXPECT_TRUE(result->isNull());
+TEST(EngineResample, RejectsShortBuffersAndInvalidDimensionsBeforeWriting) {
+    const uchar input[4] = {1, 2, 3, 255};
+    uchar output[4] = {};
+    EXPECT_FALSE(EngineResample::resize(input, QSize(2, 1), output, QSize(1, 1)));
+    EXPECT_FALSE(EngineResample::resize(input, QSize(1, 1), output, QSize(2, 1)));
+    EXPECT_FALSE(EngineResample::resize(input, QSize(1, 1), output, QSize(-1, 2)));
+    EXPECT_FALSE(EngineResample::sharpen(output, QSize(2, 1)));
+    EXPECT_FALSE(EngineResample::sharpen(output, QSize(-1, 1)));
+    EXPECT_EQ(output[3], 0);
 }
 
 // This exercises the real transfer, rather than duplicating affinity-helper

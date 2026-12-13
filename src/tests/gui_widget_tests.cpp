@@ -791,6 +791,22 @@ TEST_F(TestGuiWidgets, dialogCheckboxBindingsAreSymmetric) {
     EXPECT_TRUE(dlg.findChild<QCheckBox *>("confirmDeleteCheckBox") == nullptr);
 }
 
+TEST_F(TestGuiWidgets, scalingFilterDefaultsToSharpeningAndPreservesSavedIds) {
+    FreshSettings fresh;
+    EXPECT_EQ(settings->scalingFilter(), QI_FILTER_HIGH_QUALITY_SHARPEN);
+    SettingsDialog dlg;
+    auto *combo = dlg.findChild<QComboBox *>("scalingQualityComboBox");
+    ASSERT_NE(combo, nullptr);
+    EXPECT_EQ(combo->currentData().toInt(), 4);
+    for(int id : {0, 1, 2, 3, 4}) {
+        settings->setScalingFilter(static_cast<ScalingFilter>(id));
+        dlg.readSettings();
+        ASSERT_EQ(combo->currentData().toInt(), id);
+        dlg.saveSettings();
+        EXPECT_EQ(int(settings->scalingFilter()), id);
+    }
+}
+
 TEST_F(TestGuiWidgets, dialogComboBindingFollowsTheSetting) {
     FreshSettings fresh;
     settings->setLanguage("ja_JP");

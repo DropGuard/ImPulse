@@ -29,8 +29,6 @@ class ImageLib {
     static std::unique_ptr<QImage> scaled(const std::shared_ptr<const QImage> &source, QSize destSize,
                                           ScalingFilter filter);
 
-    static std::unique_ptr<QImage> scaled_Qt(const std::shared_ptr<const QImage> &source, QSize destSize, bool smooth);
-
     static std::unique_ptr<const QImage> exifRotated(std::unique_ptr<const QImage> src, int orientation);
     static std::unique_ptr<QImage> exifRotated(std::unique_ptr<QImage> src, int orientation);
     static void recolor(QImage &image, QColor color);

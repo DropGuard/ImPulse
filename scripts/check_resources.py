@@ -53,7 +53,7 @@ def budget(env=None, cpus=None, memory=None):
 def child_environment(jobs):
     # Heavy CTest processes are exclusive. Ordinary test processes get one thread.
     return dict(QIMGV_JOBS=str(jobs), LINT_JOBS=str(jobs), CARGO_BUILD_JOBS=str(jobs),
-                RUST_TEST_THREADS='1', OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1',
+                RUST_TEST_THREADS='1', OMP_NUM_THREADS='1', RAYON_NUM_THREADS='1',
                 CMAKE_BUILD_PARALLEL_LEVEL=str(jobs), CTEST_PARALLEL_LEVEL=str(jobs))
 
 

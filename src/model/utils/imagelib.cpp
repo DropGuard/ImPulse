@@ -1,6 +1,8 @@
 #include "imagelib.h"
-#include "codecadapter.h"
+#include "utils/resample.h"
+#include <QColorSpace>
 #include <QImageIOHandler>
+#include <algorithm>
 #include <utility>
 
 void ImageLib::recolor(QImage &image, QColor color) {
@@ -123,37 +125,74 @@ std::shared_ptr<const QImage> ImageLib::displayFormOf(const std::shared_ptr<cons
         source->hasAlphaChannel() ? QImage::Format_ARGB32_Premultiplied : QImage::Format_RGB32));
 }
 
-std::unique_ptr<QImage> ImageLib::scaled(const std::shared_ptr<const QImage> &source, QSize destSize,
-                                         ScalingFilter filter) {
-    if(!source)
-        return std::make_unique<QImage>();
-    auto scaleTarget = source;
-    if(source->format() == QImage::Format_Indexed8) {
-        auto newFmt = QImage::Format_RGB32;
-        if(source->hasAlphaChannel())
-            newFmt = QImage::Format_ARGB32;
-        scaleTarget = std::make_shared<const QImage>(source->convertToFormat(newFmt));
-    }
-#ifdef USE_OPENCV
-    if(filter > 1 && !CodecAdapter::supports(scaleTarget->format()))
-        filter = QI_FILTER_BILINEAR;
-#endif
-    switch(filter) {
-    case QI_FILTER_NEAREST: return scaled_Qt(scaleTarget, destSize, false);
-    case QI_FILTER_BILINEAR: return scaled_Qt(scaleTarget, destSize, true);
-#ifdef USE_OPENCV
-    case QI_FILTER_CV_BILINEAR_SHARPEN:
-        return CodecAdapter::scaled(scaleTarget, destSize, CodecAdapter::Filter::Linear, 0);
-    case QI_FILTER_CV_CUBIC: return CodecAdapter::scaled(scaleTarget, destSize, CodecAdapter::Filter::Cubic, 0);
-    case QI_FILTER_CV_CUBIC_SHARPEN: return CodecAdapter::scaled(scaleTarget, destSize, CodecAdapter::Filter::Cubic, 1);
-#endif
-    default: return scaled_Qt(scaleTarget, destSize, true);
-    }
+namespace {
+QImage resample(const QImage &source, QSize size) {
+    QImage input = source;
+    if(input.bytesPerLine() != qsizetype(input.width()) * 4)
+        input = source.copy(); // External QImage rows may contain padding.
+    QImage output(size, source.format());
+    if(input.isNull() || output.isNull())
+        return {};
+    output.fill(0); // Rust borrows initialized bytes as a mutable slice.
+    if(!EngineResample::resize({input.constBits(), size_t(input.sizeInBytes())}, input.size(),
+                               {output.bits(), size_t(output.sizeInBytes())}, size))
+        return {};
+    output.setColorSpace(source.colorSpace());
+    output.setDevicePixelRatio(source.devicePixelRatio());
+    output.setDotsPerMeterX(source.dotsPerMeterX());
+    output.setDotsPerMeterY(source.dotsPerMeterY());
+    const auto keys = source.textKeys();
+    for(const QString &key : keys)
+        output.setText(key, source.text(key));
+    return output;
 }
 
-std::unique_ptr<QImage> ImageLib::scaled_Qt(const std::shared_ptr<const QImage> &source, QSize destSize, bool smooth) {
-    if(!source)
+// Negative filter weights can push a color channel above its coverage.
+// Check opacity in the same pass so sharpening can preserve transparent edges.
+bool clampAndCheckOpaque(QImage &image) {
+    if(image.format() != QImage::Format_ARGB32_Premultiplied)
+        return image.format() == QImage::Format_RGB32;
+    bool opaque = true;
+    for(int y = 0; y < image.height(); ++y) {
+        auto *row = reinterpret_cast<QRgb *>(image.scanLine(y));
+        for(int x = 0; x < image.width(); ++x) {
+            const QRgb p = row[x];
+            const int a = qAlpha(p);
+            if(a == 255)
+                continue;
+            opaque = false;
+            row[x] = qRgba(std::min(qRed(p), a), std::min(qGreen(p), a), std::min(qBlue(p), a), a);
+        }
+    }
+    return opaque;
+}
+} // namespace
+
+std::unique_ptr<QImage> ImageLib::scaled(const std::shared_ptr<const QImage> &source, QSize destSize,
+                                         ScalingFilter filter) {
+    if(!source || source->isNull() || destSize.isEmpty())
         return std::make_unique<QImage>();
-    Qt::TransformationMode mode = smooth ? Qt::SmoothTransformation : Qt::FastTransformation;
-    return std::make_unique<QImage>(source->scaled(destSize.width(), destSize.height(), Qt::IgnoreAspectRatio, mode));
+    if(source->size() == destSize)
+        return std::make_unique<QImage>(*source);
+
+    const bool highQuality = usesHighQualityResampling(filter);
+    const bool sharpen = (filter == QI_FILTER_HIGH_QUALITY_SHARPEN || filter == QI_FILTER_BILINEAR_SHARPEN) &&
+                         destSize.width() <= source->width() && destSize.height() <= source->height();
+    // Keep higher precision channels on Qt's native path.
+    if(source->pixelFormat().redSize() > 8 || (!highQuality && !sharpen)) {
+        const auto mode = filter == QI_FILTER_NEAREST ? Qt::FastTransformation : Qt::SmoothTransformation;
+        const auto input = source->format() == QImage::Format_Indexed8 ? displayFormOf(source) : source;
+        return std::make_unique<QImage>(input->scaled(destSize, Qt::IgnoreAspectRatio, mode));
+    }
+
+    const auto input = displayFormOf(source);
+    QImage result;
+    if(highQuality)
+        result = resample(*input, destSize);
+    if(result.isNull())
+        result = input->scaled(destSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    const bool opaque = clampAndCheckOpaque(result);
+    if(sharpen && opaque && !EngineResample::sharpen({result.bits(), size_t(result.sizeInBytes())}, result.size()))
+        qWarning("Sharpening failed, displaying the scaled image");
+    return std::make_unique<QImage>(std::move(result));
 }

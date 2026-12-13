@@ -2625,19 +2625,6 @@
                       <property name="toolTipDuration">
                        <number>-1</number>
                       </property>
-                      <property name="currentIndex">
-                       <number>0</number>
-                      </property>
-                      <item>
-                       <property name="text">
-                        <string>Nearest neighbor</string>
-                       </property>
-                      </item>
-                      <item>
-                       <property name="text">
-                        <string>Bilinear</string>
-                       </property>
-                      </item>
                      </widget>
                     </item>
                     <item>

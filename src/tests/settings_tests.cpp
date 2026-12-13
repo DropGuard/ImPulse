@@ -204,6 +204,10 @@ TEST_F(TestSettingsTable, outOfRangeSettingsResolveThroughTheirAccessors) {
          [] {
              return double(settings->imageScrolling());
          }},
+        {&K_ScalingFilter,
+         [] {
+             return double(settings->scalingFilter());
+         }},
         {&K_DefaultCropAction,
          [] {
              return double(settings->defaultCropAction());

@@ -147,11 +147,11 @@ struct State {
 # this analysis pass on every production entry, with Clang resolving headers.
 check(build)
 
-# Optional codec branches must compile without their third-party feature macros.
-for ending in ('/codec_adapter/metadata.cpp', '/codec_adapter/scaling.cpp'):
-    argv, directory = command(ending)
-    source = next(absolute(entry['file'], absolute(entry['directory'], build))
-                  for entry in database if entry['file'].replace('\\', '/').endswith(ending))
-    result = compile_probe(argv + ['-UUSE_EXIV2', '-UUSE_OPENCV'], directory, source)
-    require(result.returncode == 0, 'disabled codec configuration failed', result.stdout + result.stderr)
-print('disabled Exiv2/OpenCV branches compile with production flags')
+# Exercise the optional metadata adapter with Exiv2 disabled.
+ending = '/codec_adapter/metadata.cpp'
+argv, directory = command(ending)
+source = next(absolute(entry['file'], absolute(entry['directory'], build))
+              for entry in database if entry['file'].replace('\\', '/').endswith(ending))
+result = compile_probe(argv + ['-UUSE_EXIV2'], directory, source)
+require(result.returncode == 0, 'disabled codec configuration failed', result.stdout + result.stderr)
+print('disabled Exiv2 branch compiles with production flags')

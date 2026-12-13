@@ -7,7 +7,7 @@ if(NOT _budget_status EQUAL 0)
     message(FATAL_ERROR "Cannot determine check budget: ${_budget_error}")
 endif()
 message(STATUS "Check process budget: ${QIMGV_CHECK_JOBS} (scripts/check_resources.py)")
-set(QIMGV_RESOURCE_ENV "CARGO_BUILD_JOBS=1;RUST_TEST_THREADS=1;OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1")
+set(QIMGV_RESOURCE_ENV "CARGO_BUILD_JOBS=1;RUST_TEST_THREADS=1;OMP_NUM_THREADS=1;RAYON_NUM_THREADS=1")
 # Every native incremental analysis runs inside its compile edge. Even a direct
 # build with a larger -j cannot launch more than this many such edges.
 set_property(GLOBAL APPEND PROPERTY JOB_POOLS qimgv_compile=${QIMGV_CHECK_JOBS})

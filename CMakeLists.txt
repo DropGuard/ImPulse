@@ -32,7 +32,6 @@ set(CMAKE_INCLUDE_CURRENT_DIR OFF)
 # Usage: cmake -DVIDEO_SUPPORT=ON [...]
 option(EXIV2 "For reading/writing exif tags" ON)
 option(VIDEO_SUPPORT "Enable video support" ON)
-option(OPENCV_SUPPORT "Enable HQ scaling via OpenCV" ON)
 option(KDE_SUPPORT "Support blur when using KDE" OFF)
 
 if(UNIX)
@@ -77,11 +76,6 @@ endif()
 
 if(KDE_SUPPORT)
     find_package(KF6WindowSystem REQUIRED)
-endif()
-
-if(OPENCV_SUPPORT)
-    find_package(PkgConfig REQUIRED)
-    find_package(OpenCV REQUIRED core imgproc)
 endif()
 
 # --- Rust engine (corrosion: cargo integrated into this CMake build) --------
@@ -196,10 +190,6 @@ if(QIMGV_SANITIZERS)
 endif()
 
 add_subdirectory(src)
-# Match the acceptance driver's exclusion of the vendored bridge source.
-set_source_files_properties(
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/codec_adapter/3rdparty/cvmatandqimage.cpp"
-    TARGET_DIRECTORY qimgv_codec_adapter PROPERTIES SKIP_LINTING ON)
 
 if(VIDEO_SUPPORT)
     add_subdirectory(plugins/player_mpv)

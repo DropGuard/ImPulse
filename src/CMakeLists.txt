@@ -141,6 +141,7 @@ endif()
 # private implementation dependencies.
 add_library(qimgv_engine_adapters STATIC
     engine_adapters/utils/metaprobe.cpp
+    engine_adapters/utils/resample.cpp
     engine_adapters/utils/pngtext.cpp
     engine_adapters/utils/fileprimitives.cpp)
 target_include_directories(qimgv_engine_adapters
@@ -175,19 +176,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 
 # Exceptions stay enabled in this implementation-only third-party boundary.
-add_library(qimgv_codec_adapter STATIC codec_adapter/metadata.cpp codec_adapter/scaling.cpp)
+add_library(qimgv_codec_adapter STATIC codec_adapter/metadata.cpp)
 target_include_directories(qimgv_codec_adapter PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/codec_adapter_api
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/codec_adapter)
 target_link_libraries(qimgv_codec_adapter PUBLIC Qt6::Core Qt6::Gui PRIVATE qimgv_sanitizers)
 if(EXIV2)
     target_link_libraries(qimgv_codec_adapter PRIVATE PkgConfig::Exiv2)
     target_compile_definitions(qimgv_codec_adapter PRIVATE USE_EXIV2)
-endif()
-if(OPENCV_SUPPORT)
-    target_sources(qimgv_codec_adapter PRIVATE codec_adapter/3rdparty/cvmatandqimage.cpp)
-    target_link_libraries(qimgv_codec_adapter PRIVATE ${OpenCV_LIBS})
-    target_include_directories(qimgv_codec_adapter PRIVATE ${OpenCV_INCLUDE_DIRS})
-    target_compile_definitions(qimgv_codec_adapter PRIVATE USE_OPENCV)
 endif()
 
 add_library(qimgv_model STATIC
@@ -244,16 +239,11 @@ target_link_libraries(qimgv_app PUBLIC qimgv_controllers qimgv_widgets qimgv_eng
 add_library(qimgv_resources OBJECT resources.qrc)
 target_link_libraries(qimgv_resources PRIVATE Qt6::Core qimgv_sanitizers)
 
-# The private feature macros every production TU compiled with before the
-# split (qimgv_nongui and qimgv_gui both set them PRIVATE): unchanged in scope.
-foreach(layer qimgv_base qimgv_engine_access qimgv_engine_adapters qimgv_model qimgv_widgets qimgv_controllers qimgv_app)
-    if(KDE_SUPPORT)
+if(KDE_SUPPORT)
+    foreach(layer qimgv_base qimgv_engine_access qimgv_engine_adapters qimgv_model qimgv_widgets qimgv_controllers qimgv_app)
         target_compile_definitions(${layer} PRIVATE USE_KDE_BLUR)
-    endif()
-    if(OPENCV_SUPPORT)
-        target_compile_definitions(${layer} PRIVATE USE_OPENCV)
-    endif()
-endforeach()
+    endforeach()
+endif()
 
 add_subdirectory(model/components)
 add_subdirectory(model/sourcecontainers)
@@ -282,9 +272,6 @@ if(VIDEO_SUPPORT)
         ADD_DEFINITIONS(-D_QIMGV_PLUGIN_DIR="${QIMGV_PLUGIN_DIR}")
         ADD_DEFINITIONS(-D_QIMGV_PLAYER_PLUGIN="player_mpv.so")
     endif()
-endif()
-if(OPENCV_SUPPORT)
-    target_compile_definitions(qimgv PRIVATE USE_OPENCV)
 endif()
 
 # generate proper GUI program on specified platform

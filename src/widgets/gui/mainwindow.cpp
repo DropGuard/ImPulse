@@ -435,9 +435,9 @@ void MW::setFilter(ScalingFilter filter) {
     switch(filter) {
     case QI_FILTER_NEAREST: filterName = "nearest"; break;
     case ScalingFilter::QI_FILTER_BILINEAR: filterName = "bilinear"; break;
-    case QI_FILTER_CV_BILINEAR_SHARPEN: filterName = "bilinear + sharpen"; break;
-    case QI_FILTER_CV_CUBIC: filterName = "bicubic"; break;
-    case QI_FILTER_CV_CUBIC_SHARPEN: filterName = "bicubic + sharpen"; break;
+    case QI_FILTER_BILINEAR_SHARPEN: filterName = "smooth + sharpen"; break;
+    case QI_FILTER_HIGH_QUALITY: filterName = "high quality"; break;
+    case QI_FILTER_HIGH_QUALITY_SHARPEN: filterName = "high quality + sharpen"; break;
     default: filterName = "configured " + QString::number(static_cast<int>(filter)); break;
     }
     m_overlayHost->showMessage("Filter " + filterName, 600);

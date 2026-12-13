@@ -26,9 +26,10 @@ static QString aboutHtml() {
                           "<a href=\"https://github.com/easymodo/qimgv\">easymodo</a> and "
                           "<a href=\"https://github.com/easymodo/qimgv/graphs/contributors\">"
                           "contributors</a> — the interface and the artwork come from there.</p>"
-                          "<p>OpenCV enabled builds use "
-                          "<a href=\"https://github.com/dbzhang800/QtOpenCV\">QtOpenCV</a> "
-                          "by dbzhang800</p>"
+                          "<p>High-quality scaling uses "
+                          "<a href=\"https://github.com/Cykooz/fast_image_resize\">fast_image_resize</a> "
+                          "by Kirill Kuzminykh. Sharpening uses "
+                          "<a href=\"https://github.com/awxkee/libblur\">libblur</a>.</p>"
                           "<p>ImPulse is licensed under the "
                           "<a href=\"https://www.gnu.org/licenses/gpl-3.0.en.html\">"
                           "GNU GPL Version 3</a>.</p>"
@@ -155,11 +156,12 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent), m_ui(new Ui::
     //ui->novideoInfoLabel->setHidden(true);
 #endif
 
-#ifdef USE_OPENCV
-    m_ui->scalingQualityComboBox->addItem("Bilinear+sharpen (OpenCV)");
-    m_ui->scalingQualityComboBox->addItem("Bicubic (OpenCV)");
-    m_ui->scalingQualityComboBox->addItem("Bicubic+sharpen (OpenCV)");
-#endif
+    auto *filters = m_ui->scalingQualityComboBox;
+    filters->addItem(tr("Nearest neighbor (pixel art)"), QI_FILTER_NEAREST);
+    filters->addItem(tr("Smooth (fast)"), QI_FILTER_BILINEAR);
+    filters->addItem(tr("Smooth + sharpen"), QI_FILTER_BILINEAR_SHARPEN);
+    filters->addItem(tr("High quality (Lanczos3 / Catmull-Rom)"), QI_FILTER_HIGH_QUALITY);
+    filters->addItem(tr("High quality + sharpen"), QI_FILTER_HIGH_QUALITY_SHARPEN);
 
     if(!settings->supportedFormats().contains("jxl"))
         m_ui->animatedJxlCheckBox->hide();
@@ -357,7 +359,7 @@ void SettingsDialog::readSettings() {
         m_ui->fitMode1to1->setChecked(true);
 
     // ##### UI #####
-    m_ui->scalingQualityComboBox->setCurrentIndex(settings->scalingFilter());
+    m_ui->scalingQualityComboBox->setCurrentIndex(m_ui->scalingQualityComboBox->findData(settings->scalingFilter()));
     m_ui->fullscreenCheckBox->setChecked(settings->fullscreenMode());
     m_ui->pinPanelCheckBox->setChecked(settings->panelPinned());
     m_ui->panelPositionComboBox->setCurrentIndex(settings->panelPosition());
@@ -451,7 +453,7 @@ void SettingsDialog::saveSettings() {
 
     settings->setMpvBinary(m_ui->mpvLineEdit->text());
     settings->setQuickCopyDirectory(m_ui->quickCopyLineEdit->text());
-    settings->setScalingFilter(static_cast<ScalingFilter>(m_ui->scalingQualityComboBox->currentIndex()));
+    settings->setScalingFilter(static_cast<ScalingFilter>(m_ui->scalingQualityComboBox->currentData().toInt()));
     settings->setImageScrolling(static_cast<ImageScrolling>(m_ui->imageScrollingComboBox->currentIndex()));
     settings->setShowSaveOverlay(m_ui->saveOverlayCheckBox->isChecked());
     settings->setUnloadThumbs(m_ui->unloadThumbsCheckBox->isChecked());

@@ -214,7 +214,7 @@ void EditController::resize(QSize size) {
         m_nav.refuseEdit();
         return;
     }
-    edit_template({ImageLib::scaled}, size, QI_FILTER_BILINEAR);
+    edit_template({ImageLib::scaled}, size, QI_FILTER_HIGH_QUALITY);
 }
 
 // The crop key and its surface live in the document view's keymap; should a

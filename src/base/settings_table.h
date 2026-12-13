@@ -1,5 +1,6 @@
 #pragma once
 
+#include "scalingfilter.h"
 #include <QtGlobal>
 
 // The declarative table of scalar leaf settings. One row per key: the key, its
@@ -8,8 +9,7 @@
 // never flow past a clamp again, and the audit test walks every row.
 //
 // NOT in the table, deliberately: composite or computed values (scripts,
-// videoFormats, supportedFormats, cacheDir fallback, scalingFilter's
-// build-conditional default, zoomLevels) — hard-casing them into a scalar
+// videoFormats, supportedFormats, cacheDir fallback, zoomLevels) — hard-casing them into a scalar
 // table would recreate the boilerplate the table exists to remove.
 
 struct SettingDesc {
@@ -171,6 +171,8 @@ inline constexpr SettingDesc K_FolderEndAction = IntReset("folderEndAction", 0, 
 inline constexpr SettingDesc K_FolderViewMode = IntReset("folderViewMode", 2, 0, 2);
 inline constexpr SettingDesc K_ThumbPanelStyle = IntReset("thumbPanelStyle", 1, 0, 1);
 inline constexpr SettingDesc K_ImageScrolling = IntReset("imageScrolling", 1, 0, 2);
+inline constexpr SettingDesc K_ScalingFilter =
+    IntReset("scalingFilter", QI_FILTER_HIGH_QUALITY_SHARPEN, QI_FILTER_NEAREST, QI_FILTER_HIGH_QUALITY_SHARPEN);
 inline constexpr SettingDesc K_ZoomIndicatorMode = IntReset("zoomIndicatorMode", 0, 0, 2);
 inline constexpr SettingDesc K_MemoryAllocationLimit = Int("memoryAllocationLimit", 1024, 512, 8192);
 inline constexpr SettingDesc K_SlideshowInterval = IntReset("slideshowInterval", 3000, 1);
@@ -231,6 +233,7 @@ inline constexpr const SettingDesc *kAllSettings[] = {
     &K_FolderViewMode,
     &K_ThumbPanelStyle,
     &K_ImageScrolling,
+    &K_ScalingFilter,
     &K_ZoomIndicatorMode,
     &K_MemoryAllocationLimit,
     &K_SlideshowInterval,

@@ -415,7 +415,7 @@ if(EXIV2)
 endif()
 
 add_executable(boundary_tests boundary_tests.cpp)
-target_link_libraries(boundary_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_model qimgv_engine_adapters qimgv_engine_seam qimgv_codec_adapter)
+target_link_libraries(boundary_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_model qimgv_engine_adapters qimgv_engine_seam)
 qimgv_gtest_discover(boundary_tests)
 add_dependencies(check boundary_tests)
 add_test(NAME BOUNDARY_COMPILE COMMAND ${Python3_EXECUTABLE}
