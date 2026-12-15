@@ -521,131 +521,103 @@ struct FileOpsService::WorkerState {
         result(report, index, outcome, false, sourceRemoved);
     }
 
-    void execute(Report &report, const CancelToken &cancel) {
-        const Task task = tasks.back();
-        Node &node = nodes[size_t(task.node)];
-        report.currentPath = node.source;
-        if(task.finishDirectory) {
-            tasks.pop_back();
-            finishDirectory(report, task.node);
-            return;
-        }
-        if(task.skip || node.preflight != FileOpResult::SUCCESS) {
-            tasks.pop_back();
-            result(report, task.node, task.skip ? FileOpResult(FileOpResult::NOTHING_TO_DO) : node.preflight,
-                   task.skip || node.skipped);
-            children(task.node, true);
-            return;
-        }
-        const FileOpResult validation = validate(node);
-        if(validation != FileOpResult::SUCCESS) {
-            tasks.pop_back();
-            result(report, task.node, validation);
-            children(task.node, true);
-            return;
-        }
-        const QFileInfo source(node.source);
+    void skipNode(Report &report, int nodeIndex, FileOpResult outcome, bool skipped = false) {
+        tasks.pop_back();
+        result(report, nodeIndex, std::move(outcome), skipped);
+        children(nodeIndex, true);
+    }
+
+    bool validatePlacement(Report &report, const Task &task, Node &node) {
+        if(mode == Mode::Rename || node.kind != Directory)
+            return true;
         // Recheck each real directory before mkdir: a destination ancestor can
         // have become a link after the scan, including an alias into the source.
-        if(mode != Mode::Rename && node.kind == Directory) {
-            FileOpResult checked;
-            const QString from = resolvedPath(node.source, checked);
-            const QString to = checked == FileOpResult::SUCCESS ? resolvedPath(node.destination, checked) : QString();
-            if(checked != FileOpResult::SUCCESS || sameOrBelow(to, from)) {
-                tasks.pop_back();
-                if(checked == FileOpResult::SUCCESS) {
-                    checked = FileOpResult::OTHER_ERROR;
-                    checked.detail =
-                        QStringLiteral("A directory cannot be copied or moved into itself: ") + node.destination;
-                }
-                result(report, task.node, checked);
-                children(task.node, true);
-                return;
-            }
+        FileOpResult checked;
+        const QString from = resolvedPath(node.source, checked);
+        const QString to = checked == FileOpResult::SUCCESS ? resolvedPath(node.destination, checked) : QString();
+        if(checked == FileOpResult::SUCCESS && !sameOrBelow(to, from))
+            return true;
+        if(checked == FileOpResult::SUCCESS) {
+            checked = FileOpResult::OTHER_ERROR;
+            checked.detail = QStringLiteral("A directory cannot be copied or moved into itself: ") + node.destination;
         }
-        const QFileInfo destination(node.destination);
-        const bool caseOnlyRename = mode == Mode::Rename &&
-                                    source.absoluteFilePath() != destination.absoluteFilePath() &&
-                                    equalPath(source.absoluteFilePath(), destination.absoluteFilePath());
-        if(source.absoluteFilePath() == destination.absoluteFilePath() ||
-           (!caseOnlyRename && node.kind == RegularFile && entryKind(destination) == RegularFile &&
-            source.canonicalFilePath() == destination.canonicalFilePath())) {
+        skipNode(report, task.node, checked);
+        return false;
+    }
+
+    bool sameDestination(const QFileInfo &source, const QFileInfo &destination, EntryKind kind,
+                         bool caseOnlyRename) const {
+        if(source.absoluteFilePath() == destination.absoluteFilePath())
+            return true;
+        return !caseOnlyRename && kind == RegularFile && entryKind(destination) == RegularFile &&
+               source.canonicalFilePath() == destination.canonicalFilePath();
+    }
+
+    bool resolveCollision(Report &report, const Task &task, Node &node, EntryKind destinationKind) {
+        if(options.skipExisting ||
+           (confirmedNode == task.node && confirmedKind == int(destinationKind) && resolution == Resolution::Skip)) {
             tasks.pop_back();
+            confirmedNode = -1;
+            resolution.reset();
             result(report, task.node, FileOpResult::NOTHING_TO_DO, true);
             children(task.node, true);
-            return;
+            return false;
         }
-        const EntryKind destinationKind = entryKind(destination);
-        const bool merge = mode != Mode::Rename && node.kind == Directory && destinationKind == Directory;
-        const bool collision = destinationKind != Missing && !merge && !caseOnlyRename;
-        // This preflight decides whether to ask the user and applies their
-        // answer. The filesystem can change while that answer is pending, so
-        // Rust rechecks the entry immediately before its single-entry commit.
-        if(collision) {
-            if(options.skipExisting || (confirmedNode == task.node && confirmedKind == int(destinationKind) &&
-                                        resolution == Resolution::Skip)) {
-                tasks.pop_back();
-                confirmedNode = -1;
-                resolution.reset();
-                result(report, task.node, FileOpResult::NOTHING_TO_DO, true);
-                children(task.node, true);
-                return;
-            }
-            if(confirmedNode != task.node || confirmedKind != int(destinationKind) || !resolution) {
-                Conflict conflict;
-                conflict.sourcePath = node.source;
-                conflict.destinationPath = node.destination;
-                conflict.sourceDirectory = node.kind == Directory;
-                conflict.destinationDirectory = destinationKind == Directory;
-                conflict.sourceSymlink = node.kind == Symlink;
-                conflict.destinationSymlink = destinationKind == Symlink;
-                confirmedNode = task.node;
-                confirmedKind = int(destinationKind);
-                resolution.reset();
-                report.conflict = std::move(conflict);
-                return;
-            }
+        if(confirmedNode != task.node || confirmedKind != int(destinationKind) || !resolution) {
+            Conflict conflict;
+            conflict.sourcePath = node.source;
+            conflict.destinationPath = node.destination;
+            conflict.sourceDirectory = node.kind == Directory;
+            conflict.destinationDirectory = destinationKind == Directory;
+            conflict.sourceSymlink = node.kind == Symlink;
+            conflict.destinationSymlink = destinationKind == Symlink;
+            confirmedNode = task.node;
+            confirmedKind = int(destinationKind);
+            resolution.reset();
+            report.conflict = std::move(conflict);
+            return false;
         }
-        if(mode == Mode::Move && node.kind == Directory && destinationKind == Missing &&
-           subtreeReadyForRename(task.node)) {
-            if(cancel.requested()) {
-                stop(report);
-                return;
-            }
-            const FileOpResult subtreeValidation = validateRenameSubtree(task.node);
-            if(subtreeValidation != FileOpResult::SUCCESS) {
-                confirmedNode = -1;
-                resolution.reset();
-                tasks.pop_back();
-                result(report, task.node, subtreeValidation);
-                children(task.node, true);
-                return;
-            }
-            if(cancel.requested()) {
-                stop(report);
-                return;
-            }
-            const FileOpResult renamed = FileOperations::renameDirectoryToPath(node.source, node.destination);
-            if(renamed == FileOpResult::SUCCESS) {
-                confirmedNode = -1;
-                resolution.reset();
-                tasks.pop_back();
-                reportRenamedSubtree(report, task.node);
-                return;
-            }
-            if(!FileOperations::isCrossDeviceError(renamed)) {
-                confirmedNode = -1;
-                resolution.reset();
-                tasks.pop_back();
-                result(report, task.node, renamed);
-                children(task.node, true);
-                return;
-            }
+        return true;
+    }
+
+    bool trySubtreeRename(Report &report, const Task &task, Node &node, EntryKind destinationKind,
+                          const CancelToken &cancel) {
+        if(mode != Mode::Move || node.kind != Directory || destinationKind != Missing ||
+           !subtreeReadyForRename(task.node))
+            return false;
+        if(cancel.requested()) {
+            stop(report);
+            return true;
         }
-        const bool overwrite = collision && resolution == Resolution::Overwrite;
-        confirmedNode = -1;
-        resolution.reset();
-        tasks.pop_back();
+        const FileOpResult subtreeValidation = validateRenameSubtree(task.node);
+        if(subtreeValidation != FileOpResult::SUCCESS) {
+            confirmedNode = -1;
+            resolution.reset();
+            skipNode(report, task.node, subtreeValidation);
+            return true;
+        }
+        if(cancel.requested()) {
+            stop(report);
+            return true;
+        }
+        const FileOpResult renamed = FileOperations::renameDirectoryToPath(node.source, node.destination);
+        if(renamed == FileOpResult::SUCCESS) {
+            confirmedNode = -1;
+            resolution.reset();
+            tasks.pop_back();
+            reportRenamedSubtree(report, task.node);
+            return true;
+        }
+        if(!FileOperations::isCrossDeviceError(renamed)) {
+            confirmedNode = -1;
+            resolution.reset();
+            skipNode(report, task.node, renamed);
+            return true;
+        }
+        return false;
+    }
+
+    void commitTransfer(Report &report, const Task &task, Node &node, bool merge, bool collision, bool overwrite) {
         if(mode == Mode::Rename) {
             bool sourceRemoved = false;
             const FileOpResult outcome =
@@ -683,13 +655,59 @@ struct FileOpsService::WorkerState {
             return;
         }
         if(merge) {
-            node.modified = destination.lastModified();
-            node.accessed = destination.lastRead();
+            node.modified = QFileInfo(node.destination).lastModified();
+            node.accessed = QFileInfo(node.destination).lastRead();
         }
         tasks.push_back({task.node, true, false});
         children(task.node, false);
     }
 
+    void execute(Report &report, const CancelToken &cancel) {
+        const Task task = tasks.back();
+        Node &node = nodes[size_t(task.node)];
+        report.currentPath = node.source;
+        if(task.finishDirectory) {
+            tasks.pop_back();
+            finishDirectory(report, task.node);
+            return;
+        }
+        if(task.skip || node.preflight != FileOpResult::SUCCESS) {
+            skipNode(report, task.node, task.skip ? FileOpResult(FileOpResult::NOTHING_TO_DO) : node.preflight,
+                     task.skip || node.skipped);
+            return;
+        }
+        const FileOpResult validation = validate(node);
+        if(validation != FileOpResult::SUCCESS) {
+            skipNode(report, task.node, validation);
+            return;
+        }
+        if(!validatePlacement(report, task, node))
+            return;
+        const QFileInfo source(node.source);
+        const QFileInfo destination(node.destination);
+        const bool caseOnlyRename = mode == Mode::Rename &&
+                                    source.absoluteFilePath() != destination.absoluteFilePath() &&
+                                    equalPath(source.absoluteFilePath(), destination.absoluteFilePath());
+        if(sameDestination(source, destination, node.kind, caseOnlyRename)) {
+            skipNode(report, task.node, FileOpResult::NOTHING_TO_DO, true);
+            return;
+        }
+        const EntryKind destinationKind = entryKind(destination);
+        const bool merge = mode != Mode::Rename && node.kind == Directory && destinationKind == Directory;
+        const bool collision = destinationKind != Missing && !merge && !caseOnlyRename;
+        // This preflight decides whether to ask the user and applies their
+        // answer. The filesystem can change while that answer is pending, so
+        // Rust rechecks the entry immediately before its single-entry commit.
+        if(collision && !resolveCollision(report, task, node, destinationKind))
+            return;
+        if(trySubtreeRename(report, task, node, destinationKind, cancel))
+            return;
+        const bool overwrite = collision && resolution == Resolution::Overwrite;
+        confirmedNode = -1;
+        resolution.reset();
+        tasks.pop_back();
+        commitTransfer(report, task, node, merge, collision, overwrite);
+    }
     void executeRemoval(Report &report) {
         const Task task = tasks.back();
         tasks.pop_back();
@@ -729,46 +747,57 @@ struct FileOpsService::WorkerState {
         result(report, task.node, outcome, false, sourceRemoved);
     }
 
+    void startOperation() {
+        started = true;
+        if(!removalMode && mode != Mode::Rename) {
+            destinationDirectory = resolvedPath(destinationDirectory, destinationCheck);
+            if(destinationDirectory.isEmpty() && destinationCheck == FileOpResult::SUCCESS) {
+                destinationCheck = FileOpResult::DESTINATION_DOES_NOT_EXIST;
+                destinationCheck.detail = QStringLiteral("The destination directory is empty.");
+            }
+        }
+    }
+
+    void advanceScan(Report &report, const CancelToken &cancel) {
+        if(rootCursor < sources.size())
+            scanRoot(report);
+        else if(iterator || !directories.empty())
+            scanDirectory(report, cancel);
+        else {
+            scanned = true;
+            report.total = quint64(nodes.size());
+        }
+    }
+
+    void prepareDestinations() {
+        if(removalMode) {
+            destinationPrepared = true;
+            for(auto it = roots.rbegin(); it != roots.rend(); ++it)
+                tasks.push_back({*it, false, false});
+        } else {
+            prepareDestination();
+        }
+    }
+
     void step(Report &report, const CancelToken &cancel, bool stopping, const std::optional<Resolution> &answer,
               const QString &newName) {
         if(stopping || cancel.requested()) {
             stop(report);
             return;
         }
-        if(!started) {
-            started = true;
-            if(!removalMode && mode != Mode::Rename) {
-                destinationDirectory = resolvedPath(destinationDirectory, destinationCheck);
-                if(destinationDirectory.isEmpty() && destinationCheck == FileOpResult::SUCCESS) {
-                    destinationCheck = FileOpResult::DESTINATION_DOES_NOT_EXIST;
-                    destinationCheck.detail = QStringLiteral("The destination directory is empty.");
-                }
-            }
-        }
+        if(!started)
+            startOperation();
         if(answer == Resolution::Rename)
             renameDestination(newName);
         else if(answer)
             resolution = answer;
         if(!scanned) {
-            if(rootCursor < sources.size())
-                scanRoot(report);
-            else if(iterator || !directories.empty())
-                scanDirectory(report, cancel);
-            else {
-                scanned = true;
-                report.total = quint64(nodes.size());
-            }
+            advanceScan(report, cancel);
             return;
         }
         report.total = quint64(nodes.size());
         if(!destinationPrepared) {
-            if(removalMode) {
-                destinationPrepared = true;
-                for(auto it = roots.rbegin(); it != roots.rend(); ++it)
-                    tasks.push_back({*it, false, false});
-            } else {
-                prepareDestination();
-            }
+            prepareDestinations();
             return;
         }
         if(!tasks.empty()) {

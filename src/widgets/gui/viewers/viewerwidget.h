@@ -78,6 +78,8 @@ class ViewerWidget : public FloatingWidgetContainer {
     void disableVideoPlayer();
 
     QRect videoControlsArea();
+    bool handleClickZonePress(QMouseEvent *event);
+    bool highlightClickZoneAt(const QPoint &pos);
 
     bool eventFilter(QObject *object, QEvent *event) override;
 

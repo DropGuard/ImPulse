@@ -528,34 +528,61 @@ QRect ViewerWidget::videoControlsArea() {
 // we can't process mouse events in the overlay
 // cause they won't propagate to the ImageViewer, only to overlay's container (this widget)
 // so we just grab them before they reach ImageViewer and do the needful
+bool ViewerWidget::handleClickZonePress(QMouseEvent *event) {
+    if(m_clickZoneOverlay->leftZone().contains(event->pos())) {
+        m_clickZoneOverlay->setPressed(true);
+        m_clickZoneOverlay->highlightLeft();
+        m_imageViewer.get()->disableDrags();
+        actionManager->invokeAction("prevImage");
+        return true;
+    }
+    if(m_clickZoneOverlay->rightZone().contains(event->pos())) {
+        m_clickZoneOverlay->setPressed(true);
+        m_clickZoneOverlay->highlightRight();
+        m_imageViewer.get()->disableDrags();
+        actionManager->invokeAction("nextImage");
+        return true;
+    }
+    return false;
+}
+
+bool ViewerWidget::highlightClickZoneAt(const QPoint &pos) {
+    if(m_clickZoneOverlay->leftZone().contains(pos)) {
+        m_clickZoneOverlay->setPressed(false);
+        m_clickZoneOverlay->highlightLeft();
+        setCursor(Qt::PointingHandCursor);
+        return true;
+    }
+    if(m_clickZoneOverlay->rightZone().contains(pos)) {
+        m_clickZoneOverlay->setPressed(false);
+        m_clickZoneOverlay->highlightRight();
+        setCursor(Qt::PointingHandCursor);
+        return true;
+    }
+    m_clickZoneOverlay->disableHighlight();
+    setCursor(Qt::ArrowCursor);
+    return false;
+}
+
+// click zone input crutch
+// --
+// we can't process mouse events in the overlay
+// cause they won't propagate to the ImageViewer, only to overlay's container (this widget)
+// so we just grab them before they reach ImageViewer and do the needful
 bool ViewerWidget::eventFilter(QObject *object, QEvent *event) {
     Q_UNUSED(object)
-    // catch press and doubleclick
-    // force doubleclick to act as press event for click zones
+    // catch press and doubleclick; force doubleclick to act as press for click zones
     if(event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick) {
         // disable feature for very small windows
         if(width() <= 250)
             return false;
-
-        auto mouseEvent = dynamic_cast<QMouseEvent *>(event);
+        auto *mouseEvent = dynamic_cast<QMouseEvent *>(event);
         if(mouseEvent->button() != Qt::LeftButton || mouseEvent->modifiers()) {
             m_clickZoneOverlay->disableHighlight();
             return false;
         }
-        if(m_clickZoneOverlay->leftZone().contains(mouseEvent->pos())) {
-            m_clickZoneOverlay->setPressed(true);
-            m_clickZoneOverlay->highlightLeft();
-            m_imageViewer.get()->disableDrags();
-            actionManager->invokeAction("prevImage");
+        if(handleClickZonePress(mouseEvent))
             return true; // do not pass the event to imageViewer
-        }
-        if(m_clickZoneOverlay->rightZone().contains(mouseEvent->pos())) {
-            m_clickZoneOverlay->setPressed(true);
-            m_clickZoneOverlay->highlightRight();
-            m_imageViewer.get()->disableDrags();
-            actionManager->invokeAction("nextImage");
-            return true;
-        }
     }
     // right click produces QEvent::ContextMenu instead of QEvent::MouseButtonPress
     // this is NOT a QMouseEvent
@@ -563,47 +590,30 @@ bool ViewerWidget::eventFilter(QObject *object, QEvent *event) {
         m_clickZoneOverlay->disableHighlight();
         return false;
     }
-
     if(event->type() == QEvent::MouseButtonRelease) {
         m_clickZoneOverlay->setPressed(false);
         m_imageViewer.get()->enableDrags();
     }
-
     if(event->type() == QEvent::MouseMove || event->type() == QEvent::Enter) {
         QPoint mousePos;
         if(event->type() == QEvent::MouseMove) {
-            auto mouseEvent = dynamic_cast<QMouseEvent *>(event);
+            auto *mouseEvent = dynamic_cast<QMouseEvent *>(event);
             mousePos = mouseEvent->pos();
             if(mouseEvent->buttons())
                 return false;
         } else {
-            auto enterEvent = dynamic_cast<QEnterEvent *>(event);
+            auto *enterEvent = dynamic_cast<QEnterEvent *>(event);
             mousePos = enterEvent->position().toPoint();
         }
-        if(m_clickZoneOverlay->leftZone().contains(mousePos)) {
-            m_clickZoneOverlay->setPressed(false);
-            m_clickZoneOverlay->highlightLeft();
-            setCursor(Qt::PointingHandCursor);
+        if(highlightClickZoneAt(mousePos))
             return true;
-        } else if(m_clickZoneOverlay->rightZone().contains(mousePos)) {
-            m_clickZoneOverlay->setPressed(false);
-            m_clickZoneOverlay->highlightRight();
-            setCursor(Qt::PointingHandCursor);
-            return true;
-        } else {
-            m_clickZoneOverlay->disableHighlight();
-            setCursor(Qt::ArrowCursor);
-        }
     }
-
     if(event->type() == QEvent::Leave) {
         m_clickZoneOverlay->disableHighlight();
         setCursor(Qt::ArrowCursor);
     }
-
     return false; // send event to imageViewer / videoplayer
 }
-
 void ViewerWidget::showCursor() {
     m_cursorTimer.stop();
     if(cursor().shape() == Qt::BlankCursor)

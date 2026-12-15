@@ -346,6 +346,32 @@ void ImageViewerV2::onAnimationFramesAvailable() {
         scheduleAnimation();
 }
 
+void ImageViewerV2::handleTerminalAnimation() {
+    if(m_loopPlayback && m_animationFrameCount != 1) {
+        if(!seekAnimation(0, true))
+            stopAnimation();
+    } else {
+        finishAnimation();
+    }
+}
+
+void ImageViewerV2::handleMissingAnimationFrame(const std::shared_ptr<AnimationSession> &animation, quint64 revision,
+                                                const QPointer<ImageViewerV2> &guard) {
+    updateAnimationFrameCount();
+    if(!guard || m_animation != animation || m_animationRevision != revision)
+        return;
+    if(!m_animation->error().isEmpty()) {
+        failAnimation();
+    } else if(m_animation->atEnd()) {
+        m_animationTerminal = true;
+        m_animationDeadlineMs = qMax(m_animationDeadlineMs, m_animationFrameShownMs + m_animationFrameDelayMs);
+        scheduleAnimation();
+    } else {
+        // Keep the overdue deadline while the worker catches up.
+        m_animation->requestNext();
+    }
+}
+
 void ImageViewerV2::onAnimationTimer() {
     if(!m_animation || !m_animationPlaying || m_animationSeeking)
         return;
@@ -359,31 +385,14 @@ void ImageViewerV2::onAnimationTimer() {
             return;
         }
         if(m_animationTerminal) {
-            if(m_loopPlayback && m_animationFrameCount != 1) {
-                if(!seekAnimation(0, true))
-                    stopAnimation();
-            } else {
-                finishAnimation();
-            }
+            handleTerminalAnimation();
             return;
         }
         // Destroy the frame's local pixels before admitting another decode.
         std::shared_ptr<void> deliveryGuard;
         auto frame = m_animation->takeFrame(&deliveryGuard);
         if(!frame) {
-            updateAnimationFrameCount();
-            if(!guard || m_animation != animation || m_animationRevision != revision)
-                return;
-            if(!m_animation->error().isEmpty()) {
-                failAnimation();
-            } else if(m_animation->atEnd()) {
-                m_animationTerminal = true;
-                m_animationDeadlineMs = qMax(m_animationDeadlineMs, m_animationFrameShownMs + m_animationFrameDelayMs);
-                scheduleAnimation();
-            } else {
-                // Keep the overdue deadline while the worker catches up.
-                m_animation->requestNext();
-            }
+            handleMissingAnimationFrame(animation, revision, guard);
             return;
         }
         if(frame->generation != m_animationGeneration || frame->revision != m_animationRevision)
@@ -398,7 +407,6 @@ void ImageViewerV2::onAnimationTimer() {
     }
     scheduleAnimation();
 }
-
 bool ImageViewerV2::seekAnimation(int frame, bool keepDeadline) {
     if(!m_animation || frame < 0 || (m_animationFrameCount > 0 && frame >= m_animationFrameCount))
         return false;
@@ -464,70 +472,81 @@ bool ImageViewerV2::updateAnimationPixmap(const QImage &image) {
     return true;
 }
 
-void ImageViewerV2::showAnimation(std::shared_ptr<AnimationSession> animation) {
-    if(animation && animation->source() && animation->source()->firstFrame &&
-       !animation->source()->firstFrame->isNull()) {
-        QPointer<ImageViewerV2> resetGuard(this);
-        const quint64 contentRevision = m_contentRevision + 1;
-        reset();
-        if(!resetGuard || m_contentRevision != contentRevision)
-            return;
-        m_animation = std::move(animation);
-        m_animationClock.start();
-        m_animationGeneration = m_animation->generation();
-        m_animationRevision = m_animation->revision();
-        m_animationFrameIndex = 0;
-        m_animationRequestedFrame = 0;
-        m_animationFrameCount = m_animation->frameCount();
-        m_animationFrameDelayMs = qMax(1, m_animation->source()->firstDelayMs);
-        m_animationRemainingMs = m_animationFrameDelayMs;
-        m_animationFrameShownMs = 0;
-        m_animationPausedAtMs = 0;
-        m_animationTerminal = m_animationFrameCount == 1;
-        m_animationFinished = false;
-        connect(m_animation.get(), &AnimationSession::framesAvailable, this, &ImageViewerV2::onAnimationFramesAvailable,
-                Qt::QueuedConnection);
-        Qt::TransformationMode mode = m_smoothAnimatedImages ? Qt::SmoothTransformation : Qt::FastTransformation;
-        m_pixmapItem.setTransformationMode(mode);
-        const auto session = m_animation;
-        const quint64 revision = m_animationRevision;
-        QPointer<ImageViewerV2> guard(this);
-        if(!updateAnimationPixmap(*session->source()->firstFrame)) {
-            m_animationPlaying = true;
-            failAnimation();
-            return;
-        }
-        emit durationChanged(m_animationFrameCount);
-        if(!guard || m_animation != session || m_animationRevision != revision)
-            return;
-        emit frameChanged(0);
-        if(!guard || m_animation != session || m_animationRevision != revision)
-            return;
-
-        updateMinScale();
-        if(m_imageFitMode.value() == FIT_FREE)
-            m_imageFitMode = m_imageFitModeDefault;
-        if(!guard || m_contentRevision != contentRevision)
-            return;
-
-        if(m_viewLock == LOCK_NONE) {
-            if(!applyFitMode())
-                return;
-            // fit original declares "I am inspecting": the viewport follows
-            // the user across switches instead of re-centering
-            if(m_imageFitMode.value() == FIT_ORIGINAL)
-                applySavedViewportPos();
-        } else {
-            m_imageFitMode = FIT_FREE;
-            if(!guard || m_contentRevision != contentRevision || !fitFree(m_lockedScale))
-                return;
-            if(m_viewLock == LOCK_ALL)
-                applySavedViewportPos();
-        }
-        if(m_animation != session || m_animationRevision != revision)
-            return;
-        startAnimation();
+bool ImageViewerV2::initializeAnimation(std::shared_ptr<AnimationSession> animation) {
+    QPointer<ImageViewerV2> guard(this);
+    m_animation = std::move(animation);
+    m_animationClock.start();
+    m_animationGeneration = m_animation->generation();
+    m_animationRevision = m_animation->revision();
+    m_animationFrameIndex = 0;
+    m_animationRequestedFrame = 0;
+    m_animationFrameCount = m_animation->frameCount();
+    m_animationFrameDelayMs = qMax(1, m_animation->source()->firstDelayMs);
+    m_animationRemainingMs = m_animationFrameDelayMs;
+    m_animationFrameShownMs = 0;
+    m_animationPausedAtMs = 0;
+    m_animationTerminal = m_animationFrameCount == 1;
+    m_animationFinished = false;
+    connect(m_animation.get(), &AnimationSession::framesAvailable, this, &ImageViewerV2::onAnimationFramesAvailable,
+            Qt::QueuedConnection);
+    const Qt::TransformationMode mode = m_smoothAnimatedImages ? Qt::SmoothTransformation : Qt::FastTransformation;
+    m_pixmapItem.setTransformationMode(mode);
+    const auto session = m_animation;
+    const quint64 revision = m_animationRevision;
+    if(!updateAnimationPixmap(*session->source()->firstFrame)) {
+        m_animationPlaying = true;
+        failAnimation();
+        return false;
     }
+    emit durationChanged(m_animationFrameCount);
+    if(!guard || m_animation != session || m_animationRevision != revision)
+        return false;
+    emit frameChanged(0);
+    return guard && m_animation == session && m_animationRevision == revision;
+}
+
+bool ImageViewerV2::fitContentInView(quint64 contentRevision) {
+    QPointer<ImageViewerV2> guard(this);
+    if(m_imageFitMode.value() == FIT_FREE)
+        m_imageFitMode = m_imageFitModeDefault;
+    if(!guard || m_contentRevision != contentRevision)
+        return false;
+    if(m_viewLock == LOCK_NONE) {
+        if(!applyFitMode())
+            return false;
+        // fit original declares "I am inspecting": the viewport follows the
+        // user across switches instead of re-centering
+        if(m_imageFitMode.value() == FIT_ORIGINAL)
+            applySavedViewportPos();
+        return true;
+    }
+    m_imageFitMode = FIT_FREE;
+    if(!guard || m_contentRevision != contentRevision || !fitFree(m_lockedScale))
+        return false;
+    if(m_viewLock == LOCK_ALL)
+        applySavedViewportPos();
+    return true;
+}
+
+void ImageViewerV2::showAnimation(std::shared_ptr<AnimationSession> animation) {
+    if(!animation || !animation->source() || !animation->source()->firstFrame ||
+       animation->source()->firstFrame->isNull())
+        return;
+    QPointer<ImageViewerV2> resetGuard(this);
+    const quint64 contentRevision = m_contentRevision + 1;
+    reset();
+    if(!resetGuard || m_contentRevision != contentRevision)
+        return;
+    if(!initializeAnimation(std::move(animation)))
+        return;
+    const auto session = m_animation;
+    const quint64 revision = m_animationRevision;
+    updateMinScale();
+    if(!fitContentInView(contentRevision))
+        return;
+    if(m_animation != session || m_animationRevision != revision)
+        return;
+    startAnimation();
 }
 
 // display & initialize
@@ -537,44 +556,25 @@ void ImageViewerV2::showImage(std::unique_ptr<QPixmap> _pixmap) {
     reset();
     if(!resetGuard || m_contentRevision != contentRevision)
         return;
-    if(_pixmap) {
-        const auto install = Diagnostics::nowUs();
-        m_pixmapItemScaled.hide();
-        m_pixmap = std::move(_pixmap);
-        m_pixmap->setDevicePixelRatio(m_dpr);
-        m_pixmapItem.setPixmap(*m_pixmap);
-        Diagnostics::record(Diagnostics::Metric::PixmapInstall, install);
-        Qt::TransformationMode mode = Qt::SmoothTransformation;
-        if(m_scalingFilter == QI_FILTER_NEAREST)
-            mode = Qt::FastTransformation;
-        m_pixmapItem.setTransformationMode(mode);
-        m_pixmapItem.show();
-        updateMinScale();
-
-        if(m_imageFitMode.value() == FIT_FREE)
-            m_imageFitMode = m_imageFitModeDefault;
-        if(!resetGuard || m_contentRevision != contentRevision)
-            return;
-
-        if(m_viewLock == LOCK_NONE) {
-            if(!applyFitMode())
-                return;
-            if(m_imageFitMode.value() == FIT_ORIGINAL)
-                applySavedViewportPos();
-        } else {
-            m_imageFitMode = FIT_FREE;
-            if(!resetGuard || m_contentRevision != contentRevision || !fitFree(m_lockedScale))
-                return;
-            if(m_viewLock == LOCK_ALL)
-                applySavedViewportPos();
-        }
-        requestScaling();
-        if(resetGuard && m_contentRevision == contentRevision)
-            update();
-    }
+    if(!_pixmap)
+        return;
+    const auto install = Diagnostics::nowUs();
+    m_pixmapItemScaled.hide();
+    m_pixmap = std::move(_pixmap);
+    m_pixmap->setDevicePixelRatio(m_dpr);
+    m_pixmapItem.setPixmap(*m_pixmap);
+    Diagnostics::record(Diagnostics::Metric::PixmapInstall, install);
+    const Qt::TransformationMode mode =
+        m_scalingFilter == QI_FILTER_NEAREST ? Qt::FastTransformation : Qt::SmoothTransformation;
+    m_pixmapItem.setTransformationMode(mode);
+    m_pixmapItem.show();
+    updateMinScale();
+    if(!fitContentInView(contentRevision))
+        return;
+    requestScaling();
+    if(resetGuard && m_contentRevision == contentRevision)
+        update();
 }
-
-// reset state, remove image & stop animation
 void ImageViewerV2::reset() {
     ++m_contentRevision;
     stopPosAnimation();
@@ -767,59 +767,58 @@ void ImageViewerV2::mousePressEvent(QMouseEvent *event) {
     }
 }
 
+void ImageViewerV2::handleLeftButtonMove(QMouseEvent *event) {
+    if(m_mouseInteraction == MouseInteractionState::MOUSE_NONE) {
+        if(scaledImageFits()) {
+            if(m_dragsEnabled)
+                m_mouseInteraction = MouseInteractionState::MOUSE_DRAG_BEGIN;
+        } else {
+            m_mouseInteraction = MouseInteractionState::MOUSE_PAN;
+            if(cursor().shape() != Qt::ClosedHandCursor)
+                setCursor(Qt::ClosedHandCursor);
+        }
+    }
+    // emit a signal to start dnd; set flag to ignore further mouse move events
+    if(m_mouseInteraction == MouseInteractionState::MOUSE_DRAG_BEGIN) {
+        if((abs(m_mousePressPos.x() - event->pos().x()) > m_dragThreshold) ||
+           abs(m_mousePressPos.y() - event->pos().y()) > m_dragThreshold) {
+            m_mouseInteraction = MouseInteractionState::MOUSE_NONE;
+            emit draggedOut();
+        }
+    }
+    if(m_mouseInteraction == MouseInteractionState::MOUSE_PAN)
+        mousePan(event);
+}
+
+void ImageViewerV2::handleRightButtonMove(QMouseEvent *event) {
+    // filter out possible mouse jitter by ignoring low delta drags
+    if(m_mouseInteraction == MouseInteractionState::MOUSE_ZOOM ||
+       abs(m_mousePressPos.y() - event->pos().y()) > m_zoomThreshold / m_dpr) {
+        if(cursor().shape() != Qt::SizeVerCursor)
+            setCursor(Qt::SizeVerCursor);
+        m_mouseInteraction = MouseInteractionState::MOUSE_ZOOM;
+        // avoid visible lags by forcing fast scale for large viewport sizes
+        if(viewport()->width() * viewport()->height() > m_largeViewportSize)
+            m_forceFastScale = true;
+        mouseMoveZoom(event);
+    }
+}
+
 void ImageViewerV2::mouseMoveEvent(QMouseEvent *event) {
     QWidget::mouseMoveEvent(event);
     if(!m_pixmap || m_mouseInteraction == MouseInteractionState::MOUSE_DRAG ||
        m_mouseInteraction == MouseInteractionState::MOUSE_WHEEL_ZOOM)
         return;
-
     if(event->buttons() & Qt::LeftButton) {
-        // ---------------- DRAG / PAN -------------------
-        // select which action to start
-        if(m_mouseInteraction == MouseInteractionState::MOUSE_NONE) {
-            if(scaledImageFits()) {
-                if(m_dragsEnabled)
-                    m_mouseInteraction = MouseInteractionState::MOUSE_DRAG_BEGIN;
-            } else {
-                m_mouseInteraction = MouseInteractionState::MOUSE_PAN;
-                if(cursor().shape() != Qt::ClosedHandCursor)
-                    setCursor(Qt::ClosedHandCursor);
-            }
-        }
-        // emit a signal to start dnd; set flag to ignore further mouse move events
-        if(m_mouseInteraction == MouseInteractionState::MOUSE_DRAG_BEGIN) {
-            if((abs(m_mousePressPos.x() - event->pos().x()) > m_dragThreshold) ||
-               abs(m_mousePressPos.y() - event->pos().y()) > m_dragThreshold) {
-                m_mouseInteraction = MouseInteractionState::MOUSE_NONE;
-                emit draggedOut();
-            }
-        }
-        // panning
-        if(m_mouseInteraction == MouseInteractionState::MOUSE_PAN) {
-            mousePan(event);
-        }
+        handleLeftButtonMove(event);
         return;
-    } else if(event->buttons() & Qt::RightButton) {
-        // ------------------- ZOOM ----------------------
-        // filter out possible mouse jitter by ignoring low delta drags
-        if(m_mouseInteraction == MouseInteractionState::MOUSE_ZOOM ||
-           abs(m_mousePressPos.y() - event->pos().y()) > m_zoomThreshold / m_dpr) {
-            if(cursor().shape() != Qt::SizeVerCursor) {
-                setCursor(Qt::SizeVerCursor);
-            }
-            m_mouseInteraction = MouseInteractionState::MOUSE_ZOOM;
-            // avoid visible lags by forcing fast scale for large viewport sizes
-            // this value possibly needs tweaking
-            if(viewport()->width() * viewport()->height() > m_largeViewportSize)
-                m_forceFastScale = true;
-            mouseMoveZoom(event);
-        }
-        return;
-    } else {
-        event->ignore();
     }
+    if(event->buttons() & Qt::RightButton) {
+        handleRightButtonMove(event);
+        return;
+    }
+    event->ignore();
 }
-
 void ImageViewerV2::mouseReleaseEvent(QMouseEvent *event) {
     unsetCursor();
     if(m_forceFastScale) {
@@ -833,59 +832,64 @@ void ImageViewerV2::mouseReleaseEvent(QMouseEvent *event) {
     m_mouseInteraction = MouseInteractionState::MOUSE_NONE;
 }
 
-// warning for future me:
-// for some reason in qgraphicsview wheelEvent is followed by moveEvent (wtf?)
-void ImageViewerV2::wheelEvent(QWheelEvent *event) {
-    if(event->buttons() & Qt::RightButton) {
-        event->accept();
-        m_mouseInteraction = MOUSE_WHEEL_ZOOM;
-        int angleDelta = event->angleDelta().ry();
-        if(angleDelta > 0)
-            zoomInCursor();
-        else if(angleDelta < 0)
-            zoomOutCursor();
-    } else if(event->modifiers() == Qt::NoModifier) {
-        QPoint pixelDelta = event->pixelDelta();
-        QPoint angleDelta = event->angleDelta();
-        const bool isWheel = !(m_trackpadDetection && isTouchpadScroll(*event));
+void ImageViewerV2::handleWheelZoom(QWheelEvent *event) {
+    event->accept();
+    m_mouseInteraction = MOUSE_WHEEL_ZOOM;
+    const int angleDelta = event->angleDelta().ry();
+    if(angleDelta > 0)
+        zoomInCursor();
+    else if(angleDelta < 0)
+        zoomOutCursor();
+}
 
-        if(!isWheel) {
-            event->accept();
-            if(settings->imageScrolling() != ImageScrolling::SCROLL_NONE) {
-                // scroll (high precision)
-                stopPosAnimation();
-                // one of these (pixel/angleDelta) may be multiplied by some scale value
-                // we'll use whichever is larger
-                int dx = abs(angleDelta.x()) > abs(pixelDelta.x()) ? angleDelta.x() : pixelDelta.x();
-                int dy = abs(angleDelta.y()) > abs(pixelDelta.y()) ? angleDelta.y() : pixelDelta.y();
-                m_hs->setValue(m_hs->value() - dx * m_trackpadScrollMultiplier);
-                m_vs->setValue(m_vs->value() - dy * m_trackpadScrollMultiplier);
-                centerIfNecessary();
-                snapToEdges();
-            }
-        } else if(isWheel && settings->imageScrolling() == SCROLL_BY_TRACKPAD_AND_WHEEL) {
-            // scroll by interval
-            QRect imgRect = scaledRectR();
-            // shift by 2px in case of img edge misalignment
-            // todo: maybe even increase it to skip small distance scrolls?
-            if((event->angleDelta().y() < 0 && imgRect.bottom() > height() + 2) ||
-               (event->angleDelta().y() > 0 && imgRect.top() < -2)) {
-                event->accept();
-                scroll(0, -angleDelta.y() * m_wheelScrollMultiplier * settings->mouseScrollingSpeed(), true);
-            } else {
-                event->ignore(); // not scrollable; passthrough event
-            }
-        } else {
-            event->ignore();
-            QWidget::wheelEvent(event);
+void ImageViewerV2::handleWheelScroll(QWheelEvent *event) {
+    const QPoint pixelDelta = event->pixelDelta();
+    const QPoint angleDelta = event->angleDelta();
+    const bool isWheel = !(m_trackpadDetection && isTouchpadScroll(*event));
+    if(!isWheel) {
+        event->accept();
+        if(settings->imageScrolling() != ImageScrolling::SCROLL_NONE) {
+            // scroll (high precision); whichever delta is larger wins
+            stopPosAnimation();
+            const int dx = abs(angleDelta.x()) > abs(pixelDelta.x()) ? angleDelta.x() : pixelDelta.x();
+            const int dy = abs(angleDelta.y()) > abs(pixelDelta.y()) ? angleDelta.y() : pixelDelta.y();
+            m_hs->setValue(m_hs->value() - dx * m_trackpadScrollMultiplier);
+            m_vs->setValue(m_vs->value() - dy * m_trackpadScrollMultiplier);
+            centerIfNecessary();
+            snapToEdges();
         }
-        saveViewportPos();
+    } else if(settings->imageScrolling() == SCROLL_BY_TRACKPAD_AND_WHEEL) {
+        // scroll by interval
+        const QRect imgRect = scaledRectR();
+        // shift by 2px in case of img edge misalignment
+        if((event->angleDelta().y() < 0 && imgRect.bottom() > height() + 2) ||
+           (event->angleDelta().y() > 0 && imgRect.top() < -2)) {
+            event->accept();
+            scroll(0, -angleDelta.y() * m_wheelScrollMultiplier * settings->mouseScrollingSpeed(), true);
+        } else {
+            event->ignore(); // not scrollable; passthrough event
+        }
     } else {
         event->ignore();
         QWidget::wheelEvent(event);
     }
 }
 
+// warning for future me:
+// for some reason in qgraphicsview wheelEvent is followed by moveEvent (wtf?)
+void ImageViewerV2::wheelEvent(QWheelEvent *event) {
+    if(event->buttons() & Qt::RightButton) {
+        handleWheelZoom(event);
+        return;
+    }
+    if(event->modifiers() == Qt::NoModifier) {
+        handleWheelScroll(event);
+        saveViewportPos();
+        return;
+    }
+    event->ignore();
+    QWidget::wheelEvent(event);
+}
 void ImageViewerV2::showEvent(QShowEvent *event) {
     QGraphicsView::showEvent(event);
     // No wait for the size: show() has already activated the visible

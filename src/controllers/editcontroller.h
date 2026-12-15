@@ -6,11 +6,15 @@
 // what it only borrows.
 
 #include <QObject>
+#include <QPointer>
 #include <QRect>
 #include <QSize>
 #include <QString>
 #include <functional>
 #include <memory>
+
+#include "components/directorymodel.h"
+#include "navigationcontroller.h"
 
 class QImage;
 struct State;
@@ -63,6 +67,9 @@ class EditController : public QObject {
     void askSavePath(const QString &path);
     void onEditFailed();
     void saveFile(const QString &filePath, const QString &newPath, bool showSuccess = true);
+    void finishSave(const QPointer<EditController> &self, NavigationController::PresentationStamp stamp,
+                    QString selection, const QString &filePath, const QString &newPath, bool showSuccess,
+                    DirectoryModel::SaveResult result);
     template <typename... Args>
     void edit_template(const std::function<std::unique_ptr<const QImage>(std::shared_ptr<const QImage>, Args...)> &func,
                        Args &&...as);

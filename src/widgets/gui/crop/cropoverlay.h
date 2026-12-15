@@ -83,6 +83,10 @@ class CropOverlay : public FloatingWidget {
     QRect imageDrawRectDevice() const;
     QRect imageDrawRectLogical() const;
     void resizeSelection(QPoint d);
+    CursorAction selectionDragDirection(const QPoint &pos) const;
+    void moveSelectionTo(const QPoint &pos, const QPointF &delta);
+    void resizeSelectionAt(const QPoint &pos, const QPointF &delta);
+    void updateHoverCursor(const QPoint &pos);
     void resizeSelectionAR(QPoint d);
     void resizeSelectionFree(QPoint d);
     // which corner of the selection an AR resize keeps in place: the corner

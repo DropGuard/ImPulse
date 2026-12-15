@@ -115,6 +115,65 @@ class AnimationDecoder::Impl {
         return !wasInterrupted(interrupted);
     }
 
+    enum class Admission {
+        Continue,
+        Interrupted,
+        Finished
+    };
+
+    Admission admitFrame(const std::function<bool()> &interrupted, AnimationDecodeResult &out) {
+        if(maxFrameBytes >= 0) {
+            const QSize size = reader->size();
+            if(wasInterrupted(interrupted))
+                return Admission::Interrupted;
+            const QImage::Format imageFormat = reader->imageFormat();
+            if(wasInterrupted(interrupted))
+                return Admission::Interrupted;
+            // Qt GIF's metadata scan can shrink a logical screen which its
+            // pixel decoder retains. Keep the header's canvas in the bound.
+            const QSize canvas = size.expandedTo(logicalScreenSize);
+            const auto required = size.isEmpty() ? std::nullopt : outputBytes(canvas, imageFormat);
+            if(!required) {
+                error = QStringLiteral("Cannot bound animation frame allocation from codec metadata");
+                out = failure(error);
+                return Admission::Finished;
+            }
+            if(*required > maxFrameBytes) {
+                error = QStringLiteral("Animation frame exceeds the output byte limit");
+                out = failure(error);
+                return Admission::Finished;
+            }
+            const bool admitted = !reserveOutput || reserveOutput(*required);
+            if(wasInterrupted(interrupted))
+                return Admission::Interrupted;
+            if(!admitted) {
+                error = QStringLiteral("Animation frame cannot fit alongside displayed pixels");
+                out = failure(error);
+                return Admission::Finished;
+            }
+        }
+        // GIF canRead() may already decode pixels, so reserve/check before it.
+        const bool readable = reader->canRead();
+        if(wasInterrupted(interrupted))
+            return Admission::Interrupted;
+        if(!readable) {
+            if(nextIndex > 0 && count == 0 && reader->error() == QImageReader::UnknownError) {
+                // Some sequential plugins cannot advertise their count. A clean
+                // canRead() exhaustion after actual frames is their EOF signal.
+                ended = true;
+                out = endOfStream();
+                return Admission::Finished;
+            }
+            error = nextIndex == 0 ? QStringLiteral("Captured animation contains no readable frame")
+                                   : QStringLiteral("Animation ended before advertised frame %1").arg(nextIndex);
+            if(reader->error() != QImageReader::UnknownError)
+                error += QStringLiteral(": ") + reader->errorString();
+            out = failure(error);
+            return Admission::Finished;
+        }
+        return Admission::Continue;
+    }
+
     AnimationDecodeResult readNext(const std::function<bool()> &interrupted) {
         if(!initialize(interrupted))
             return {};
@@ -128,51 +187,12 @@ class AnimationDecoder::Impl {
             error = QStringLiteral("Animation frame index exceeds the supported range");
             return failure(error);
         }
-
-        if(maxFrameBytes >= 0) {
-            const QSize size = reader->size();
-            if(wasInterrupted(interrupted))
-                return {};
-            const QImage::Format imageFormat = reader->imageFormat();
-            if(wasInterrupted(interrupted))
-                return {};
-            // Qt GIF's metadata scan can shrink a logical screen which its
-            // pixel decoder retains. Keep the header's canvas in the bound.
-            const QSize canvas = size.expandedTo(logicalScreenSize);
-            const auto required = size.isEmpty() ? std::nullopt : outputBytes(canvas, imageFormat);
-            if(!required) {
-                error = QStringLiteral("Cannot bound animation frame allocation from codec metadata");
-                return failure(error);
-            }
-            if(*required > maxFrameBytes) {
-                error = QStringLiteral("Animation frame exceeds the output byte limit");
-                return failure(error);
-            }
-            const bool admitted = !reserveOutput || reserveOutput(*required);
-            if(wasInterrupted(interrupted))
-                return {};
-            if(!admitted) {
-                error = QStringLiteral("Animation frame cannot fit alongside displayed pixels");
-                return failure(error);
-            }
-        }
-        // GIF canRead() may already decode pixels, so reserve/check before it.
-        const bool readable = reader->canRead();
-        if(wasInterrupted(interrupted))
+        AnimationDecodeResult preflight;
+        const Admission admission = admitFrame(interrupted, preflight);
+        if(admission == Admission::Interrupted)
             return {};
-        if(!readable) {
-            if(nextIndex > 0 && count == 0 && reader->error() == QImageReader::UnknownError) {
-                // Some sequential plugins cannot advertise their count. A clean
-                // canRead() exhaustion after actual frames is their EOF signal.
-                ended = true;
-                return endOfStream();
-            }
-            error = nextIndex == 0 ? QStringLiteral("Captured animation contains no readable frame")
-                                   : QStringLiteral("Animation ended before advertised frame %1").arg(nextIndex);
-            if(reader->error() != QImageReader::UnknownError)
-                error += QStringLiteral(": ") + reader->errorString();
-            return failure(error);
-        }
+        if(admission == Admission::Finished)
+            return preflight;
 
         QImage image = reader->read();
         const int index = static_cast<int>(nextIndex);
@@ -189,7 +209,6 @@ class AnimationDecoder::Impl {
             error = QStringLiteral("Cannot decode animation frame %1: %2").arg(index).arg(reader->errorString());
             return failure(error);
         }
-
         if(maxFrameBytes >= 0 && image.sizeInBytes() > maxFrameBytes) {
             error = QStringLiteral("Animation frame exceeds the output byte limit");
             return failure(error);
@@ -204,7 +223,6 @@ class AnimationDecoder::Impl {
         result.frame = std::move(frame);
         return result;
     }
-
     const QByteArray bytes;
     const QByteArray format;
     const QSize logicalScreenSize;

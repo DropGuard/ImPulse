@@ -432,6 +432,41 @@ void CropOverlay::mousePressEvent(QMouseEvent *event) {
 }
 
 //------------------------------------------------------------------------------
+CursorAction CropOverlay::selectionDragDirection(const QPoint &pos) const {
+    if(pos.x() > m_moveStartPos.x()) {
+        if(pos.y() > m_moveStartPos.y())
+            return DRAG_BOTTOMRIGHT;
+        return DRAG_TOPRIGHT;
+    }
+    if(pos.y() > m_moveStartPos.y())
+        return DRAG_BOTTOMLEFT;
+    return DRAG_TOPLEFT;
+}
+
+void CropOverlay::moveSelectionTo(const QPoint &pos, const QPointF &delta) {
+    setCursor(Qt::ClosedHandCursor);
+    m_moveStartPos = pos;
+    m_selectionRect.translate(delta.toPoint() / imageScale());
+    if(!imageRectLive().contains(m_selectionRect))
+        m_selectionRect = placeInside(m_selectionRect, imageRectLive());
+    updateSelectionDrawRect();
+    updateHandlePositions();
+    update();
+}
+
+void CropOverlay::resizeSelectionAt(const QPoint &pos, const QPointF &delta) {
+    resizeSelection(delta.toPoint() / imageScale());
+    m_moveStartPos = pos;
+    update();
+}
+
+void CropOverlay::updateHoverCursor(const QPoint &pos) {
+    if(!hasSelection())
+        setCursor(QCursor(Qt::ArrowCursor));
+    else
+        setCursorAction(hoverTarget(pos * dpr()));
+}
+
 // TODO: uneven movement with fractional scaling
 void CropOverlay::mouseMoveEvent(QMouseEvent *event) {
     if(event->buttons() & Qt::LeftButton /*&& hasSelection()*/) {
@@ -439,45 +474,20 @@ void CropOverlay::mouseMoveEvent(QMouseEvent *event) {
             // skip if cursor hasn't been moved in some direction
             if(event->pos().x() == m_moveStartPos.x() || event->pos().y() == m_moveStartPos.y())
                 return;
-            // determine direction
-            if(event->pos().x() > m_moveStartPos.x())
-                if(event->pos().y() > m_moveStartPos.y())
-                    m_cursorAction = DRAG_BOTTOMRIGHT;
-                else
-                    m_cursorAction = DRAG_TOPRIGHT;
-            else if(event->pos().y() > m_moveStartPos.y())
-                m_cursorAction = DRAG_BOTTOMLEFT;
-            else
-                m_cursorAction = DRAG_TOPLEFT;
+            m_cursorAction = selectionDragDirection(event->pos());
         }
         if(m_cursorAction == NO_DRAG || m_cursorAction == SELECTION_START)
             return;
-        // continue with resizing
-        QPointF delta = QPointF(event->pos() - m_moveStartPos) * dpr();
-        if(m_cursorAction == DRAG_MOVE) { // moving selection
-            setCursor(Qt::ClosedHandCursor);
-            m_moveStartPos = event->pos();
-            m_selectionRect.translate(delta.toPoint() / imageScale());
-            if(!imageRectLive().contains(m_selectionRect)) {
-                m_selectionRect = placeInside(m_selectionRect, imageRectLive());
-            }
-            updateSelectionDrawRect();
-            updateHandlePositions();
-            update();
-        } else { // resizing selection
-            resizeSelection(delta.toPoint() / imageScale());
-            m_moveStartPos = event->pos();
-            update();
-        }
+        const QPointF delta = QPointF(event->pos() - m_moveStartPos) * dpr();
+        if(m_cursorAction == DRAG_MOVE)
+            moveSelectionTo(event->pos(), delta);
+        else
+            resizeSelectionAt(event->pos(), delta);
         emit selectionChanged(m_selectionRect);
     } else {
-        if(!hasSelection())
-            setCursor(QCursor(Qt::ArrowCursor));
-        else
-            setCursorAction(hoverTarget(event->pos() * dpr()));
+        updateHoverCursor(event->pos());
     }
 }
-
 //------------------------------------------------------------------------------
 void CropOverlay::mouseReleaseEvent(QMouseEvent *event) {
     // user just clicked without moving the mouse, clear

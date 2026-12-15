@@ -10,6 +10,7 @@
 #include <QColor>
 #include <QTimer>
 #include <QProperty>
+#include <QPointer>
 #include <functional>
 #include <QDebug>
 #include <memory>
@@ -221,6 +222,15 @@ class ImageViewerV2 : public QGraphicsView {
     void updatePixmap(std::unique_ptr<QPixmap> newPixmap, std::shared_ptr<void> displayLease = {});
     bool updateAnimationPixmap(const QImage &image);
     void onAnimationFramesAvailable();
+    void handleTerminalAnimation();
+    void handleMissingAnimationFrame(const std::shared_ptr<AnimationSession> &animation, quint64 revision,
+                                     const QPointer<ImageViewerV2> &guard);
+    bool initializeAnimation(std::shared_ptr<AnimationSession> animation);
+    bool fitContentInView(quint64 contentRevision);
+    void handleLeftButtonMove(QMouseEvent *event);
+    void handleRightButtonMove(QMouseEvent *event);
+    void handleWheelZoom(QWheelEvent *event);
+    void handleWheelScroll(QWheelEvent *event);
     void scheduleAnimation();
     bool seekAnimation(int frame, bool keepDeadline);
     void displayAnimationFrame(const AnimationFrame &frame, bool keepDeadline);

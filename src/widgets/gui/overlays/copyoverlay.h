@@ -56,6 +56,7 @@ class CopyOverlay : public OverlayWidget, public IPendingSurface {
 
   private:
     void createDefaultPaths();
+    void appendDefaultHomePaths(const QString &home);
     void createPathWidgets();
     void createShortcuts();
     Ui::CopyOverlay *m_ui;

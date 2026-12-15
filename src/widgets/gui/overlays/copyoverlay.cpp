@@ -119,40 +119,36 @@ void CopyOverlay::saveSettings() {
     settings->setSavedPaths(m_paths);
 }
 
+namespace {
+bool isSystemHomeEntry(const QString &name) {
+    return name == "." || name == ".." || name.startsWith('.') || name == "3D Objects" || name == "Contacts" ||
+           name == "Favorites" || name == "Links" || name == "Saved Games" || name == "Searches";
+}
+} // namespace
+
+void CopyOverlay::appendDefaultHomePaths(const QString &home) {
+    const QDir dir(home);
+    const QFileInfoList entries = dir.entryInfoList();
+    for(const QFileInfo &mfi : entries) {
+        if(m_paths.count() >= m_maxPathCount)
+            break;
+        if(mfi.isFile() || isSystemHomeEntry(mfi.fileName()))
+            continue;
+        const QString qpath = home + "/" + mfi.fileName();
+        if(QFileInfo(qpath).permission(QFile::WriteUser | QFile::ReadGroup))
+            m_paths << qpath;
+    }
+}
+
 void CopyOverlay::createDefaultPaths() {
-    QString home = QDir::homePath();
+    const QString home = QDir::homePath();
     if(m_paths.count() < 1 || m_paths.at(0).isEmpty() || m_paths.at(0)[0] == '@') {
         m_paths.clear();
         m_paths << home;
     }
-    if(m_paths.count() == 1 && m_paths.at(0) == home) {
-        QDir dir(home);
-        foreach(QFileInfo mfi, dir.entryInfoList()) {
-            if(m_paths.count() >= m_maxPathCount) {
-                break;
-            }
-            if(mfi.isFile()) {
-                continue;
-            } else {
-                if(mfi.fileName() == "." ||
-                   mfi.fileName() == ".."
-                   // hide directory
-                   || mfi.fileName().startsWith('.')
-                   // windows system directory
-                   || mfi.fileName() == "3D Objects" || mfi.fileName() == "Contacts" || mfi.fileName() == "Favorites" ||
-                   mfi.fileName() == "Links" || mfi.fileName() == "Saved Games" || mfi.fileName() == "Searches") {
-                    continue;
-                }
-                QString qpath(home + "/" + mfi.fileName());
-                QFileInfo qinfo(qpath);
-                if(qinfo.permission(QFile::WriteUser | QFile::ReadGroup)) {
-                    m_paths << qpath;
-                }
-            }
-        }
-    }
+    if(m_paths.count() == 1 && m_paths.at(0) == home)
+        appendDefaultHomePaths(home);
 }
-
 // block native tab-switching so we can use it in shortcuts
 bool CopyOverlay::focusNextPrevChild(bool next) {
     Q_UNUSED(next)

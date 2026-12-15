@@ -13,6 +13,31 @@ namespace {
 constexpr int LabelSpacing = 9;
 constexpr int LoadingIcon = 0;
 constexpr int ErrorIcon = 1;
+
+QRect thumbnailDrawRect(const ThumbnailModel::Row &entry, const CellConfig &c, const QFontMetrics &metrics, int w,
+                        int h) {
+    if(!entry.thumbnail || entry.pixmap.isNull())
+        return {};
+    const QSize size = entry.pixmap.size() / qApp->devicePixelRatio();
+    const bool verticalFit = size.height() >= size.width();
+    int top;
+    if(c.style == CellStyle::Simple)
+        top = (h - size.height()) / 2;
+    else if(c.style == CellStyle::NormalCentered && !verticalFit)
+        top = (h - size.height()) / 2 - metrics.height();
+    else
+        top = c.padding + c.marginY + c.thumbnailSize - size.height();
+    return QRect(QPoint((w - size.width()) / 2, top), size);
+}
+
+QRectF thumbnailBackground(const CellConfig &c, int w, int h, bool hasPixels, const QRect &drawRect) {
+    QRectF background = QRectF(0, 0, w, h).adjusted(c.marginX, c.marginY, -c.marginX, -c.marginY);
+    // a wide thumbnail on its label: the background starts as far above the
+    // thumbnail as it reaches beside it
+    if(c.style == CellStyle::Normal && hasPixels && drawRect.height() < drawRect.width())
+        background.setTop(qMax(drawRect.top() - drawRect.left() + c.marginX, c.marginY));
+    return background;
+}
 } // namespace
 
 ThumbnailDelegate::ThumbnailDelegate(QObject *parent) : QAbstractItemDelegate(parent), m_metrics(m_font) {
@@ -94,25 +119,8 @@ void ThumbnailDelegate::paint(QPainter *painter, const QStyleOptionViewItem &opt
 
     // where the pixels go: centered, or standing on the label
     const bool hasPixels = entry.thumbnail && !entry.pixmap.isNull();
-    QRect drawRect;
-    if(hasPixels) {
-        const QSize size = entry.pixmap.size() / qApp->devicePixelRatio();
-        const bool verticalFit = size.height() >= size.width();
-        int top;
-        if(c.style == CellStyle::Simple)
-            top = (h - size.height()) / 2;
-        else if(c.style == CellStyle::NormalCentered && !verticalFit)
-            top = (h - size.height()) / 2 - m_metrics.height();
-        else
-            top = c.padding + c.marginY + c.thumbnailSize - size.height();
-        drawRect = QRect(QPoint((w - size.width()) / 2, top), size);
-    }
-
-    QRectF background = QRectF(0, 0, w, h).adjusted(c.marginX, c.marginY, -c.marginX, -c.marginY);
-    // a wide thumbnail on its label: the background starts as far above the
-    // thumbnail as it reaches beside it
-    if(c.style == CellStyle::Normal && hasPixels && drawRect.height() < drawRect.width())
-        background.setTop(qMax(drawRect.top() - drawRect.left() + c.marginX, c.marginY));
+    const QRect drawRect = thumbnailDrawRect(entry, c, m_metrics, w, h);
+    const QRectF background = thumbnailBackground(c, w, h, hasPixels, drawRect);
 
     if(hovered && !highlighted)
         painter->fillRect(background, colors.folderview_hc);

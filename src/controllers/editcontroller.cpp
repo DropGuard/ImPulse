@@ -233,54 +233,59 @@ void EditController::cropAndSave(QRect rect) {
     saveFile(path, path, false);
 }
 
+void EditController::finishSave(const QPointer<EditController> &self, NavigationController::PresentationStamp stamp,
+                                QString selection, const QString &filePath, const QString &newPath, bool showSuccess,
+                                DirectoryModel::SaveResult result) {
+    const auto stillCurrent = [&] {
+        return self && self->m_nav.isPresentationCurrent(stamp) && self->m_selection.selectedPath() == selection;
+    };
+    if(!stillCurrent())
+        return;
+    if(result == DirectoryModel::SaveResult::SourceChanged) {
+        self->m_overlays->showError(tr("The original changed. Keep your edit by saving to a new PNG file."));
+        return;
+    }
+    if(result != DirectoryModel::SaveResult::Saved) {
+        self->m_overlays->showError(tr("Could not save file"));
+        return;
+    }
+    if(!self->m_model->hasEdit(filePath)) {
+        self->m_overlays->hideSaveOverlay();
+        if(!stillCurrent())
+            return;
+    }
+    // Model ownership of the saved draft is already resolved. Only a
+    // still-current UI follows the new path and publishes.
+    if(self->m_state.currentFilePath == filePath && newPath != filePath &&
+       self->m_model->listing().containsFile(newPath) && self->m_state.viewMode.value() == MODE_DOCUMENT) {
+        const bool followed = self->m_nav.loadPath(newPath);
+        if(!self || !followed)
+            return;
+        // The successful follow deliberately advances the target. Adopt it
+        // only after its guarded navigation has returned.
+        stamp = self->m_nav.presentationStamp();
+        if(stamp.path != newPath)
+            return;
+        selection = self->m_selection.selectedPath();
+    }
+    if(showSuccess) {
+        self->m_overlays->showMessageSuccess(tr("File saved"));
+        if(!stillCurrent())
+            return;
+    }
+    self->m_host->updateInfoString();
+}
+
 void EditController::saveFile(const QString &filePath, const QString &newPath, bool showSuccess) {
     auto stamp = m_nav.presentationStamp();
     QString selection = m_selection.selectedPath();
     m_model->saveFile(
         filePath, newPath,
         [self = QPointer<EditController>(this), stamp, selection, filePath, newPath, showSuccess](auto result) mutable {
-            const auto stillCurrent = [&] {
-                return self && self->m_nav.isPresentationCurrent(stamp) &&
-                       self->m_selection.selectedPath() == selection;
-            };
-            if(!stillCurrent())
-                return;
-            if(result == DirectoryModel::SaveResult::SourceChanged) {
-                self->m_overlays->showError(tr("The original changed. Keep your edit by saving to a new PNG file."));
-                return;
-            }
-            if(result != DirectoryModel::SaveResult::Saved) {
-                self->m_overlays->showError(tr("Could not save file"));
-                return;
-            }
-            if(!self->m_model->hasEdit(filePath)) {
-                self->m_overlays->hideSaveOverlay();
-                if(!stillCurrent())
-                    return;
-            }
-            // Model ownership of the saved draft is already resolved.
-            // Only a still-current UI follows the new path and publishes.
-            if(self->m_state.currentFilePath == filePath && newPath != filePath &&
-               self->m_model->listing().containsFile(newPath) && self->m_state.viewMode.value() == MODE_DOCUMENT) {
-                const bool followed = self->m_nav.loadPath(newPath);
-                if(!self || !followed)
-                    return;
-                // The successful follow deliberately advances the target.
-                // Adopt it only after its guarded navigation has returned.
-                stamp = self->m_nav.presentationStamp();
-                if(stamp.path != newPath)
-                    return;
-                selection = self->m_selection.selectedPath();
-            }
-            if(showSuccess) {
-                self->m_overlays->showMessageSuccess(tr("File saved"));
-                if(!stillCurrent())
-                    return;
-            }
-            self->m_host->updateInfoString();
+            if(self)
+                self->finishSave(self, stamp, selection, filePath, newPath, showSuccess, result);
         });
 }
-
 void EditController::saveCurrentFile() {
     saveCurrentFileAs(m_selection.selectedPath());
 }
