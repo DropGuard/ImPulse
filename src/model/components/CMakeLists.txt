@@ -10,6 +10,7 @@ target_sources(qimgv_model PRIVATE
     fullpixelscoordinator.cpp
     fileopsservice.cpp
     fileops/fileoperationrunner.cpp
+    fileops/fileoperationpaths.cpp
     savejob.cpp
 
     scriptmanager/scriptmanager.cpp
