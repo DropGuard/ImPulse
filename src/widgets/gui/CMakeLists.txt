@@ -68,6 +68,7 @@ target_sources(qimgv_widgets PRIVATE
     panels/infobar/infobar.cpp
     panels/infobar/infobarproxy.cpp
 
+    viewers/animationplayback.cpp
     viewers/documentwidget.cpp
     viewers/imageviewerv2.cpp
     viewers/videoplayer.cpp

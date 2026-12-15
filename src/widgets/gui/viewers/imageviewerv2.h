@@ -3,7 +3,6 @@
 #include <QGraphicsView>
 #include <QGraphicsScene>
 #include <QGraphicsPixmapItem>
-#include <QElapsedTimer>
 #include <QWheelEvent>
 #include <QTimeLine>
 #include <QScrollBar>
@@ -17,8 +16,8 @@
 #include <cmath>
 #include "settings.h"
 
+class AnimationPlayback;
 class AnimationSession;
-struct AnimationFrame;
 
 enum MouseInteractionState {
     MOUSE_NONE,
@@ -142,26 +141,10 @@ class ImageViewerV2 : public QGraphicsView {
   private:
     std::shared_ptr<QPixmap> m_pixmap;
     std::unique_ptr<QPixmap> m_pixmapScaled;
-    std::shared_ptr<AnimationSession> m_animation;
-    QElapsedTimer m_animationClock;
-    qint64 m_animationDeadlineMs = 0;
-    qint64 m_animationRemainingMs = 0;
-    qint64 m_animationFrameShownMs = 0;
-    qint64 m_animationPausedAtMs = -1;
-    quint64 m_animationGeneration = 0;
-    quint64 m_animationRevision = 0;
+    std::unique_ptr<AnimationPlayback> m_playback;
     quint64 m_contentRevision = 0;
-    int m_animationFrameIndex = 0;
-    int m_animationRequestedFrame = 0;
-    int m_animationFrameCount = 0;
-    int m_animationFrameDelayMs = 100;
-    bool m_animationPlaying = false;
-    bool m_animationSeeking = false;
-    bool m_animationSeekKeepsDeadline = false;
-    bool m_animationTerminal = false;
-    bool m_animationFinished = false;
     QGraphicsPixmapItem m_pixmapItem, m_pixmapItemScaled;
-    QTimer *m_animationTimer, *m_scaleTimer;
+    QTimer *m_scaleTimer;
     QScrollBar *m_hs, *m_vs;
     QPoint m_mouseMoveStartPos, m_mousePressPos, m_drawPos;
     bool m_transparencyGrid, m_expandImage, m_smoothAnimatedImages, m_smoothUpscaling, m_forceFastScale, m_loopPlayback,
@@ -220,23 +203,12 @@ class ImageViewerV2 : public QGraphicsView {
     void swapToOriginalPixmap();
     void setZoomAnchor(QPoint viewportPos);
     void updatePixmap(std::unique_ptr<QPixmap> newPixmap, std::shared_ptr<void> displayLease = {});
-    bool updateAnimationPixmap(const QImage &image);
-    void onAnimationFramesAvailable();
-    void handleTerminalAnimation();
-    void handleMissingAnimationFrame(const std::shared_ptr<AnimationSession> &animation, quint64 revision,
-                                     const QPointer<ImageViewerV2> &guard);
-    bool initializeAnimation(std::shared_ptr<AnimationSession> animation);
+    bool displayAnimatedImage(AnimationSession &session, const QImage &image);
     bool fitContentInView(quint64 contentRevision);
     void handleLeftButtonMove(QMouseEvent *event);
     void handleRightButtonMove(QMouseEvent *event);
     void handleWheelZoom(QWheelEvent *event);
     void handleWheelScroll(QWheelEvent *event);
-    void scheduleAnimation();
-    bool seekAnimation(int frame, bool keepDeadline);
-    void displayAnimationFrame(const AnimationFrame &frame, bool keepDeadline);
-    void updateAnimationFrameCount();
-    void failAnimation();
-    void finishAnimation();
     Qt::TransformationMode selectTransformationMode();
     void centerIfNecessary();
     void snapToEdges();

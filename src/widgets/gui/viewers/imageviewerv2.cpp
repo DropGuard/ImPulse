@@ -1,4 +1,5 @@
 #include "imageviewerv2.h"
+#include "animationplayback.h"
 #include "components/animationsession.h"
 #include "utils/diagnostics.h"
 #include <limits>
@@ -22,13 +23,13 @@ qsizetype displayPixelBytes(int width, int height, int sourceDepth) {
 #include "gui/customwidgets/wheelsource.h"
 
 ImageViewerV2::ImageViewerV2(QWidget *parent)
-    : QGraphicsView(parent), m_pixmap(nullptr), m_pixmapScaled(nullptr), m_animation(nullptr),
-      m_transparencyGrid(false), m_expandImage(false), m_smoothAnimatedImages(true), m_smoothUpscaling(true),
-      m_forceFastScale(false), m_loopPlayback(true), m_isFullscreen(false), m_scrollBarWorkaround(true),
-      m_useFixedZoomLevels(false), m_trackpadDetection(true), m_mouseInteraction(MouseInteractionState::MOUSE_NONE),
-      m_minScale(0.01f), m_maxScale(500.0f), m_fitWindowScale(0.125f), m_viewLock(LOCK_NONE),
-      m_imageFitMode(FIT_WINDOW), m_scalingFilter(QI_FILTER_BILINEAR), m_imageFitModeDefault(FIT_WINDOW),
-      m_scene(nullptr), m_checkboard(":res/icons/common/other/checkerboard.png") {
+    : QGraphicsView(parent), m_pixmap(nullptr), m_pixmapScaled(nullptr), m_transparencyGrid(false),
+      m_expandImage(false), m_smoothAnimatedImages(true), m_smoothUpscaling(true), m_forceFastScale(false),
+      m_loopPlayback(true), m_isFullscreen(false), m_scrollBarWorkaround(true), m_useFixedZoomLevels(false),
+      m_trackpadDetection(true), m_mouseInteraction(MouseInteractionState::MOUSE_NONE), m_minScale(0.01f),
+      m_maxScale(500.0f), m_fitWindowScale(0.125f), m_viewLock(LOCK_NONE), m_imageFitMode(FIT_WINDOW),
+      m_scalingFilter(QI_FILTER_BILINEAR), m_imageFitModeDefault(FIT_WINDOW), m_scene(nullptr),
+      m_checkboard(":res/icons/common/other/checkerboard.png") {
     setViewportUpdateMode(QGraphicsView::MinimalViewportUpdate);
     this->viewport()->setAttribute(Qt::WA_OpaquePaintEvent, true);
     setFocusPolicy(Qt::NoFocus);
@@ -50,9 +51,17 @@ ImageViewerV2::ImageViewerV2(QWidget *parent)
     connect(m_scrollTimeLineX, &QTimeLine::finished, this, &ImageViewerV2::onScrollTimelineFinished);
     connect(m_scrollTimeLineY, &QTimeLine::finished, this, &ImageViewerV2::onScrollTimelineFinished);
 
-    m_animationTimer = new QTimer(this);
-    m_animationTimer->setSingleShot(true);
-    m_animationTimer->setTimerType(Qt::PreciseTimer);
+    m_playback = std::make_unique<AnimationPlayback>(
+        [this](AnimationSession &session, const QImage &image) {
+            return displayAnimatedImage(session, image);
+        },
+        [this] {
+            return m_loopPlayback;
+        });
+    connect(m_playback.get(), &AnimationPlayback::pausedChanged, this, &ImageViewerV2::animationPaused);
+    connect(m_playback.get(), &AnimationPlayback::frameChanged, this, &ImageViewerV2::frameChanged);
+    connect(m_playback.get(), &AnimationPlayback::durationChanged, this, &ImageViewerV2::durationChanged);
+    connect(m_playback.get(), &AnimationPlayback::playbackFinished, this, &ImageViewerV2::playbackFinished);
 
     m_scaleTimer = new QTimer(this);
     m_scaleTimer->setSingleShot(true);
@@ -84,8 +93,6 @@ ImageViewerV2::ImageViewerV2(QWidget *parent)
     connect(m_scrollTimeLineX, &QTimeLine::frameChanged, this, &ImageViewerV2::scrollToX);
     connect(m_scrollTimeLineY, &QTimeLine::frameChanged, this, &ImageViewerV2::scrollToY);
 
-    connect(m_animationTimer, &QTimer::timeout, this, &ImageViewerV2::onAnimationTimer, Qt::UniqueConnection);
-
     QObject::connect(m_scaleTimer, &QTimer::timeout, this, [this]() {
         this->requestScaling();
     });
@@ -95,8 +102,8 @@ ImageViewerV2::ImageViewerV2(QWidget *parent)
 }
 
 ImageViewerV2::~ImageViewerV2() {
-    if(m_animation)
-        m_animation->stop();
+    if(m_playback)
+        m_playback->detach();
 }
 
 // devicePixelRatioF() does not provide correct value on wayland until the first paint event occurs
@@ -114,11 +121,11 @@ void ImageViewerV2::onDPRChanged() {
     if(m_dpr == dpr)
         return;
     std::shared_ptr<void> lease;
-    if(m_animation && m_pixmap) {
+    if(m_playback->hasAnimation() && m_pixmap) {
         const qsizetype bytes = displayPixelBytes(m_pixmap->width(), m_pixmap->height(), m_pixmap->depth());
-        lease = bytes >= 0 ? m_animation->reserveDisplay(bytes) : nullptr;
+        lease = bytes >= 0 ? m_playback->session()->reserveDisplay(bytes) : nullptr;
         if(!lease) {
-            failAnimation();
+            m_playback->fail();
             return;
         }
     }
@@ -190,51 +197,15 @@ void ImageViewerV2::onFullscreenModeChanged(bool mode) {
 }
 
 void ImageViewerV2::startAnimation() {
-    if(!m_animation || m_animationPlaying)
-        return;
-    const qint64 now = m_animationClock.elapsed();
-    if(m_animationPausedAtMs >= 0) {
-        // EOF may identify the current frame as terminal only after resuming.
-        // Its full-duration clamp must count active display time, not pauses.
-        m_animationFrameShownMs += now - m_animationPausedAtMs;
-        m_animationPausedAtMs = -1;
-    }
-    const auto animation = m_animation;
-    const quint64 revision = m_animationRevision;
-    QPointer<ImageViewerV2> guard(this);
-    m_animationDeadlineMs = now + m_animationRemainingMs;
-    m_animationPlaying = true;
-    emit animationPaused(false);
-    if(!guard || m_animation != animation || m_animationRevision != revision || !m_animationPlaying)
-        return;
-    if(m_animationFinished || !m_animation->error().isEmpty()) {
-        const int frame = m_animationFinished ? 0 : m_animationFrameIndex;
-        if(!seekAnimation(frame, false))
-            stopAnimation();
-        return;
-    }
-    if(!m_animationSeeking && !m_animationTerminal)
-        m_animation->requestNext();
-    scheduleAnimation();
+    m_playback->start();
 }
 
 void ImageViewerV2::stopAnimation() {
-    if(!m_animation)
-        return;
-    m_animationTimer->stop();
-    if(m_animationPlaying) {
-        m_animationPausedAtMs = m_animationClock.elapsed();
-        m_animationRemainingMs = qMax<qint64>(0, m_animationDeadlineMs - m_animationPausedAtMs);
-        m_animationPlaying = false;
-        emit animationPaused(true);
-    }
+    m_playback->stop();
 }
 
 void ImageViewerV2::pauseResume() {
-    if(m_animationPlaying)
-        stopAnimation();
-    else
-        startAnimation();
+    m_playback->pauseResume();
 }
 
 void ImageViewerV2::enableDrags() {
@@ -245,202 +216,20 @@ void ImageViewerV2::disableDrags() {
     m_dragsEnabled = false;
 }
 
-void ImageViewerV2::scheduleAnimation() {
-    if(!m_animation || !m_animationPlaying || m_animationSeeking)
-        return;
-    const qint64 remaining = qMax<qint64>(0, m_animationDeadlineMs - m_animationClock.elapsed());
-    m_animationTimer->start(static_cast<int>(qMin<qint64>(remaining, std::numeric_limits<int>::max())));
-}
-
-void ImageViewerV2::updateAnimationFrameCount() {
-    const int count = m_animation->frameCount();
-    if(count != m_animationFrameCount) {
-        m_animationFrameCount = count;
-        emit durationChanged(count);
-    }
-}
-
-void ImageViewerV2::displayAnimationFrame(const AnimationFrame &frame, bool seekResult) {
-    const auto animation = m_animation;
-    const quint64 revision = m_animationRevision;
-    QPointer<ImageViewerV2> guard(this);
-    if(!updateAnimationPixmap(*frame.image)) {
-        failAnimation();
-        return;
-    }
-    m_animationFrameIndex = frame.index;
-    m_animationRequestedFrame = frame.index;
-    m_animationFrameDelayMs = qMax(1, frame.delayMs);
-    m_animationFrameShownMs = m_animationClock.elapsed();
-    if(!m_animationPlaying)
-        m_animationPausedAtMs = m_animationFrameShownMs;
-    m_animationTerminal = frame.terminal;
-    m_animationFinished = false;
-    if(seekResult && !m_animationSeekKeepsDeadline)
-        m_animationDeadlineMs = m_animationFrameShownMs + m_animationFrameDelayMs;
-    else
-        m_animationDeadlineMs += m_animationFrameDelayMs;
-    // Catch up late frames, but always give the terminal frame its full duration.
-    if(m_animationTerminal)
-        m_animationDeadlineMs = qMax(m_animationDeadlineMs, m_animationFrameShownMs + m_animationFrameDelayMs);
-    m_animationRemainingMs = m_animationFrameDelayMs;
-    updateAnimationFrameCount();
-    if(!guard || m_animation != animation || m_animationRevision != revision)
-        return;
-    emit frameChanged(frame.index);
-    if(!guard || m_animation != animation || m_animationRevision != revision)
-        return;
-    if(!m_animationTerminal)
-        m_animation->requestNext();
-}
-
-void ImageViewerV2::failAnimation() {
-    // A failure ends active playback so the slideshow can advance. A manual
-    // seek while paused only cancels the pending decode; it is not completion.
-    if(m_animationPlaying)
-        finishAnimation();
-    else
-        stopAnimation();
-}
-
-void ImageViewerV2::finishAnimation() {
-    if(m_animationFinished)
-        return;
-    const auto animation = m_animation;
-    const quint64 revision = m_animationRevision;
-    QPointer<ImageViewerV2> guard(this);
-    m_animationFinished = true;
-    stopAnimation();
-    if(guard && m_animation == animation && m_animationRevision == revision && m_animationFinished)
-        emit playbackFinished();
-}
-
-void ImageViewerV2::onAnimationFramesAvailable() {
-    if(!m_animation)
-        return;
-    const auto animation = m_animation;
-    const quint64 revision = m_animationRevision;
-    QPointer<ImageViewerV2> guard(this);
-    updateAnimationFrameCount();
-    if(!guard || m_animation != animation || m_animationRevision != revision)
-        return;
-    if(m_animationSeeking) {
-        // Destroy the frame's local pixels before admitting another decode.
-        std::shared_ptr<void> deliveryGuard;
-        auto frame = m_animation->takeFrame(&deliveryGuard);
-        if(frame && frame->generation == m_animationGeneration && frame->revision == m_animationRevision) {
-            m_animationSeeking = false;
-            if(frame->image && !frame->image->isNull())
-                displayAnimationFrame(*frame, true);
-            else
-                failAnimation();
-        } else if(!m_animation->error().isEmpty()) {
-            m_animationSeeking = false;
-            failAnimation();
-        }
-    } else if(!m_animation->error().isEmpty()) {
-        failAnimation();
-    }
-    // A prefetch notification never advances a frame before its deadline.
-    if(guard && m_animation == animation && m_animationRevision == revision)
-        scheduleAnimation();
-}
-
-void ImageViewerV2::handleTerminalAnimation() {
-    if(m_loopPlayback && m_animationFrameCount != 1) {
-        if(!seekAnimation(0, true))
-            stopAnimation();
-    } else {
-        finishAnimation();
-    }
-}
-
-void ImageViewerV2::handleMissingAnimationFrame(const std::shared_ptr<AnimationSession> &animation, quint64 revision,
-                                                const QPointer<ImageViewerV2> &guard) {
-    updateAnimationFrameCount();
-    if(!guard || m_animation != animation || m_animationRevision != revision)
-        return;
-    if(!m_animation->error().isEmpty()) {
-        failAnimation();
-    } else if(m_animation->atEnd()) {
-        m_animationTerminal = true;
-        m_animationDeadlineMs = qMax(m_animationDeadlineMs, m_animationFrameShownMs + m_animationFrameDelayMs);
-        scheduleAnimation();
-    } else {
-        // Keep the overdue deadline while the worker catches up.
-        m_animation->requestNext();
-    }
-}
-
 void ImageViewerV2::onAnimationTimer() {
-    if(!m_animation || !m_animationPlaying || m_animationSeeking)
-        return;
-    const auto animation = m_animation;
-    const quint64 revision = m_animationRevision;
-    QPointer<ImageViewerV2> guard(this);
-    constexpr int maxFramesPerCallback = 4;
-    for(int advanced = 0; advanced < maxFramesPerCallback; ++advanced) {
-        if(m_animationClock.elapsed() < m_animationDeadlineMs) {
-            scheduleAnimation();
-            return;
-        }
-        if(m_animationTerminal) {
-            handleTerminalAnimation();
-            return;
-        }
-        // Destroy the frame's local pixels before admitting another decode.
-        std::shared_ptr<void> deliveryGuard;
-        auto frame = m_animation->takeFrame(&deliveryGuard);
-        if(!frame) {
-            handleMissingAnimationFrame(animation, revision, guard);
-            return;
-        }
-        if(frame->generation != m_animationGeneration || frame->revision != m_animationRevision)
-            continue;
-        if(!frame->image || frame->image->isNull()) {
-            failAnimation();
-            return;
-        }
-        displayAnimationFrame(*frame, false);
-        if(!guard || m_animation != animation || m_animationRevision != revision || !m_animationPlaying)
-            return;
-    }
-    scheduleAnimation();
-}
-bool ImageViewerV2::seekAnimation(int frame, bool keepDeadline) {
-    if(!m_animation || frame < 0 || (m_animationFrameCount > 0 && frame >= m_animationFrameCount))
-        return false;
-    if(!m_animation->seek(frame))
-        return false;
-    m_animationTimer->stop();
-    m_animationSeeking = true;
-    m_animationSeekKeepsDeadline = keepDeadline;
-    m_animationRequestedFrame = frame;
-    m_animationGeneration = m_animation->generation();
-    m_animationRevision = m_animation->revision();
-    return true;
+    m_playback->tick();
 }
 
 void ImageViewerV2::nextFrame() {
-    if(!m_animation)
-        return;
-    const int current = m_animationSeeking ? m_animationRequestedFrame : m_animationFrameIndex;
-    const int next = m_animationFrameCount > 0 && current == m_animationFrameCount - 1 ? 0 : current + 1;
-    showAnimationFrame(next);
+    m_playback->nextFrame();
 }
 
 void ImageViewerV2::prevFrame() {
-    if(!m_animation)
-        return;
-    const int current = m_animationSeeking ? m_animationRequestedFrame : m_animationFrameIndex;
-    if(current > 0)
-        showAnimationFrame(current - 1);
-    else if(m_animationFrameCount > 0)
-        showAnimationFrame(m_animationFrameCount - 1);
+    m_playback->prevFrame();
 }
 
 bool ImageViewerV2::showAnimationFrame(int frame) {
-    return seekAnimation(frame, false);
+    return m_playback->showFrame(frame);
 }
 
 void ImageViewerV2::updatePixmap(std::unique_ptr<QPixmap> newPixmap, std::shared_ptr<void> displayLease) {
@@ -455,11 +244,11 @@ void ImageViewerV2::updatePixmap(std::unique_ptr<QPixmap> newPixmap, std::shared
     m_pixmapItem.update();
 }
 
-bool ImageViewerV2::updateAnimationPixmap(const QImage &image) {
+bool ImageViewerV2::displayAnimatedImage(AnimationSession &session, const QImage &image) {
     const qsizetype bytes = displayPixelBytes(image.width(), image.height(), image.depth());
     if(bytes < 0)
         return false;
-    auto lease = m_animation->reserveDisplay(qMax(bytes, image.sizeInBytes()));
+    auto lease = session.reserveDisplay(qMax(bytes, image.sizeInBytes()));
     if(!lease)
         return false;
     auto pixmap = std::make_unique<QPixmap>(QPixmap::fromImage(image));
@@ -470,39 +259,6 @@ bool ImageViewerV2::updateAnimationPixmap(const QImage &image) {
     pixmap->detach();
     updatePixmap(std::move(pixmap), std::move(lease));
     return true;
-}
-
-bool ImageViewerV2::initializeAnimation(std::shared_ptr<AnimationSession> animation) {
-    QPointer<ImageViewerV2> guard(this);
-    m_animation = std::move(animation);
-    m_animationClock.start();
-    m_animationGeneration = m_animation->generation();
-    m_animationRevision = m_animation->revision();
-    m_animationFrameIndex = 0;
-    m_animationRequestedFrame = 0;
-    m_animationFrameCount = m_animation->frameCount();
-    m_animationFrameDelayMs = qMax(1, m_animation->source()->firstDelayMs);
-    m_animationRemainingMs = m_animationFrameDelayMs;
-    m_animationFrameShownMs = 0;
-    m_animationPausedAtMs = 0;
-    m_animationTerminal = m_animationFrameCount == 1;
-    m_animationFinished = false;
-    connect(m_animation.get(), &AnimationSession::framesAvailable, this, &ImageViewerV2::onAnimationFramesAvailable,
-            Qt::QueuedConnection);
-    const Qt::TransformationMode mode = m_smoothAnimatedImages ? Qt::SmoothTransformation : Qt::FastTransformation;
-    m_pixmapItem.setTransformationMode(mode);
-    const auto session = m_animation;
-    const quint64 revision = m_animationRevision;
-    if(!updateAnimationPixmap(*session->source()->firstFrame)) {
-        m_animationPlaying = true;
-        failAnimation();
-        return false;
-    }
-    emit durationChanged(m_animationFrameCount);
-    if(!guard || m_animation != session || m_animationRevision != revision)
-        return false;
-    emit frameChanged(0);
-    return guard && m_animation == session && m_animationRevision == revision;
 }
 
 bool ImageViewerV2::fitContentInView(quint64 contentRevision) {
@@ -537,14 +293,16 @@ void ImageViewerV2::showAnimation(std::shared_ptr<AnimationSession> animation) {
     reset();
     if(!resetGuard || m_contentRevision != contentRevision)
         return;
-    if(!initializeAnimation(std::move(animation)))
+    const Qt::TransformationMode mode = m_smoothAnimatedImages ? Qt::SmoothTransformation : Qt::FastTransformation;
+    m_pixmapItem.setTransformationMode(mode);
+    if(!m_playback->initialize(std::move(animation)))
         return;
-    const auto session = m_animation;
-    const quint64 revision = m_animationRevision;
+    const auto session = m_playback->session();
+    const quint64 revision = m_playback->revision();
     updateMinScale();
     if(!fitContentInView(contentRevision))
         return;
-    if(m_animation != session || m_animationRevision != revision)
+    if(m_playback->session() != session || m_playback->revision() != revision)
         return;
     startAnimation();
 }
@@ -578,23 +336,13 @@ void ImageViewerV2::showImage(std::unique_ptr<QPixmap> _pixmap) {
 void ImageViewerV2::reset() {
     ++m_contentRevision;
     stopPosAnimation();
-    m_animationTimer->stop();
-    const bool wasPlaying = m_animationPlaying;
-    m_animationPlaying = false;
-    if(m_animation) {
-        disconnect(m_animation.get(), nullptr, this, nullptr);
-        m_animation->stop();
-        m_animation.reset();
-    }
+    const bool wasPlaying = m_playback->detach();
     m_pixmapItemScaled.setPixmap(QPixmap());
     m_pixmapScaled.reset(nullptr);
     m_pixmapItem.setPixmap(QPixmap());
     m_pixmapItem.setScale(1.0f);
     m_pixmapItem.setOffset(10000, 10000);
     m_pixmap.reset();
-    m_animationSeeking = false;
-    m_animationFinished = false;
-    m_animationTerminal = false;
     centerOn(10000, 10000);
     // when this view is not in focus this it won't update the background
     // so we force it here
@@ -609,7 +357,7 @@ void ImageViewerV2::closeImage() {
 }
 
 void ImageViewerV2::setScaledPixmap(std::unique_ptr<QPixmap> newFrame) {
-    if(m_animation || !newFrame || newFrame->size() != scaledSizeR() * m_dpr)
+    if(m_playback->hasAnimation() || !newFrame || newFrame->size() != scaledSizeR() * m_dpr)
         return;
     if(currentScale() > 1.0f && (!m_smoothUpscaling || !usesHighQualityResampling(m_scalingFilter)))
         return;
@@ -677,7 +425,7 @@ Qt::TransformationMode ImageViewerV2::selectTransformationMode() {
     Qt::TransformationMode mode = Qt::SmoothTransformation;
     if(m_forceFastScale) {
         mode = Qt::FastTransformation;
-    } else if(m_animation) {
+    } else if(m_playback->hasAnimation()) {
         if(!m_smoothAnimatedImages || (m_pixmapItem.scale() > 1.0f && !m_smoothUpscaling))
             mode = Qt::FastTransformation;
     } else {
@@ -713,7 +461,8 @@ void ImageViewerV2::requestScaling() {
     // re-request with fresh parameters when the surface is ready
     if(!isVisible())
         return;
-    if(!m_pixmap || m_pixmapItem.scale() == 1.0f || (!m_smoothUpscaling && m_pixmapItem.scale() >= 1.0f) || m_animation)
+    if(!m_pixmap || m_pixmapItem.scale() == 1.0f || (!m_smoothUpscaling && m_pixmapItem.scale() >= 1.0f) ||
+       m_playback->hasAnimation())
         return;
     if(m_scaleTimer->isActive())
         m_scaleTimer->stop();
@@ -744,7 +493,7 @@ QWidget *ImageViewerV2::widget() {
 }
 
 bool ImageViewerV2::hasAnimation() const {
-    return (m_animation != nullptr);
+    return m_playback->hasAnimation();
 }
 
 //  Right button zooming / dragging logic
