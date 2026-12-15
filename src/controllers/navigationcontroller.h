@@ -19,6 +19,7 @@
 
 struct State;
 class Image;
+class NavigationTrace;
 class DirectoryModel;
 struct ListingFileChanges;
 class DirectoryPresenter;
@@ -165,8 +166,7 @@ class NavigationController : public QObject {
     bool loadPathInternal(const QString &path);
 
   private:
-    struct Trace;
-    using TracePtr = std::shared_ptr<Trace>;
+    using TracePtr = std::shared_ptr<NavigationTrace>;
     static TracePtr makeOpenTrace(qint64 startUs, bool isFile);
     enum class RelativeAction {
         NextImage,

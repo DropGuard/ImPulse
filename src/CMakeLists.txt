@@ -220,6 +220,7 @@ target_link_libraries(qimgv_widgets PUBLIC qimgv_model qimgv_widgets_api Qt6::Op
 
 add_library(qimgv_controllers STATIC
     controllers/navigationcontroller.cpp
+    controllers/navigationtrace.cpp
     controllers/fileopscontroller.cpp
     controllers/selectionquery.cpp
     controllers/editcontroller.cpp

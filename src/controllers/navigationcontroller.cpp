@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "navigationtrace.h"
 #include "utils/diagnostics.h"
 #include "utils/directorytrace.h"
 #include "utils/folderend.h"
@@ -38,81 +39,10 @@
 // rather than starting and being cancelled.
 inline constexpr int UpgradeDwellMs = 400;
 
-// A command can move through the FIFO, a sibling retry, a directory landing
-// and a frame callback. Only traced commands allocate this shared lifetime.
-// Dropping the last owner also covers no-ops and destruction inside a notify.
-struct NavigationController::Trace {
-    using Metric = Diagnostics::Metric;
-    using Event = Diagnostics::Event;
-
-    explicit Trace(Metric metric, qint64 start) : delivery(metric), startUs(start) {
-        Diagnostics::mark(delivery == Metric::OpenDelivery ? Event::OpenSubmitted : Event::NavigationSubmitted, id);
-    }
-
-    ~Trace() {
-        finish(Event::NavigationCancelled);
-        stopDirectoryWatch();
-    }
-
-    void watchQueue() {
-        if(std::exchange(watchingDelivery, false))
-            Diagnostics::unwatch(delivery, id);
-        Diagnostics::watch(Metric::NavigationQueue, startUs, id);
-    }
-
-    void execute() {
-        Diagnostics::unwatch(Metric::NavigationQueue, id);
-        if(!std::exchange(executed, true)) {
-            Diagnostics::record(Metric::NavigationQueue, startUs, id);
-            Diagnostics::mark(Event::NavigationExecuting, id);
-        }
-    }
-
-    void watchDelivery() {
-        if(!std::exchange(watchingDelivery, true))
-            Diagnostics::watch(delivery, startUs, id);
-    }
-
-    void watchDirectory() {
-        waitingForDirectory = true;
-        Diagnostics::watch(Metric::DirectoryReady, startUs, id);
-    }
-
-    void stopDirectoryWatch() {
-        if(std::exchange(waitingForDirectory, false))
-            Diagnostics::unwatch(Metric::DirectoryReady, id);
-    }
-
-    void directoryReady() {
-        stopDirectoryWatch();
-        Diagnostics::record(Metric::DirectoryReady, startUs, id);
-    }
-
-    void finish(Event event, quint64 jobId = 0) {
-        if(std::exchange(finished, true))
-            return;
-        if(delivery == Metric::NavigationDelivery && !watchingDelivery)
-            Diagnostics::unwatch(Metric::NavigationQueue, id);
-        if(watchingDelivery)
-            Diagnostics::unwatch(delivery, id);
-        if(event == Event::ViewDelivered)
-            Diagnostics::record(delivery, startUs, id);
-        Diagnostics::mark(event, id, jobId);
-    }
-
-    const Metric delivery;
-    const qint64 startUs;
-    const quint64 id = Diagnostics::nextId();
-    bool executed = false;
-    bool watchingDelivery = false;
-    bool waitingForDirectory = false;
-    bool finished = false;
-};
-
 NavigationController::TracePtr NavigationController::makeOpenTrace(qint64 startUs, bool isFile) {
     if(!startUs || !isFile)
         return {};
-    auto trace = std::make_shared<Trace>(Diagnostics::Metric::OpenDelivery, startUs);
+    auto trace = std::make_shared<NavigationTrace>(Diagnostics::Metric::OpenDelivery, startUs);
     trace->watchDelivery();
     trace->watchDirectory();
     return trace;
@@ -822,7 +752,7 @@ void NavigationController::submitCommand(RelativeAction action) {
         return;
     auto &command = m_openIntent.commands.emplace_back(action);
     if(const auto startUs = Diagnostics::nowUs()) {
-        command.trace = std::make_shared<Trace>(Diagnostics::Metric::NavigationDelivery, startUs);
+        command.trace = std::make_shared<NavigationTrace>(Diagnostics::Metric::NavigationDelivery, startUs);
         if(m_openIntent.commands.size() == 1)
             command.trace->watchQueue();
     }
