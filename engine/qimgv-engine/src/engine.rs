@@ -12,7 +12,7 @@ use crate::error::EngineError;
 use crate::filter::NameFilter;
 use crate::logging::DeferPanic;
 use crate::model::DirectoryState;
-use crate::protocol::{ScanJob, ScanKind, WatchCmd, WatchMessage};
+use crate::protocol::{RawWatchEvent, ScanDone, ScanJob, ScanKind, WatchCmd, WatchMessage};
 use crate::scan::ScanOptions;
 use crate::sort::SortMode;
 use crate::watcher;
@@ -204,6 +204,405 @@ impl ListingRequest {
     }
 }
 
+struct Coordinator {
+    state: Arc<RwLock<DirectoryState>>,
+    show_hidden: Arc<AtomicBool>,
+    overrides: Arc<Mutex<HashSet<PathBuf>>>,
+    filter: NameFilter,
+    notify: Notify,
+    cmd_tx: Sender<Command>,
+    ev_tx: Sender<Event>,
+    listing: Option<ListingRequest>,
+    requested_sort: SortMode,
+    // only this thread dispatches scans, so the number needs no atomic
+    next_dispatch: u64,
+    // Ordinal of the mutations this engine has emitted. Assigned at birth,
+    // before the event can be dropped or truncated by anyone: a number printed
+    // by the engine and a number printed by the C++ mirror identify the same
+    // event, which is what makes the two halves of a trace comparable when one
+    // of them is missing a line.
+    next_mutation: u64,
+    navigation: bool,
+    #[cfg(any(target_os = "linux", windows))]
+    watcher: Option<WatcherHandle>,
+}
+
+impl Coordinator {
+    fn handle_command(&mut self, cmd: Command) -> bool {
+        match cmd {
+            Command::Shutdown => return false,
+            Command::Open {
+                target,
+                sort,
+                epoch,
+            } => self.open(target, sort, epoch),
+            Command::Rescan(dir) => self.rescan(dir),
+            Command::SetSort(mode) => self.set_sort(mode),
+            Command::StopWatch => self.stop_watch(),
+        }
+        true
+    }
+
+    fn open(&mut self, target: PathBuf, sort: Option<SortMode>, epoch: u64) {
+        // The one stat this request costs, on this thread — never the caller's
+        // (DEVELOPING.md: only the owners touch the file system).
+        let (dir, named) = match resolve(&target) {
+            Ok(Target::Dir(dir)) => (dir, None),
+            Ok(Target::File { dir, file }) => (dir, Some(file)),
+            Err(err) => {
+                log::warn!("open failed epoch={epoch}: {err}");
+                let _ = self.ev_tx.send(Event::OpenFailed {
+                    dir: target,
+                    error: Arc::new(err),
+                    epoch,
+                });
+                fire_notify(&self.notify);
+                return;
+            }
+        };
+        // wire form carried to DirectoryState::install below; cloned before
+        // `named` is consumed into overrides
+        let named_wire = named.as_deref().map(crate::scan::wire_path);
+        // set before the scan is dispatched: the scan that answers this open
+        // must already see it
+        {
+            let mut ov = self.overrides.lock().unwrap_or_else(|p| p.into_inner());
+            ov.clear();
+            ov.extend(named);
+        }
+        if let Some(sort) = sort {
+            self.requested_sort = sort;
+        }
+        let mut req = ListingRequest {
+            dir,
+            epoch,
+            pending: None,
+            named: named_wire,
+        };
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            let defer_metadata =
+                self.navigation && !cfg!(windows) && !self.requested_sort.needs_metadata();
+            if let Some(w) = &self.watcher {
+                w.send(req.scan(
+                    &mut self.next_dispatch,
+                    ScanKind::Open { defer_metadata },
+                    true,
+                ));
+            }
+        }
+        self.listing = Some(req);
+    }
+
+    fn rescan(&mut self, dir: PathBuf) {
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(req) = &mut self.listing
+            && req.dir == dir
+            && let Some(w) = &self.watcher
+        {
+            w.send(req.refresh(&mut self.next_dispatch));
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let _ = dir;
+    }
+
+    fn set_sort(&mut self, mode: SortMode) {
+        self.requested_sort = mode;
+        let Some(req) = &mut self.listing else { return };
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            let Some(w) = &self.watcher else { return };
+            match req.pending {
+                Some((
+                    _,
+                    ScanKind::Open {
+                        defer_metadata: true,
+                    },
+                )) if mode.needs_metadata() => {
+                    w.send(req.refresh(&mut self.next_dispatch));
+                    return;
+                }
+                Some((_, ScanKind::Sort)) if !mode.needs_metadata() => {
+                    // This read was solely for the abandoned sort. A
+                    // reconciliation, by contrast, must still be installed.
+                    req.pending = None;
+                }
+                Some(_) => return, // the pending scan applies the latest order
+                None => {}
+            }
+            let _defer = DeferPanic::before_lock();
+            let mut st = state_write(&self.state);
+            if st.session() != req.epoch {
+                return;
+            }
+            if st.needs_scan_for(mode) {
+                drop(st);
+                drop(_defer);
+                w.send(req.scan(&mut self.next_dispatch, ScanKind::Sort, false));
+            } else if st.resort(mode) {
+                let revision = st.revision();
+                drop(st);
+                drop(_defer);
+                let _ = self.ev_tx.send(Event::SortChanged {
+                    dir: req.dir.clone(),
+                    epoch: req.epoch,
+                    revision,
+                });
+                fire_notify(&self.notify);
+            }
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            let _defer = DeferPanic::before_lock();
+            let mut st = state_write(&self.state);
+            if st.session() != req.epoch {
+                return;
+            }
+            if st.resort(mode) {
+                let revision = st.revision();
+                drop(st);
+                drop(_defer);
+                let _ = self.ev_tx.send(Event::SortChanged {
+                    dir: req.dir.clone(),
+                    epoch: req.epoch,
+                    revision,
+                });
+                fire_notify(&self.notify);
+            }
+        }
+    }
+
+    fn stop_watch(&mut self) {
+        self.listing = None;
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(w) = &self.watcher {
+            w.send(WatchCmd::Unwatch);
+        }
+    }
+
+    fn handle_watch(&mut self, message: WatchMessage) {
+        match message {
+            WatchMessage::Scan(done) => self.scan_done(done),
+            WatchMessage::Siblings {
+                epoch,
+                dir,
+                entries,
+            } => self.siblings(epoch, dir, entries),
+            WatchMessage::Change { session, raw } => self.change(session, raw),
+        }
+    }
+
+    fn scan_done(&mut self, done: ScanDone) {
+        let Some(req) = &mut self.listing else { return };
+        let Some((dispatch, kind)) = req.pending else {
+            return;
+        };
+        if dispatch != done.dispatch || req.epoch != done.epoch {
+            return;
+        }
+        req.pending = None;
+        let epoch = done.epoch;
+        match done.result {
+            Ok(out) => {
+                let dir = done.path.clone();
+                let files = out.files.len();
+                let dirs = out.dirs.len();
+                let apply_start = Instant::now();
+                let named = req.named.clone();
+                let applied_revision = {
+                    let _defer = DeferPanic::before_lock();
+                    let mut st = state_write(&self.state);
+                    if kind == ScanKind::Sort {
+                        if !st.finish_sort(self.requested_sort, &out.files) {
+                            drop(st);
+                            drop(_defer);
+                            #[cfg(any(target_os = "linux", windows))]
+                            if let Some(w) = &self.watcher {
+                                w.send(req.refresh(&mut self.next_dispatch));
+                            }
+                            return;
+                        }
+                    } else {
+                        st.install(
+                            epoch,
+                            dir.clone(),
+                            self.requested_sort,
+                            named,
+                            out.files,
+                            out.dirs,
+                        );
+                    }
+                    st.revision()
+                };
+                let install_ms = apply_start.elapsed().as_millis() as u64;
+                log::debug!(target: "qimgv_engine::scan",
+                    "scan installed epoch={} dispatch={dispatch} revision={applied_revision} \
+                     files={files} dirs={dirs} scan_ms={} install_ms={install_ms} sort={:?}",
+                    epoch, done.scan_ms, self.requested_sort
+                );
+                if kind == ScanKind::Sort {
+                    let _ = self.ev_tx.send(Event::SortChanged {
+                        dir,
+                        epoch,
+                        revision: applied_revision,
+                    });
+                    fire_notify(&self.notify);
+                    return;
+                }
+                let _ = self.ev_tx.send(Event::DirListed {
+                    dir,
+                    epoch,
+                    revision: applied_revision,
+                    scan_ms: done.scan_ms as u64,
+                    metadata_ms: out.metadata_time.as_millis() as u64,
+                    install_ms,
+                    published: Instant::now(),
+                });
+                fire_notify(&self.notify);
+            }
+            Err(e) => {
+                log::warn!(target: "qimgv_engine::scan", "scan failed epoch={} dispatch={dispatch}: {e}", epoch);
+                let _ = self.ev_tx.send(Event::OpenFailed {
+                    dir: done.path,
+                    error: Arc::new(e),
+                    epoch,
+                });
+                fire_notify(&self.notify);
+            }
+        }
+    }
+
+    fn siblings(&mut self, epoch: u64, dir: PathBuf, entries: Vec<crate::model::EntryData>) {
+        if !matches!(&self.listing, Some(req) if req.epoch == epoch && req.dir == dir) {
+            return;
+        }
+        let published = {
+            let _defer = DeferPanic::before_lock();
+            let mut st = state_write(&self.state);
+            st.set_siblings(epoch, &dir, entries).then(|| st.revision())
+        };
+        if let Some(revision) = published {
+            let _ = self.ev_tx.send(Event::SiblingsListed {
+                dir,
+                epoch,
+                revision,
+            });
+            fire_notify(&self.notify);
+        }
+    }
+
+    fn change(&mut self, session: u64, raw: RawWatchEvent) {
+        if !matches!(&self.listing, Some(req) if req.epoch == session && req.dir == raw.dir) {
+            return;
+        }
+        // the event's stats are taken BEFORE the write lock: state locks never
+        // span waits (rule 5), and a slow mount's fs::metadata would stall a
+        // UI-side export for the length of the stat.
+        let mut named = self
+            .overrides
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let stats = watcher::Prestat::of_event(&raw, &named);
+        let (result, applied_revision) = {
+            let _defer = DeferPanic::before_lock();
+            let mut st = state_write(&self.state);
+            if st.session() != session {
+                return;
+            }
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                watcher::apply_event_with_stats(
+                    &mut st,
+                    &self.filter,
+                    &mut named,
+                    self.show_hidden.load(Ordering::Relaxed),
+                    &raw,
+                    &stats,
+                )
+            }));
+            (result, st.revision())
+        };
+        let action = result.unwrap_or_else(|payload| {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("<non-string payload>");
+            log::error!("watch event application panicked epoch={session}: {msg}");
+            watcher::WatchAction::Ignored(watcher::IgnoreReason::Panicked)
+        });
+        crate::trace::line("apply", || format!("{raw:?} -> {action:?}"));
+        match action {
+            watcher::WatchAction::Changed {
+                kind,
+                path,
+                is_dir,
+                size,
+                mtime_ms,
+                index,
+            } => {
+                let kind = match kind {
+                    watcher::Applied::Added => WatchChangeKind::Added,
+                    watcher::Applied::Modified => WatchChangeKind::Modified,
+                    watcher::Applied::Removed => WatchChangeKind::Removed,
+                    watcher::Applied::Renamed { from } => {
+                        // Everything the engine keys by path has to follow the
+                        // entry, before the event goes out: the named file still
+                        // naming the old path is a claim about a file that no
+                        // longer exists.
+                        {
+                            let mut ov = self.overrides.lock().unwrap_or_else(|e| e.into_inner());
+                            if ov.remove(Path::new(&from)) {
+                                ov.insert(Path::new(&path).to_path_buf());
+                            }
+                        }
+                        WatchChangeKind::Renamed { from }
+                    }
+                };
+                self.next_mutation += 1;
+                let seq = self.next_mutation;
+                crate::trace::line("emit", || {
+                    format!("seq={seq} {kind:?} {path} index={index} epoch={session}")
+                });
+                let _ = self.ev_tx.send(Event::Mutated {
+                    seq,
+                    revision: applied_revision,
+                    kind,
+                    path,
+                    is_dir,
+                    size,
+                    mtime_ms,
+                    index,
+                    epoch: session,
+                });
+                fire_notify(&self.notify);
+            }
+            watcher::WatchAction::Reconcile { dir } => {
+                // queue overflow: the kernel dropped events, converge with a full rescan
+                log::warn!(
+                    "watch queue overflow epoch={session}, rescanning {}",
+                    dir.display()
+                );
+                crate::trace::line("reconcile", || format!("{dir:?}"));
+                let _ = self.cmd_tx.send(Command::Rescan(dir));
+            }
+            watcher::WatchAction::DirGone { dir } => {
+                crate::trace::line("reconcile", || format!("gone {dir:?}"));
+                let _ = self.cmd_tx.send(Command::Rescan(dir));
+            }
+            // named by the apply line above
+            watcher::WatchAction::Ignored(_) => {}
+        }
+    }
+
+    fn shutdown(&mut self) {
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(mut w) = self.watcher.take() {
+            w.shutdown();
+        }
+    }
+}
+
 pub struct Engine {
     cmd_tx: Sender<Command>,
     events: Receiver<Event>,
@@ -276,317 +675,37 @@ impl Engine {
             let filter = filter.clone();
             let cmd_tx_for_loop = cmd_tx.clone();
             thread::spawn(move || {
-                let mut listing: Option<ListingRequest> = None;
-                let mut requested_sort = cfg.initial_sort;
-                // only this thread dispatches scans, so the number needs no atomic
-                let mut next_dispatch: u64 = 0;
-                // Ordinal of the mutations this engine has emitted. Assigned at
-                // birth, before the event can be dropped or truncated by anyone:
-                // a number printed by the engine and a number printed by the C++
-                // mirror identify the same event, which is what makes the two
-                // halves of a trace comparable when one of them is missing a line.
-                let mut next_mutation: u64 = 0;
+                let mut coordinator = Coordinator {
+                    state,
+                    show_hidden,
+                    overrides,
+                    filter,
+                    notify,
+                    cmd_tx: cmd_tx_for_loop,
+                    ev_tx,
+                    listing: None,
+                    requested_sort: cfg.initial_sort,
+                    next_dispatch: 0,
+                    next_mutation: 0,
+                    navigation,
+                    #[cfg(any(target_os = "linux", windows))]
+                    watcher,
+                };
                 loop {
                     crossbeam_channel::select! {
-                        recv(cmd_rx) -> cmd => {
-                            match cmd {
-                                Err(_) | Ok(Command::Shutdown) => break,
-                                Ok(Command::Open { target, sort, epoch: e }) => {
-                                    // The one stat this request costs, on this
-                                    // thread — never the caller's (DEVELOPING.md:
-                                    // only the owners touch the file system).
-                                    let (dir, named) = match resolve(&target) {
-                                        Ok(Target::Dir(dir)) => (dir, None),
-                                        Ok(Target::File { dir, file }) => {
-                                            (dir, Some(file))
-                                        }
-                                        Err(err) => {
-                                            log::warn!("open failed epoch={e}: {err}");
-                                            let _ = ev_tx.send(Event::OpenFailed {
-                                                dir: target,
-                                                error: Arc::new(err),
-                                                epoch: e,
-                                            });
-                                            fire_notify(&notify);
-                                            continue;
-                                        }
-                                    };
-                                    // wire form carried to DirectoryState::install below;
-                                    // cloned before `named` is consumed into overrides
-                                    let named_wire = named.as_deref().map(crate::scan::wire_path);
-                                    // set before the scan is dispatched: the scan
-                                    // that answers this open must already see it
-                                    {
-                                        let mut ov = overrides.lock().unwrap_or_else(|p| p.into_inner());
-                                        ov.clear();
-                                        ov.extend(named);
-                                    }
-                                    requested_sort = sort.unwrap_or(requested_sort);
-                                    let mut req = ListingRequest {
-                                        dir: dir.clone(),
-                                        epoch: e,
-                                        pending: None,
-                                        named: named_wire,
-                                    };
-                                    #[cfg(any(target_os = "linux", windows))]
-                                    {
-                                        let defer_metadata =
-                                            navigation && !cfg!(windows) && !requested_sort.needs_metadata();
-                                        if let Some(w) = &watcher {
-                                            w.send(req.scan(
-                                                &mut next_dispatch,
-                                                ScanKind::Open { defer_metadata },
-                                                true,
-                                            ));
-                                        }
-                                    }
-                                    listing = Some(req);
-                                }
-                                Ok(Command::Rescan(dir)) => {
-                                    #[cfg(any(target_os = "linux", windows))]
-                                    if let Some(req) = &mut listing
-                                        && req.dir == dir
-                                        && let Some(w) = &watcher
-                                    {
-                                        w.send(req.refresh(&mut next_dispatch));
-                                    }
-                                }
-                                Ok(Command::SetSort(mode)) => {
-                                    requested_sort = mode;
-                                    let Some(req) = &mut listing else { continue };
-                                    #[cfg(any(target_os = "linux", windows))]
-                                    {
-                                        let Some(w) = &watcher else { continue };
-                                        match req.pending {
-                                            Some((_, ScanKind::Open { defer_metadata: true })) if mode.needs_metadata() => {
-                                                w.send(req.refresh(&mut next_dispatch));
-                                                continue;
-                                            }
-                                            Some((_, ScanKind::Sort)) if !mode.needs_metadata() => {
-                                                // This read was solely for the abandoned sort. A
-                                                // reconciliation, by contrast, must still be installed.
-                                                req.pending = None;
-                                            }
-                                            Some(_) => continue, // the pending scan applies the latest order
-                                            None => {}
-                                        }
-                                        let _defer = DeferPanic::before_lock();
-                                        let mut st = state_write(&state);
-                                        if st.session() != req.epoch {
-                                            continue;
-                                        }
-                                        if st.needs_scan_for(mode) {
-                                            drop(st);
-                                            drop(_defer);
-                                            w.send(req.scan(&mut next_dispatch, ScanKind::Sort, false));
-                                        } else if st.resort(mode) {
-                                            let revision = st.revision();
-                                            drop(st);
-                                            drop(_defer);
-                                            let _ = ev_tx.send(Event::SortChanged { dir: req.dir.clone(), epoch: req.epoch, revision });
-                                            fire_notify(&notify);
-                                        }
-                                    }
-                                    #[cfg(not(any(target_os = "linux", windows)))]
-                                    {
-                                        let _defer = DeferPanic::before_lock();
-                                        let mut st = state_write(&state);
-                                        if st.session() != req.epoch {
-                                            continue;
-                                        }
-                                        if st.resort(mode) {
-                                            let revision = st.revision();
-                                            drop(st);
-                                            drop(_defer);
-                                            let _ = ev_tx.send(Event::SortChanged { dir: req.dir.clone(), epoch: req.epoch, revision });
-                                            fire_notify(&notify);
-                                        }
-                                    }
-                                }
-                                Ok(Command::StopWatch) => {
-                                    listing = None;
-                                    #[cfg(any(target_os = "linux", windows))]
-                                    if let Some(w) = &watcher {
-                                        w.send(WatchCmd::Unwatch);
-                                    }
-                                }
-                            }
-                        }
+                        recv(cmd_rx) -> cmd => match cmd {
+                            Err(_) => break,
+                            Ok(cmd) => if !coordinator.handle_command(cmd) { break; },
+                        },
                         recv(watch_ev_rx) -> message => match message {
                             Err(_) => break,
-                            Ok(WatchMessage::Scan(done)) => {
-                                let Some(req) = &mut listing else { continue };
-                                let Some((dispatch, kind)) = req.pending else { continue };
-                                if dispatch != done.dispatch || req.epoch != done.epoch {
-                                    continue;
-                                }
-                                req.pending = None;
-                                match done.result {
-                                    Ok(out) => {
-                                        let dir = done.path.clone();
-                                        let files = out.files.len();
-                                        let dirs = out.dirs.len();
-                                        let apply_start = Instant::now();
-                                        let named = req.named.clone();
-                                        let applied_revision = {
-                                            let _defer = DeferPanic::before_lock();
-                                            let mut st = state_write(&state);
-                                            if kind == ScanKind::Sort {
-                                                if !st.finish_sort(requested_sort, &out.files) {
-                                                    drop(st);
-                                                    drop(_defer);
-                                                    if let Some(w) = &watcher {
-                                                        w.send(req.refresh(&mut next_dispatch));
-                                                    }
-                                                    continue;
-                                                }
-                                            } else {
-                                                st.install(done.epoch, dir.clone(), requested_sort, named, out.files, out.dirs);
-                                            }
-                                            st.revision()
-                                        };
-                                        let install_ms = apply_start.elapsed().as_millis() as u64;
-                                        log::debug!(target: "qimgv_engine::scan",
-                                            "scan installed epoch={} dispatch={dispatch} revision={applied_revision} \
-                                             files={files} dirs={dirs} scan_ms={} install_ms={install_ms} sort={requested_sort:?}",
-                                            done.epoch, done.scan_ms
-                                        );
-                                        if kind == ScanKind::Sort {
-                                            let _ = ev_tx.send(Event::SortChanged { dir, epoch: done.epoch, revision: applied_revision });
-                                            fire_notify(&notify);
-                                            continue;
-                                        }
-                                        let _ = ev_tx.send(Event::DirListed {
-                                            dir,
-                                            epoch: done.epoch,
-                                            revision: applied_revision,
-                                            scan_ms: done.scan_ms as u64,
-                                            metadata_ms: out.metadata_time.as_millis() as u64,
-                                            install_ms,
-                                            published: Instant::now(),
-                                        });
-                                        fire_notify(&notify);
-                                    }
-                                    Err(e) => {
-                                        log::warn!(target: "qimgv_engine::scan", "scan failed epoch={} dispatch={dispatch}: {e}", done.epoch);
-                                        let _ = ev_tx.send(Event::OpenFailed {
-                                            dir: done.path,
-                                            error: Arc::new(e),
-                                            epoch: done.epoch,
-                                        });
-                                        fire_notify(&notify);
-                                    }
-                                }
-                            }
-                            Ok(WatchMessage::Siblings { epoch, dir, entries }) => {
-                                if !matches!(&listing, Some(req) if req.epoch == epoch && req.dir == dir) {
-                                    continue;
-                                }
-                                let published = {
-                                    let _defer = DeferPanic::before_lock();
-                                    let mut st = state_write(&state);
-                                    st.set_siblings(epoch, &dir, entries).then(|| st.revision())
-                                };
-                                if let Some(revision) = published {
-                                    let _ = ev_tx.send(Event::SiblingsListed { dir, epoch, revision });
-                                    fire_notify(&notify);
-                                }
-                            }
-                            Ok(WatchMessage::Change { session, raw }) => {
-                                if !matches!(&listing, Some(req) if req.epoch == session && req.dir == raw.dir) {
-                                    continue;
-                                }
-                                // the event's stats are taken BEFORE the write
-                                // lock: state locks never span waits (rule 5),
-                                // and a slow mount's fs::metadata would stall a
-                                // UI-side export for the length of the stat
-                                // a copy of the named set (one path at most), so
-                                // the head read below holds no lock either
-                                let mut named = overrides.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                                let stats = watcher::Prestat::of_event(&raw, &named);
-                                let (result, applied_revision) = {
-                                    let _defer = DeferPanic::before_lock();
-                                    let mut st = state_write(&state);
-                                    if st.session() != session {
-                                        continue;
-                                    }
-                                    let result = catch_unwind(AssertUnwindSafe(|| {
-                                        watcher::apply_event_with_stats(&mut st, &filter, &mut named,
-                                                                        show_hidden.load(Ordering::Relaxed),
-                                                                        &raw, &stats)
-                                    }));
-                                    (result, st.revision())
-                                };
-                                let action = result.unwrap_or_else(|payload| {
-                                    let msg = payload.downcast_ref::<&str>().copied()
-                                        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-                                        .unwrap_or("<non-string payload>");
-                                    log::error!("watch event application panicked epoch={session}: {msg}");
-                                    watcher::WatchAction::Ignored(watcher::IgnoreReason::Panicked)
-                                });
-                                crate::trace::line("apply", || format!("{raw:?} -> {action:?}"));
-                                match action {
-                                    watcher::WatchAction::Changed { kind, path, is_dir, size, mtime_ms, index } => {
-                                        let kind = match kind {
-                                            watcher::Applied::Added => WatchChangeKind::Added,
-                                            watcher::Applied::Modified => WatchChangeKind::Modified,
-                                            watcher::Applied::Removed => WatchChangeKind::Removed,
-                                            watcher::Applied::Renamed { from } => {
-                                                // Everything the engine keys by path has to
-                                                // follow the entry, before the event goes out:
-                                                // the named file still naming the old path
-                                                // is a claim about a file that no longer
-                                                // exists.
-                                                {
-                                                    let mut ov = overrides.lock().unwrap_or_else(|e| e.into_inner());
-                                                    if ov.remove(Path::new(&from)) {
-                                                        ov.insert(Path::new(&path).to_path_buf());
-                                                    }
-                                                }
-                                                WatchChangeKind::Renamed { from }
-                                            }
-                                        };
-                                        next_mutation += 1;
-                                        crate::trace::line("emit", || format!(
-                                            "seq={next_mutation} {kind:?} {path} index={index} epoch={session}"));
-                                        let _ = ev_tx.send(Event::Mutated {
-                                            seq: next_mutation,
-                                            revision: applied_revision,
-                                            kind,
-                                            path,
-                                            is_dir,
-                                            size,
-                                            mtime_ms,
-                                            index,
-                                            epoch: session,
-                                        });
-                                        fire_notify(&notify);
-                                    }
-                                    watcher::WatchAction::Reconcile { dir } => {
-                                        // queue overflow: the kernel dropped events,
-                                        // converge with a full rescan
-                                        log::warn!("watch queue overflow epoch={session}, rescanning {}", dir.display());
-                                        crate::trace::line("reconcile", || format!("{dir:?}"));
-                                        let _ = cmd_tx_for_loop.send(Command::Rescan(dir));
-                                    }
-                                    watcher::WatchAction::DirGone { dir } => {
-                                        crate::trace::line("reconcile", || format!("gone {dir:?}"));
-                                        let _ = cmd_tx_for_loop.send(Command::Rescan(dir));
-                                    }
-                                    // named by the apply line above
-                                    watcher::WatchAction::Ignored(_) => {}
-                                }
-                            }
-                        }
+                            Ok(message) => coordinator.handle_watch(message),
+                        },
                     }
                 }
-                #[cfg(any(target_os = "linux", windows))]
-                if let Some(mut w) = watcher {
-                    w.shutdown();
-                }
+                coordinator.shutdown();
             })
         };
-
         Engine {
             cmd_tx,
             events: ev_rx,
