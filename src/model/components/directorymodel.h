@@ -11,7 +11,7 @@
 #include "cache/cache.h"
 #include "directorymanager/directorymanager.h"
 #include "documentinput.h"
-#include "editdraftstore.h"
+#include "documentdrafts.h"
 #include "fullpixelscoordinator.h"
 #include "documentexportqueue.h"
 #include "savejob.h"
@@ -186,21 +186,9 @@ class DirectoryModel : public QObject {
     quint64 m_directoryEpoch = 0;
     EntryRef entryRefAt(const QString &path) const;
     DocumentInput::MirrorSnapshot mirrorAt(const QString &path) const;
-    DocumentInput::DraftSnapshot draftAt(const QString &path) const;
     void startReload(const QString &path);
     void reloadImage(quint64 ticket, const QString &path);
-    struct EditDraft {
-        quint64 entryId = 0;
-        QString sourcePath;
-        QByteArray sourceDigest;
-        std::shared_ptr<ImageStatic> image;
-    };
-    QHash<QUuid, EditDraft> m_edits;
-    EditDraftStore m_draftStore;
-
-    QUuid editAt(const QString &path) const;
-    std::shared_ptr<ImageStatic> editedImageAt(const QString &path) const;
-    void finishEdit(const QUuid &id);
+    DocumentDrafts m_drafts;
     void onListingOpened();
 
     // A FIFO keeps its lineage through every predecessor, synchronous command

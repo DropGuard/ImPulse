@@ -7,6 +7,7 @@ target_sources(qimgv_model PRIVATE
     loadpolicycapture.cpp
     directorymodel.cpp
     documentexportqueue.cpp
+    documentdrafts.cpp
     directorypresenter.cpp
     editdraftstore.cpp
     editjob.cpp
