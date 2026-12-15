@@ -8,9 +8,8 @@ ScriptManager::ScriptManager(QObject *parent) : QObject(parent) {
 }
 
 ScriptManager::~ScriptManager() = default;
-// The body used to call saveScripts() and then delete the global it is
-// stored in. Saving is the settings dialog's job (see settingsdialog.cpp);
-// the self-delete was unreachable recursion waiting to be triggered.
+// Scripts are persisted by the settings dialog (see settingsdialog.cpp), not
+// by destruction.
 
 ScriptManager *ScriptManager::getInstance() {
     if(!scriptManager) {
@@ -20,10 +19,8 @@ ScriptManager *ScriptManager::getInstance() {
     return scriptManager;
 }
 
-// A script is started and left to run: nothing here waits for it. The "Wait
-// to finish" option used to hold the UI thread in waitForFinished for up to
-// 10 s and then did nothing with the result; a file the script changes reaches
-// the view through the engine's watcher, which needs no wait.
+// Scripts start detached; file changes reach the view through the engine's
+// watcher without waiting for the process to exit.
 void ScriptManager::runScript(const QString &scriptName, const QString &filePath) {
     if(m_scripts.contains(scriptName)) {
         Script script = m_scripts.value(scriptName);
@@ -63,52 +60,38 @@ void ScriptManager::processArguments(QStringList &cmd, const QString &filePath) 
     }
 }
 
-// thanks stackoverflow
+// Splits on unquoted whitespace; double quotes group text. Empty quoted
+// arguments are not emitted.
 QStringList ScriptManager::splitCommandLine(const QString &cmdLine) {
     QStringList list;
     QString arg;
-    bool escape = false;
-    enum {
-        Idle,
-        Arg,
-        QuotedArg
-    } state = Idle;
-    foreach(QChar const c, cmdLine) {
-        //if(!escape && c == '\\') {
-        //    escape = true;
-        //    continue;
-        //}
-        switch(state) {
-        case Idle:
-            if(!escape && c == '"')
-                state = QuotedArg;
-            else if(escape || !c.isSpace()) {
-                arg += c;
-                state = Arg;
-            }
-            break;
-        case Arg:
-            if(!escape && c == '"')
-                state = QuotedArg;
-            else if(escape || !c.isSpace())
-                arg += c;
-            else {
-                list << arg;
-                arg.clear();
-                state = Idle;
-            }
-            break;
-        case QuotedArg:
-            if(!escape && c == '"')
-                state = arg.isEmpty() ? Idle : Arg;
-            else
-                arg += c;
-            break;
+    bool quoted = false;
+    bool started = false;
+    const auto flush = [&] {
+        if(started) {
+            list << arg;
+            arg.clear();
+            started = false;
         }
-        escape = false;
+    };
+    for(const QChar c : cmdLine) {
+        if(quoted) {
+            if(c == '"')
+                quoted = false;
+            else {
+                arg += c;
+                started = true;
+            }
+        } else if(c == '"') {
+            quoted = true;
+        } else if(c.isSpace()) {
+            flush();
+        } else {
+            arg += c;
+            started = true;
+        }
     }
-    if(!arg.isEmpty())
-        list << arg;
+    flush();
     return list;
 }
 

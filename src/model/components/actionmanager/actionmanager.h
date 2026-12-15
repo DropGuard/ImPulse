@@ -174,6 +174,8 @@ class ActionManager : public QObject {
     // which action (if any) the sequence claims across the live tables —
     // grid, then the document view's (inspect variant folded in), then global
     QString actionForKeySequence(const QKeySequence &seq) const;
+    QString firstActionForSequence(const QMap<QString, QString> &table, const QKeySequence &seq) const;
+    QMap<QString, QString> documentShortcutView() const;
     // the token-shaped twin of actionForKeySequence: same tables, same order,
     // same gates — only the predicate differs (exact token match instead of
     // expanded-sequence match). Pointer tokens are the deliberate exception:

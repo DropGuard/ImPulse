@@ -17,6 +17,10 @@
 
 #include <QImageReader>
 
+namespace EngineMetaProbe {
+struct Result;
+}
+
 enum DocumentType {
     NONE,
     STATIC,
@@ -69,6 +73,10 @@ class DocumentInfo {
     // guesses file type from its contents
     // and sets extension
     void detectFormat(const QByteArray &bytes, const LoadPolicy &policy);
+    bool classifyKnownMime(const QByteArray &mimeName, const QByteArray &suffix, const QByteArray &bytes,
+                           const LoadPolicy &policy, const EngineMetaProbe::Result *rustProbe);
+    void classifyJxl(const QByteArray &bytes, const LoadPolicy &policy);
+    void classifyFallback(const QByteArray &suffix, const LoadPolicy &policy);
     void loadExifOrientation(const QByteArray &bytes);
     void loadExifTags(const QByteArray &bytes);
     bool detectAPNG(const QByteArray &bytes);

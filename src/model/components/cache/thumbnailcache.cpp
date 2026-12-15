@@ -87,6 +87,64 @@ DropReason dropReasonFor(const QHash<QString, QString> &keys, const QFileInfo &i
     return DropReason::Keep;
 }
 
+struct OwnedThumbnail {
+    QString path;
+    qint64 size = 0;
+    QDateTime mtime;
+};
+
+void scanThumbnailBucket(const QDir &dir, const QDateTime &cutoff, ThumbnailCache::PurgeReport &report,
+                         QVector<OwnedThumbnail> &ours, qint64 &totalBytes) {
+    const QStringList entries = dir.entryList(QStringList() << QStringLiteral("*.png"), QDir::Files);
+    for(const QString &name : entries) {
+        const QString path = dir.filePath(name);
+        const QFileInfo info(path);
+        totalBytes += info.size();
+        // The store is shared, so one walk answers all four questions: how
+        // much it holds, whether the entry is ours to delete, whether its
+        // original is gone, and whether it is old enough to expire.
+        const QHash<QString, QString> keys = pngTextKeys(path);
+        const DropReason reason = dropReasonFor(keys, info, cutoff);
+        if(reason == DropReason::Keep) {
+            if(writtenByUs(keys))
+                ours.append({path, info.size(), info.lastModified()});
+            continue;
+        }
+        if(QFile::remove(path)) {
+            if(reason == DropReason::Orphan)
+                report.orphanDropped++;
+            else
+                report.idleDropped++;
+            totalBytes -= info.size();
+            continue;
+        }
+        // removal failed (read-only, busy): it still occupies space, and an
+        // entry we could not delete stays a candidate for the fuse
+        if(writtenByUs(keys))
+            ours.append({path, info.size(), info.lastModified()});
+    }
+}
+
+void evictThumbnailsToCap(QVector<OwnedThumbnail> &ours, qint64 byteCap, ThumbnailCache::PurgeReport &report) {
+    // The fuse runs only on what the idle sweep left, and only against our own
+    // entries: another program's thumbnail is not this app's to sacrifice.
+    if(report.bytesAfter <= byteCap)
+        return;
+    std::sort(ours.begin(), ours.end(), [](const OwnedThumbnail &a, const OwnedThumbnail &b) {
+        return a.mtime < b.mtime;
+    });
+    for(const OwnedThumbnail &entry : ours) {
+        if(report.bytesAfter <= byteCap)
+            break;
+        if(QFile::remove(entry.path)) {
+            report.bytesAfter -= entry.size;
+            report.sizeEvicted++;
+        }
+    }
+    qDebug() << "[ThumbnailCache] byte cap" << byteCap << "fired:" << report.sizeEvicted
+             << "entries evicted least-recently-used first," << report.bytesAfter << "bytes remain";
+}
+
 } // namespace
 
 QString ThumbnailCache::rootDir() {
@@ -276,72 +334,14 @@ bool ThumbnailCache::save(QImage &image, const QString &sourcePath, int bucket, 
 ThumbnailCache::PurgeReport ThumbnailCache::purgeOlderThan(int days, qint64 byteCap) {
     const QDateTime cutoff = QDateTime::currentDateTime().addDays(-days);
     PurgeReport report;
-
-    struct Entry {
-        QString path;
-        qint64 size = 0;
-        QDateTime mtime;
-    };
-    QVector<Entry> ours;
+    QVector<OwnedThumbnail> ours;
     qint64 totalBytes = 0;
-
     for(int i = 0; i < bucketCount; ++i) {
         const QDir dir(QDir(m_rootPath).filePath(bucketName(bucketSizes[i])));
-        const QStringList entries = dir.entryList(QStringList() << QStringLiteral("*.png"), QDir::Files);
-        for(const QString &name : entries) {
-            const QString path = dir.filePath(name);
-            const QFileInfo info(path);
-            totalBytes += info.size();
-
-            // The store is shared, so one walk answers all four questions:
-            // how much it holds (the fuse measures everyone), whether the entry
-            // is ours to delete, whether its original is gone, and whether it is
-            // old enough to expire. The decision is made once, in one place, and
-            // the caller only applies it — two nested "remove() && continue"
-            // sites are how the orphan and idle rules end up disagreeing about
-            // what a failed removal means.
-            const QHash<QString, QString> keys = pngTextKeys(path);
-            const DropReason reason = dropReasonFor(keys, info, cutoff);
-            if(reason == DropReason::Keep) {
-                if(writtenByUs(keys))
-                    ours.append({path, info.size(), info.lastModified()});
-                continue;
-            }
-            if(QFile::remove(path)) {
-                if(reason == DropReason::Orphan)
-                    report.orphanDropped++;
-                else
-                    report.idleDropped++;
-                totalBytes -= info.size();
-                continue;
-            }
-            // removal failed (read-only, busy): it still occupies space, and an
-            // entry we could not delete stays a candidate for the fuse
-            if(writtenByUs(keys))
-                ours.append({path, info.size(), info.lastModified()});
-        }
+        scanThumbnailBucket(dir, cutoff, report, ours, totalBytes);
     }
-
-    // The fuse runs only on what the idle sweep left, and only against our own
-    // entries: another program's thumbnail is not this app's to sacrifice. If
-    // the overage is entirely someone else's, it stays over — reported, not
-    // papered over.
     report.bytesAfter = totalBytes;
-    if(totalBytes > byteCap) {
-        std::sort(ours.begin(), ours.end(), [](const Entry &a, const Entry &b) {
-            return a.mtime < b.mtime;
-        });
-        for(const Entry &e : ours) {
-            if(report.bytesAfter <= byteCap)
-                break;
-            if(QFile::remove(e.path)) {
-                report.bytesAfter -= e.size;
-                report.sizeEvicted++;
-            }
-        }
-        qDebug() << "[ThumbnailCache] byte cap" << byteCap << "fired:" << report.sizeEvicted
-                 << "entries evicted least-recently-used first," << report.bytesAfter << "bytes remain";
-    }
+    evictThumbnailsToCap(ours, byteCap, report);
     // "the cap fired", "the library is old" and "the originals are gone" are
     // three different facts and a log line has to say which
     if(report.orphanDropped)

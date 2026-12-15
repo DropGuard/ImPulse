@@ -524,97 +524,106 @@ bool NavigationController::loadPathInternal(const QString &path) {
 }
 
 void NavigationController::landNamedOpen(const NamedOpen &open) {
-    const QPointer<NavigationController> guard(this);
-    auto stamp = presentationStamp();
-    const auto stillCurrent = [guard, &stamp] {
-        return guard && guard->isPresentationCurrent(stamp);
-    };
     const QString &filePath = open.path;
     if(filePath != m_state->currentFilePath) {
         // A watcher follow may already have selected a replacement row.
         m_model->discardNamed(filePath);
         return;
     }
-    int idx = m_model->listing().indexOfFile(filePath);
-    if(idx != -1) {
-        // adopted: the row exists now. The first frame was submitted
-        // at the open, so nothing is loaded again here — only what
-        // needed row identity happens: the neighbor the open would
-        // have preloaded, and a failure that waited for the verdict.
-        m_thumbPanelPresenter.selectAndFocus(filePath);
-        if(!stillCurrent())
-            return;
-        m_folderViewPresenter.selectAndFocus(filePath);
-        if(!stillCurrent())
-            return;
-        m_host->updateInfoString();
-        if(!stillCurrent())
-            return;
-        if(!open.loadFailed() && settings->usePreloader()) {
-            const QString next = m_model->listing().nextOfFile(filePath);
-            if(!next.isEmpty())
-                m_model->preload(next);
-            if(!stillCurrent())
-                return;
-        }
-        if(open.frameShown() && m_model->scaledCacheHolds(filePath)) {
-            // the frame arrived before this landing, so the dwell its
-            // display scheduled may have fired while the file was not
-            // yet a row and been refused; re-arm it now that the row
-            // exists (a landing under the dwell leaves two timers, and
-            // the second one refuses harmlessly)
-            m_scheduler.after(UpgradeDwellMs, this, [this, stamp] {
-                if(isPresentationCurrent(stamp))
-                    m_model->upgradeToFull(stamp.path);
-            });
-        }
-        if(open.loadFailed())
-            m_overlays->showMessage(tr("Load failed: ") + filePath);
-        if(open.trace && stillCurrent())
-            open.trace->directoryReady();
-    } else {
-        // refused: the engine's membership rule decided, and a frame
-        // or delivery this open started is not a row. Retire it, and
-        // say why the path is not openable.
-        const bool reveal = m_state->delayModel;
-        m_openIntent.commands.clear(); // a refused name has no rows to step
-        if(open.trace) {
-            open.trace->stopDirectoryWatch();
-            open.trace->finish(Diagnostics::Event::NavigationCancelled);
-        }
-        stamp = beginPresentation(QString(), false);
-        m_state->currentFilePath = stamp.path;
-        if(!stillCurrent())
-            return;
-        m_model->discardNamed(filePath);
-        if(!stillCurrent())
-            return;
-        if(open.frameShown()) {
-            m_state->hasActiveImage = false;
-            if(!stillCurrent())
-                return;
-            m_view->closeImage();
-            if(!stillCurrent())
-                return;
-        }
-        if(reveal) {
-            m_state->delayModel = false;
-            if(!stillCurrent())
-                return;
-            m_host->showGui();
-            if(!stillCurrent())
-                return;
-        }
-        const QFileInfo info(filePath);
-        if(info.isDir())
-            m_overlays->showError(tr("This is now a folder: ") + filePath);
-        else if(!info.exists())
-            m_overlays->showError(tr("No longer exists: ") + filePath);
-        else
-            m_overlays->showError(tr("Not in this folder's listing: ") + filePath);
-    }
+    if(m_model->listing().indexOfFile(filePath) != -1)
+        adoptNamedOpen(open, presentationStamp());
+    else
+        refuseNamedOpen(open, presentationStamp());
 }
 
+void NavigationController::adoptNamedOpen(const NamedOpen &open, PresentationStamp stamp) {
+    const QPointer<NavigationController> guard(this);
+    const auto stillCurrent = [guard, &stamp] {
+        return guard && guard->isPresentationCurrent(stamp);
+    };
+    const QString &filePath = open.path;
+    // adopted: the row exists now. The first frame was submitted at the open,
+    // so nothing is loaded again here — only what needed row identity happens:
+    // the neighbor the open would have preloaded, and a failure that waited
+    // for the verdict.
+    m_thumbPanelPresenter.selectAndFocus(filePath);
+    if(!stillCurrent())
+        return;
+    m_folderViewPresenter.selectAndFocus(filePath);
+    if(!stillCurrent())
+        return;
+    m_host->updateInfoString();
+    if(!stillCurrent())
+        return;
+    if(!open.loadFailed() && settings->usePreloader()) {
+        const QString next = m_model->listing().nextOfFile(filePath);
+        if(!next.isEmpty())
+            m_model->preload(next);
+        if(!stillCurrent())
+            return;
+    }
+    if(open.frameShown() && m_model->scaledCacheHolds(filePath)) {
+        // the frame arrived before this landing, so the dwell its display
+        // scheduled may have fired while the file was not yet a row and been
+        // refused; re-arm it now that the row exists (a landing under the
+        // dwell leaves two timers, and the second one refuses harmlessly)
+        m_scheduler.after(UpgradeDwellMs, this, [this, stamp] {
+            if(isPresentationCurrent(stamp))
+                m_model->upgradeToFull(stamp.path);
+        });
+    }
+    if(open.loadFailed())
+        m_overlays->showMessage(tr("Load failed: ") + filePath);
+    if(open.trace && stillCurrent())
+        open.trace->directoryReady();
+}
+
+void NavigationController::refuseNamedOpen(const NamedOpen &open, PresentationStamp stamp) {
+    const QPointer<NavigationController> guard(this);
+    const auto stillCurrent = [guard, &stamp] {
+        return guard && guard->isPresentationCurrent(stamp);
+    };
+    const QString &filePath = open.path;
+    // refused: the engine's membership rule decided, and a frame or delivery
+    // this open started is not a row. Retire it, and say why the path is not
+    // openable.
+    const bool reveal = m_state->delayModel;
+    m_openIntent.commands.clear(); // a refused name has no rows to step
+    if(open.trace) {
+        open.trace->stopDirectoryWatch();
+        open.trace->finish(Diagnostics::Event::NavigationCancelled);
+    }
+    stamp = beginPresentation(QString(), false);
+    m_state->currentFilePath = stamp.path;
+    if(!stillCurrent())
+        return;
+    m_model->discardNamed(filePath);
+    if(!stillCurrent())
+        return;
+    if(open.frameShown()) {
+        m_state->hasActiveImage = false;
+        if(!stillCurrent())
+            return;
+        m_view->closeImage();
+        if(!stillCurrent())
+            return;
+    }
+    if(reveal) {
+        m_state->delayModel = false;
+        if(!stillCurrent())
+            return;
+        m_host->showGui();
+        if(!stillCurrent())
+            return;
+    }
+    const QFileInfo info(filePath);
+    if(info.isDir())
+        m_overlays->showError(tr("This is now a folder: ") + filePath);
+    else if(!info.exists())
+        m_overlays->showError(tr("No longer exists: ") + filePath);
+    else
+        m_overlays->showError(tr("Not in this folder's listing: ") + filePath);
+}
 bool NavigationController::setDirectory(const QString &path, const QString &named) {
     // A new open supersedes the whole navigation intent, including a named
     // landing in a folder whose rows have already arrived. Automatic row
@@ -1185,23 +1194,28 @@ void NavigationController::publishPresentation(PresentationCommit commit) {
     m_host->updateInfoString();
     if(!stillCurrent())
         return;
+    publishPresentationEffects(commit, stillCurrent);
+}
+
+bool NavigationController::publishPresentationEffects(const PresentationCommit &commit,
+                                                      const std::function<bool()> &stillCurrent) {
     if(commit.reveal) {
         m_state->delayModel = false;
         if(!stillCurrent())
-            return;
+            return false;
         m_host->showGui();
         if(!stillCurrent())
-            return;
+            return false;
     }
     if(commit.finishLoad) {
         m_model->unloadExcept(commit.stamp.path, settings->usePreloader());
         if(!stillCurrent())
-            return;
+            return false;
     }
     if(commit.armClock && m_state->slideshow) {
         startSlideshowTimer();
         if(!stillCurrent())
-            return;
+            return false;
     }
     // A scaled frame earns a full-resolution upgrade only after holding the
     // view for the dwell. A row change, including away-and-back to this path,
@@ -1215,8 +1229,8 @@ void NavigationController::publishPresentation(PresentationCommit commit) {
                 m_model->upgradeToFull(stamp.path);
         });
     }
+    return true;
 }
-
 void NavigationController::onModelItemReady(std::shared_ptr<Image> img, const QString &path, bool scaled) {
     if(path != m_state->currentFilePath)
         return;

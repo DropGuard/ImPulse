@@ -144,19 +144,28 @@ void DocumentInfo::detectFormat(const QByteArray &bytes, const LoadPolicy &polic
     // the source path. Qt still owns MIME/video policy and codec-specific
     // behavior below.
     const auto rustProbe = EngineMetaProbe::probeCapturedBytes(bytes);
-    const auto rustAnimatedFor = [&rustProbe](EngineMetaProbe::Format expected) -> std::optional<bool> {
+    QMimeDatabase mimeDb;
+    m_mimeType = mimeDb.mimeTypeForData(bytes);
+    const auto mimeName = m_mimeType.name().toUtf8();
+    const auto suffix = m_fileInfo.suffix().toLower().toUtf8();
+    if(!classifyKnownMime(mimeName, suffix, bytes, policy, rustProbe ? &*rustProbe : nullptr))
+        classifyFallback(suffix, policy);
+    loadExifOrientation(bytes);
+}
+
+bool DocumentInfo::classifyKnownMime(const QByteArray &mimeName, const QByteArray &suffix, const QByteArray &bytes,
+                                     const LoadPolicy &policy, const EngineMetaProbe::Result *rustProbe) {
+    const auto rustAnimatedFor = [rustProbe](EngineMetaProbe::Format expected) -> std::optional<bool> {
         if(!rustProbe || rustProbe->format != expected)
             return std::nullopt;
         return rustProbe->animated;
     };
-    QMimeDatabase mimeDb;
-    m_mimeType = mimeDb.mimeTypeForData(bytes);
-    auto mimeName = m_mimeType.name().toUtf8();
-    auto suffix = m_fileInfo.suffix().toLower().toUtf8();
     if(mimeName == "image/jpeg") {
         m_format = "jpg";
         m_documentType = DocumentType::STATIC;
-    } else if(mimeName == "image/png") {
+        return true;
+    }
+    if(mimeName == "image/png") {
         if(QImageReader::supportedImageFormats().contains("apng") && detectAPNG(bytes)) {
             m_format = "apng";
             m_documentType = DocumentType::ANIMATED;
@@ -164,41 +173,60 @@ void DocumentInfo::detectFormat(const QByteArray &bytes, const LoadPolicy &polic
             m_format = "png";
             m_documentType = DocumentType::STATIC;
         }
-    } else if(mimeName == "image/gif") {
+        return true;
+    }
+    if(mimeName == "image/gif") {
         m_format = "gif";
         m_documentType = DocumentType::ANIMATED;
-    } else if(mimeName == "image/webp" || (mimeName == "audio/x-riff" && suffix == "webp")) {
+        return true;
+    }
+    if(mimeName == "image/webp" || (mimeName == "audio/x-riff" && suffix == "webp")) {
         m_format = "webp";
         const bool animated = rustAnimatedFor(EngineMetaProbe::Format::WebP).value_or(detectAnimatedWebP(bytes));
         m_documentType = animated ? DocumentType::ANIMATED : DocumentType::STATIC;
-    } else if(mimeName == "image/jxl") {
-        m_format = "jxl";
-        m_documentType = detectAnimatedJxl(bytes) ? DocumentType::ANIMATED : DocumentType::STATIC;
-        if(m_documentType == DocumentType::ANIMATED && !policy.jxlAnimation) {
-            m_documentType = DocumentType::NONE;
-            qDebug() << "animated jxl is off; skipping file";
-        }
-    } else if(mimeName == "image/avif") {
+        return true;
+    }
+    if(mimeName == "image/jxl") {
+        classifyJxl(bytes, policy);
+        return true;
+    }
+    if(mimeName == "image/avif") {
         m_format = "avif";
         const bool animated = rustAnimatedFor(EngineMetaProbe::Format::Avif).value_or(false);
         m_documentType = animated ? DocumentType::ANIMATED : DocumentType::STATIC;
-    } else if(mimeName == "image/bmp") {
+        return true;
+    }
+    if(mimeName == "image/bmp") {
         m_format = "bmp";
         m_documentType = DocumentType::STATIC;
-    } else if(policy.videoPlayback && policy.videoFormats.contains(mimeName)) {
+        return true;
+    }
+    if(policy.videoPlayback && policy.videoFormats.contains(mimeName)) {
         m_documentType = DocumentType::VIDEO;
         m_format = policy.videoFormats.value(mimeName);
-    } else {
-        // just try to open via suffix if all of the above fails
-        m_format = suffix;
-        if(m_format.compare("jfif", Qt::CaseInsensitive) == 0)
-            m_format = "jpg";
-        if(policy.videoPlayback && policy.videoFormats.values().contains(suffix))
-            m_documentType = DocumentType::VIDEO;
-        else
-            m_documentType = DocumentType::STATIC;
+        return true;
     }
-    loadExifOrientation(bytes);
+    return false;
+}
+
+void DocumentInfo::classifyJxl(const QByteArray &bytes, const LoadPolicy &policy) {
+    m_format = "jxl";
+    m_documentType = detectAnimatedJxl(bytes) ? DocumentType::ANIMATED : DocumentType::STATIC;
+    if(m_documentType == DocumentType::ANIMATED && !policy.jxlAnimation) {
+        m_documentType = DocumentType::NONE;
+        qDebug() << "animated jxl is off; skipping file";
+    }
+}
+
+void DocumentInfo::classifyFallback(const QByteArray &suffix, const LoadPolicy &policy) {
+    // just try to open via suffix if all of the above fails
+    m_format = suffix;
+    if(m_format.compare("jfif", Qt::CaseInsensitive) == 0)
+        m_format = "jpg";
+    if(policy.videoPlayback && policy.videoFormats.values().contains(suffix))
+        m_documentType = DocumentType::VIDEO;
+    else
+        m_documentType = DocumentType::STATIC;
 }
 
 // Keep Qt-facing APNG admission within 120 bytes; the general Rust probe uses

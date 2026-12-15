@@ -208,11 +208,9 @@ bool FileOpsController::releaseCurrentImage(FileOpsService::OperationId operatio
     return guard && guard->hasActiveOperation(operationId);
 }
 
-// A batch reports its failures, not just its successes (#467): a selection
-// where some members could not be removed used to show only the success
-// count, and the refusals vanished. Both numbers in one message — a second
-// call would replace the first — error-styled whenever anything failed, so
-// the success styling keeps meaning "all of it worked".
+// A batch reports both its successes and its refusals in one message — a
+// second call would replace the first — error-styled whenever anything failed,
+// so the success styling keeps meaning "all of it worked".
 void FileOpsController::reportBatchRemoval(const QString &doneVerb, quint64 total, quint64 successCount) const {
     const quint64 failedCount = total - successCount;
     if(failedCount == 0)
@@ -401,75 +399,60 @@ void FileOpsController::onFileOperationItem(FileOpsService::OperationId operatio
     }
 }
 
-void FileOpsController::onFileOperationFinished(FileOpsService::OperationId operationId,
-                                                const FileOpsService::Summary &summary) {
-    if(!m_activeUiOperation || m_activeUiOperation->id != operationId)
-        return;
+bool FileOpsController::finishMediaRelease(const ActiveUiOperation &operation, const IdleCheck &stillIdle) {
+    m_view->setUpdatesEnabled(true);
+    if(!stillIdle())
+        return false;
+    // Skip, no-op, cancellation and SOURCE_NOT_REMOVED leave the source
+    // available. Restore it only if navigation still points at that file.
+    if(operation.mediaRelease == MediaRelease::Closed && !operation.sourceRemoved &&
+       samePath(m_state.currentFilePath, operation.source)) {
+        if(auto held = m_model ? m_model->cachedImage(operation.source) : nullptr)
+            m_host->guiSetImage(held);
+        else if(m_model)
+            m_model->load(operation.source, true);
+        if(!stillIdle())
+            return false;
+        m_host->updateInfoString();
+        if(!stillIdle())
+            return false;
+    }
+    m_view->repaintView();
+    return stillIdle();
+}
 
-    // Retire every private field before entering UI callbacks. A replacement
-    // operation can also finish inside one callback, so idle alone is not enough.
-    const ActiveUiOperation operation = std::move(*m_activeUiOperation);
-    m_activeUiOperation.reset();
-    QPointer<FileOpsController> guard(this);
-    const auto stillIdle = [&guard, generation = operation.generation] {
-        return guard && !guard->m_activeUiOperation && guard->m_startedGeneration == generation;
-    };
-    const QStringList &failureReport = operation.failureReport;
+bool FileOpsController::finishOperationDialogs(const IdleCheck &stillIdle) {
+    if(!m_ui)
+        return true;
+    m_ui->dismissFileReplacement();
+    if(!stillIdle())
+        return false;
+    m_ui->hideFileOperationProgress();
+    return stillIdle();
+}
 
-    if(operation.mediaRelease == MediaRelease::UpdatesDisabled || operation.mediaRelease == MediaRelease::Closed) {
-        m_view->setUpdatesEnabled(true);
-        if(!stillIdle())
-            return;
-        // Skip, no-op, cancellation and SOURCE_NOT_REMOVED leave the source
-        // available. Restore it only if navigation still points at that file.
-        if(operation.mediaRelease == MediaRelease::Closed && !operation.sourceRemoved &&
-           samePath(m_state.currentFilePath, operation.source)) {
-            if(auto held = m_model ? m_model->cachedImage(operation.source) : nullptr)
-                m_host->guiSetImage(held);
-            else if(m_model)
-                m_model->load(operation.source, true);
-            if(!stillIdle())
-                return;
-            m_host->updateInfoString();
-            if(!stillIdle())
-                return;
-        }
-        m_view->repaintView();
-        if(!stillIdle())
-            return;
+void FileOpsController::reportRemovalFinished(const Removal &removal, const FileOpsService::Summary &summary,
+                                              const QStringList &failureReport) {
+    if(summary.cancelled) {
+        m_overlays->showMessage(
+            removal.mode == FileOpsService::RemovalMode::Permanent
+                ? tr("Deletion cancelled. Removed: %1 entries; completed deletions cannot be undone.")
+                      .arg(summary.succeeded)
+                : tr("Move to trash cancelled. Moved to trash: %1 items.").arg(removal.succeeded));
+    } else if(removal.total > 1) {
+        reportBatchRemoval(removal.mode == FileOpsService::RemovalMode::Permanent ? tr("Removed: ")
+                                                                                  : tr("Moved to trash: "),
+                           removal.total, removal.succeeded);
+    } else if(removal.succeeded == 1) {
+        m_overlays->showMessageSuccess(removal.mode == FileOpsService::RemovalMode::Permanent ? tr("File removed")
+                                                                                              : tr("Moved to trash"));
+    } else if(!failureReport.isEmpty()) {
+        m_overlays->showError(failureReport.constFirst());
     }
-    if(m_ui) {
-        m_ui->dismissFileReplacement();
-        if(!stillIdle())
-            return;
-        m_ui->hideFileOperationProgress();
-        if(!stillIdle())
-            return;
-    }
-    if(const auto *removal = std::get_if<Removal>(&operation.kind)) {
-        if(summary.cancelled) {
-            m_overlays->showMessage(
-                removal->mode == FileOpsService::RemovalMode::Permanent
-                    ? tr("Deletion cancelled. Removed: %1 entries; completed deletions cannot be undone.")
-                          .arg(summary.succeeded)
-                    : tr("Move to trash cancelled. Moved to trash: %1 items.").arg(removal->succeeded));
-        } else if(removal->total > 1) {
-            reportBatchRemoval(removal->mode == FileOpsService::RemovalMode::Permanent ? tr("Removed: ")
-                                                                                       : tr("Moved to trash: "),
-                               removal->total, removal->succeeded);
-        } else if(removal->succeeded == 1) {
-            m_overlays->showMessageSuccess(
-                removal->mode == FileOpsService::RemovalMode::Permanent ? tr("File removed") : tr("Moved to trash"));
-        } else if(!failureReport.isEmpty()) {
-            m_overlays->showError(failureReport.constFirst());
-        }
-        if(stillIdle() && !failureReport.isEmpty() && m_ui)
-            m_ui->showFileOperationReport(summary.cancelled ? tr("File operation cancelled with failures.")
-                                                            : tr("File operation completed with warnings or failures."),
-                                          failureReport);
-        return;
-    }
-    const auto &transfer = std::get<Transfer>(operation.kind);
+}
+
+void FileOpsController::reportTransferFinished(const Transfer &transfer, const FileOpsService::Summary &summary,
+                                               const QStringList &failureReport) {
     if(!failureReport.isEmpty()) {
         if(m_ui)
             m_ui->showFileOperationReport(tr("File operation completed with warnings or failures."), failureReport);
@@ -490,6 +473,37 @@ void FileOpsController::onFileOperationFinished(FileOpsService::OperationId oper
     }
 }
 
+void FileOpsController::onFileOperationFinished(FileOpsService::OperationId operationId,
+                                                const FileOpsService::Summary &summary) {
+    if(!m_activeUiOperation || m_activeUiOperation->id != operationId)
+        return;
+
+    // Retire every private field before entering UI callbacks. A replacement
+    // operation can also finish inside one callback, so idle alone is not enough.
+    const ActiveUiOperation operation = std::move(*m_activeUiOperation);
+    m_activeUiOperation.reset();
+    QPointer<FileOpsController> guard(this);
+    const auto stillIdle = [&guard, generation = operation.generation] {
+        return guard && !guard->m_activeUiOperation && guard->m_startedGeneration == generation;
+    };
+    const QStringList &failureReport = operation.failureReport;
+
+    if(operation.mediaRelease == MediaRelease::UpdatesDisabled || operation.mediaRelease == MediaRelease::Closed) {
+        if(!finishMediaRelease(operation, stillIdle))
+            return;
+    }
+    if(!finishOperationDialogs(stillIdle))
+        return;
+    if(const auto *removal = std::get_if<Removal>(&operation.kind)) {
+        reportRemovalFinished(*removal, summary, failureReport);
+        if(stillIdle() && !failureReport.isEmpty() && m_ui)
+            m_ui->showFileOperationReport(summary.cancelled ? tr("File operation cancelled with failures.")
+                                                            : tr("File operation completed with warnings or failures."),
+                                          failureReport);
+        return;
+    }
+    reportTransferFinished(std::get<Transfer>(operation.kind), summary, failureReport);
+}
 void FileOpsController::cancelFileOperation() {
     if(m_activeUiOperation)
         m_fileOps.cancel(m_activeUiOperation->id);

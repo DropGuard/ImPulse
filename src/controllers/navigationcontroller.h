@@ -7,6 +7,7 @@
 
 #include <QObject>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <utility>
 #include <variant>
@@ -244,6 +245,7 @@ class NavigationController : public QObject {
     PresentationStamp beginPresentation(const QString &path, bool framePending, const TracePtr &trace = {});
     bool loadRow(int index, bool preload, const TracePtr &trace);
     void publishPresentation(PresentationCommit commit);
+    bool publishPresentationEffects(const PresentationCommit &commit, const std::function<bool()> &stillCurrent);
     void onFilesReconciled(const ListingFileChanges &changes);
     // Internal directory transitions keep the remaining relative commands.
     // Public setDirectory/reset retire them when another open supersedes them.
@@ -264,6 +266,8 @@ class NavigationController : public QObject {
     void executeDirectoryCommand(RelativeCommand command, bool forward, bool selectLast);
     // Adopt or refuse the named path before relative commands can use its row.
     void landNamedOpen(const NamedOpen &open);
+    void adoptNamedOpen(const NamedOpen &open, PresentationStamp stamp);
+    void refuseNamedOpen(const NamedOpen &open, PresentationStamp stamp);
 
     // the navigation slice of State this controller writes: currentFilePath,
     // directoryPath, viewMode, slideshow, shuffle,

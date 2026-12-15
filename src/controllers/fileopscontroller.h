@@ -12,6 +12,7 @@
 #include "components/fileopsservice.h"
 #include "gui/dialogs/dialogresult.h"
 #include "utils/fileoperations.h" // FileOpResult
+#include <functional>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -105,6 +106,13 @@ class FileOpsController : public QObject {
     void startRemoval(const QStringList &paths, FileOpsService::RemovalMode mode);
     bool releaseCurrentImage(FileOpsService::OperationId operationId);
     void reportBatchRemoval(const QString &doneVerb, quint64 total, quint64 successCount) const;
+    using IdleCheck = std::function<bool()>;
+    bool finishMediaRelease(const ActiveUiOperation &operation, const IdleCheck &stillIdle);
+    bool finishOperationDialogs(const IdleCheck &stillIdle);
+    void reportRemovalFinished(const Removal &removal, const FileOpsService::Summary &summary,
+                               const QStringList &failureReport);
+    void reportTransferFinished(const Transfer &transfer, const FileOpsService::Summary &summary,
+                                const QStringList &failureReport);
     FileOpsService::OperationId startFileOperation(const QList<QString> &paths, const QString &destination,
                                                    FileOpsService::Mode mode, const FileOpsService::Options &options,
                                                    const QString &title, bool releaseCurrent = false,

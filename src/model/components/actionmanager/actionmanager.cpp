@@ -726,43 +726,45 @@ bool isSubjectChangingAction(const QString &actionName) {
 // gates, only the predicate differs (exact token match instead of expanded-
 // sequence match). One walk, two spellings of the question — a second order
 // here would be a second answer to "what does this key do".
-QString ActionManager::actionForKeySequence(const QKeySequence &seq) const {
-    // enforceDisjointness() guarantees the global table holds no token a scope
-    // table owns, so no de-claim pass is needed here — the global loop below
-    // cannot shadow a live grid or document binding.
-    if(m_gridActive && m_gridSurface) {
-        for(auto it = m_gridShortcuts.constBegin(); it != m_gridShortcuts.constEnd(); ++it) {
-            if(isPointerToken(it.key()))
-                continue;
-            if(sequencesForToken(it.key()).contains(seq))
-                return it.value();
-        }
-    }
-    // the document view's map answers only while its surface is on screen —
-    // the same condition that decides whether its QShortcuts are live, so the
-    // resolver and the dispatcher cannot disagree
-    if(m_documentActive) {
-        QMap<QString, QString> document = m_docShortcuts;
-        if(m_inspectMode)
-            for(auto it = m_inspectShortcuts.constBegin(); it != m_inspectShortcuts.constEnd(); ++it)
-                if(!isPointerToken(it.key()))
-                    document.insert(it.key(), it.value());
-        for(auto it = document.constBegin(); it != document.constEnd(); ++it) {
-            if(isPointerToken(it.key()))
-                continue;
-            if(sequencesForToken(it.key()).contains(seq))
-                return it.value();
-        }
-    }
-    for(auto it = m_shortcuts.constBegin(); it != m_shortcuts.constEnd(); ++it) {
+QString ActionManager::firstActionForSequence(const QMap<QString, QString> &table, const QKeySequence &seq) const {
+    for(auto it = table.constBegin(); it != table.constEnd(); ++it) {
         if(isPointerToken(it.key()))
             continue;
         if(sequencesForToken(it.key()).contains(seq))
             return it.value();
     }
-    return QString();
+    return {};
 }
 
+QMap<QString, QString> ActionManager::documentShortcutView() const {
+    QMap<QString, QString> document = m_docShortcuts;
+    if(m_inspectMode) {
+        for(auto it = m_inspectShortcuts.constBegin(); it != m_inspectShortcuts.constEnd(); ++it)
+            if(!isPointerToken(it.key()))
+                document.insert(it.key(), it.value());
+    }
+    return document;
+}
+
+QString ActionManager::actionForKeySequence(const QKeySequence &seq) const {
+    // enforceDisjointness() guarantees the global table holds no token a scope
+    // table owns, so no de-claim pass is needed here — the global lookup below
+    // cannot shadow a live grid or document binding.
+    if(m_gridActive && m_gridSurface) {
+        const QString action = firstActionForSequence(m_gridShortcuts, seq);
+        if(!action.isEmpty())
+            return action;
+    }
+    // the document view's map answers only while its surface is on screen —
+    // the same condition that decides whether its QShortcuts are live, so the
+    // resolver and the dispatcher cannot disagree
+    if(m_documentActive) {
+        const QString action = firstActionForSequence(documentShortcutView(), seq);
+        if(!action.isEmpty())
+            return action;
+    }
+    return firstActionForSequence(m_shortcuts, seq);
+}
 QString ActionManager::actionForToken(const QString &token) const {
     // pointer tokens skip the grid gate on purpose. The gate asks "which
     // surface holds KEYBOARD focus" — a question a pointer event cannot be
