@@ -1,27 +1,17 @@
 #include "actionmanager.h"
 
 #include "actions_table.h"
+#include "shortcutprojection.h"
 
-#include <QShortcut>
 #include <functional>
 #include <QWidget>
 
 ActionManager *actionManager = nullptr;
 
-namespace {
-// tokens QKeySequence cannot represent: the pointer vocabulary stays on the
-// manual funnel, and a table entry carrying one is display-only
-bool isPointerToken(const QString &token) {
-    return token == QStringLiteral("WheelUp") || token == QStringLiteral("WheelDown") ||
-           token == QStringLiteral("LMB") || token == QStringLiteral("RMB") ||
-           token == QStringLiteral("MiddleButton") || token == QStringLiteral("XButton1") ||
-           token == QStringLiteral("XButton2") || token.endsWith(QStringLiteral("_DoubleClick"));
-}
-
-// one keyboard token -> its QKeySequence claims. "Enter" is the one InputMap
-} // namespace
-
-ActionManager::ActionManager(QObject *parent) : QObject(parent) {
+ActionManager::ActionManager(QObject *parent)
+    : QObject(parent), m_projection(std::make_unique<ShortcutProjection>(this, [this](const QString &action) {
+          invokeAction(action);
+      })) {
 }
 //------------------------------------------------------------------------------
 ActionManager::~ActionManager() = default;
@@ -138,7 +128,7 @@ void ActionManager::attachGridSurface(QWidget *surface) {
             if(m_gridSurface != dead)
                 return; // a newer surface already replaced this one
             m_gridSurface = nullptr;
-            m_gridProjections.clear();
+            m_projection->forgetGrid();
             m_gridActive = false;
             applyKeyboardProjection();
         });
@@ -155,8 +145,7 @@ void ActionManager::attachDocumentSurface(QWidget *surface) {
             if(m_documentSurface != dead)
                 return; // a newer surface already replaced this one
             m_documentSurface = nullptr;
-            m_documentProjections.clear();
-            m_inspectProjections.clear(); // both claim sets die with the surface
+            m_projection->forgetDocument();
             applyKeyboardProjection();
         });
     }
@@ -397,137 +386,12 @@ QStringList ActionManager::scopeClaimsForToken(const QString &token) const {
 }
 //------------------------------------------------------------------------------
 void ActionManager::applyKeyboardProjection() {
-    rebuildGridShortcuts();
-    rebuildDocumentShortcuts();
-    reproject();
-}
-//------------------------------------------------------------------------------
-// The global table's projection onto the registered QActions. What is left
-// here is small on purpose: the keyboard's view-specific keys are not in this
-// table at all any more, they ride the document surface's and the grid's own
-// QShortcuts. So there is nothing to de-claim — a key belongs to exactly one
-// surface by construction, and Qt's context rules do the rest. That
-// construction is not a hope: R12c keeps the default tables disjoint, and
-// enforceDisjointness holds the line against config load and editor inserts.
-void ActionManager::reproject() {
-    QMap<QString, QList<QKeySequence>> projected;
-    for(auto it = m_shortcuts.constBegin(); it != m_shortcuts.constEnd(); ++it) {
-        if(isPointerToken(it.key()))
-            continue; // pointer tokens never ride QShortcutMap
-        projected[it.value()].append(sequencesForToken(it.key()));
-    }
-    // every registered action gets its projected list — an action with no
-    // keyboard claim gets an empty one, clearing stale sequences
+    m_projection->rebuildGrid(m_gridSurface, m_gridShortcuts);
+    m_projection->rebuildDocument(m_documentSurface, m_docShortcuts, m_inspectShortcuts, m_inspectMode);
+    QMap<QString, QAction *> actions;
     for(auto it = m_actions.constBegin(); it != m_actions.constEnd(); ++it)
-        it.value()->setShortcuts(projected.value(it.key()));
-}
-//------------------------------------------------------------------------------
-void ActionManager::rebuildGridShortcuts() {
-    qDeleteAll(m_gridProjections);
-    m_gridProjections.clear();
-    if(!m_gridSurface)
-        return;
-    for(auto it = m_gridShortcuts.constBegin(); it != m_gridShortcuts.constEnd(); ++it) {
-        if(isPointerToken(it.key()))
-            continue; // pointer tokens never ride QShortcutMap
-        const QList<QKeySequence> seqs = sequencesForToken(it.key());
-        for(const QKeySequence &seq : seqs) {
-            auto *sc = new QShortcut(seq, m_gridSurface);
-            sc->setContext(Qt::WidgetWithChildrenShortcut);
-            const QString actionName = it.value();
-            connect(sc, &QShortcut::activated, this, [this, actionName]() {
-                invokeAction(actionName);
-            });
-            m_gridProjections.append(sc);
-        }
-    }
-}
-//------------------------------------------------------------------------------
-// The document view's set, plus the inspect layer's own claims. The inspect
-// layer does not sit ABOVE this table, it is a variant OF it: fit original /
-// free zoom says "I am inspecting this image", and the arrows pan the canvas
-// instead of changing images. That is the same view in a different mode.
-//
-// The two claim sets are built side by side but stay separate lists, because
-// the way they hand over changed: arming is now an enabled-bit flip
-// (applyInspectProjection), not a rebuild. A rebuild per fit-mode change was
-// deleting and recreating the whole document projection to express what is
-// one boolean of routing.
-void ActionManager::rebuildDocumentShortcuts() {
-    for(const SurfaceClaim &claim : std::as_const(m_documentProjections))
-        delete claim.shortcut;
-    m_documentProjections.clear();
-    for(const SurfaceClaim &claim : std::as_const(m_inspectProjections))
-        delete claim.shortcut;
-    m_inspectProjections.clear();
-    if(!m_documentSurface)
-        return;
-
-    for(auto it = m_docShortcuts.constBegin(); it != m_docShortcuts.constEnd(); ++it) {
-        if(isPointerToken(it.key()))
-            continue; // pointer tokens never ride QShortcutMap
-        const QList<QKeySequence> seqs = sequencesForToken(it.key());
-        for(const QKeySequence &seq : seqs) {
-            auto *sc = new QShortcut(seq, m_documentSurface);
-            sc->setContext(Qt::WidgetWithChildrenShortcut);
-            sc->setEnabled(false); // applyInspectProjection decides; arming was deferred to it
-            const QString actionName = it.value();
-            connect(sc, &QShortcut::activated, this, [this, actionName]() {
-                invokeAction(actionName);
-            });
-            m_documentProjections.append({sc, it.key()});
-        }
-    }
-    for(auto it = m_inspectShortcuts.constBegin(); it != m_inspectShortcuts.constEnd(); ++it) {
-        if(isPointerToken(it.key()))
-            continue;
-        const QList<QKeySequence> seqs = sequencesForToken(it.key());
-        for(const QKeySequence &seq : seqs) {
-            auto *sc = new QShortcut(seq, m_documentSurface);
-            sc->setContext(Qt::WidgetWithChildrenShortcut);
-            sc->setEnabled(false);
-            const QString actionName = it.value();
-            connect(sc, &QShortcut::activated, this, [this, actionName]() {
-                invokeAction(actionName);
-            });
-            m_inspectProjections.append({sc, it.key()});
-        }
-    }
-    // the bits are set once, here, so the projection and inspectMode agree the
-    // moment the objects exist — no window where both sets or neither is live
-    applyInspectProjection();
-}
-//------------------------------------------------------------------------------
-// Arming and disarming, without touching an object: the inspect claims and the
-// document claims they shadow are both already built; only their enabled bits
-// move. The law is per TOKEN, not per set, because users can bind any token
-// into either table — "disable all of document while inspect is armed" would
-// silently take away document keys that inspect does not claim (every
-// non-arrow key). Token comparison, not sequence comparison: two tables can
-// spell the same physical key differently and still collide.
-//
-// Order matters for exactly one reason: turn OFF before turning ON, so no key
-// is ever live twice, not even between two statements.
-void ActionManager::applyInspectProjection() {
-    QSet<QString> inspectTokens;
-    for(const SurfaceClaim &claim : std::as_const(m_inspectProjections))
-        inspectTokens.insert(claim.token);
-
-    if(m_inspectMode) {
-        // document first: give up every claim the inspect layer is about to take
-        for(const SurfaceClaim &claim : std::as_const(m_documentProjections)) {
-            if(inspectTokens.contains(claim.token))
-                claim.shortcut->setEnabled(false);
-        }
-        for(const SurfaceClaim &claim : std::as_const(m_inspectProjections))
-            claim.shortcut->setEnabled(true);
-    } else {
-        // disarm first, then hand the document's own claims back
-        for(const SurfaceClaim &claim : std::as_const(m_inspectProjections))
-            claim.shortcut->setEnabled(false);
-        for(const SurfaceClaim &claim : std::as_const(m_documentProjections))
-            claim.shortcut->setEnabled(true);
-    }
+        actions.insert(it.key(), it.value());
+    m_projection->reproject(m_shortcuts, actions);
 }
 //------------------------------------------------------------------------------
 void ActionManager::initDefaults() {
@@ -649,7 +513,7 @@ void ActionManager::setInspectMode(bool inspect) {
     // on the document surface, and arming is a hand-over of enabled bits per
     // shared token. This was a full qDeleteAll-and-recreate per fit-mode
     // change — the last remaining rebuild triggered by a state flip.
-    applyInspectProjection();
+    m_projection->applyInspect(m_inspectMode);
 }
 //------------------------------------------------------------------------------
 //------------------------------------------------------------------------------

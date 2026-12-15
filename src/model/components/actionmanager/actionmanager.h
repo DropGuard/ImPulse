@@ -11,12 +11,13 @@
 #include <QAction>
 #include <QPointer>
 #include <functional>
+#include <memory>
 #include "shortcutbuilder.h"
 #include "components/scriptmanager/scriptmanager.h"
 #include "settings.h"
 
 class QWidget;
-class QShortcut;
+class ShortcutProjection;
 
 enum ActionType {
     ACTION_INVALID,
@@ -341,32 +342,11 @@ class ActionManager : public QObject {
     QWidget *m_windowSurface = nullptr;   // where the QActions are registered
     QWidget *m_gridSurface = nullptr;     // where the grid scope's QShortcuts live
     QWidget *m_documentSurface = nullptr; // where the document view's QShortcuts live
-    QList<QShortcut *> m_gridProjections; // rebuilt whenever the grid table moves
-    // Both document-surface claim sets store their source token: the hand-over
-    // when inspection arms is per KEY, and a QShortcut does not remember which
-    // table token produced it ("Enter" expands to two sequences, so squinting
-    // at sc->key() would miss half the claim).
-    struct SurfaceClaim {
-        QShortcut *shortcut = nullptr;
-        QString token;
-    };
-    QList<SurfaceClaim> m_documentProjections; // the document table's claims
-    // The inspect layer's own claim set, kept apart from documentProjections so
-    // arming it is an enabled-bit flip instead of a rebuild. It is a SAME-KEY,
-    // SAME-SURFACE variant: Left means prevImage normally and scrollLeft when
-    // inspection is armed. Two live claims on one surface are ambiguous with
-    // NEITHER firing (dispatch_probe_tests), so arming cannot be "add a second
-    // claim" — it is "disable the document claim and enable the inspect one,
-    // per shared key". QShortcut's enabled bit does exactly that, and unlike a
-    // QAction's it has no trigger() path to swallow: invokeAction() bypasses
-    // QShortcut entirely, so menus keep working while a scope is disarmed.
-    QList<SurfaceClaim> m_inspectProjections;
+    // The projected QShortcuts and the inspect hand-over live in the helper;
+    // this object keeps the surfaces whose lifetime hooks drive rebuilds.
+    std::unique_ptr<ShortcutProjection> m_projection;
     bool m_gridActive = false; // the grid surface holds keyboard focus
     void applyKeyboardProjection();
-    void reproject();                // global table (de-claimed) + inspect layer -> setShortcuts
-    void rebuildGridShortcuts();     // grid table -> QShortcuts on the grid surface
-    void rebuildDocumentShortcuts(); // document table -> QShortcuts; inspect -> inspectProjections
-    void applyInspectProjection();   // inspectMode -> the enabled bits (no rebuild)
 
     QMap<QString, QString> m_defaults, m_shortcuts; // <shortcut, action>
     // the inspect scope's layer: only the deltas live here (fit original /

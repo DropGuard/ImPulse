@@ -17,6 +17,7 @@ target_sources(qimgv_model PRIVATE
 
     scriptmanager/scriptmanager.cpp
     actionmanager/actionmanager.cpp
+    actionmanager/shortcutprojection.cpp
 
     cache/cache.cpp
     cache/cacheitem.cpp
