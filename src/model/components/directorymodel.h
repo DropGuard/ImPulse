@@ -12,6 +12,7 @@
 #include "directorymanager/directorymanager.h"
 #include "documentinput.h"
 #include "documentdrafts.h"
+#include "documenteditcoordinator.h"
 #include "fullpixelscoordinator.h"
 #include "documentexportqueue.h"
 #include "savejob.h"
@@ -191,90 +192,11 @@ class DirectoryModel : public QObject {
     DocumentDrafts m_drafts;
     void onListingOpened();
 
-    // A FIFO keeps its lineage through every predecessor, synchronous command
-    // and completion. Full-pixels steps copy that lineage when they start.
-    struct EditKeystroke {
-        EditTransform transform;
-    };
-    struct Continuation {
-        std::function<void()> command;
-    };
-    struct SaveStep {
-        QString destination;
-        SaveCompletion completion;
-    };
-    struct FullPixelsStep {
-        TaskTicket ticket;
-    };
-    struct EditStep {
-        EntryRef requested;
-        std::variant<EditKeystroke, Continuation, SaveStep, FullPixelsStep> action;
-    };
-    struct EditFlight {
-        TaskTicket ticket;
-        DocumentInput::InputVersion input;
-        bool firstEdit = false;
-    };
-    struct SaveWriting {
-        QUuid draftId;
-        std::shared_ptr<const QImage> pixels;
-        QSet<QString> changedPaths;
-    };
-    struct SaveRefreshing {
-        SaveResult result = SaveResult::Failed;
-        SaveJob::Receipt receipt;
-        QSet<QString> paths;
-    };
-    struct SaveFlight {
-        TaskTicket ticket;
-        DocumentInput::InputVersion input;
-        bool replacingSource = false;
-        QString destination;
-        SaveCompletion completed;
-        std::variant<SaveWriting, SaveRefreshing> phase;
-    };
-    struct EditPipeline {
-        EditPipeline(EntryRef requested, const QString &path) : context(requested, path) {
-        }
-        bool hasActiveStep() const {
-            return !std::holds_alternative<std::monostate>(active);
-        }
-        OperationContext context;
-        std::deque<EditStep> queued;
-        std::deque<EditStep> reentrant;
-        std::variant<std::monostate, EditFlight, SaveFlight> active;
-        bool dispatching = false;
-        bool inContinuation = false;
-        unsigned deliveries = 0;
-    };
-    QHash<QString, std::shared_ptr<EditPipeline>> m_editPipelines;
-    unsigned m_editDeliveries = 0;
-    quint64 m_nextEditTicket = 0;
+    DocumentEditCoordinator m_editCoordinator;
     DocumentExportQueue m_exports;
     // the full-pixels flights, as their own owner; declared last so its pool
     // drain (its destructor) runs first when this object dies
     FullPixelsCoordinator m_fullPixels;
-    void enqueueEditStep(const QString &path, EditStep step);
-    void dispatchEditSteps(const QString &path);
-    void retireEditPipeline(const QString &path, const std::shared_ptr<EditPipeline> &pipeline);
-    // The binding preamble and the flight input startSave and startEdit spell
-    // identically: observe the listing's mirror unless the source arrived
-    // uncaptured, refuse when the row the request names has moved on, and
-    // build the InputVersion from the mirror at hand — never from
-    // SourceBinding::version(), which an uncaptured or retired source would
-    // answer with a stamp and revision that are not the listing's now. The
-    // caller keeps its own refusal action; nullopt means refuse.
-    std::optional<DocumentInput::InputVersion> boundInput(const QString &path, OperationContext &context,
-                                                          EntryRef requested) const;
-    bool startEdit(const QString &path, EditTransform transform, EditPipeline &pipeline, EntryRef requested);
-    void startSave(const QString &path, const QString &destination, SaveCompletion completion, EditPipeline &pipeline,
-                   EntryRef requested);
-    void onSaveFinished(quint64 ticket, const QString &path, SaveResult result, SaveJob::Receipt receipt);
-    void reloadSaveImage(quint64 ticket, const QString &path, const QString &changed);
-    bool saveRefreshPending(const QString &path) const;
-    bool deferSaveRefresh(const QString &path);
-    // Save reports must still name this pipeline's active save and ticket.
-    SaveFlight *saveFor(const QString &path, quint64 ticket);
     // One judgment, one spelling: the path's redisplay is spoken for — a save
     // flight still owes the file its refresh, or a reload is in flight. Every
     // frame delivery and every new decode request asks this first; a delivery
@@ -285,12 +207,7 @@ class DirectoryModel : public QObject {
     // The load body the public entries share; `allowUnlisted` is the named
     // open's single exception to membership (loadNamed).
     void loadPathImpl(const QString &filePath, bool forward, bool withPreload, bool allowUnlisted);
-    void finishSaveRefresh(quint64 ticket, const QString &path, const QString &changed);
-    void completeSave(quint64 ticket, const QString &path);
-    bool landEdit(const EditFlight &flight, const QString &path, const std::shared_ptr<ImageStatic> &base,
-                  const QByteArray &digest, const std::shared_ptr<const QImage> &pixels);
-    void onEditFinished(quint64 ticket, const QString &path, const std::shared_ptr<ImageStatic> &base,
-                        const QByteArray &digest, const std::shared_ptr<const QImage> &pixels);
+    void reloadAfterSave(const QString &changed, DocumentEditCoordinator::ReloadCompletion completion);
 
     // the disk mtime the last divergence announcement was made for, per path:
     // one external save surfaces as several wire/mirror cycles, and each must
