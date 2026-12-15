@@ -8,6 +8,7 @@
 
 class WorkerPool;
 class FileOpsJob;
+class FileOperationRunner;
 
 // The GUI-thread coordinator for file operations. It owns directory-tree
 // planning, merge/conflict interaction, progress and cancellation; Rust owns
@@ -111,10 +112,8 @@ class FileOpsService : public QObject {
 
   private:
     friend class FileOpsJob;
-    struct WorkerState;
-    struct Report;
     struct Operation;
-    OperationId beginOperation(std::shared_ptr<WorkerState> state);
+    OperationId beginOperation(std::shared_ptr<FileOperationRunner> state);
     void submitNext();
     Q_SLOT void acceptReport();
     void finish();
