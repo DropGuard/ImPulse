@@ -2,6 +2,7 @@
 
 target_sources(qimgv_model PRIVATE
     animationsession.cpp
+    animationruntime.cpp
     loadpolicycapture.cpp
     directorymodel.cpp
     directorypresenter.cpp
