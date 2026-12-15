@@ -13,7 +13,7 @@
 #include "documentinput.h"
 #include "editdraftstore.h"
 #include "fullpixelscoordinator.h"
-#include "components/imageexportjob.h"
+#include "documentexportqueue.h"
 #include "savejob.h"
 #include "scaler/scaler.h"
 #include "loader/loader.h"
@@ -123,9 +123,9 @@ class DirectoryModel : public QObject {
     // exports finish even when the receiver disappears; only notification
     // depends on the receiver. Temporary artifacts own their file's cleanup.
     bool exportBusy() const {
-        return m_exportsInFlight != 0;
+        return m_exports.busy();
     }
-    using ExportCompletion = std::function<void(ImageExportJob::Artifact)>;
+    using ExportCompletion = DocumentExportQueue::Completion;
     void exportTemporaryPng(std::shared_ptr<const QImage> pixels, const QString &directory, int quality,
                             QObject *receiver, ExportCompletion completion);
     void exportRecoveredEdit(const QUuid &id, const QString &destPath, QObject *receiver,
@@ -262,9 +262,7 @@ class DirectoryModel : public QObject {
     QHash<QString, std::shared_ptr<EditPipeline>> m_editPipelines;
     unsigned m_editDeliveries = 0;
     quint64 m_nextEditTicket = 0;
-    int m_exportsInFlight = 0;
-    QSet<QUuid> m_exportingDrafts;
-    void submitExport(ImageExportJob::Request request, ExportCompletion completion);
+    DocumentExportQueue m_exports;
     // the full-pixels flights, as their own owner; declared last so its pool
     // drain (its destructor) runs first when this object dies
     FullPixelsCoordinator m_fullPixels;

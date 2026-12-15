@@ -9,7 +9,6 @@
 
 #include <QFile>
 #include <QFileInfo>
-#include <QMetaObject>
 #include <QSet>
 #include <algorithm>
 #include <utility>
@@ -18,16 +17,37 @@ using DocumentInput::diskStampFor;
 
 DirectoryModel::DirectoryModel(WorkerPool &pool, EngineBridge &bridge, QObject *parent)
     : QObject(parent), scaler(std::make_unique<Scaler>(&m_cache, pool)), m_pool(pool), m_dirManager(bridge),
-      m_loader(pool), m_draftStore(pool), m_fullPixels({pool, m_directoryEpoch,
-                                                        [this](const QString &p) {
-                                                            return mirrorAt(p);
-                                                        },
-                                                        [this](const QString &p) {
-                                                            return draftAt(p);
-                                                        },
-                                                        [this](const QString &p) {
-                                                            return m_cache.get(p);
-                                                        }}) {
+      m_loader(pool), m_draftStore(pool),
+      m_exports(
+          pool, this,
+          [this](const QUuid &id) {
+              DocumentExportQueue::RecoveredDraft result;
+              result.recoveryPath = m_draftStore.pathOf(id);
+              const auto draft = m_edits.constFind(id);
+              if(draft != m_edits.cend()) {
+                  result.present = true;
+                  result.boundToLiveDocument = draft->entryId != 0;
+                  result.pixels = draft->image->getImage();
+              }
+              return result;
+          },
+          [this](const QUuid &id, const std::shared_ptr<const QImage> &exportedPixels) {
+              const auto current = m_edits.constFind(id);
+              if(current != m_edits.cend() && (current->entryId != 0 || current->image->getImage() != exportedPixels))
+                  return false;
+              finishEdit(id);
+              return true;
+          }),
+      m_fullPixels({pool, m_directoryEpoch,
+                    [this](const QString &p) {
+                        return mirrorAt(p);
+                    },
+                    [this](const QString &p) {
+                        return draftAt(p);
+                    },
+                    [this](const QString &p) {
+                        return m_cache.get(p);
+                    }}) {
     qRegisterMetaType<ImageExportJob::Artifact>("ImageExportJob::Artifact");
     connect(&m_dirManager, &DirectoryManager::loaded, this, &DirectoryModel::onListingOpened);
     connect(&m_dirManager, &DirectoryManager::filesChanged, this, &DirectoryModel::onFilesChanged);
@@ -758,67 +778,14 @@ QList<RecoverableEdit> DirectoryModel::recoverableEdits() const {
     return edits;
 }
 
-void DirectoryModel::submitExport(ImageExportJob::Request request, ExportCompletion completion) {
-    auto job = std::make_unique<ImageExportJob>(std::move(request));
-    ++m_exportsInFlight;
-    connect(
-        job.get(), &ImageExportJob::finished, this,
-        [this, completion = std::move(completion)](ImageExportJob::Artifact artifact) mutable {
-            --m_exportsInFlight;
-            completion(std::move(artifact));
-        },
-        Qt::QueuedConnection);
-    m_pool.submit(PoolOwner::Export, 2, std::move(job));
-}
-
 void DirectoryModel::exportTemporaryPng(std::shared_ptr<const QImage> pixels, const QString &directory, int quality,
                                         QObject *receiver, ExportCompletion completion) {
-    ImageExportJob::Request request;
-    request.pixels = std::move(pixels);
-    request.destination = directory;
-    request.pngQuality = quality;
-    const QPointer<QObject> guard(receiver);
-    submitExport(std::move(request), [guard, completion = std::move(completion)](ImageExportJob::Artifact artifact) {
-        if(guard)
-            completion(std::move(artifact));
-    });
+    m_exports.exportTemporaryPng(std::move(pixels), directory, quality, receiver, std::move(completion));
 }
 
 void DirectoryModel::exportRecoveredEdit(const QUuid &id, const QString &destPath, QObject *receiver,
                                          std::function<void(bool)> completion) {
-    const QPointer<QObject> guard(receiver);
-    const auto report = [guard, completion = std::move(completion)](bool saved) {
-        if(guard)
-            completion(saved);
-    };
-    const auto draft = m_edits.constFind(id);
-    if(m_exportingDrafts.contains(id) || (draft != m_edits.cend() && draft->entryId != 0)) {
-        QMetaObject::invokeMethod(
-            this,
-            [report] {
-                report(false);
-            },
-            Qt::QueuedConnection);
-        return;
-    }
-    ImageExportJob::Request request;
-    request.output = ImageExportJob::Output::NewPng;
-    request.destination = destPath;
-    request.recoveryPath = m_draftStore.pathOf(id);
-    if(draft != m_edits.cend())
-        request.pixels = draft->image->getImage();
-    const auto exportedPixels = request.pixels;
-    m_exportingDrafts.insert(id);
-    submitExport(std::move(request), [this, id, exportedPixels, report](ImageExportJob::Artifact artifact) {
-        m_exportingDrafts.remove(id);
-        const auto current = m_edits.constFind(id);
-        // An old snapshot must not consume a later edit, or a recovered draft
-        // which has since become a live document again.
-        if(artifact &&
-           (current == m_edits.cend() || (current->entryId == 0 && current->image->getImage() == exportedPixels)))
-            finishEdit(id);
-        report(bool(artifact));
-    });
+    m_exports.exportRecoveredEdit(id, destPath, receiver, std::move(completion));
 }
 
 void DirectoryModel::load(const QString &filePath, bool asyncHint) {
