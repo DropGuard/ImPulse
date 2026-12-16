@@ -181,6 +181,28 @@ TEST_F(TestDecode, pngDecodesFullQualityInOneTier) {
     EXPECT_EQ(spyImage(ready, 0)->size(), orig);
 }
 
+TEST_F(TestDecode, pngDecodeKeepsTextMetadata) {
+    resetFixture();
+    UiDecodePermit permit("test: png text metadata");
+    const QString path = m_fixtureDir + "/text-metadata.png";
+    QImage source(2, 2, QImage::Format_RGB32);
+    source.fill(Qt::red);
+    source.setText("Author", "Impulse");
+    ASSERT_TRUE(source.save(path, "PNG"));
+    const QByteArray encoded = [&] {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    }();
+    ASSERT_TRUE(encoded.contains("tEXt"));
+    auto image = ImageFactory::createImage(path, false, loadPolicy());
+    ASSERT_TRUE(image.has_value());
+    ASSERT_TRUE(image && *image);
+    const auto pixels = (*image)->getImage();
+    ASSERT_TRUE(pixels);
+    EXPECT_EQ(pixels->size(), source.size());
+    EXPECT_EQ(pixels->text("Author"), QString("Impulse"));
+}
+
 TEST_F(TestDecode, pngDecodePreservesQtFormatsAndSixteenBitPrecision) {
     resetFixture();
     UiDecodePermit permit("test: png output format parity");

@@ -115,9 +115,10 @@ EngineSeam::Status EngineSeam::pngText(const char *path, TextSink sink, void *co
 int EngineSeam::decodePngDirect(const std::uint8_t *data, std::size_t length, std::uint8_t *output,
                                 std::size_t outputStride, int outputFormat, PngDecodeResult *result, TextSink textSink,
                                 void *textContext) noexcept {
+    TextDelivery target{textSink, textContext};
     return qimgv_png_decode_direct(data, length, output, outputStride, outputFormat,
                                    reinterpret_cast<qimgv_png_decode_result *>(result),
-                                   textSink ? receiveText : nullptr, textContext);
+                                   textSink ? receiveText : nullptr, textSink ? &target : nullptr);
 }
 void EngineSeam::freePngDecodeResult(PngDecodeResult *result) noexcept {
     qimgv_png_decode_result_free(reinterpret_cast<qimgv_png_decode_result *>(result));
