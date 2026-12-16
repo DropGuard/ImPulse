@@ -2,6 +2,7 @@
 #include "components/workerpool/workerpool.h"
 #include "gtest_qt.h"
 #include "stack_test_helpers.h"
+#include "testhelpers.h"
 
 #include <QFile>
 #include <QScopeGuard>
@@ -63,7 +64,7 @@ class TestFileOpsService : public ::testing::Test {
     }
 
     QString path(const QString &name) const {
-        return m_home.filePath(name);
+        return QDir(m_home.path()).filePath(name);
     }
     QString makeFile(const QString &name, const QByteArray &bytes = QByteArray("source")) {
         const QString fullPath = path(name);
@@ -118,7 +119,7 @@ class TestFileOpsService : public ::testing::Test {
                          });
     }
 
-    QTemporaryDir m_home;
+    IsolatedHome m_home;
     WorkerPool m_pool;
     FileOpsService m_service;
     std::vector<quint64> m_finished;
