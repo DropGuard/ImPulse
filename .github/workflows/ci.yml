@@ -190,6 +190,32 @@ jobs:
       - name: run bounded fuzz targets
         run: python3 scripts/fuzz.py --seconds 60
 
+  coverage:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+          components: llvm-tools
+      - name: system deps (coverage tools and suites)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential ninja-build cmake file python3-venv \
+            qt6-base-dev qt6-tools-dev libqt6svg6-dev libgl1-mesa-dev libxkbcommon-dev \
+            libexiv2-dev libmpv-dev libgtest-dev libgmock-dev
+      - name: C++ and Rust coverage reports
+        run: python3 scripts/coverage.py
+      - name: retain coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: build/coverage/coverage-summary.json
+          if-no-files-found: warn
+
   appimage:
     # Build against 22.04; real desktop checks still decide platform support.
     needs: [version, build-test]

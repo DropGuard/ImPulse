@@ -136,7 +136,7 @@
     { "name": "linux", "configurePreset": "linux" },
     { "name": "dev-linux", "configurePreset": "dev-linux" },
     { "name": "dev-windows-clang64", "configurePreset": "dev-windows-clang64" },
-    { "name": "coverage", "configurePreset": "coverage", "targets": ["engine_stack_tests", "core_nav_tests", "cold_open_tests"] },
+    { "name": "coverage", "configurePreset": "coverage", "targets": ["coverage_suites"] },
     { "name": "appimage", "configurePreset": "appimage" },
     { "name": "windows-clang64", "configurePreset": "windows-clang64" },
     { "name": "check-linux", "configurePreset": "linux", "targets": ["check"] },

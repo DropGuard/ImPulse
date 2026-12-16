@@ -184,6 +184,9 @@ set(CPP_TEST_TARGETS
     shortcut_persistence_tests shortcut_registry_tests shortcut_dialog_tests
     harness_sanity_tests boundary_tests)
 
+# Coverage builds all C++ suites without coupling to the Python/compiler gates.
+add_custom_target(coverage_suites DEPENDS ${CPP_TEST_TARGETS})
+
 set(QIMGV_TEST_JOBS ${QIMGV_CHECK_JOBS})
 add_custom_target(check
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/run_ctest.py

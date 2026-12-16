@@ -47,6 +47,8 @@ Testing/
 __pycache__/
 *.pyc
 *.pyo
+# Rust instrumentation can leave profile counters beside the process cwd.
+*.profraw
 # an editor's per-project scaffolding, created in whatever repo it is opened on
 .perch/
 
