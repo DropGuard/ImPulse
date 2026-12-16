@@ -58,7 +58,7 @@ def settings(name):
 
 
 for name in ('linux', 'windows-clang64', 'dev-linux', 'dev-windows-clang64',
-             'asan', 'coverage', 'appimage', 'miri'):
+             'asan', 'coverage', 'appimage', 'miri', 'fuzz', 'windows-asan'):
     selected = settings(name)
     check(selected.get('LINT_TESTS') == 'OFF', f'{name}: local checks must not scan the whole tree')
     check(selected.get('LINT_PROFILE') == 'full', f'{name}: opting in must select the full analysis profile')

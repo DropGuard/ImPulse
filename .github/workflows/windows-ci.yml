@@ -154,6 +154,13 @@ jobs:
             -DQIMGV_PACKAGE_NATIVE_TEST=ON
       - name: build, suites and gates
         run: python3 scripts/checks.py check windows-clang64
+      - name: Windows ASan+UBSan targeted C++ suites
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: |
+          cmake --preset windows-asan
+          cmake --build --preset windows-asan --parallel 4
+          ctest --test-dir build/windows-asan --output-on-failure --no-tests=error \
+            -L '^suite_(engine_contract_tests|boundary_tests|fileops_service_tests|core_fileops_tests)$'
       - name: retain check scope and timing reports
         if: always()
         uses: actions/upload-artifact@v4
