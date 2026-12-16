@@ -494,6 +494,50 @@ cmake --build --preset check-miri --parallel 4
 Miri checks the pure Rust layer and an armed race self-check. CI runs only `MIRI`
 under this preset; local `check-miri` also runs the other registered checks.
 
+Windows CLANG64 supports ASan+UBSan for C++ through the `windows-asan` preset.
+Rust's GNU target does not support its address sanitizer, so that preset
+instruments the C++ side only and keeps the Rust engine in its normal build.
+The preset builds the targeted suites and the scheduled Windows workflow runs
+them with:
+
+```bash
+cmake --preset windows-asan
+cmake --build --preset windows-asan --parallel 4
+ctest --test-dir build/windows-asan --output-on-failure --no-tests=error \
+  -L '^suite_(engine_contract_tests|boundary_tests|fileops_service_tests|core_fileops_tests)$'
+```
+
+### Fuzzing, coverage and scheduled reports
+
+Install the pinned fuzz tool and the nightly toolchain with `rust-src`; the C++
+targets use the `fuzz` preset (Clang, ASan+UBSan, libFuzzer):
+
+```bash
+cargo install cargo-fuzz --locked --version 0.13.2
+rustup toolchain install nightly-2026-11-05 --component rust-src
+python3 scripts/fuzz.py --seconds 60
+```
+
+`scripts/fuzz.py` creates seed corpora under `build/fuzz/corpus`, runs the Rust
+PNG direct-decoder target through cargo-fuzz, and builds/runs the C++ listing
+wire parser and Rust/Qt PNG differential fuzzers with the `fuzz` preset. Use
+`--targets` or `--skip-build` for focused local loops. Long runs are local or
+scheduled, not merge gates.
+
+```bash
+rustup component add llvm-tools
+python3 scripts/coverage.py
+```
+
+`scripts/coverage.py` builds every C++ suite with the shared GCC `coverage`
+preset, runs the CTest suite labels, and reports line coverage for logic and GUI
+layers. It then instruments the Rust workspace tests with
+`-Cinstrument-coverage`, merges the profile with the toolchain's `llvm-profdata`
+and exports the summary with `llvm-cov`. Reports are written to
+`build/coverage/coverage-summary.json`; `--cpp-only` and `--rust-only` limit the
+work. The scheduled CI `coverage` and `fuzz` jobs publish the reports and run
+short bounded fuzz sessions.
+
 ## Performance and desktop validation
 
 Run `python3 scripts/benchmark.py --output build/benchmarks/<new-name>` after
