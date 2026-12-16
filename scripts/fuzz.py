@@ -9,98 +9,33 @@ import argparse
 import os
 from pathlib import Path
 import shutil
-import struct
 import subprocess
 import sys
-import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / 'build' / 'fuzz'
 CORPUS = BUILD / 'corpus'
 ARTIFACTS = BUILD / 'artifacts'
+SEEDS = ROOT / 'fuzz' / 'seeds'
 RUST_TARGETS = ('png_decode_direct',)
 CPP_TARGETS = ('fuzz_parse_listing', 'fuzz_png_differential')
-
-
-def png_chunk(kind, payload):
-    return (struct.pack('>I', len(payload)) + kind + payload +
-            struct.pack('>I', zlib.crc32(kind + payload) & 0xffffffff))
-
-
-def png_bytes(width, height, color_type, bit_depth, rows, palette=None, transparency=None, extra_chunks=()):
-    header = struct.pack('>IIBBBBB', width, height, bit_depth, color_type, 0, 0, 0)
-    chunks = [png_chunk(b'IHDR', header)]
-    if palette is not None:
-        chunks.append(png_chunk(b'PLTE', palette))
-    if transparency is not None:
-        chunks.append(png_chunk(b'tRNS', transparency))
-    for kind, payload in extra_chunks:
-        chunks.append(png_chunk(kind, payload))
-    scanlines = b''.join(b'\x00' + row for row in rows)
-    chunks.append(png_chunk(b'IDAT', zlib.compress(scanlines)))
-    chunks.append(png_chunk(b'IEND', b''))
-    return b'\x89PNG\r\n\x1a\n' + b''.join(chunks)
-
-
-def png_seeds():
-    rgb_rows = [
-        bytes([255, 0, 0, 0, 255, 0]),
-        bytes([0, 0, 255, 255, 255, 0]),
-    ]
-    rgba_rows = [
-        bytes([10, 20, 30, 128, 200, 100, 50, 255]),
-        bytes([1, 2, 3, 0, 4, 5, 6, 77]),
-    ]
-    gray_rows = [bytes([0, 200]), bytes([255, 100])]
-    palette = bytes([255, 0, 0, 0, 255, 0, 0, 0, 255])
-    indexed_rows = [bytes([0, 1]), bytes([2, 0])]
-    gray16_rows = [
-        struct.pack('>HH', 300, 1300),
-        struct.pack('>HH', 400, 65535),
-    ]
-    return {
-        'rgb.png': png_bytes(2, 2, 2, 8, rgb_rows),
-        'rgba.png': png_bytes(2, 2, 6, 8, rgba_rows),
-        'gray8.png': png_bytes(2, 2, 0, 8, gray_rows),
-        'indexed8.png': png_bytes(2, 2, 3, 8, indexed_rows, palette=palette),
-        'gray16.png': png_bytes(2, 2, 0, 16, gray16_rows),
-        'text.png': png_bytes(2, 2, 2, 8, rgb_rows, extra_chunks=(
-            (b'tEXt', b'Comment\x00direct decode text'),
-            (b'iTXt', b'XML:com.adobe.xmp\x00\x00\x00\x00\x00<x/>'),
-        )),
-    }
-
-
-def listing_arena(opened_file=False):
-    directory = b'/tmp/impulse-fuzz'
-    file_path = directory + b'/a.jpg'
-    dir_path = directory + b'/sub'
-    named = b'a.jpg' if opened_file else b''
-    parts = [
-        struct.pack('<IIQQII', 1, 1, 7, 3, 0, len(directory)),
-        directory,
-        struct.pack('<II', 1 if opened_file else 0, len(named)),
-        named,
-        struct.pack('<III', 0, 0, 0),
-        struct.pack('<QQQqIII', 1, 1, 4, 1700000000000, 1, len(b'a.jpg'), len(file_path)),
-        b'a.jpg', file_path,
-        struct.pack('<QQQqIII', 2, 1, 0, 1700000000000, 0, len(b'sub'), len(dir_path)),
-        b'sub', dir_path,
-    ]
-    return b''.join(parts)
+SEED_TARGETS = (
+    ('png_decode_direct', 'png'),
+    ('fuzz_png_differential', 'png'),
+    ('fuzz_parse_listing', 'listing'),
+)
 
 
 def write_seeds():
-    png_corpus = CORPUS / 'png_decode_direct'
-    diff_corpus = CORPUS / 'fuzz_png_differential'
-    wire_corpus = CORPUS / 'fuzz_parse_listing'
-    for directory in (png_corpus, diff_corpus, wire_corpus):
-        directory.mkdir(parents=True, exist_ok=True)
-    for name, data in png_seeds().items():
-        (png_corpus / name).write_bytes(data)
-        (diff_corpus / name).write_bytes(data)
-    (wire_corpus / 'listing-dir.bin').write_bytes(listing_arena(False))
-    (wire_corpus / 'listing-named.bin').write_bytes(listing_arena(True))
+    for target, kind in SEED_TARGETS:
+        source = SEEDS / kind
+        if not source.is_dir():
+            raise SystemExit(f'missing fuzz seed directory: {source}')
+        destination = CORPUS / target
+        destination.mkdir(parents=True, exist_ok=True)
+        for seed in sorted(source.iterdir()):
+            if seed.is_file():
+                shutil.copy2(seed, destination / seed.name)
 
 
 def run_cpp(targets, seconds, skip_build):

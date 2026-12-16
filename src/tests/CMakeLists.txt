@@ -113,6 +113,7 @@ add_executable(engine_stack_tests
     wire_format_tests.cpp
     folder_boundary_tests.cpp
     decode_tests.cpp
+    fuzz_seed_tests.cpp
     pixel_handoff_tests.cpp
     document_input_tests.cpp
     settings_tests.cpp
@@ -139,7 +140,9 @@ target_include_directories(engine_stack_tests PRIVATE ${CMAKE_SOURCE_DIR}/engine
 add_executable(filelog_probe filelog_probe.cpp)
 target_link_libraries(filelog_probe PRIVATE qimgv_model qimgv_engine_access)
 add_dependencies(engine_stack_tests filelog_probe)
-target_compile_definitions(engine_stack_tests PRIVATE FILELOG_PROBE_PATH="$<TARGET_FILE:filelog_probe>")
+target_compile_definitions(engine_stack_tests PRIVATE
+    FILELOG_PROBE_PATH="$<TARGET_FILE:filelog_probe>"
+    FUZZ_SEED_DIR="${CMAKE_SOURCE_DIR}/fuzz/seeds")
 qimgv_gtest_discover(engine_stack_tests)
 
 # Core-level navigation: links the widget tree too, so a real Core can be built

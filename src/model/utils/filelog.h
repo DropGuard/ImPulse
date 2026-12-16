@@ -34,10 +34,11 @@ class SessionLog {
     std::unique_ptr<Impl> m_impl;
 };
 
-// Startup-only and idempotent. Opens the session log and installs the Qt
-// handler; the composition root must separately install rustSink() with the
-// engine before the first Rust engine starts. The process-lifetime sink also
-// accepts late static-destructor messages.
+// Startup-only and idempotent. Opens the session log, installs the Qt handler
+// and, on Linux, arms the fatal-signal marker that appends to that log. The
+// composition root must separately install rustSink() with the engine before
+// the first Rust engine starts. The process-lifetime sink also accepts late
+// static-destructor messages.
 bool install(const QString &dir);
 
 } // namespace FileLog

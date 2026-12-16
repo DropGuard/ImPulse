@@ -534,6 +534,11 @@ rustup toolchain install nightly-2026-11-05 --component rust-src
 python3 scripts/fuzz.py --seconds 60
 ```
 
+Seed inputs live under `fuzz/seeds/png` and `fuzz/seeds/listing`.
+`scripts/fuzz.py` copies them into each build corpus, and `engine_stack_tests`
+replays them through the production decode and listing paths so a crashing
+seed fails the ordinary gate without building the fuzz targets.
+
 `scripts/fuzz.py` creates seed corpora under `build/fuzz/corpus`, runs the Rust
 PNG direct-decoder target through cargo-fuzz, and builds/runs the C++ listing
 wire parser and Rust/Qt PNG differential fuzzers with the `fuzz` preset. Use
