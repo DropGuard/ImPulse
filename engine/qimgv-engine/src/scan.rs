@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::error::EngineError;
 use crate::filter::NameFilter;
-use crate::model::EntryData;
+use crate::model::{EntryData, UNKNOWN_SIZE};
 
 #[derive(Clone)]
 pub struct ScanOptions {
@@ -37,6 +37,13 @@ pub struct ScanOutput {
 /// non-member depending on which code looked at it. The file the user named
 /// (`overrides`) is the one exception: it is a member even while hidden.
 pub fn is_hidden(path: &Path, name: &str) -> bool {
+    hidden_with(name, || fs::metadata(path))
+}
+
+pub(crate) fn hidden_with(
+    name: &str,
+    metadata: impl FnOnce() -> std::io::Result<fs::Metadata>,
+) -> bool {
     // The dotfile half is the fork's own semantic and holds on every platform
     // (the hidden rule is one rule: a dot-named entry is not a member while
     // show_hidden is false, whatever the file system says). Windows adds the
@@ -47,15 +54,26 @@ pub fn is_hidden(path: &Path, name: &str) -> bool {
     }
     #[cfg(windows)]
     {
-        std::fs::metadata(path)
+        metadata()
             .map(|m| std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x2 != 0)
             .unwrap_or(false)
     }
     #[cfg(not(windows))]
     {
-        let _ = path;
+        let _ = metadata;
         false
     }
+}
+
+fn hidden_entry(entry: &fs::DirEntry, name: &str) -> bool {
+    hidden_with(name, || {
+        if entry.file_type()?.is_symlink() {
+            fs::metadata(entry.path())
+        } else {
+            // Windows already returned the attributes in the find record.
+            entry.metadata()
+        }
+    })
 }
 
 /// THE wire form of a listing path: what the FFI hands to C++, and what the
@@ -79,6 +97,14 @@ pub fn wire_path(path: &Path) -> String {
 }
 
 pub fn scan_directory(path: &Path, opts: &ScanOptions) -> Result<ScanOutput, EngineError> {
+    scan_listing(path, opts, false)
+}
+
+pub(crate) fn scan_listing(
+    path: &Path,
+    opts: &ScanOptions,
+    defer_metadata: bool,
+) -> Result<ScanOutput, EngineError> {
     let show_hidden = opts.show_hidden.load(AtomicOrdering::Relaxed);
     let named: std::collections::HashSet<PathBuf> =
         opts.overrides.lock().map(|o| o.clone()).unwrap_or_default();
@@ -110,7 +136,9 @@ pub fn scan_directory(path: &Path, opts: &ScanOptions) -> Result<ScanOutput, Eng
                 continue;
             }
         };
-        if !show_hidden && is_hidden(&entry.path(), &name) && !named.contains(&entry.path()) {
+        let full_path = entry.path();
+        let explicitly_named = named.contains(&full_path);
+        if !show_hidden && !explicitly_named && hidden_entry(&entry, &name) {
             continue;
         }
 
@@ -121,11 +149,15 @@ pub fn scan_directory(path: &Path, opts: &ScanOptions) -> Result<ScanOutput, Eng
                 continue;
             }
         };
+        let mut target = None;
         if file_type.is_symlink() {
             // DirEntry::file_type()/metadata() do not follow links; qimgv
             // (via std::filesystem) does.
-            match fs::metadata(entry.path()) {
-                Ok(m) => file_type = m.file_type(),
+            match fs::metadata(&full_path) {
+                Ok(m) => {
+                    file_type = m.file_type();
+                    target = Some(m);
+                }
                 Err(source) => {
                     log::warn!("scan: stat {}: {source}", entry.path().display());
                     continue;
@@ -133,7 +165,6 @@ pub fn scan_directory(path: &Path, opts: &ScanOptions) -> Result<ScanOutput, Eng
             }
         }
 
-        let full_path = entry.path();
         // one wire form, shared with the watcher (see wire_path)
         let full_str = wire_path(&full_path);
 
@@ -142,8 +173,8 @@ pub fn scan_directory(path: &Path, opts: &ScanOptions) -> Result<ScanOutput, Eng
         // renamed JPEG opens and notes.txt does not. Only that one path is ever
         // read here, and only when its name misses. The watcher asks the same
         // question (watcher/apply.rs rejection).
-        let allowed = opts.filter.matches(&name)
-            || (named.contains(&full_path) && crate::meta::sniff(&full_path));
+        let allowed =
+            opts.filter.matches(&name) || (explicitly_named && crate::meta::sniff(&full_path));
 
         if file_type.is_dir() {
             out.dirs.push(EntryData {
@@ -154,8 +185,25 @@ pub fn scan_directory(path: &Path, opts: &ScanOptions) -> Result<ScanOutput, Eng
                 mtime: UNIX_EPOCH,
             });
         } else if allowed {
+            // Windows supplies these fields in the directory record. A link's
+            // target was already read above, and the named file is in use now.
+            if defer_metadata
+                && !cfg!(windows)
+                && !explicitly_named
+                && target.is_none()
+                && file_type.is_file()
+            {
+                out.files.push(EntryData {
+                    name,
+                    path: full_str,
+                    is_dir: false,
+                    size: UNKNOWN_SIZE,
+                    mtime: UNIX_EPOCH,
+                });
+                continue;
+            }
             let start = trace.then(Instant::now);
-            let metadata = entry.metadata();
+            let metadata = target.map_or_else(|| entry.metadata(), Ok);
             if let Some(start) = start {
                 out.metadata_time += start.elapsed();
             }
@@ -200,7 +248,7 @@ pub fn list_subdirs(
             continue;
         };
         let full_path = entry.path();
-        if !show_hidden && full_path != keep && is_hidden(&full_path, &name) {
+        if !show_hidden && full_path != keep && hidden_entry(&entry, &name) {
             continue;
         }
         let is_dir = match entry.file_type() {

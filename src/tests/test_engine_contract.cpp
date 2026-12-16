@@ -283,10 +283,11 @@ int main() {
     // id/content_revision are what the mirror keys and diffs on — an id of 0
     // would make every row look like a fresh arrival
     const size_t row0 = siblings + 12 + size_t(prevLen) + size_t(nextLen);
-    CHECK(arena.size() - row0 >= 40);
+    CHECK(arena.size() - row0 >= 44);
     CHECK(rd64(row0) != 0);      // id
     CHECK(rd64(row0 + 8) != 0);  // content_revision
     CHECK(rd64(row0 + 16) == 1); // size ("x")
+    CHECK(rd32(row0 + 32) == 1); // has_metadata
     engineOwner.reset();
 
     // --- pure name comparator ----------------------------------------------

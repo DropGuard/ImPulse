@@ -133,6 +133,9 @@ class DirectoryManager : public QObject {
 
     void pullSnapshot();
     void applySnapshot(EngineBridge::Snapshot snapshot);
+    static std::vector<FSEntry> makeEntries(std::vector<EngineBridge::EngineEntry> rows);
+    static ListingFileChanges changesBetween(const std::vector<FSEntry> &previous, const std::vector<FSEntry> &current);
+    QVector<PendingListed> takeDuePending(bool opened);
     static std::filesystem::file_time_type fileTimeFromMs(qint64 ms);
 
     void readSettings();

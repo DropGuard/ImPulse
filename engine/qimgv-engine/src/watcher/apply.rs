@@ -317,7 +317,7 @@ fn rejection(is_dir: bool, path: &Path, name: &str, cx: &Ctx<'_>) -> Option<Igno
     // is_hidden), and past the whitelist when its content is an image — the
     // scanner's question, asked of the same head (scan.rs `allowed`)
     let named = cx.overrides.contains(path);
-    if !cx.show_hidden && !named && crate::scan::is_hidden(path, name) {
+    if !cx.show_hidden && !named && crate::scan::hidden_with(name, || cx.stats.stat(path)) {
         return Some(IgnoreReason::Hidden);
     }
     if !is_dir && !cx.filter.matches(name) && !(named && cx.stats.is_image(path)) {
@@ -451,9 +451,10 @@ fn remove_or_ignore(state: &mut DirectoryState, path: String, is_dir: bool) -> W
 /// by the destination of a rename — all three say "this row's file changed", and
 /// none of them may be answered by re-deriving an order here.
 fn restat(state: &mut DirectoryState, path: String, stats: &Prestat) -> WatchAction {
-    let Some((old_size, old_mtime)) = state.entry_meta(&path) else {
+    let previous = state.entry_meta(&path);
+    if previous.is_none() && !state.contains_path(&path) {
         return WatchAction::Ignored(IgnoreReason::NotListed);
-    };
+    }
     let meta = match stats.stat(&path) {
         Ok(m) => m,
         Err(_) => return WatchAction::Ignored(IgnoreReason::StatFailed),
@@ -467,7 +468,9 @@ fn restat(state: &mut DirectoryState, path: String, stats: &Prestat) -> WatchAct
     // three full-ctest runs, the mirror faithful to an engine that never saw
     // the change). ext4's nanosecond stamps never collide, which is why the
     // mtime-only form survived on Linux.
-    if mtime == old_mtime && size == old_size {
+    // A real write to an unmeasured row is a content edge. Merely filling
+    // attributes during a sort or a rename has no such evidence.
+    if previous == Some((size, mtime)) {
         return WatchAction::Ignored(IgnoreReason::MtimeUnchanged);
     }
     let Some(index) = state.update_entry_meta(&path, size, mtime) else {

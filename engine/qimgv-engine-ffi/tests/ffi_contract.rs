@@ -104,6 +104,7 @@ fn take_event(engine: *mut QimgvEngine, timeout: Duration) -> Option<(c_int, c_i
             revision: 0,
         };
         let mut buf = [0 as c_char; 512];
+        let mut old = [0 as c_char; 512];
         let mut m = QimgvMutation {
             kind: 0,
             is_dir: 0,
@@ -117,8 +118,8 @@ fn take_event(engine: *mut QimgvEngine, timeout: Duration) -> Option<(c_int, c_i
                 &mut ev,
                 buf.as_mut_ptr(),
                 buf.len(),
-                std::ptr::null_mut(),
-                0,
+                old.as_mut_ptr(),
+                old.len(),
                 &mut m,
             )
         };
@@ -169,6 +170,7 @@ fn argument_validation_and_last_error() {
             size: 0,
             mtime_ms: 0,
             is_dir: 0,
+            has_metadata: 0,
         };
         let mut name = [0 as c_char; 64];
         let mut path = [0 as c_char; 512];
@@ -555,6 +557,7 @@ fn open_dir_event_queries_and_truncation() {
             size: 0,
             mtime_ms: 0,
             is_dir: 0,
+            has_metadata: 0,
         };
         let mut name = [0 as c_char; 64];
         let mut path = [0 as c_char; 512];
@@ -782,6 +785,7 @@ fn file_names(engine: *mut QimgvEngine, count: usize) -> Vec<String> {
                 size: 0,
                 mtime_ms: 0,
                 is_dir: 0,
+                has_metadata: 0,
             };
             let mut name = [0 as c_char; 256];
             let mut path = [0 as c_char; 1024];
@@ -1194,7 +1198,8 @@ fn export_listing_header_and_row_identity() {
             assert_ne!(id, 0, "a row with no identity cannot be followed");
             assert_ne!(rd64(&arena, off + 8), 0, "content_revision starts at 1");
             ids.push(id);
-            off += 40 + rd32(&arena, off + 32) as usize + rd32(&arena, off + 36) as usize;
+            assert!(rd32(&arena, off + 32) <= 1, "has_metadata is a flag");
+            off += 44 + rd32(&arena, off + 36) as usize + rd32(&arena, off + 40) as usize;
         }
         assert_eq!(off, arena.len(), "the arena must be consumed exactly");
         ids.sort_unstable();
@@ -1260,3 +1265,112 @@ fn timestamps_ffi_distinguishes_argument_errors_from_native_outcomes() {
     assert_ne!(result.native_error, 0);
     assert!(!result.detail.is_empty());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn navigation_wire_distinguishes_unknown_from_empty_and_preserves_row_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.jpg");
+    std::fs::write(&path, []).unwrap();
+    let root = CString::new(dir.path().to_str().unwrap()).unwrap();
+    let engine =
+        unsafe { qimgv_engine_new_for_navigation(None, std::ptr::null_mut(), c"jpg".as_ptr()) };
+    assert!(!engine.is_null());
+    let read_row = || unsafe {
+        let mut bytes = [0u8; 4096];
+        let (mut needed, mut files, mut dirs, mut revision) = (0, 0, 0, 0);
+        assert_eq!(
+            qimgv_engine_export_listing(
+                engine,
+                bytes.as_mut_ptr(),
+                bytes.len(),
+                &mut needed,
+                &mut files,
+                &mut dirs,
+                &mut revision
+            ),
+            QIMGV_OK
+        );
+        assert_eq!((files, dirs), (1, 0));
+        let len = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let siblings = 32 + len(28) + 8;
+        let row = siblings + 12 + len(siblings + 4) + len(siblings + 8);
+        let field = |at| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+        let mut meta = std::mem::MaybeUninit::uninit();
+        let mut name = [0; 32];
+        let mut path = [0; 1024];
+        assert_eq!(
+            qimgv_engine_file_entry_at(
+                engine,
+                0,
+                meta.as_mut_ptr(),
+                name.as_mut_ptr(),
+                name.len(),
+                path.as_mut_ptr(),
+                path.len()
+            ),
+            QIMGV_OK
+        );
+        assert_eq!(meta.assume_init().size, field(row + 16));
+        (field(row), field(row + 8), field(row + 16))
+    };
+    let wait = |kind| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let event =
+                take_event(engine, deadline.saturating_duration_since(Instant::now())).unwrap();
+            if event.0 == kind {
+                break;
+            }
+        }
+    };
+    unsafe {
+        assert_eq!(
+            qimgv_engine_open(engine, root.as_ptr(), QIMGV_SORT_NAME, std::ptr::null_mut()),
+            QIMGV_OK
+        );
+        wait(QIMGV_EVENT_DIR_LISTED);
+        let (id, version, size) = read_row();
+        assert_eq!(size, QIMGV_UNKNOWN_SIZE);
+        let renamed = dir.path().join("b.jpg");
+        std::fs::rename(&path, &renamed).unwrap();
+        wait(QIMGV_EVENT_DIR_MUTATED);
+        assert_eq!(read_row(), (id, version, 0));
+        assert_eq!(
+            qimgv_engine_open(
+                engine,
+                root.as_ptr(),
+                QIMGV_SORT_NAME_DESC,
+                std::ptr::null_mut()
+            ),
+            QIMGV_OK
+        );
+        wait(QIMGV_EVENT_DIR_LISTED);
+        let (id, version, size) = read_row();
+        assert_eq!(size, QIMGV_UNKNOWN_SIZE);
+        assert_eq!(
+            qimgv_engine_set_sort(engine, 4 /* QIMGV_SORT_SIZE */),
+            QIMGV_OK
+        );
+        wait(QIMGV_EVENT_SORT_CHANGED);
+        assert_eq!(read_row(), (id, version, 0));
+        assert_eq!(
+            qimgv_engine_open(engine, root.as_ptr(), QIMGV_SORT_NAME, std::ptr::null_mut()),
+            QIMGV_OK
+        );
+        wait(QIMGV_EVENT_DIR_LISTED);
+        let (id, version, size) = read_row();
+        assert_eq!(size, QIMGV_UNKNOWN_SIZE);
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(renamed)
+            .unwrap()
+            .write_all(b"updated")
+            .unwrap();
+        wait(QIMGV_EVENT_DIR_MUTATED);
+        assert_eq!(read_row(), (id, version + 1, 7));
+        qimgv_engine_free(engine);
+    }
+}
+

@@ -12,7 +12,7 @@ DiskStamp stamp(qint64 milliseconds = 1700000000000LL) {
 }
 
 MirrorSnapshot mirror(EntryRef entry, quint64 revision, const DiskStamp &disk) {
-    return {entry, revision, disk.modified.toMSecsSinceEpoch(), disk.size};
+    return {entry, revision, MirrorMetadata{disk.modified.toMSecsSinceEpoch(), disk.size}};
 }
 
 SaveOutput saved(EntryRef entry, const QString &path, const DiskStamp &disk) {
@@ -28,6 +28,24 @@ SaveOutput saved(EntryRef entry, const QString &path, const DiskStamp &disk) {
     return output;
 }
 } // namespace
+
+TEST(TestDocumentInput, deferredAttributesBindToDiskAndDoNotAuthorizeLaterRevisions) {
+    const QString path = QStringLiteral("/images/a.png");
+    const MirrorSnapshot deferred{original, 1, std::nullopt};
+    const auto disk = stamp();
+    EXPECT_FALSE(mirrorMatchesStamp(deferred, disk));
+    SourceBinding binding(original, path);
+    ASSERT_TRUE(binding.capture(deferred, disk));
+    EXPECT_EQ(binding.state(), BindingState::Bound);
+    EXPECT_TRUE(binding.observe(mirror(original, 1, disk), disk));
+    EXPECT_FALSE(binding.observe(mirror(original, 2, disk), disk));
+
+    SourceBinding successor(original, path);
+    ASSERT_TRUE(successor.acceptSave(saved(original, path, disk), ExecutionPhase::Queued, deferred, disk));
+    EXPECT_EQ(successor.state(), BindingState::AwaitingOwnSave);
+    ASSERT_TRUE(successor.observe(mirror(original, 2, disk), disk));
+    EXPECT_EQ(successor.state(), BindingState::Bound);
+}
 
 TEST(TestDocumentInput, ordinaryInputCanCatchUpOnlyUntilItsExactStamp) {
     const QString path = QStringLiteral("/images/a.png");

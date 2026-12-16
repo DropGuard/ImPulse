@@ -76,6 +76,11 @@ class EngineBridge : public QObject {
                              std::size_t) noexcept;
     [[nodiscard]] static bool installLogSink(LogSink sink) noexcept;
 
+    enum class Metadata {
+        Complete,
+        OnDemand
+    };
+
     struct EngineEntry {
         QString name, path;
         quint64 size = 0;
@@ -83,6 +88,7 @@ class EngineBridge : public QObject {
         bool isDir = false;
         quint64 id = 0;
         quint64 contentRevision = 0;
+        bool metadataKnown = true;
     };
 
     struct Snapshot {
@@ -102,7 +108,7 @@ class EngineBridge : public QObject {
 
     // Each bridge owns its engine and joins its threads on destruction. Its
     // owner must destroy it before QApplication begins teardown.
-    explicit EngineBridge(QObject *parent = nullptr);
+    explicit EngineBridge(QObject *parent = nullptr, Metadata metadata = Metadata::Complete);
     ~EngineBridge() override;
 
     EngineBridge(EngineBridge const &) = delete;

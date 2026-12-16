@@ -22,7 +22,8 @@ DiskStamp diskStampFor(const QString &path) {
 
 bool mirrorMatchesStamp(const MirrorSnapshot &mirror, const DiskStamp &stamp) {
     return mirror.entry.entryId != 0 && stamp.isFile && stamp.modified.isValid() && stamp.size >= 0 &&
-           mirror.size == stamp.size && mirror.modifiedMs == stamp.modified.toMSecsSinceEpoch();
+           mirror.metadata && mirror.metadata->size == stamp.size &&
+           mirror.metadata->modifiedMs == stamp.modified.toMSecsSinceEpoch();
 }
 
 SourceBinding::SourceBinding(EntryRef requested, QString path) : m_entry(requested), m_path(std::move(path)) {
@@ -85,7 +86,10 @@ bool SourceBinding::capture(const MirrorSnapshot &mirror, const DiskStamp &disk)
     }
     m_stamp = disk;
     m_contentRevision = mirror.contentRevision;
-    m_state = mirrorMatchesStamp(mirror, disk) ? BindingState::Bound : BindingState::CatchingUp;
+    // With no listing stamp the captured disk stamp and row revision are
+    // already the baseline. A later write must retire this input, even when
+    // its timestamp was preserved. Own saves still require an exact receipt.
+    m_state = !mirror.metadata || mirrorMatchesStamp(mirror, disk) ? BindingState::Bound : BindingState::CatchingUp;
     return true;
 }
 

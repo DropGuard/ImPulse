@@ -47,11 +47,16 @@ struct DiskStamp {
     }
 };
 
+struct MirrorMetadata {
+    qint64 modifiedMs = 0;
+    qint64 size = 0;
+};
+
 struct MirrorSnapshot {
     EntryRef entry;
     quint64 contentRevision = 0;
-    qint64 modifiedMs = 0;
-    qint64 size = -1;
+    // Absent when the listing deferred file attributes.
+    std::optional<MirrorMetadata> metadata;
 };
 
 struct DraftSnapshot {

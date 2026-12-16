@@ -41,6 +41,7 @@ use std::path::Path;
 
 use crossbeam_channel::Sender;
 
+use crate::protocol::{ScanJob, ScanKind};
 pub(crate) use crate::protocol::{WatchCmd, WatchMessage};
 
 // --- the platform-neutral glue both shells share -----------------------------
@@ -123,16 +124,17 @@ fn dispatch(ev_tx: &Sender<WatchMessage>, out: Out, live_wd: Option<i32>, sessio
 /// "this is what was there" cannot be reordered against each other. The
 /// result goes back to the engine loop, which is the only writer of the
 /// listing state.
-fn enumerate_and_report(
-    path: &Path,
-    epoch: u64,
-    dispatch: u64,
-    ev_tx: &Sender<WatchMessage>,
-    options: &crate::scan::ScanOptions,
-) {
+fn enumerate(job: &ScanJob, options: &crate::scan::ScanOptions) -> WatchMessage {
+    let path = &job.path;
     let start = std::time::Instant::now();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::scan::scan_directory(path, options)
+        let defer = matches!(
+            job.kind,
+            ScanKind::Open {
+                defer_metadata: true
+            }
+        );
+        crate::scan::scan_listing(path, options, defer)
     }))
     .unwrap_or_else(|_| {
         Err(crate::error::EngineError::Io {
@@ -140,13 +142,13 @@ fn enumerate_and_report(
             source: std::io::Error::other("scan worker panicked"),
         })
     });
-    let _ = ev_tx.send(WatchMessage::Scan(crate::protocol::ScanDone {
-        epoch,
-        dispatch,
+    WatchMessage::Scan(crate::protocol::ScanDone {
+        epoch: job.epoch,
+        dispatch: job.dispatch,
         path: path.to_path_buf(),
         result,
         scan_ms: start.elapsed().as_millis(),
-    }));
+    })
 }
 
 /// Read the opened folder's parent for its neighbours. The shells call it once

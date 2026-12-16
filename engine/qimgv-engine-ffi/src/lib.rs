@@ -63,6 +63,7 @@ pub const QIMGV_EVENT_SORT_CHANGED: c_int = 4;
 pub const QIMGV_EVENT_SIBLINGS_LISTED: c_int = 5;
 pub const QIMGV_OPENED_DIR: c_int = qimgv_engine::model::OPENED_DIR as c_int;
 pub const QIMGV_OPENED_FILE: c_int = qimgv_engine::model::OPENED_FILE as c_int;
+pub const QIMGV_UNKNOWN_SIZE: u64 = qimgv_engine::model::UNKNOWN_SIZE;
 
 // --- sort modes (the sort_mode arguments) -----------------------------------
 // The two this library orders names by. The size and time modes need entry
@@ -133,6 +134,7 @@ pub struct QimgvEntryMeta {
     pub size: u64,
     pub mtime_ms: i64,
     pub is_dir: c_int,
+    pub has_metadata: c_int,
 }
 
 #[repr(C)]
@@ -208,6 +210,7 @@ const _: () = {
     assert!(offset_of!(QimgvEntryMeta, size) == 0);
     assert!(offset_of!(QimgvEntryMeta, mtime_ms) == 8);
     assert!(offset_of!(QimgvEntryMeta, is_dir) == 16);
+    assert!(offset_of!(QimgvEntryMeta, has_metadata) == 20);
     assert!(size_of::<QimgvEvent>() == 32);
     assert!(offset_of!(QimgvEvent, kind) == 0);
     assert!(offset_of!(QimgvEvent, code) == 4);
@@ -366,6 +369,30 @@ pub unsafe extern "C" fn qimgv_engine_new(
     user: *mut c_void,
     formats_extensions_utf8: *const c_char,
 ) -> *mut QimgvEngine {
+    new_engine(notify, user, formats_extensions_utf8, Engine::spawn)
+}
+
+/// Like qimgv_engine_new, with deferred attributes on name-ordered opens.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qimgv_engine_new_for_navigation(
+    notify: Option<NotifyCb>,
+    user: *mut c_void,
+    formats_extensions_utf8: *const c_char,
+) -> *mut QimgvEngine {
+    new_engine(
+        notify,
+        user,
+        formats_extensions_utf8,
+        Engine::spawn_for_navigation,
+    )
+}
+
+fn new_engine(
+    notify: Option<NotifyCb>,
+    user: *mut c_void,
+    formats_extensions_utf8: *const c_char,
+    spawn: fn(EngineConfig, Notify) -> Engine,
+) -> *mut QimgvEngine {
     let attempt = || -> Result<QimgvEngine, String> {
         let filter = if formats_extensions_utf8.is_null() {
             // documented as "NULL to accept everything" in qimgv_engine.h
@@ -386,7 +413,7 @@ pub unsafe extern "C" fn qimgv_engine_new(
             }
             None => Arc::new(|| {}),
         };
-        let engine = Engine::spawn(
+        let engine = spawn(
             EngineConfig {
                 show_hidden: Arc::new(AtomicBool::new(false)),
                 filter,
@@ -662,6 +689,7 @@ fn entry_at(
                         size: entry.size,
                         mtime_ms: mtime_ms(&entry.mtime),
                         is_dir: if dirs { 1 } else { 0 },
+                        has_metadata: c_int::from(entry.metadata().is_some()),
                     };
                 }
                 Ok(QIMGV_OK)

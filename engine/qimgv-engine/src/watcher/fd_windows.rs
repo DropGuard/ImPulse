@@ -52,7 +52,7 @@ use crossbeam_channel::{Receiver, Sender};
 
 // the shared glue lives with the contract it serves: the command vocabulary,
 // the stream dispatch, the baseline enumeration (see the watcher module doc)
-use super::{WatchCmd, dispatch, enumerate_and_report, siblings_and_report};
+use super::{WatchCmd, dispatch, enumerate, siblings_and_report};
 
 // --- the Win32 surface this file is allowed to touch (bounded: no -sys crate
 // --- — the whole kernel32 contract is the list below, reviewable at once) ---
@@ -691,17 +691,14 @@ fn watcher_loop(
                         retire_watch(watch.take(), &mut overlapped, armed);
                         return;
                     }
-                    WatchCmd::Enumerate {
-                        path,
-                        epoch,
-                        dispatch,
-                        install,
-                    } => {
+                    WatchCmd::Enumerate { job, install } => {
+                        let path = &job.path;
+                        let epoch = job.epoch;
                         if install {
                             session = epoch;
                             retire_watch(watch.take(), &mut overlapped, armed);
                             armed = false;
-                            match open_dir(&path) {
+                            match open_dir(path) {
                                 Ok(dir) => {
                                     next_id += 1;
                                     let w = Watch {
@@ -743,9 +740,9 @@ fn watcher_loop(
                         // land in a gap between the two acts: it is either in
                         // the snapshot or it arrives on the notification
                         // queue afterwards.
-                        enumerate_and_report(&path, epoch, dispatch, ev_tx, options);
-                        if install {
-                            siblings_for = Some((path.clone(), epoch));
+                        let _ = ev_tx.send(enumerate(&job, options));
+                        if matches!(job.kind, super::ScanKind::Open { .. }) {
+                            siblings_for = Some((job.path, epoch));
                         }
                     }
                     WatchCmd::Unwatch => {

@@ -1,3 +1,4 @@
+#include <QFileInfo>
 #include <QThread>
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
@@ -47,6 +48,37 @@ TEST_F(TestListing, engineBridgePumpDeliversListed) {
     EXPECT_EQ(e.name, QStringLiteral("img1.jpg")); // natural order: 1 < 2 < 10
     EXPECT_TRUE(bridge.entryAt(2, false, e));
     EXPECT_EQ(e.name, QStringLiteral("img10.jpg"));
+}
+
+TEST_F(TestListing, navigationMeasuresOnSortWithoutReportingContentChanges) {
+    resetFixture();
+    EngineBridge bridge(nullptr, EngineBridge::Metadata::OnDemand);
+    DirectoryManager dm(bridge);
+    dm.setSortingMode(SORT_NAME_DESC);
+    const QString named = m_fixtureDir + "/img1.jpg";
+    const QString other = m_fixtureDir + "/img2.jpg";
+    ASSERT_TRUE(dm.setDirectory(m_fixtureDir, named));
+    ASSERT_TRY_TRUE_TIMEOUT(dm.isSettled() && dm.containsFile(other), 10000);
+    EXPECT_TRUE(dm.fileEntryAt(dm.indexOfFile(named)).metadataKnown);
+    const auto before = dm.fileEntryAt(dm.indexOfFile(other));
+#ifndef Q_OS_WIN
+    EXPECT_FALSE(before.metadataKnown);
+#else
+    EXPECT_TRUE(before.metadataKnown);
+#endif
+    int changes = 0;
+    QObject::connect(&dm, &DirectoryManager::filesChanged, &dm, [&changes] {
+        ++changes;
+    });
+    dm.setSortingMode(SORT_SIZE);
+    ASSERT_TRY_TRUE_TIMEOUT(dm.isSettled(), 10000);
+    const auto after = dm.fileEntryAt(dm.indexOfFile(other));
+    EXPECT_TRUE(after.metadataKnown);
+    EXPECT_EQ(after.size, 1U);
+    EXPECT_EQ(after.mtimeMs, QFileInfo(other).lastModified().toMSecsSinceEpoch());
+    EXPECT_EQ(after.id, before.id);
+    EXPECT_EQ(after.contentRevision, before.contentRevision);
+    EXPECT_EQ(changes, 0);
 }
 
 TEST_F(TestListing, directoryManagerOpenIsAsynchronous) {

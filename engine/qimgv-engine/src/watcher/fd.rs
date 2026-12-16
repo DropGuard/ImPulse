@@ -16,7 +16,7 @@ use inotify::{Inotify, WatchMask};
 
 // the shared glue lives with the contract it serves: the command vocabulary,
 // the stream dispatch, the baseline enumeration (see the watcher module doc)
-use super::{WatchCmd, dispatch, enumerate_and_report, siblings_and_report};
+use super::{WatchCmd, dispatch, enumerate, siblings_and_report};
 
 /// A handle to the watcher thread: sends commands, wakes the poll, joins on
 /// shutdown. (Events are tagged with the generation they belong to, so
@@ -143,6 +143,7 @@ fn watcher_loop(
     // means* to the listing: a rename to a non-member name, or from outside
     // the watch, is answered by apply_event exactly as an unpaired half is.
     let mut pairer = super::Pairer::new();
+    let mut pending_sort = None;
 
     while running.load(Ordering::Relaxed) {
         let mut fds = [
@@ -157,9 +158,13 @@ fn watcher_loop(
                 revents: 0,
             },
         ];
+        // A sort read can take long enough for a rename or overwrite to
+        // land in the kernel queue. Publish those events first, so the
+        // coordinator can fill only the rows that are still unmeasured.
+        let timeout = if pending_sort.is_some() { 0 } else { 500 };
         // SAFETY: `fds` is a live, exclusively borrowed array of exactly the 2
         // pollfd entries the count argument states.
-        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, 500) };
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
         if ready < 0 {
             let err = std::io::Error::last_os_error();
             if err.raw_os_error() != Some(libc::EINTR) {
@@ -168,7 +173,7 @@ fn watcher_loop(
             }
             continue;
         }
-        if ready == 0 {
+        if ready == 0 && pending_sort.is_none() {
             continue;
         }
 
@@ -213,6 +218,10 @@ fn watcher_loop(
             }
         }
 
+        if let Some(result) = pending_sort.take() {
+            let _ = ev_tx.send(result);
+        }
+
         if fds[1].revents & libc::POLLIN != 0 {
             // commands: drain the wake counter, then the channel
             let mut buf = [0u8; 8];
@@ -229,19 +238,16 @@ fn watcher_loop(
             while let Ok(cmd) = cmd_rx.try_recv() {
                 match cmd {
                     WatchCmd::Stop => return,
-                    WatchCmd::Enumerate {
-                        path,
-                        epoch,
-                        dispatch,
-                        install,
-                    } => {
+                    WatchCmd::Enumerate { job, install } => {
+                        let path = &job.path;
+                        let epoch = job.epoch;
                         if install {
                             session = epoch;
                             if let Some(w) = watch.take() {
                                 let _ = inotify.watches().remove(w);
                             }
                             match inotify.watches().add(
-                                &path,
+                                path,
                                 WatchMask::CREATE
                                     | WatchMask::MODIFY
                                     | WatchMask::DELETE
@@ -268,9 +274,14 @@ fn watcher_loop(
                         // thread can enumerate this folder, so a change cannot land
                         // in a gap between the two acts: it is either in the snapshot
                         // or it arrives on the event queue afterwards.
-                        enumerate_and_report(&path, epoch, dispatch, ev_tx, options);
-                        if install {
-                            siblings_for = Some((path.clone(), epoch));
+                        let result = enumerate(&job, options);
+                        if job.kind == super::ScanKind::Sort {
+                            pending_sort = Some(result);
+                        } else {
+                            let _ = ev_tx.send(result);
+                        }
+                        if matches!(job.kind, super::ScanKind::Open { .. }) {
+                            siblings_for = Some((job.path, epoch));
                         }
                     }
                     WatchCmd::Unwatch => {

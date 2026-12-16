@@ -6,6 +6,11 @@ use std::time::SystemTime;
 use crate::sort::natural;
 use crate::sort::{SortMode, sort_key};
 
+/// Reserved in the navigation listing (including its existing wire format).
+/// A regular file's length fits in a signed file offset. The time field has
+/// no meaning while the length is unknown, even for an empty file at epoch.
+pub const UNKNOWN_SIZE: u64 = u64::MAX;
+
 #[derive(Debug, Clone)]
 pub struct EntryData {
     pub name: String,
@@ -13,6 +18,12 @@ pub struct EntryData {
     pub is_dir: bool,
     pub size: u64,
     pub mtime: SystemTime,
+}
+
+impl EntryData {
+    pub fn metadata(&self) -> Option<(u64, SystemTime)> {
+        (self.size != UNKNOWN_SIZE).then_some((self.size, self.mtime))
+    }
 }
 
 #[derive(Debug)]
@@ -68,6 +79,10 @@ fn cmp_rows(mode: SortMode, a: &Row, b: &Row) -> std::cmp::Ordering {
 }
 
 impl SortMode {
+    pub(crate) fn needs_metadata(self) -> bool {
+        !matches!(self, Self::Name | Self::NameDesc)
+    }
+
     /// The natural()-based comparator: the model sorts by cached keys
     /// (`sort_key`) instead of calling this per comparison, but the property
     /// tests keep it as the semantic oracle. Keeping the implementation beside
@@ -183,23 +198,26 @@ impl DirectoryState {
         }
         if same_request {
             for row in self.file_order.drain(..).chain(self.dir_order.drain(..)) {
+                let metadata = row.entry.metadata();
                 prior.insert(
                     row.entry.path,
-                    (
-                        row.id,
-                        row.content_revision,
-                        row.entry.size,
-                        row.entry.mtime,
-                        row.entry.is_dir,
-                    ),
+                    (row.id, row.content_revision, metadata, row.entry.is_dir),
                 );
             }
         }
-        let mut identity = |entry: EntryData| {
-            if let Some((id, version, size, mtime, is_dir)) = prior.remove(&entry.path)
+        let mut identity = |mut entry: EntryData| {
+            if let Some((id, version, previous, is_dir)) = prior.remove(&entry.path)
                 && is_dir == entry.is_dir
             {
-                let changed = size != entry.size || mtime != entry.mtime;
+                let changed = match (previous, entry.metadata()) {
+                    (Some(before), Some(after)) => before != after,
+                    (Some((size, mtime)), None) => {
+                        entry.size = size;
+                        entry.mtime = mtime;
+                        false
+                    }
+                    (None, _) => false,
+                };
                 return Row::build(entry, id, version + u64::from(changed));
             }
             self.new_row(entry)
@@ -216,8 +234,34 @@ impl DirectoryState {
         self.commit();
     }
 
+    pub(crate) fn needs_scan_for(&self, sort: SortMode) -> bool {
+        sort.needs_metadata() && self.file_order.iter().any(|row| row.metadata().is_none())
+    }
+
+    /// A sort read only supplies missing facts. Watch events delivered while
+    /// it ran own membership, names and newer stamps. If a file could not be
+    /// measured, leave this publication intact and request reconciliation.
+    pub(crate) fn finish_sort(&mut self, mode: SortMode, files: &[EntryData]) -> bool {
+        let measurements: HashMap<_, _> = files.iter().map(|e| (e.path.as_str(), e)).collect();
+        if self
+            .file_order
+            .iter()
+            .any(|row| row.metadata().is_none() && !measurements.contains_key(row.path.as_str()))
+        {
+            return false;
+        }
+        for row in &mut self.file_order {
+            if row.metadata().is_none() {
+                let measured = measurements[row.path.as_str()];
+                row.entry.size = measured.size;
+                row.entry.mtime = measured.mtime;
+            }
+        }
+        self.resort(mode)
+    }
+
     pub fn resort(&mut self, sort: SortMode) -> bool {
-        if self.sort == sort {
+        if self.sort == sort || self.needs_scan_for(sort) {
             return false;
         }
         self.sort = sort;
@@ -360,7 +404,7 @@ impl DirectoryState {
             .iter()
             .chain(&self.dir_order)
             .find(|e| e.path == path)
-            .map(|e| (e.size, e.mtime))
+            .and_then(|e| e.metadata())
     }
 
     /// Updates (size, mtime) of a listed entry and returns its position in the
@@ -417,7 +461,7 @@ impl DirectoryState {
         };
         let index = order.iter().position(|entry| entry.path == from)?;
         let row = &mut order[index];
-        if row.size != size || row.mtime != mtime {
+        if row.metadata().is_some_and(|before| before != (size, mtime)) {
             row.content_revision += 1;
         }
         row.entry.path = to.to_owned();
@@ -468,7 +512,7 @@ impl DirectoryState {
         let named = self.opened_named.as_deref().unwrap_or_default();
         let mut needed = 32 + dir.len() + 8 + named.len() + 12 + prev.len() + next.len();
         for e in self.file_order.iter().chain(&self.dir_order) {
-            needed += 40 + e.name.len() + e.path.len();
+            needed += 44 + e.name.len() + e.path.len();
         }
         let file_count = self.file_order.len();
         let dir_count = self.dir_order.len();
@@ -506,11 +550,81 @@ impl DirectoryState {
             put(&e.content_revision.to_le_bytes());
             put(&e.size.to_le_bytes());
             put(&crate::time::mtime_ms(e.mtime).to_le_bytes());
+            put(&u32::from(e.metadata().is_some()).to_le_bytes());
             put(&(e.name.len() as u32).to_le_bytes());
             put(&(e.path.len() as u32).to_le_bytes());
             put(e.name.as_bytes());
             put(e.path.as_bytes());
         }
         (needed, file_count, dir_count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::UNIX_EPOCH;
+
+    #[test]
+    fn sort_measurements_cannot_overwrite_intervening_watcher_changes() {
+        let mut state = DirectoryState::new(SortMode::Name);
+        let file = |name: &str, size| EntryData {
+            path: format!("/images/{name}"),
+            name: name.into(),
+            is_dir: false,
+            size,
+            mtime: UNIX_EPOCH,
+        };
+        let files = ["a", "b", "c", "d"].map(|name| file(name, UNKNOWN_SIZE));
+        state.replace_all("/images".into(), files.into(), vec![]);
+        let moved_id = state.file_order[1].id;
+        state.update_entry_meta("/images/a", 9, UNIX_EPOCH).unwrap();
+        state
+            .rename_entry("/images/b", "/images/e", "e", 4, UNIX_EPOCH)
+            .unwrap();
+        state.remove_entry_by_path("/images/c").unwrap();
+        let before = state.revision();
+        assert!(!state.finish_sort(SortMode::Size, &[]));
+        assert_eq!(state.revision(), before);
+        let old = [file("a", 1), file("b", 4), file("c", 3), file("d", 2)];
+        assert!(state.finish_sort(SortMode::Size, &old));
+        assert_eq!(state.revision(), before + 1);
+        let rows = state
+            .file_order
+            .iter()
+            .map(|row| (row.name.as_str(), row.size, row.content_revision))
+            .collect::<Vec<_>>();
+        assert_eq!(rows, [("d", 2, 1), ("e", 4, 1), ("a", 9, 2)]);
+        assert_eq!(state.file_order[1].id, moved_id);
+    }
+
+    #[test]
+    fn measuring_a_row_preserves_its_identity_and_only_real_changes_advance_content() {
+        let mut state = DirectoryState::new(SortMode::Name);
+        let file = |size| EntryData {
+            path: "/images/a.jpg".into(),
+            name: "a.jpg".into(),
+            is_dir: false,
+            size,
+            mtime: UNIX_EPOCH,
+        };
+        let install = |state: &mut DirectoryState, size| {
+            state.replace_all("/images".into(), vec![file(size)], vec![]);
+        };
+        let identity = |state: &DirectoryState| {
+            let row = &state.file_order[0];
+            (row.id, row.content_revision)
+        };
+        install(&mut state, UNKNOWN_SIZE);
+        let (id, revision) = identity(&state);
+        assert!(!state.resort(SortMode::Time));
+        assert!(state.entry_meta("/images/a.jpg").is_none());
+        install(&mut state, 0);
+        assert_eq!(identity(&state), (id, revision));
+        install(&mut state, UNKNOWN_SIZE);
+        assert_eq!(state.entry_meta("/images/a.jpg"), Some((0, UNIX_EPOCH)));
+        install(&mut state, 42);
+        assert_eq!(identity(&state), (id, revision + 1));
+        assert!(state.resort(SortMode::Size));
     }
 }

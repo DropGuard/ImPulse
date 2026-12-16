@@ -12,7 +12,7 @@ use crate::error::EngineError;
 use crate::filter::NameFilter;
 use crate::logging::DeferPanic;
 use crate::model::DirectoryState;
-use crate::protocol::{ScanJob, WatchCmd, WatchMessage};
+use crate::protocol::{ScanJob, ScanKind, WatchCmd, WatchMessage};
 use crate::scan::ScanOptions;
 use crate::sort::SortMode;
 use crate::watcher;
@@ -165,7 +165,7 @@ pub struct EngineConfig {
 struct ListingRequest {
     dir: PathBuf,
     epoch: u64,
-    dispatch: u64,
+    pending: Option<(u64, ScanKind)>,
     /// The file the open named, wire form (see scan::wire_path) — carried
     /// through to DirectoryState::install so a rescan of this same request
     /// still reports the name the session opened with.
@@ -173,22 +173,34 @@ struct ListingRequest {
 }
 
 impl ListingRequest {
-    /// Take the listing again, as the same epoch: a rescan answers the request
-    /// that already exists, it does not start one.
-    fn rescan(&mut self, next: &mut u64) -> ScanJob {
+    fn scan(&mut self, next: &mut u64, kind: ScanKind, install: bool) -> WatchCmd {
         *next += 1;
-        self.dispatch = *next;
+        self.pending = Some((*next, kind));
         log::debug!(target: "qimgv_engine::scan",
-            "scan requested epoch={} dispatch={} dir={}",
+            "scan requested epoch={} dispatch={next} kind={kind:?} dir={}",
             self.epoch,
-            self.dispatch,
             self.dir.display()
         );
-        ScanJob {
-            epoch: self.epoch,
-            dispatch: self.dispatch,
-            path: self.dir.clone(),
+        WatchCmd::Enumerate {
+            job: ScanJob {
+                kind,
+                epoch: self.epoch,
+                dispatch: *next,
+                path: self.dir.clone(),
+            },
+            install,
         }
+    }
+
+    fn refresh(&mut self, next: &mut u64) -> WatchCmd {
+        // A replacement baseline still owes the first publication its siblings.
+        let kind = match self.pending {
+            Some((_, ScanKind::Open { .. })) => ScanKind::Open {
+                defer_metadata: false,
+            },
+            _ => ScanKind::Reconcile,
+        };
+        self.scan(next, kind, false)
     }
 }
 
@@ -220,9 +232,19 @@ impl Engine {
     /// down (command channel closes → loop breaks → job channel closes →
     /// workers exit; watcher is joined explicitly).
     pub fn spawn(cfg: EngineConfig, notify: Notify) -> Engine {
+        Self::start(cfg, notify, false)
+    }
+
+    /// Name-ordered opens may omit file attributes. Use EntryData::metadata
+    /// to distinguish an unmeasured file from a real (size, timestamp) pair.
+    pub fn spawn_for_navigation(cfg: EngineConfig, notify: Notify) -> Engine {
+        Self::start(cfg, notify, true)
+    }
+
+    fn start(cfg: EngineConfig, notify: Notify, navigation: bool) -> Engine {
         crate::logging::install();
         log::debug!(
-            "engine starting navigation=false sort={:?}",
+            "engine starting navigation={navigation} sort={:?}",
             cfg.initial_sort
         );
         let (cmd_tx, cmd_rx) = unbounded();
@@ -303,55 +325,82 @@ impl Engine {
                                     let mut req = ListingRequest {
                                         dir: dir.clone(),
                                         epoch: e,
-                                        dispatch: 0,
+                                        pending: None,
                                         named: named_wire,
                                     };
-                                    let job = req.rescan(&mut next_dispatch);
-                                    listing = Some(req);
                                     #[cfg(any(target_os = "linux", windows))]
-                                    if let Some(w) = &watcher {
-                                        w.send(WatchCmd::Enumerate {
-                                            path: job.path,
-                                            epoch: job.epoch,
-                                            dispatch: job.dispatch,
-                                            install: true,
-                                        });
+                                    {
+                                        let defer_metadata =
+                                            navigation && !cfg!(windows) && !requested_sort.needs_metadata();
+                                        if let Some(w) = &watcher {
+                                            w.send(req.scan(
+                                                &mut next_dispatch,
+                                                ScanKind::Open { defer_metadata },
+                                                true,
+                                            ));
+                                        }
                                     }
+                                    listing = Some(req);
                                 }
                                 Ok(Command::Rescan(dir)) => {
-                                    // only the folder the current request is about
-                                    // can be re-read; anything else is a result for
-                                    // a folder nobody asked about any more
-                                    let job = match &mut listing {
-                                        Some(req) if req.dir == dir => Some(req.rescan(&mut next_dispatch)),
-                                        _ => None,
-                                    };
                                     #[cfg(any(target_os = "linux", windows))]
-                                    if let Some(job) = job
+                                    if let Some(req) = &mut listing
+                                        && req.dir == dir
                                         && let Some(w) = &watcher
                                     {
-                                        w.send(WatchCmd::Enumerate {
-                                            path: job.path,
-                                            epoch: job.epoch,
-                                            dispatch: job.dispatch,
-                                            install: false,
-                                        });
+                                        w.send(req.refresh(&mut next_dispatch));
                                     }
                                 }
                                 Ok(Command::SetSort(mode)) => {
                                     requested_sort = mode;
-                                    let applied = {
+                                    let Some(req) = &mut listing else { continue };
+                                    #[cfg(any(target_os = "linux", windows))]
+                                    {
+                                        let Some(w) = &watcher else { continue };
+                                        match req.pending {
+                                            Some((_, ScanKind::Open { defer_metadata: true })) if mode.needs_metadata() => {
+                                                w.send(req.refresh(&mut next_dispatch));
+                                                continue;
+                                            }
+                                            Some((_, ScanKind::Sort)) if !mode.needs_metadata() => {
+                                                // This read was solely for the abandoned sort. A
+                                                // reconciliation, by contrast, must still be installed.
+                                                req.pending = None;
+                                            }
+                                            Some(_) => continue, // the pending scan applies the latest order
+                                            None => {}
+                                        }
                                         let _defer = DeferPanic::before_lock();
                                         let mut st = state_write(&state);
-                                        if matches!(&listing, Some(req) if req.epoch == st.session()) && st.resort(mode) {
-                                            st.dir().map(|dir| (dir.to_owned(), st.session(), st.revision()))
-                                        } else {
-                                            None
+                                        if st.session() != req.epoch {
+                                            continue;
                                         }
-                                    };
-                                    if let Some((dir, epoch, revision)) = applied {
-                                        let _ = ev_tx.send(Event::SortChanged { dir, epoch, revision });
-                                        fire_notify(&notify);
+                                        if st.needs_scan_for(mode) {
+                                            drop(st);
+                                            drop(_defer);
+                                            w.send(req.scan(&mut next_dispatch, ScanKind::Sort, false));
+                                        } else if st.resort(mode) {
+                                            let revision = st.revision();
+                                            drop(st);
+                                            drop(_defer);
+                                            let _ = ev_tx.send(Event::SortChanged { dir: req.dir.clone(), epoch: req.epoch, revision });
+                                            fire_notify(&notify);
+                                        }
+                                    }
+                                    #[cfg(not(any(target_os = "linux", windows)))]
+                                    {
+                                        let _defer = DeferPanic::before_lock();
+                                        let mut st = state_write(&state);
+                                        if st.session() != req.epoch {
+                                            continue;
+                                        }
+                                        if st.resort(mode) {
+                                            let revision = st.revision();
+                                            drop(st);
+                                            drop(_defer);
+                                            let _ = ev_tx.send(Event::SortChanged { dir: req.dir.clone(), epoch: req.epoch, revision });
+                                            fire_notify(&notify);
+                                        }
                                     }
                                 }
                                 Ok(Command::StopWatch) => {
@@ -366,31 +415,47 @@ impl Engine {
                         recv(watch_ev_rx) -> message => match message {
                             Err(_) => break,
                             Ok(WatchMessage::Scan(done)) => {
-                                let current = listing.as_ref().map(|r| r.dispatch == done.dispatch).unwrap_or(false);
-                                if !current {
+                                let Some(req) = &mut listing else { continue };
+                                let Some((dispatch, kind)) = req.pending else { continue };
+                                if dispatch != done.dispatch || req.epoch != done.epoch {
                                     continue;
                                 }
+                                req.pending = None;
                                 match done.result {
                                     Ok(out) => {
                                         let dir = done.path.clone();
-                                        let entry_count = out.files.len();
-                                        let dir_count = out.dirs.len();
+                                        let files = out.files.len();
+                                        let dirs = out.dirs.len();
                                         let apply_start = Instant::now();
-                                        // `current` above pinned this scan to the request
-                                        // still held in `listing`, so its `named` is the one
-                                        // this install must report
-                                        let named = listing.as_ref().and_then(|r| r.named.clone());
+                                        let named = req.named.clone();
                                         let applied_revision = {
                                             let _defer = DeferPanic::before_lock();
                                             let mut st = state_write(&state);
-                                            st.install(done.epoch, dir.clone(), requested_sort, named, out.files, out.dirs);
+                                            if kind == ScanKind::Sort {
+                                                if !st.finish_sort(requested_sort, &out.files) {
+                                                    drop(st);
+                                                    drop(_defer);
+                                                    if let Some(w) = &watcher {
+                                                        w.send(req.refresh(&mut next_dispatch));
+                                                    }
+                                                    continue;
+                                                }
+                                            } else {
+                                                st.install(done.epoch, dir.clone(), requested_sort, named, out.files, out.dirs);
+                                            }
                                             st.revision()
                                         };
                                         let install_ms = apply_start.elapsed().as_millis() as u64;
                                         log::debug!(target: "qimgv_engine::scan",
-                                            "scan installed epoch={} dispatch={} revision={applied_revision} files={entry_count} dirs={} scan_ms={} install_ms={install_ms} sort={requested_sort:?}",
-                                            done.epoch, done.dispatch, dir_count, done.scan_ms
+                                            "scan installed epoch={} dispatch={dispatch} revision={applied_revision} \
+                                             files={files} dirs={dirs} scan_ms={} install_ms={install_ms} sort={requested_sort:?}",
+                                            done.epoch, done.scan_ms
                                         );
+                                        if kind == ScanKind::Sort {
+                                            let _ = ev_tx.send(Event::SortChanged { dir, epoch: done.epoch, revision: applied_revision });
+                                            fire_notify(&notify);
+                                            continue;
+                                        }
                                         let _ = ev_tx.send(Event::DirListed {
                                             dir,
                                             epoch: done.epoch,
@@ -403,7 +468,7 @@ impl Engine {
                                         fire_notify(&notify);
                                     }
                                     Err(e) => {
-                                        log::warn!(target: "qimgv_engine::scan", "scan failed epoch={} dispatch={}: {e}", done.epoch, done.dispatch);
+                                        log::warn!(target: "qimgv_engine::scan", "scan failed epoch={} dispatch={dispatch}: {e}", done.epoch);
                                         let _ = ev_tx.send(Event::OpenFailed {
                                             dir: done.path,
                                             error: Arc::new(e),

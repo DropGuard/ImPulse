@@ -9,7 +9,15 @@ use std::path::PathBuf;
 use crate::error::EngineError;
 use crate::scan::ScanOutput;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScanKind {
+    Open { defer_metadata: bool },
+    Reconcile,
+    Sort,
+}
+
 pub(crate) struct ScanJob {
+    pub(crate) kind: ScanKind,
     pub(crate) epoch: u64,
     pub(crate) dispatch: u64,
     pub(crate) path: PathBuf,
@@ -28,9 +36,7 @@ pub(crate) struct ScanDone {
 pub(crate) enum WatchCmd {
     /// Install/retarget as requested, then enumerate on the watcher thread.
     Enumerate {
-        path: PathBuf,
-        epoch: u64,
-        dispatch: u64,
+        job: ScanJob,
         install: bool,
     },
     Unwatch,

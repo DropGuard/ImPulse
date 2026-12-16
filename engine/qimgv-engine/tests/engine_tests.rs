@@ -366,3 +366,99 @@ fn a_named_file_on_the_whitelist_is_listed_without_a_content_check() {
     let names = listed_with_named(&engine, dir.path(), "a.jpg");
     assert_eq!(names, vec!["a.jpg".to_owned()]);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn navigation_defers_only_ordinary_files_and_preserves_membership() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join(".cover.dat"), JPEG_HEAD).unwrap();
+    std::fs::write(root.join(".hidden.jpg"), b"hidden").unwrap();
+    std::fs::write(root.join("other.dat"), JPEG_HEAD).unwrap();
+    std::fs::write(root.join("empty.jpg"), []).unwrap();
+    std::fs::create_dir(root.join("sub")).unwrap();
+    symlink("sub", root.join("alias")).unwrap();
+    symlink("absent", root.join("broken.jpg")).unwrap();
+    symlink("other.dat", root.join("link.jpg")).unwrap();
+    let engine = Engine::spawn_for_navigation(config(&["jpg"]), Arc::new(|| {}));
+    let names = listed_with_named(&engine, root, ".cover.dat");
+    assert_eq!(names, [".cover.dat", "empty.jpg", "link.jpg"]);
+    let st = engine.read_state();
+    assert_eq!(st.dir_count(), 2);
+    assert_eq!(st.file_at(0).unwrap().size, JPEG_HEAD.len() as u64);
+    assert!(st.file_at(1).unwrap().metadata().is_none());
+    assert_eq!(st.file_at(2).unwrap().size, JPEG_HEAD.len() as u64);
+}
+
+#[test]
+fn navigation_resorts_with_real_attributes_and_the_latest_requested_order() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, size, age) in [("a.jpg", 3, 1), ("b.jpg", 0, 3), ("c.jpg", 1, 2)] {
+        let file = std::fs::File::create(dir.path().join(name)).unwrap();
+        file.set_len(size).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(age * 86400))
+            .unwrap();
+    }
+    let engine = Engine::spawn_for_navigation(config(&["jpg"]), Arc::new(|| {}));
+    for initial in [
+        SortMode::NameDesc,
+        SortMode::Name,
+        SortMode::Time,
+        SortMode::SizeDesc,
+    ] {
+        let epoch = engine.next_epoch();
+        engine
+            .send(Command::Open {
+                target: dir.path().into(),
+                sort: Some(initial),
+                epoch,
+            })
+            .unwrap();
+        wait_for(&engine, |st| st.session() == epoch && st.siblings_known());
+        {
+            let st = engine.read_state();
+            assert_eq!(st.sort(), initial);
+            let deferred =
+                cfg!(not(windows)) && matches!(initial, SortMode::Name | SortMode::NameDesc);
+            assert_eq!(st.file_count(), 3);
+            for index in 0..3 {
+                assert_eq!(st.file_at(index).unwrap().metadata().is_none(), deferred);
+            }
+        }
+        for (mode, first) in [
+            (SortMode::Size, "b.jpg"),
+            (SortMode::TimeDesc, "b.jpg"),
+            (SortMode::SizeDesc, "a.jpg"),
+            (SortMode::Time, "a.jpg"),
+        ] {
+            engine.send(Command::SetSort(mode)).unwrap();
+            wait_for(&engine, |st| st.sort() == mode);
+            let st = engine.read_state();
+            assert_eq!(st.session(), epoch);
+            assert_eq!(st.file_at(0).unwrap().name, first);
+            assert_eq!(st.file_at(1).unwrap().name, "c.jpg");
+            assert_eq!(st.file_at(1).unwrap().size, 1);
+            assert_eq!(
+                st.file_at(1).unwrap().mtime,
+                std::time::UNIX_EPOCH + Duration::from_secs(172800)
+            );
+        }
+    }
+    let epoch = engine.next_epoch();
+    engine
+        .send(Command::Open {
+            target: dir.path().into(),
+            sort: Some(SortMode::Name),
+            epoch,
+        })
+        .unwrap();
+    engine.send(Command::SetSort(SortMode::Size)).unwrap();
+    engine.send(Command::Rescan(dir.path().into())).unwrap();
+    engine.send(Command::SetSort(SortMode::NameDesc)).unwrap();
+    engine.send(Command::SetSort(SortMode::TimeDesc)).unwrap();
+    wait_for(&engine, |st| {
+        st.session() == epoch && st.siblings_known() && st.sort() == SortMode::TimeDesc
+    });
+    assert_eq!(engine.read_state().file_at(0).unwrap().name, "b.jpg");
+}

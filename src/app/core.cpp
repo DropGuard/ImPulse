@@ -52,7 +52,7 @@ Core::Core(const Deps &deps)
       // the member it points at outlives the reference's users.
       m_ownedPool(deps.pool ? nullptr : std::make_unique<WorkerPool>(workerPoolThreadCount())),
       m_pool(deps.pool ? *deps.pool : *m_ownedPool),
-      m_ownedBridge(deps.bridge ? nullptr : std::make_unique<EngineBridge>()),
+      m_ownedBridge(deps.bridge ? nullptr : std::make_unique<EngineBridge>(nullptr, EngineBridge::Metadata::OnDemand)),
       m_bridge(deps.bridge ? *deps.bridge : *m_ownedBridge), m_thumbnailer(m_pool),
       m_thumbPanelPresenter(m_thumbnailer), m_folderViewPresenter(m_thumbnailer) {
     loadTranslation();

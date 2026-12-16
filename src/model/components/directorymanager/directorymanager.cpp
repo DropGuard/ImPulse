@@ -316,6 +316,15 @@ bool DirectoryManager::cancelListed(qint64 token) {
 void DirectoryManager::onEngineOpenFailed(const QString &dirPath, int code) {
     if(m_requestedSession == 0 || dirPath != m_directoryPath)
         return;
+    if(m_requestedSession == m_appliedSession && m_sortingMode != m_appliedSort) {
+        // Reading deferred attributes can fail after a successful open. Keep
+        // its watcher and allow the user to retry the same sort.
+        qWarning() << "[DirectoryManager] sort failed:" << dirPath << "code" << code;
+        m_sortingMode = m_appliedSort;
+        m_bridge.setSort(EngineBridge::sortCode(m_appliedSort));
+        emit sortingChanged();
+        return;
+    }
     qWarning() << "[DirectoryManager] engine open failed:" << dirPath << "code" << code;
     m_requestedSession = 0;
     m_snapshotDirty = false;
@@ -325,21 +334,74 @@ void DirectoryManager::onEngineOpenFailed(const QString &dirPath, int code) {
     emit loadingFailed(dirPath);
 }
 
+std::vector<FSEntry> DirectoryManager::makeEntries(std::vector<EngineBridge::EngineEntry> rows) {
+    std::vector<FSEntry> entries;
+    entries.reserve(rows.size());
+    for(auto &row : rows) {
+        FSEntry entry(std::move(row.path), std::move(row.name), row.isDir);
+        entry.id = row.id;
+        entry.contentRevision = row.contentRevision;
+        entry.metadataKnown = row.metadataKnown;
+        if(row.metadataKnown) {
+            entry.size = row.size;
+            entry.mtimeMs = row.mtimeMs;
+            entry.modifyTime = fileTimeFromMs(row.mtimeMs);
+        }
+        entries.push_back(std::move(entry));
+    }
+    return entries;
+}
+
+ListingFileChanges DirectoryManager::changesBetween(const std::vector<FSEntry> &previousFiles,
+                                                    const std::vector<FSEntry> &currentFiles) {
+    ListingFileChanges changes;
+    QHash<quint64, int> oldIndices;
+    oldIndices.reserve(qsizetype(previousFiles.size()));
+    for(int index = 0; index < int(previousFiles.size()); ++index)
+        oldIndices.insert(previousFiles[index].id, index);
+    for(const auto &entry : currentFiles) {
+        const auto previous = oldIndices.find(entry.id);
+        if(previous == oldIndices.end()) {
+            changes.hasAdditions = true;
+            continue;
+        }
+        const int oldIndex = previous.value();
+        const auto &old = previousFiles[oldIndex];
+        if(old.path != entry.path)
+            changes.displaced.append(ListingFileChanges::Displacement{entry.id, old.path, entry.path, oldIndex});
+        if(old.contentRevision != entry.contentRevision)
+            changes.contentChanged.append(entry.path);
+        oldIndices.erase(previous);
+    }
+    for(const int oldIndex : std::as_const(oldIndices)) {
+        const auto &old = previousFiles[oldIndex];
+        changes.displaced.append(ListingFileChanges::Displacement{old.id, old.path, {}, oldIndex});
+    }
+    return changes;
+}
+
+QVector<DirectoryManager::PendingListed> DirectoryManager::takeDuePending(bool opened) {
+    QVector<PendingListed> due;
+    for(auto it = m_pendingOnListed.begin(); it != m_pendingOnListed.end();) {
+        const bool here = it->dir == m_directoryPath;
+        const bool ready = here && (it->siblings ? m_siblingsKnown : opened);
+        const bool dropped = !it->siblings && opened && !here;
+        if(ready)
+            due.append(std::move(*it));
+        if(ready || dropped)
+            it = m_pendingOnListed.erase(it);
+        else
+            ++it;
+    }
+    // one snapshot can carry both: the listing's actions run first
+    std::stable_partition(due.begin(), due.end(), [](const PendingListed &p) {
+        return !p.siblings;
+    });
+    return due;
+}
+
 void DirectoryManager::applySnapshot(EngineBridge::Snapshot snapshot) {
     auto timer = DirectoryTrace::timer();
-    const auto makeEntries = [](std::vector<EngineBridge::EngineEntry> rows) {
-        std::vector<FSEntry> entries;
-        entries.reserve(rows.size());
-        for(auto &row : rows) {
-            FSEntry entry(std::move(row.path), std::move(row.name), row.size, fileTimeFromMs(row.mtimeMs), row.isDir);
-            entry.id = row.id;
-            entry.contentRevision = row.contentRevision;
-            entry.mtimeMs = row.mtimeMs;
-            entries.push_back(std::move(entry));
-        }
-        return entries;
-    };
-
     const bool opened = snapshot.session != m_appliedSession;
     const auto sort = EngineBridge::sortingMode(snapshot.sort);
     const bool resorted = sort != m_appliedSort;
@@ -355,31 +417,7 @@ void DirectoryManager::applySnapshot(EngineBridge::Snapshot snapshot) {
     m_prevDir = std::move(snapshot.prevDir);
     m_nextDir = std::move(snapshot.nextDir);
 
-    ListingFileChanges changes;
-    if(!opened) {
-        QHash<quint64, int> oldIndices;
-        oldIndices.reserve(qsizetype(previousFiles.size()));
-        for(int index = 0; index < int(previousFiles.size()); ++index)
-            oldIndices.insert(previousFiles[index].id, index);
-        for(const auto &entry : m_fileEntryVec) {
-            const auto previous = oldIndices.find(entry.id);
-            if(previous == oldIndices.end()) {
-                changes.hasAdditions = true;
-                continue;
-            }
-            const int oldIndex = previous.value();
-            const auto &old = previousFiles[oldIndex];
-            if(old.path != entry.path)
-                changes.displaced.append(ListingFileChanges::Displacement{entry.id, old.path, entry.path, oldIndex});
-            if(old.contentRevision != entry.contentRevision)
-                changes.contentChanged.append(entry.path);
-            oldIndices.erase(previous);
-        }
-        for(const int oldIndex : std::as_const(oldIndices)) {
-            const auto &old = previousFiles[oldIndex];
-            changes.displaced.append(ListingFileChanges::Displacement{old.id, old.path, {}, oldIndex});
-        }
-    }
+    const ListingFileChanges changes = opened ? ListingFileChanges{} : changesBetween(previousFiles, m_fileEntryVec);
 
     const qint64 prepareMs = timer.isValid() ? timer.restart() : 0;
     emit listingChanged();
@@ -400,22 +438,7 @@ void DirectoryManager::applySnapshot(EngineBridge::Snapshot snapshot) {
     // What this snapshot makes due: listing actions on an open, neighbour
     // actions once the neighbours are in. A listing action armed for another
     // folder dies on the open, as before; everything else stays armed.
-    QVector<PendingListed> due;
-    for(auto it = m_pendingOnListed.begin(); it != m_pendingOnListed.end();) {
-        const bool here = it->dir == m_directoryPath;
-        const bool ready = here && (it->siblings ? m_siblingsKnown : opened);
-        const bool dropped = !it->siblings && opened && !here;
-        if(ready)
-            due.append(std::move(*it));
-        if(ready || dropped)
-            it = m_pendingOnListed.erase(it);
-        else
-            ++it;
-    }
-    // one snapshot can carry both: the listing's actions run first
-    std::stable_partition(due.begin(), due.end(), [](const PendingListed &p) {
-        return !p.siblings;
-    });
+    const auto due = takeDuePending(opened);
     for(const auto &pending : due) {
         // an action may open another folder, and what is left belongs to this one
         if(snapshot.session != m_requestedSession)

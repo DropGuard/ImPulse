@@ -13,6 +13,14 @@
 #include "utils/directorytrace.h"
 
 namespace {
+// Unknown metadata is one FFI sentinel; C++ rows carry an explicit flag and
+// zero the unused fields so no consumer can confuse the sentinel with a size.
+void setEntryMetadata(EngineBridge::EngineEntry &entry, quint64 size, qint64 mtimeMs, bool known) {
+    entry.metadataKnown = known;
+    entry.size = known ? size : 0;
+    entry.mtimeMs = known ? mtimeMs : 0;
+}
+
 void traceNotice(bool trace, const QElapsedTimer &openTimer, const qimgv_event &event,
                  const qimgv_listing_times &times) {
     if(trace)
@@ -69,9 +77,10 @@ void EngineBridge::notifyCb(void *user) noexcept {
     }
 }
 
-EngineBridge::EngineBridge(QObject *parent) : QObject(parent) {
+EngineBridge::EngineBridge(QObject *parent, Metadata metadata) : QObject(parent) {
     const QByteArray exts = settings ? extensionListFor(settings->supportedFormats()) : QByteArray();
-    m_engine.adopt(qimgv_engine_new(&EngineBridge::notifyCb, this, exts.isEmpty() ? nullptr : exts.constData()));
+    const auto create = metadata == Metadata::OnDemand ? qimgv_engine_new_for_navigation : qimgv_engine_new;
+    m_engine.adopt(create(&EngineBridge::notifyCb, this, exts.isEmpty() ? nullptr : exts.constData()));
     if(!m_engine) {
         const char *err = qimgv_last_error();
         qWarning() << "[EngineBridge] engine init failed:" << (err ? err : "unknown");
@@ -239,7 +248,8 @@ bool EngineBridge::exportListing(QByteArray &out, quint32 &fileCount, quint32 &d
 // Little-endian: u32 file_count, u32 dir_count, u64 session, u64 revision,
 // i32 applied_sort, u32 directory_len, directory bytes, then file_count +
 // dir_count records of u64 id, u64 content_revision, u64 size, i64 mtime_ms,
-// u32 name_len, u32 path_len, name bytes, path bytes (no NUL) — files first.
+// u32 has_metadata, u32 name_len, u32 path_len, name bytes, path bytes (no
+// NUL) — files first.
 // A record that does not fit is refused outright rather than yielding a
 // short listing: a prefix that decoded cleanly is indistinguishable, at the
 // call site, from a directory that genuinely has fewer entries.
@@ -308,19 +318,23 @@ bool EngineBridge::parseListing(const QByteArray &arena, Snapshot &out) {
     snapshot.siblingsKnown = siblingsKnown == 1;
     snapshot.prevDir = readString(prevLength);
     snapshot.nextDir = readString(nextLength);
-    if(quint64(files) + dirs > quint64(end - cursor) / 40)
+    if(quint64(files) + dirs > quint64(end - cursor) / 44)
         return false;
 
     auto readRows = [&](quint32 count, bool isDir, std::vector<EngineEntry> &rows) {
         rows.reserve(count);
         for(quint32 row = 0; row < count; ++row) {
-            if(end - cursor < 40)
+            if(end - cursor < 44)
                 return false;
             EngineEntry entry;
             entry.id = read64();
             entry.contentRevision = read64();
-            entry.size = read64();
-            entry.mtimeMs = static_cast<qint64>(read64());
+            const quint64 size = read64();
+            const qint64 mtimeMs = static_cast<qint64>(read64());
+            const quint32 hasMetadata = read32();
+            if(hasMetadata > 1)
+                return false;
+            setEntryMetadata(entry, size, mtimeMs, hasMetadata == 1);
             const quint32 nameLength = read32();
             const quint32 pathLength = read32();
             if(entry.id == 0 || quint64(nameLength) + pathLength > quint64(end - cursor))
@@ -365,8 +379,7 @@ bool EngineBridge::entryAt(int index, bool dirs, EngineEntry &out) const {
         return false;
     out.name = QString::fromUtf8(name);
     out.path = QString::fromUtf8(path);
-    out.size = meta.size;
-    out.mtimeMs = meta.mtime_ms;
+    setEntryMetadata(out, meta.size, meta.mtime_ms, meta.has_metadata != 0);
     out.isDir = meta.is_dir != 0;
     return true;
 }

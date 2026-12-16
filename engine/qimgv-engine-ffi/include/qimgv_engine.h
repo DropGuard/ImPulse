@@ -86,6 +86,7 @@ typedef struct qimgv_entry_meta {
     uint64_t size;
     int64_t mtime_ms; /* ms since Unix epoch */
     int is_dir;
+    int has_metadata; /* 1 when size/mtime are available; 0 when deferred */
 } qimgv_entry_meta;
 
 typedef struct qimgv_event {
@@ -141,8 +142,8 @@ typedef void (*QimgvLogSink)(uint8_t level, const uint8_t *target, size_t target
                              size_t message_len);
 /* PNG metadata callback. key/value are borrowed byte spans valid only during
  * the callback; they are not NUL terminated. Malformed chunks are skipped. */
-typedef void (*qimgv_png_text_fn)(void *user, const uint8_t *key, size_t key_len,
-                                  const uint8_t *value, size_t value_len);
+typedef void (*qimgv_png_text_fn)(void *user, const uint8_t *key, size_t key_len, const uint8_t *value,
+                                  size_t value_len);
 
 /* Compile-time layout pinning. These five structs cross by value, so their
  * layout IS the ABI — and unlike a symbol name, a layout mismatch does not fail
@@ -166,6 +167,7 @@ QIMGV_PIN("qimgv_entry_meta", sizeof(qimgv_entry_meta) == 24);
 QIMGV_PIN("qimgv_entry_meta.size", offsetof(qimgv_entry_meta, size) == 0);
 QIMGV_PIN("qimgv_entry_meta.mtime_ms", offsetof(qimgv_entry_meta, mtime_ms) == 8);
 QIMGV_PIN("qimgv_entry_meta.is_dir", offsetof(qimgv_entry_meta, is_dir) == 16);
+QIMGV_PIN("qimgv_entry_meta.has_metadata", offsetof(qimgv_entry_meta, has_metadata) == 20);
 
 /* (int,int,u64,u64,u64) */
 QIMGV_PIN("qimgv_event", sizeof(qimgv_event) == 32);
@@ -208,6 +210,13 @@ int32_t qimgv_engine_install_log_sink(QimgvLogSink sink);
 /* `formats_extensions_utf8`: '\n'-joined extension whitelist ("jpg\npng") or
  * NULL to accept everything. Sourced from Settings::supportedFormats(). */
 qimgv_engine *qimgv_engine_new(qimgv_notify_fn notify, void *user, const char *formats_extensions_utf8);
+/* Same lifetime and arguments. Name-ordered listings can defer regular file
+ * attributes. For entry_at, has_metadata reports whether size and mtime_ms are
+ * available; export_listing rows carry the same explicit flag. QIMGV_UNKNOWN_SIZE
+ * is the wire sentinel written into size when metadata is unavailable.
+ * Size/time orders are complete. */
+#define QIMGV_UNKNOWN_SIZE UINT64_MAX
+qimgv_engine *qimgv_engine_new_for_navigation(qimgv_notify_fn notify, void *user, const char *formats_extensions_utf8);
 /* Destroys the engine; NULL tolerated. Panics are contained (see qimgv_last_error). */
 void qimgv_engine_free(qimgv_engine *engine);
 
@@ -293,8 +302,8 @@ int qimgv_engine_probe_bytes(const uint8_t *data, size_t len, qimgv_probe_result
  * height * 4 initialized bytes, tightly packed, opaque or premultiplied.
  * The caller lends src for reading and dst for exclusive writing for this
  * call only. Buffers must be disjoint. Use dst only on QIMGV_OK. */
-int qimgv_engine_resample(const uint8_t *src, size_t src_len, uint32_t width, uint32_t height,
-                          uint8_t *dst, size_t dst_len, uint32_t dst_width, uint32_t dst_height);
+int qimgv_engine_resample(const uint8_t *src, size_t src_len, uint32_t width, uint32_t height, uint8_t *dst,
+                          size_t dst_len, uint32_t dst_width, uint32_t dst_height);
 
 /* Stateless, worker-safe in-place unsharp mask. The caller lends a valid,
  * readable and writable span containing exactly width * height * 4 tightly
@@ -307,15 +316,14 @@ int qimgv_engine_sharpen(uint8_t *pixels, size_t len, uint32_t width, uint32_t h
  * image is a successful empty result; only an unreadable path returns IO.
  * The callback owns no memory, must not throw/unwind, and returns synchronously. */
 int qimgv_png_text_keys(const char *path_utf8, qimgv_png_text_fn callback, void *user);
-
 /* Stateless worker-safe displacement. Use qimgv_file_displace_operation.
  * Backup ignores destination. QIMGV_OK means the callback ran;
  * its code is FileOpResult's stable code (0 success, 2 directory refusal,
  * 5 missing source, 10 platform failure). Borrowed byte spans last only during
  * the callback; it must not throw/unwind. No result-resize retry can repeat an
  * operation. Backup names and recovery are owned by Rust. */
-typedef void (*qimgv_file_result_fn)(void *user, int code, int native_error,
-    const uint8_t *detail, size_t detail_len, const uint8_t *path, size_t path_len, int source_removed);
+typedef void (*qimgv_file_result_fn)(void *user, int code, int native_error, const uint8_t *detail, size_t detail_len,
+                                     const uint8_t *path, size_t path_len, int source_removed);
 /* Stable FileOpResult code table shared by the Rust transaction and Qt UI. */
 enum qimgv_file_result_code {
     QIMGV_FILE_RESULT_SUCCESS = 0,
@@ -336,7 +344,7 @@ enum qimgv_file_displace_operation {
     QIMGV_FILE_DISPLACE_RESTORE = 2
 };
 int qimgv_file_displace(int operation, const char *source_utf8, const char *destination_utf8,
-    qimgv_file_result_fn callback, void *user);
+                        qimgv_file_result_fn callback, void *user);
 /* One-entry transaction using qimgv_file_transfer_operation. Directory trees
  * are planned by the caller. */
 enum qimgv_file_transfer_operation {
@@ -345,11 +353,11 @@ enum qimgv_file_transfer_operation {
     QIMGV_FILE_TRANSFER_RENAME = 2
 };
 int qimgv_file_transfer(const char *source_utf8, const char *destination_utf8, int operation, int overwrite,
-    qimgv_file_result_fn callback, void *user);
+                        qimgv_file_result_fn callback, void *user);
 
 /* Restore entry timestamps without following symlinks. Signed Unix milliseconds. */
 int qimgv_file_restore_timestamps(const char *path_utf8, int64_t modified_ms, int64_t accessed_ms,
-    qimgv_file_result_fn callback, void *user);
+                                  qimgv_file_result_fn callback, void *user);
 
 /* Name order, as the engine sorts listings: <0, 0 or >0 like strcmp.
  * sort_mode must be QIMGV_SORT_NAME or QIMGV_SORT_NAME_DESC (the size and time

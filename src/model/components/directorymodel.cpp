@@ -493,7 +493,10 @@ DirectoryModel::EntryRef DirectoryModel::entryRefAt(const QString &path) const {
 
 DocumentInput::MirrorSnapshot DirectoryModel::mirrorAt(const QString &path) const {
     const auto &entry = m_dirManager.fileEntryAt(m_dirManager.indexOfFile(path));
-    return {{m_directoryEpoch, entry.id}, entry.contentRevision, entry.mtimeMs, static_cast<qint64>(entry.size)};
+    DocumentInput::MirrorSnapshot snapshot{{m_directoryEpoch, entry.id}, entry.contentRevision, std::nullopt};
+    if(entry.metadataKnown)
+        snapshot.metadata = DocumentInput::MirrorMetadata{entry.mtimeMs, static_cast<qint64>(entry.size)};
+    return snapshot;
 }
 
 DocumentInput::DraftSnapshot DirectoryModel::draftAt(const QString &path) const {
