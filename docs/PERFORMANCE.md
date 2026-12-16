@@ -195,10 +195,9 @@ confirms that this RGB input already decodes directly to RGB32. Its public
 options provide neither native scaled PNG decoding nor a selectable output
 format. The [data-loading implementation](https://github.com/qt/qtbase/blob/v6.10.2/src/gui/image/qimage.cpp)
 also delegates to `QImageReader`. Changing PNG quality affects writing, and
-post-decode scaling cannot remove the existing reader work. An alternative
-decoder was not introduced or benchmarked. At the time, the OpenCV adapter linked
-core/imgproc for scaling, and this synthetic RGB workload was insufficient
-grounds for expanding decoder dependencies or changing PNG semantics.
+post-decode scaling cannot remove the existing reader work. The initial Qt API
+investigation did not compare an alternate decoder. That follow-up is now
+recorded below.
 
 The outcome is an evidenced decision to retain the production path. There is
 no application speedup to report, and the navigation baseline's command
@@ -214,6 +213,75 @@ no failures. Targeted combined Clazy/clang-tidy and cppcheck feedback for the
 four changed C++ translation units was clean; this was not a whole-tree static
 analysis gate. Traces and baselines use offscreen delivery and make no claim
 about compositor presentation latency.
+
+### Alternate decoder probe
+
+A standalone probe compared Qt `QImageReader`, Rust `png` 0.18.1 and libspng
+0.7.3. The primary comparison used the exact corrected 6000×4000 RGB fixture
+above, nine fresh processes per path, and one measured decode per process after
+a warmup. Process order alternated between paths. Timings include decoder work
+and creation of the display `QImage`.
+
+| Path | Combined median | Peak process RSS median | Result pixels |
+| --- | ---: | ---: | --- |
+| Qt `QImageReader` | 169.07 ms | 109.23 MiB | baseline |
+| Rust `png` plus separate output and `QImage` construction | 66.08 ms | 177.86 MiB | byte-identical |
+| Rust `png` writing converted rows directly into preallocated `QImage` | 54.10 ms | 109.77 MiB | byte-identical |
+
+The direct-output Rust path was about 3.13× faster than Qt on this RGB fixture.
+Its peak RSS was within 0.55 MiB of Qt. The separate-output Rust path remained
+about 2.56× faster and used about 68.6 MiB more peak RSS. These are fresh
+process medians from nine interleaved runs per path, with one warmup sample and
+one measured inner sample per process. QImage allocation is included in the
+direct-output timing. All measured paths produced the same final pixel hash.
+
+The buffered end-to-end `QImage` probe matched pixel hashes for generated RGB,
+RGBA, grayscale, indexed-palette, 16-bit grayscale and Adam7-interlaced RGB
+files. The direct-output path matched pixel hashes, DPI and color-space validity
+for RGB, RGBA, grayscale, indexed palette and a valid sRGB ICC profile sample.
+It currently handles non-interlaced 8-bit input. The 16-bit mismatch from the
+previous probe was caused by requesting alpha expansion, which changed the
+Rust decoder output to grayscale-alpha, then misinterpreting it as one-channel
+16-bit data. Removing that unnecessary transformation restored Qt pixel
+equality on both generated 16-bit fixtures.
+
+Both Qt and Rust `png` rejected the tested truncated IDAT and corrupted IDAT
+CRC. Rust `png` skips ancillary chunks with bad CRC by default. Qt behavior for
+corrupt ancillary chunks was not tested. EXIF orientation, APNG behavior, the
+range of ICC profiles and representative photo corpora remain untested. The
+probe does not measure GUI navigation or presentation.
+
+The retained standalone decoder-only experiment also compared `zune-png` and
+found the combined decode and explicit byte-layout conversion slower than the
+`png` crate. libspng 0.7.3 decoding to RGBA8 was about 115 ms on the same input.
+Details, source identity and limitations are in
+[png-decoder-investigation.json](performance/png-decoder-investigation.json).
+The reproducible probes are under
+[png-rust-probe](performance/png-rust-probe/Cargo.toml) and
+[png-spng-probe.c](performance/png-spng-probe.c).
+
+The production static PNG path uses Rust `png` direct decoding when Qt reports
+the output layout as RGB32, ARGB32, Grayscale8 or Indexed8. Rows are written
+directly into the destination `QImage` with straight alpha (matching Qt's
+QImage formats), using Qt's default 3937 dots-per-meter when the file has no
+metric `pHYs` chunk. Non-interlaced images decode row-by-row; Adam7 images use
+the crate's complete-frame output before conversion. Qt still reads the PNG
+header for layout and animation classification. Text and supported sRGB/ICC
+metadata are carried into the result, and EXIF orientation remains applied by
+the existing image pipeline.
+
+PNG layouts outside that contract (16-bit Grayscale16/RGBX64/RGBA64, monochrome,
+grayscale with tRNS, and any header/layout mismatch) fall back to the Qt
+`QImageReader` pixel path at the `ImageStatic::loadGeneric` boundary, preserving
+source precision and format. Production regressions pin RGB32, straight ARGB32,
+Grayscale8, odd-width Indexed8 and the 16-bit Qt fallback.
+
+The application benchmark ran once on the same corrected 6000×4000 fixture
+and reported 95.82 ms open-to-first-delivery with 66.97 MiB peak process RSS.
+That single end-to-end sample includes startup, listing and delivery, so it is
+not directly comparable to the isolated decoder timing above. The full Linux
+gate passed after the replacement; a repeated application benchmark remains
+pending.
 
 ## Historical baseline (legacy PNG encoding)
 

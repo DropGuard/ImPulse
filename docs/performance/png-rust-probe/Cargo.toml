@@ -1,0 +1,21 @@
+[package]
+name = "png-rust-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+png = "0.18.1"
+serde_json = "1"
+sha2 = "0.10"
+zune-core = "0.5.4"
+zune-png = "0.5.2"
+
+[[bin]]
+name = "png-rust-probe"
+path = "src/main.rs"

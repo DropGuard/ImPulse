@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "recorded_utc": "2026-12-16",
+  "status": "production_png_decoder_replaced_linux_gate_passed_with_qt_fallback_for_unsupported_layouts",
+  "scope": "Standalone performance probes plus production static PNG decoder replacement. Production uses Rust png direct decoding for Qt RGB32/ARGB32/Grayscale8/Indexed8 layouts and falls back to Qt QImageReader for other layouts (including 16-bit and monochrome).",
+  "fixture": {
+    "path": "corrected-large-linux-001/images/img000015.png",
+    "sha256": "d71b2784f78d9fa3e463014526965f5290a88cb73016c61e2839f76d8e3b60a1",
+    "bytes": 603161,
+    "width": 6000,
+    "height": 4000,
+    "format": "8-bit RGB, non-interlaced"
+  },
+  "environment": {
+    "platform": "Linux x86_64",
+    "cpu": "Intel Core i7-10700KF",
+    "rust": "1.99.1",
+    "qt": "6.10.2",
+    "optimization": "Release / -O3",
+    "warmup_samples_excluded": 1,
+    "samples_per_variant": 29,
+    "variant_order": "alternated each repeat"
+  },
+  "results": {
+    "qt_qimage_reader": {
+      "fresh_process_combined_ms_median": 176.73,
+      "fresh_process_peak_rss_mib_median": 109.27,
+      "source": "6 fresh processes, 5 measured inner repetitions after first sample"
+    },
+    "png_rust": {
+      "fresh_process_combined_ms_median": 69.30,
+      "fresh_process_peak_rss_mib_median": 177.85,
+      "fresh_process_decode_ms_median": 38.22,
+      "fresh_process_qimage_construction_ms_median": 30.96,
+      "inner_combined_ms_median": 69.60,
+      "inner_pixel_sha256": "e6fabcaf0f5ee2b01a7e2897758a13806be775819d503544415be3531388f610",
+      "inner_hash_matches_qt": true,
+      "note": "Fresh-process speedup is about 2.55x and peak RSS is about 68.6 MiB higher on this RGB fixture."
+    },
+    "png_rust_direct_qimage": {
+      "fresh_process_combined_ms_median": 54.10,
+      "fresh_process_peak_rss_mib_median": 109.77,
+      "source": "9 interleaved fresh processes per method, 1 measured inner repetition after 1 warmup repetition",
+      "includes_qimage_allocation": true,
+      "pixel_sha256": "e6fabcaf0f5ee2b01a7e2897758a13806be775819d503544415be3531388f610",
+      "hash_matches_qt": true,
+      "note": "About 3.13x faster than Qt QImageReader on this fixture, with peak RSS within 0.55 MiB of Qt."
+    },
+    "production_application": {
+      "same_image_hash": "d71b2784f78d9fa3e463014526965f5290a88cb73016c61e2839f76d8e3b60a1",
+      "scenario": "open",
+      "open_to_first_delivery_ms": 95.82,
+      "peak_process_rss_mib": 66.97,
+      "source": "single application benchmark sample, 6000x4000 fixture. Not directly comparable to the isolated Qt QImageReader timing because it includes listing, startup and delivery boundaries."
+    },
+    "libspng_rgba8": {
+      "decode_ms_median": 115.16,
+      "decode_ms_p95": 119.30,
+      "output_bytes": 96000000,
+      "checksum_consistent": true,
+      "source_revision": "v0.7.3"
+    }
+  },
+  "synthetic_corpus": {
+    "generated_from": "deterministic 1024x768 pixel pattern",
+    "files_checked_end_to_end": [
+      "rgb.png",
+      "rgba.png",
+      "gray.png",
+      "palette.png",
+      "metadata.png",
+      "adam7.png",
+      "gray16-gradient.png",
+      "icc-sRGB.png"
+    ],
+    "pixel_layout": "The buffered Rust png path matched Qt QImage pixels for 16-bit grayscale and Adam7-interlaced RGB. The direct-to-QImage path matched Qt pixel hashes, DPI and color-space validity for non-interlaced 8-bit RGB, RGBA, grayscale, indexed palette and valid sRGB ICC fixtures."
+  },
+  "limitations": [
+    "Single large RGB image plus small generated format fixtures do not represent a general photo corpus.",
+    "QImage construction was measured for the large RGB fixture, but not the GUI or end-to-end navigation path.",
+    "The buffered Rust candidate's fresh-process peak RSS was about 68.6 MiB higher on the RGB fixture because decoder and QImage buffers overlap during conversion. Direct output avoids that extra full-frame buffer on supported non-interlaced 8-bit inputs.",
+    "The production direct path handles 8-bit RGB, RGBA, grayscale, grayscale-alpha and indexed layouts; 16-bit formats, monochrome, grayscale-with-tRNS and layout mismatches fall back to Qt QImageReader so precision and output format are preserved.",
+    "Adam7 currently uses png crate's complete-frame buffer before conversion, so its memory and speed have not been measured.",
+    "Small generated fixtures do not cover the range of ICC profiles, EXIF orientation, APNG policy, or real photo corpora.",
+    "Qt and Rust png both reject the tested truncated IDAT and corrupted IDAT CRC. Rust png skips ancillary chunks with bad CRC by default. The probe does not test Qt's behavior for corrupt ancillary chunks.",
+    "The libspng experiment decodes directly to RGBA8 and does not yet include a matched interleaved run or broader format corpus.",
+    "No Windows measurements were run."
+  ],
+  "commands": {
+    "rust_probe": "cargo run --release --manifest-path docs/performance/png-rust-probe/Cargo.toml -- /path/to/image.png 30",
+    "qimage_probe": "Build docs/performance/png-rust-probe/qimage-bench.cpp against Qt6Core and Qt6Gui, then run /usr/bin/time -f RSS_MIB=%M qimage-bench rust_png_direct /path/to/image.png 2 /path/to/libpng_rust_probe.so",
+    "rust_lints": "cargo fmt --manifest-path docs/performance/png-rust-probe/Cargo.toml -- --check && cargo clippy --release --manifest-path docs/performance/png-rust-probe/Cargo.toml -- -D warnings"
+  }
+}
