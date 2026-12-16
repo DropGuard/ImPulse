@@ -166,6 +166,30 @@ jobs:
           cmake --preset miri
           ctest --preset miri -R '^MIRI$'
 
+  fuzz:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "nightly-2026-11-05"
+          components: rust-src
+      - name: system deps (fuzz harness build)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential ninja-build cmake file python3-venv \
+            qt6-base-dev qt6-tools-dev libqt6svg6-dev libgl1-mesa-dev libxkbcommon-dev \
+            libexiv2-dev libmpv-dev libgtest-dev libgmock-dev \
+            clang-format-21
+          sudo apt-get install -y --no-install-recommends clang-21 libclang-rt-21-dev llvm-21
+          sudo ln -sf /usr/bin/clang-format-21 /usr/local/bin/clang-format
+      - name: install cargo-fuzz
+        run: cargo install cargo-fuzz --locked --version 0.13.2
+      - name: run bounded fuzz targets
+        run: python3 scripts/fuzz.py --seconds 60
+
   appimage:
     # Build against 22.04; real desktop checks still decide platform support.
     needs: [version, build-test]

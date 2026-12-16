@@ -43,6 +43,7 @@ if(UNIX)
 endif()
 
 set(QIMGV_SANITIZERS "" CACHE STRING "sanitizers: address,undefined (empty = normal build)")
+option(QIMGV_BUILD_FUZZERS "Build libFuzzer C++ harnesses (Clang + sanitizer configure)" OFF)
 if(QIMGV_SANITIZERS AND NOT QIMGV_SANITIZERS STREQUAL "address,undefined")
     message(FATAL_ERROR "Unsupported QIMGV_SANITIZERS='${QIMGV_SANITIZERS}'; supported value: address,undefined")
 endif()
@@ -145,6 +146,11 @@ add_library(qimgv_sanitizers INTERFACE)
 if(QIMGV_SANITIZERS)
     target_compile_options(qimgv_sanitizers INTERFACE -fno-omit-frame-pointer -fsanitize=${QIMGV_SANITIZERS} -fno-sanitize-recover=all)
     target_link_options(qimgv_sanitizers INTERFACE -fsanitize=${QIMGV_SANITIZERS})
+endif()
+if(QIMGV_BUILD_FUZZERS)
+    # Fuzzer executables supply the runtime; the production archives they link
+    # need coverage counters so libFuzzer can guide mutations through them.
+    target_compile_options(qimgv_sanitizers INTERFACE -fsanitize=fuzzer-no-link)
 endif()
 
 if(QIMGV_SANITIZERS MATCHES "address")
