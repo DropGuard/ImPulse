@@ -36,6 +36,14 @@ pub const QIMGV_ERR_TRUNCATED: c_int = 6;
 pub const QIMGV_ERR_BAD_SORT: c_int = 7;
 pub const QIMGV_ERR_BAD_UTF8: c_int = 8;
 
+pub type QimgvLogSink = extern "C" fn(
+    level: u8,
+    target: *const u8,
+    target_len: usize,
+    message: *const u8,
+    message_len: usize,
+);
+
 /// PNG metadata callback. Pointers are borrowed until the callback returns;
 /// neither string is NUL terminated, so embedded NUL bytes remain lossless.
 pub type QimgvPngTextFn = extern "C" fn(
@@ -318,6 +326,25 @@ fn mtime_ms(t: &SystemTime) -> i64 {
 
 // --- lifecycle --------------------------------------------------------------
 
+#[unsafe(no_mangle)]
+pub extern "C" fn qimgv_engine_install_log_sink(sink: Option<QimgvLogSink>) -> i32 {
+    let Some(sink) = sink else { return 0 };
+    catch_unwind(|| {
+        i32::from(qimgv_engine::install_log_sink(
+            move |level, target, message| {
+                sink(
+                    level as u8,
+                    target.as_ptr(),
+                    target.len(),
+                    message.as_ptr(),
+                    message.len(),
+                );
+            },
+        ))
+    })
+    .unwrap_or(0)
+}
+
 /// `formats_extensions_utf8`: '\n'-joined extension whitelist (e.g. "jpg\npng"),
 /// or NULL for "accept everything". Sourced from Settings::supportedFormats().
 #[unsafe(no_mangle)]
@@ -552,12 +579,13 @@ fn count(engine: *mut QimgvEngine, dirs: bool) -> c_int {
     }
     let r = catch_unwind(AssertUnwindSafe(|| {
         with_engine(engine, |e| {
-            let st = e.read_state();
-            (if dirs {
-                st.dir_count()
-            } else {
-                st.file_count()
-            }) as c_int
+            e.with_read_state(|st| {
+                (if dirs {
+                    st.dir_count()
+                } else {
+                    st.file_count()
+                }) as c_int
+            })
         })
     }));
     match r {
@@ -601,29 +629,30 @@ fn entry_at(
     }
     let r = catch_unwind(AssertUnwindSafe(|| {
         with_engine(engine, |e| {
-            let st = e.read_state();
-            let entry = if dirs {
-                st.dir_at(index as usize)
-            } else {
-                st.file_at(index as usize)
-            };
-            let Some(entry) = entry else {
-                return Err(QIMGV_ERR_EMPTY);
-            };
-            write_str(name_buf, name_cap, &entry.name)?;
-            write_str(path_buf, path_cap, &entry.path)?;
-            // SAFETY: `out` was checked non-null at the top of entry_at; the
-            // caller guarantees it is valid and writable for one
-            // QimgvEntryMeta (a plain repr(C) struct of Copy fields, so the
-            // assignment drops nothing).
-            unsafe {
-                *out = QimgvEntryMeta {
-                    size: entry.size,
-                    mtime_ms: mtime_ms(&entry.mtime),
-                    is_dir: if dirs { 1 } else { 0 },
+            e.with_read_state(|st| {
+                let entry = if dirs {
+                    st.dir_at(index as usize)
+                } else {
+                    st.file_at(index as usize)
                 };
-            }
-            Ok(QIMGV_OK)
+                let Some(entry) = entry else {
+                    return Err(QIMGV_ERR_EMPTY);
+                };
+                write_str(name_buf, name_cap, &entry.name)?;
+                write_str(path_buf, path_cap, &entry.path)?;
+                // SAFETY: `out` was checked non-null at the top of entry_at; the
+                // caller guarantees it is valid and writable for one
+                // QimgvEntryMeta (a plain repr(C) struct of Copy fields, so the
+                // assignment drops nothing).
+                unsafe {
+                    *out = QimgvEntryMeta {
+                        size: entry.size,
+                        mtime_ms: mtime_ms(&entry.mtime),
+                        is_dir: if dirs { 1 } else { 0 },
+                    };
+                }
+                Ok(QIMGV_OK)
+            })
         })
     }));
     match r {

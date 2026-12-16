@@ -1,5 +1,7 @@
+#include "components/directorymanager/enginebridge.h"
 #include "utils/filelog.h"
 #include <QCoreApplication>
+#include <QTimer>
 #include <thread>
 #include <vector>
 
@@ -12,6 +14,15 @@ int main(int argc, char **argv) {
     const auto directory = app.arguments().at(1);
     if(!FileLog::install(directory) || !FileLog::install(directory))
         return 2;
+    if(!EngineBridge::installLogSink(FileLog::rustSink()))
+        return 5;
+    EngineBridge engine;
+    QObject::connect(&engine, &EngineBridge::dirListed, &app, &QCoreApplication::quit);
+    QTimer::singleShot(5000, &app, [] {
+        QCoreApplication::exit(3);
+    });
+    if(!engine.openDir(directory, 0, false))
+        return 4;
     std::vector<std::thread> writers;
     for(int worker = 0; worker < 4; ++worker) {
         writers.emplace_back([worker] {
@@ -21,5 +32,5 @@ int main(int argc, char **argv) {
     }
     for(auto &writer : writers)
         writer.join();
-    return 0;
+    return app.exec();
 }

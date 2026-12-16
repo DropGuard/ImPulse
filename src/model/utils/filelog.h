@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <string_view>
 #include <QString>
 #include <QtGlobal>
 
@@ -9,7 +11,12 @@ namespace FileLog {
 // Prune old application log parts at startup, before creating the new session.
 void pruneOldSessions(const QString &dir, int keep);
 
-// Qt-to-spdlog adapter. Open before sharing with writers; spdlog owns write,
+// Callback shape matching the engine's process-lifetime Rust log sink.
+using RustLogSink = void (*)(std::uint8_t, const std::uint8_t *, std::size_t, const std::uint8_t *,
+                             std::size_t) noexcept;
+RustLogSink rustSink() noexcept;
+
+// Shared Qt and Rust sink. Open before sharing with writers; spdlog owns write,
 // flush and rotation synchronization. Retain the newest bounded session tail.
 class SessionLog {
   public:
@@ -20,14 +27,17 @@ class SessionLog {
     bool open(const QString &basePath);
     const QString &lastError() const;
     void write(QtMsgType type, const QString &message, const char *category = "default");
+    void writeRust(std::uint8_t severity, std::string_view target, std::string_view message);
 
   private:
     struct Impl;
     std::unique_ptr<Impl> m_impl;
 };
 
-// Startup-only and idempotent. Qt keeps its category filters and console outlet.
-// The process-lifetime sink also accepts late static-destructor messages.
+// Startup-only and idempotent. Opens the session log and installs the Qt
+// handler; the composition root must separately install rustSink() with the
+// engine before the first Rust engine starts. The process-lifetime sink also
+// accepts late static-destructor messages.
 bool install(const QString &dir);
 
 } // namespace FileLog

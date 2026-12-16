@@ -24,6 +24,7 @@ pub mod watcher;
 pub use engine::{Command, Engine, EngineConfig, Event, Notify, WatchChangeKind};
 pub use error::EngineError;
 pub use filter::NameFilter;
+pub use logging::install_log_sink;
 pub use meta::{ImageFormat, MetaInfo};
 pub use model::{DirectoryState, EntryData};
 pub use sort::{SortMode, natural, sort_key};

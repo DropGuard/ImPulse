@@ -6,6 +6,8 @@
 
 #include "settings.h" // SortingMode
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -67,6 +69,12 @@ class EngineHandle {
 class EngineBridge : public QObject {
     Q_OBJECT
   public:
+    // Install once before the first engine starts. The process-wide sink borrows
+    // UTF-8 target and message bytes only for the duration of each worker call.
+    using LogSink = void (*)(std::uint8_t, const std::uint8_t *, std::size_t, const std::uint8_t *,
+                             std::size_t) noexcept;
+    [[nodiscard]] static bool installLogSink(LogSink sink) noexcept;
+
     struct EngineEntry {
         QString name, path;
         quint64 size = 0;

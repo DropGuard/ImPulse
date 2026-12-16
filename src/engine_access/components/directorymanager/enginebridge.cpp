@@ -11,6 +11,10 @@
 #include "qimgv_engine.h"
 #include "settings.h"
 
+bool EngineBridge::installLogSink(LogSink sink) noexcept {
+    return qimgv_engine_install_log_sink(sink) == 1;
+}
+
 QByteArray EngineBridge::extensionListFor(const QList<QByteArray> &formats) {
     // the '\n'-joined extension whitelist for the engine, sourced from the
     // deployed QImageReader plugins — the same list

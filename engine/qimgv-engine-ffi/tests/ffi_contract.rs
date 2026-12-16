@@ -14,10 +14,26 @@
 #![allow(clippy::undocumented_unsafe_blocks)]
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use qimgv_engine_ffi::*;
+
+type LogRecord = (u8, Vec<u8>, Vec<u8>);
+static LOG_RECORDS: Mutex<Vec<LogRecord>> = Mutex::new(Vec::new());
+
+extern "C" fn collect_log(
+    level: u8,
+    target: *const u8,
+    target_len: usize,
+    message: *const u8,
+    message_len: usize,
+) {
+    let target = unsafe { std::slice::from_raw_parts(target, target_len) }.to_vec();
+    let message = unsafe { std::slice::from_raw_parts(message, message_len) }.to_vec();
+    LOG_RECORDS.lock().unwrap().push((level, target, message));
+}
 
 #[derive(Default)]
 struct FileResult {
@@ -173,6 +189,51 @@ fn argument_validation_and_last_error() {
         assert!(!qimgv_last_error().is_null());
         qimgv_engine_free(engine);
     }
+}
+
+#[test]
+fn log_sink_registration_rejects_null_and_is_process_global() {
+    if std::env::var_os("QIMGV_FFI_LOG_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "log_sink_registration_rejects_null_and_is_process_global",
+                "--nocapture",
+            ])
+            .env("QIMGV_FFI_LOG_CHILD", "1")
+            .env("QIMGV_RUST_LOG", "warn,qimgv_engine::scan=debug")
+            .env("RUST_BACKTRACE", "0")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        return;
+    }
+    assert_eq!(qimgv_engine_install_log_sink(None), 0);
+    assert_eq!(qimgv_engine_install_log_sink(Some(collect_log)), 1);
+    assert_eq!(qimgv_engine_install_log_sink(Some(collect_log)), 0);
+    let dir = tempfile::tempdir().unwrap();
+    let path = CString::new(dir.path().to_str().unwrap()).unwrap();
+    let engine = new_engine(None, false, &AtomicBool::new(false));
+    assert!(!engine.is_null());
+    assert_eq!(
+        unsafe { qimgv_engine_open(engine, path.as_ptr(), 0, std::ptr::null_mut()) },
+        QIMGV_OK
+    );
+    let event = take_event(engine, Duration::from_secs(5)).unwrap();
+    unsafe { qimgv_engine_free(engine) };
+    assert_eq!(event.0, QIMGV_EVENT_DIR_LISTED);
+    let _ = std::panic::catch_unwind(|| panic!("borrowed UTF-8\0目录"));
+    let records = LOG_RECORDS.lock().unwrap().clone();
+    assert!(records.iter().any(|(level, target, message)| {
+        *level == 4 && target == b"qimgv_engine::scan" && message.starts_with(b"scan installed")
+    }));
+    let panics: Vec<_> = records
+        .iter()
+        .filter(|(_, target, _)| target == b"qimgv_engine::panic")
+        .collect();
+    assert_eq!(panics.len(), 1);
+    assert_eq!(panics[0].0, 1);
+    assert!(panics[0].2.ends_with("borrowed UTF-8\0目录".as_bytes()));
 }
 
 #[test]

@@ -10,6 +10,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 
 use crate::error::EngineError;
 use crate::filter::NameFilter;
+use crate::logging::DeferPanic;
 use crate::model::DirectoryState;
 use crate::protocol::{ScanJob, WatchCmd, WatchMessage};
 use crate::scan::ScanOptions;
@@ -173,6 +174,12 @@ impl ListingRequest {
     fn rescan(&mut self, next: &mut u64) -> ScanJob {
         *next += 1;
         self.dispatch = *next;
+        log::debug!(target: "qimgv_engine::scan",
+            "scan requested epoch={} dispatch={} dir={}",
+            self.epoch,
+            self.dispatch,
+            self.dir.display()
+        );
         ScanJob {
             epoch: self.epoch,
             dispatch: self.dispatch,
@@ -210,6 +217,10 @@ impl Engine {
     /// workers exit; watcher is joined explicitly).
     pub fn spawn(cfg: EngineConfig, notify: Notify) -> Engine {
         crate::logging::install();
+        log::debug!(
+            "engine starting navigation=false sort={:?}",
+            cfg.initial_sort
+        );
         let (cmd_tx, cmd_rx) = unbounded();
         let (ev_tx, ev_rx) = unbounded::<Event>();
         let state = Arc::new(RwLock::new(DirectoryState::new(cfg.initial_sort)));
@@ -264,6 +275,7 @@ impl Engine {
                                             (dir, Some(file))
                                         }
                                         Err(err) => {
+                                            log::warn!("open failed epoch={e}: {err}");
                                             let _ = ev_tx.send(Event::OpenFailed {
                                                 dir: target,
                                                 error: Arc::new(err),
@@ -325,6 +337,7 @@ impl Engine {
                                 Ok(Command::SetSort(mode)) => {
                                     requested_sort = mode;
                                     let applied = {
+                                        let _defer = DeferPanic::before_lock();
                                         let mut st = state_write(&state);
                                         if matches!(&listing, Some(req) if req.epoch == st.session()) && st.resort(mode) {
                                             st.dir().map(|dir| (dir.to_owned(), st.session(), st.revision()))
@@ -363,15 +376,15 @@ impl Engine {
                                         // this install must report
                                         let named = listing.as_ref().and_then(|r| r.named.clone());
                                         let applied_revision = {
+                                            let _defer = DeferPanic::before_lock();
                                             let mut st = state_write(&state);
                                             st.install(done.epoch, dir.clone(), requested_sort, named, out.files, out.dirs);
                                             st.revision()
                                         };
-                                        eprintln!(
-                                            "[engine] scan {} ms + insert/sort {} ms ({} entries, off UI thread)",
-                                            done.scan_ms,
-                                            apply_start.elapsed().as_millis(),
-                                            entry_count
+                                        let install_ms = apply_start.elapsed().as_millis() as u64;
+                                        log::debug!(target: "qimgv_engine::scan",
+                                            "scan installed epoch={} dispatch={} revision={applied_revision} files={entry_count} dirs={} scan_ms={} install_ms={install_ms} sort={requested_sort:?}",
+                                            done.epoch, done.dispatch, out.dirs.len(), done.scan_ms
                                         );
                                         let _ = ev_tx.send(Event::DirListed {
                                             dir,
@@ -381,6 +394,7 @@ impl Engine {
                                         fire_notify(&notify);
                                     }
                                     Err(e) => {
+                                        log::warn!(target: "qimgv_engine::scan", "scan failed epoch={} dispatch={}: {e}", done.epoch, done.dispatch);
                                         let _ = ev_tx.send(Event::OpenFailed {
                                             dir: done.path,
                                             error: Arc::new(e),
@@ -395,6 +409,7 @@ impl Engine {
                                     continue;
                                 }
                                 let published = {
+                                    let _defer = DeferPanic::before_lock();
                                     let mut st = state_write(&state);
                                     st.set_siblings(epoch, &dir, entries).then(|| st.revision())
                                 };
@@ -413,40 +428,28 @@ impl Engine {
                                 // UI-side export for the length of the stat
                                 // a copy of the named set (one path at most), so
                                 // the head read below holds no lock either
-                                let named = overrides.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                                let mut named = overrides.lock().unwrap_or_else(|e| e.into_inner()).clone();
                                 let stats = watcher::Prestat::of_event(&raw, &named);
-                                let action = {
+                                let (result, applied_revision) = {
+                                    let _defer = DeferPanic::before_lock();
                                     let mut st = state_write(&state);
                                     if st.session() != session {
                                         continue;
                                     }
-                                    let mut ov = overrides.lock().unwrap_or_else(|e| e.into_inner());
-                                    catch_unwind(AssertUnwindSafe(|| {
-                                        watcher::apply_event_with_stats(&mut st, &filter, &mut ov,
+                                    let result = catch_unwind(AssertUnwindSafe(|| {
+                                        watcher::apply_event_with_stats(&mut st, &filter, &mut named,
                                                                         show_hidden.load(Ordering::Relaxed),
                                                                         &raw, &stats)
-                                    }))
-                                    .unwrap_or_else(|payload| {
-                                        // The guard exists so one bad event cannot
-                                        // end the loop, but a guard that swallows
-                                        // its payload turns a crash into a missing
-                                        // file — indistinguishable from "nothing
-                                        // happened". Say what actually unwound.
-                                        let msg = payload
-                                            .downcast_ref::<&str>().map(|s| (*s).to_string())
-                                            .or_else(|| payload.downcast_ref::<String>().cloned())
-                                            .unwrap_or_else(|| "<non-string payload>".to_string());
-                                        eprintln!("[engine] watch event application panicked: {msg}");
-                                        watcher::WatchAction::Ignored(watcher::IgnoreReason::Panicked)
-                                    })
+                                    }));
+                                    (result, st.revision())
                                 };
-                                // read after the change, still inside the same
-                                // iteration: this is the version the event leaves
-                                // the engine at
-                                let applied_revision = state
-                                    .read()
-                                    .unwrap_or_else(|p| p.into_inner())
-                                    .revision();
+                                let action = result.unwrap_or_else(|payload| {
+                                    let msg = payload.downcast_ref::<&str>().copied()
+                                        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                                        .unwrap_or("<non-string payload>");
+                                    log::error!("watch event application panicked epoch={session}: {msg}");
+                                    watcher::WatchAction::Ignored(watcher::IgnoreReason::Panicked)
+                                });
                                 crate::trace::line("apply", || format!("{raw:?} -> {action:?}"));
                                 match action {
                                     watcher::WatchAction::Changed { kind, path, is_dir, size, mtime_ms, index } => {
@@ -488,6 +491,7 @@ impl Engine {
                                     watcher::WatchAction::Reconcile { dir } => {
                                         // queue overflow: the kernel dropped events,
                                         // converge with a full rescan
+                                        log::warn!("watch queue overflow epoch={session}, rescanning {}", dir.display());
                                         crate::trace::line("reconcile", || format!("{dir:?}"));
                                         let _ = cmd_tx_for_loop.send(Command::Rescan(dir));
                                     }
@@ -540,6 +544,13 @@ impl Engine {
         self.state.read().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Scope a listing read so the application panic sink runs after unlocking.
+    pub fn with_read_state<T>(&self, read: impl FnOnce(&DirectoryState) -> T) -> T {
+        let _defer = DeferPanic::before_lock();
+        let state = self.read_state();
+        read(&state)
+    }
+
     /// Serializes the whole current listing in ONE read-lock pass
     /// (see DirectoryState::write_listing for the wire format).
     /// Returns (needed_bytes, file_count, dir_count, revision).
@@ -549,9 +560,10 @@ impl Engine {
     /// to wonder whether something moved between them. Sampling it separately
     /// would leave exactly that window, which is the bug this closes.
     pub fn export_listing(&self, buf: &mut [u8]) -> (usize, usize, usize, u64) {
-        let st = self.read_state();
-        let (needed, files, dirs) = st.write_listing(buf);
-        (needed, files, dirs, st.revision())
+        self.with_read_state(|st| {
+            let (needed, files, dirs) = st.write_listing(buf);
+            (needed, files, dirs, st.revision())
+        })
     }
 
     /// Most recently allocated open session, not the published session.

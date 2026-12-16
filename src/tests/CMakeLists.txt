@@ -137,7 +137,7 @@ target_link_libraries(engine_stack_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Tes
 # FFI include directory themselves: no layer hands it out any more.
 target_include_directories(engine_stack_tests PRIVATE ${CMAKE_SOURCE_DIR}/engine/qimgv-engine-ffi/include)
 add_executable(filelog_probe filelog_probe.cpp)
-target_link_libraries(filelog_probe PRIVATE qimgv_model)
+target_link_libraries(filelog_probe PRIVATE qimgv_model qimgv_engine_access)
 add_dependencies(engine_stack_tests filelog_probe)
 target_compile_definitions(engine_stack_tests PRIVATE FILELOG_PROBE_PATH="$<TARGET_FILE:filelog_probe>")
 qimgv_gtest_discover(engine_stack_tests)

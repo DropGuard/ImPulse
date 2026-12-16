@@ -16,6 +16,7 @@
 #include "sharedresources.h"
 #include "proxystyle.h"
 #include "core.h"
+#include "components/directorymanager/enginebridge.h"
 #include "utils/stuff.h"
 #include "utils/filelog.h"
 #include "utils/stallwatch.h"
@@ -110,6 +111,8 @@ int main(int argc, char *argv[]) {
     // warnings (the QSettings @Variant load screams among them) previously
     // reached only stderr and never landed in the session log
     FileLog::install(Settings::resolveCacheDir() + "/logs");
+    if(!EngineBridge::installLogSink(FileLog::rustSink()))
+        qWarning() << "Rust log sink unavailable, keeping the existing logger";
     // globals
     inputMap = InputMap::getInstance();
     settings = Settings::getInstance();

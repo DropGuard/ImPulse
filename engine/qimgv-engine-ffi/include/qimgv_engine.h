@@ -126,6 +126,12 @@ typedef struct qimgv_probe_result {
 } qimgv_probe_result;
 
 typedef void (*qimgv_notify_fn)(void *user);
+/* Process-lifetime callback, callable concurrently on any thread, including
+ * during a Rust panic. Must not throw or call back into the engine. Target and
+ * message are UTF-8 byte spans borrowed only for this call, without a trailing
+ * NUL. Levels are 1=error, 2=warn, 3=info, 4=debug, 5=trace. */
+typedef void (*QimgvLogSink)(uint8_t level, const uint8_t *target, size_t target_len, const uint8_t *message,
+                             size_t message_len);
 /* PNG metadata callback. key/value are borrowed byte spans valid only during
  * the callback; they are not NUL terminated. Malformed chunks are skipped. */
 typedef void (*qimgv_png_text_fn)(void *user, const uint8_t *key, size_t key_len,
@@ -181,6 +187,10 @@ QIMGV_PIN("qimgv_probe_result.height", offsetof(qimgv_probe_result, height) == 1
 /* The engine crate version, static. */
 const char *qimgv_engine_version(void);
 const char *qimgv_last_error(void);
+
+/* Call before engine creation. Returns 1 on installing the process logger and
+ * chaining the Rust panic hook, 0 for NULL, an existing logger or failure. */
+int32_t qimgv_engine_install_log_sink(QimgvLogSink sink);
 
 /* `formats_extensions_utf8`: '\n'-joined extension whitelist ("jpg\npng") or
  * NULL to accept everything. Sourced from Settings::supportedFormats(). */

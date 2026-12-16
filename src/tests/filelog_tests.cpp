@@ -51,6 +51,24 @@ TEST_F(TestFileLog, openFailureIsReturnedWithAReason) {
     EXPECT_FALSE(log.lastError().isEmpty());
 }
 
+TEST_F(TestFileLog, rustRecordsRespectLevelAndBorrowedByteLengths) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QFile file(dir.path() + "/rust.log");
+    FileLog::SessionLog log;
+    ASSERT_TRUE(log.open(file.fileName()));
+    const auto message = QByteArrayLiteral("测试\0tail");
+    const std::string_view target = "engine::scan.extra";
+    for(std::uint8_t level = 1; level <= 5; ++level)
+        log.writeRust(level, target.substr(0, target.find('.')), message);
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    for(const char severity : QByteArray("EWIDT")) {
+        const auto line = file.readLine();
+        EXPECT_TRUE(line.contains(QByteArray(" ") + severity + " [tid="));
+        EXPECT_TRUE(line.contains(QByteArray("[engine::scan] ") + message));
+    }
+}
+
 TEST_F(TestFileLog, fileLogPruneKeepsTheNewestTenSessions) {
     QTemporaryDir dir;
     EXPECT_TRUE(dir.isValid());
@@ -102,6 +120,9 @@ TEST_F(TestFileLog, installedHandlerWritesConcurrentCategoriesAndInstallsOnlyOnc
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
     QProcess child;
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert("QIMGV_RUST_LOG", "warn,qimgv_engine=debug");
+    child.setProcessEnvironment(environment);
     child.start(QString::fromUtf8(FILELOG_PROBE_PATH), {dir.path()});
     ASSERT_TRUE(child.waitForFinished(10000));
     ASSERT_EQ(child.exitStatus(), QProcess::NormalExit);
@@ -113,4 +134,6 @@ TEST_F(TestFileLog, installedHandlerWritesConcurrentCategoriesAndInstallsOnlyOnc
     const auto content = file.readAll();
     EXPECT_EQ(content.count("[handler.contract]"), 100);
     EXPECT_EQ(content.count("record-"), 100);
+    EXPECT_TRUE(content.contains("[qimgv_engine::")) << content.constData();
+    EXPECT_FALSE(content.contains("Rust log sink unavailable"));
 }

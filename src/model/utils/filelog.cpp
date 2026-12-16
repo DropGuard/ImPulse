@@ -68,9 +68,9 @@ bool SessionLog::open(const QString &basePath) {
         }
         auto sink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
             filename, static_cast<std::size_t>(m_impl->limit), static_cast<std::size_t>(m_impl->parts - 1));
-        auto logger = std::make_unique<spdlog::logger>("qt", std::move(sink));
+        auto logger = std::make_unique<spdlog::logger>("impulse", std::move(sink));
         logger->set_pattern("%Y-%m-%d %H:%M:%S.%e %L [tid=%t] %v");
-        logger->set_level(spdlog::level::trace); // Qt already filtered the message.
+        logger->set_level(spdlog::level::trace); // Qt and Rust filter before delivery.
         logger->flush_on(spdlog::level::trace);
         logger->set_error_handler([](const std::string &error) {
             // Never log a sink error through Qt or through the same sink.
@@ -94,6 +94,32 @@ void SessionLog::write(QtMsgType type, const QString &message, const char *categ
         m_impl->logger->log(level(type), "[{}] {}", category ? category : "default",
                             spdlog::string_view_t(utf8.constData(), static_cast<std::size_t>(utf8.size())));
     }
+}
+
+void SessionLog::writeRust(std::uint8_t severity, std::string_view target, std::string_view message) {
+    // Rust log::Level is numbered from Error (1) through Trace (5).
+    static constexpr spdlog::level::level_enum levels[] = {spdlog::level::err, spdlog::level::warn, spdlog::level::info,
+                                                           spdlog::level::debug, spdlog::level::trace};
+    if(m_impl->logger && severity >= 1 && severity <= std::size(levels))
+        m_impl->logger->log(levels[severity - 1], "[{}] {}", target, message);
+}
+
+// Rust may call this from a panic hook. Keep out of Qt, including its message
+// handler and event loop. The sink outlives the engine and all worker threads.
+static void rustLogHandler(std::uint8_t severity, const std::uint8_t *target, std::size_t targetLen,
+                           const std::uint8_t *message, std::size_t messageLen) noexcept {
+    try {
+        session().writeRust(severity, {reinterpret_cast<const char *>(target), targetLen},
+                            {reinterpret_cast<const char *>(message), messageLen});
+    } catch(...) {
+        fprintf(stderr, "[log] Rust log delivery failed\n");
+        fwrite(message, 1, messageLen, stderr);
+        fputc('\n', stderr);
+    }
+}
+
+RustLogSink rustSink() noexcept {
+    return &rustLogHandler;
 }
 
 static void fileLogHandler(QtMsgType type, const QMessageLogContext &ctx, const QString &msg) {
