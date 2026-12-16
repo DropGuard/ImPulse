@@ -137,19 +137,18 @@ TEST(EngineSeamDeathTest, RealRustCallbackContainsExceptionAndCleansLocals) {
     const QByteArray encoded = path.toUtf8();
     EXPECT_DEATH(
         {
-            const auto status = EngineSeam::pngText(
-                encoded.constData(),
-                +[](void *, EngineSeam::Bytes, EngineSeam::Bytes) noexcept {
-                    CallbackBoundary::invoke([] {
-                        struct Resource {
-                            ~Resource() {
-                                std::fputs("seam local released\n", stderr);
-                            }
-                        } resource;
-                        throw std::runtime_error("injected sink conversion");
-                    });
-                },
-                nullptr);
+            const auto status =
+                EngineSeam::pngText(encoded.constData(), {+[](void *, EngineSeam::Bytes, EngineSeam::Bytes) noexcept {
+                                                              CallbackBoundary::invoke([] {
+                                                                  struct Resource {
+                                                                      ~Resource() {
+                                                                          std::fputs("seam local released\n", stderr);
+                                                                      }
+                                                                  } resource;
+                                                                  throw std::runtime_error("injected sink conversion");
+                                                              });
+                                                          },
+                                                          nullptr});
             (void)status;
         },
         "seam local released");

@@ -1,4 +1,5 @@
 #include "filelog.h"
+#include "fatalsignal.h"
 #include "utils/envflags.h"
 
 #include <QCoreApplication>
@@ -160,6 +161,8 @@ bool install(const QString &dir) {
         fprintf(stderr, "[log] open failed: %s\n", session().lastError().toLocal8Bit().constData());
         return false;
     }
+    if(!FatalSignal::install(base))
+        fprintf(stderr, "[log] fatal signal marker unavailable\n");
     fprintf(stderr, "[log] handler installed: %s\n", base.toLocal8Bit().constData());
     if(environmentFlag("QIMGV_DEBUG"))
         QLoggingCategory::setFilterRules("qimgv.perf.*.debug = true\n");

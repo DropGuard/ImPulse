@@ -1,4 +1,12 @@
 #include "gtest_qt.h"
+
+#if defined(__SANITIZE_ADDRESS__)
+#define IMPULSE_TEST_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define IMPULSE_TEST_ASAN 1
+#endif
+#endif
 #include "engine_stack_fixture.h"
 #include <thread>
 #include <vector>
@@ -114,6 +122,28 @@ TEST_F(TestFileLog, concurrentWritersKeepEveryRecordAcrossRotation) {
     }
     EXPECT_EQ(count, 400);
     EXPECT_EQ(records.size(), 400);
+}
+
+TEST_F(TestFileLog, fatalSignalAppendsCrashMarkerToSessionLog) {
+#if !defined(Q_OS_LINUX)
+    GTEST_SKIP() << "the fatal signal marker is installed on Linux only";
+#elif defined(IMPULSE_TEST_ASAN)
+    GTEST_SKIP() << "the sanitizer runtime owns fatal signal dispositions";
+#else
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QProcess child;
+    child.start(QString::fromUtf8(FILELOG_PROBE_PATH), {dir.path(), QStringLiteral("--fatal-signal")});
+    ASSERT_TRUE(child.waitForFinished(10000));
+    EXPECT_EQ(child.exitStatus(), QProcess::CrashExit);
+    const auto files = QDir(dir.path()).entryList(QStringList{"impulse-*.log"}, QDir::Files);
+    ASSERT_EQ(files.size(), 1);
+    QFile file(dir.path() + "/" + files.first());
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    const auto content = file.readAll();
+    EXPECT_TRUE(content.contains("impulse fatal signal SIGSEGV(11)")) << content.constData();
+    EXPECT_TRUE(content.contains("tid=")) << content.constData();
+#endif
 }
 
 TEST_F(TestFileLog, installedHandlerWritesConcurrentCategoriesAndInstallsOnlyOnce) {

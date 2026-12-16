@@ -151,6 +151,20 @@ launch to include a stack trace. The same Rust filter applies to panic records.
 In guarded directory operations the hook captures the report immediately and
 forwards it to the session file after the state lock is released.
 
+On Linux, `FileLog::install` also arms a fatal-signal marker for `SIGSEGV`,
+`SIGBUS`, `SIGILL`, `SIGFPE` and `SIGABRT`. The handler is async-signal-safe and
+appends one line to the same session log before restoring the default action:
+
+```text
+--- impulse fatal signal SIGSEGV(11) code=1 addr=0x0 pc=0x... tid=... ---
+```
+
+Signals already owned by another runtime (for example an ASan build) are left
+untouched. The marker identifies the fatal signal and faulting instruction;
+full stacks still come from the system core dump (`coredumpctl info`) or the
+sanitizer report. The marker is not a crash reporter and does not allocate or
+take locks.
+
 Run `QIMGV_DIR_TRACE=1 QIMGV_STALL_MS=50 build/linux/src/impulse /path/to/folder`
 to diagnose a slow first open. The session log path appears on stderr at startup.
 `[dir-trace]` lines track target lookup, listing notices, snapshot export and
@@ -287,7 +301,9 @@ production target uses PRIVATE `-fno-exceptions` on GCC/Clang (including Windows
 CLANG64). It dispatches synchronous Rust operations, validates borrowed callback
 spans and exactly-one file-result delivery, and preserves ABI status, native
 errors and payloads. Its public API contains trivial borrowed views, typed
-operation selectors, nodiscard status and noexcept sinks. It allocates nothing,
+operation selectors, nodiscard status and noexcept sinks carried as typed
+sink/context pairs. The pair is the opaque object handed to the Rust trampoline,
+so adaptation cannot split or forget the context wrapper. It allocates nothing,
 owns no Qt objects and retains no callbacks. Qt value construction/conversion,
 return-value ownership and cleanup stay in the EH-enabled `engine_adapters`;
 its sink barriers contain exceptions before control returns through the seam

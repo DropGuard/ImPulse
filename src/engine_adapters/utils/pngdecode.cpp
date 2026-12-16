@@ -97,7 +97,7 @@ QImage decodePng(const QByteArray &bytes, QSize expectedSize, QImage::Format out
     QHash<QString, QString> textKeys;
     const int status = EngineSeam::decodePngDirect(reinterpret_cast<const std::uint8_t *>(bytes.constData()),
                                                    size_t(bytes.size()), image.bits(), size_t(image.bytesPerLine()),
-                                                   layout, &output.result, collectText, &textKeys);
+                                                   layout, &output.result, {collectText, &textKeys});
     if(status != 0 || output.result.width != uint32_t(expectedSize.width()) ||
        output.result.height != uint32_t(expectedSize.height()) || !outputMatchesFormat(outputFormat, output.result))
         return {};

@@ -86,14 +86,16 @@ struct State {
     seam_preamble = '#include "engineoperations.h"\n'
     seam_cases = [
         ('values', 'void probe() { const auto status = EngineSeam::pngText("missing", '
-         '+[](void *, EngineSeam::Bytes, EngineSeam::Bytes) noexcept {}, nullptr); (void)status; }', True),
+         '{+[](void *, EngineSeam::Bytes, EngineSeam::Bytes) noexcept {}, nullptr}); (void)status; }', True),
         ('qt-bypass', '#include <QString>\n', False),
         ('removed-copy-selector', 'auto operation = EngineSeam::TransferOperation::LegacyCopyToDirectory;', False),
         ('removed-move-selector', 'auto operation = EngineSeam::TransferOperation::LegacyCopyRemoveMove;', False),
         ('throw', 'void probe() { throw 1; }', False),
         ('catch', 'void probe() { try {} catch(...) {} }', False),
         ('throwing-sink', 'void probe() { (void)EngineSeam::pngText("missing", '
-         '+[](void *, EngineSeam::Bytes, EngineSeam::Bytes) {}, nullptr); }', False),
+         '{+[](void *, EngineSeam::Bytes, EngineSeam::Bytes) {}, nullptr}); }', False),
+        ('split-sink-context', 'void probe() { (void)EngineSeam::pngText("missing", '
+         '+[](void *, EngineSeam::Bytes, EngineSeam::Bytes) noexcept {}, nullptr); }', False),
     ]
     for name, body, passes in seam_cases:
         with open(path, 'w', encoding='utf-8') as stream:

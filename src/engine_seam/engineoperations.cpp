@@ -47,8 +47,7 @@ void requireSpan(const std::uint8_t *data, std::size_t size) noexcept {
         std::abort(); // Rust violated the borrowed-span protocol; no recovery.
 }
 struct FileDelivery {
-    EngineSeam::FileSink sink = nullptr;
-    void *context = nullptr;
+    EngineSeam::FileCallback callback{};
     bool received = false;
 };
 extern "C" void receive(void *opaque, int code, int nativeError, const uint8_t *detail, size_t detailLength,
@@ -59,8 +58,8 @@ extern "C" void receive(void *opaque, int code, int nativeError, const uint8_t *
     requireSpan(detail, detailLength);
     requireSpan(path, pathLength);
     delivery.received = true;
-    delivery.sink(delivery.context,
-                  {code, nativeError, {detail, detailLength}, {path, pathLength}, sourceRemoved != 0});
+    delivery.callback.sink(delivery.callback.context,
+                           {code, nativeError, {detail, detailLength}, {path, pathLength}, sourceRemoved != 0});
 }
 EngineSeam::Status status(int code) noexcept {
     return {code, code == QIMGV_OK ? nullptr : qimgv_last_error()};
@@ -70,55 +69,49 @@ EngineSeam::Status complete(int code, const FileDelivery &delivery) noexcept {
         std::abort();
     return status(code);
 }
-FileDelivery delivery(EngineSeam::FileSink sink, void *context) noexcept {
-    if(!sink)
+FileDelivery delivery(EngineSeam::FileCallback callback) noexcept {
+    if(!callback.sink)
         std::abort();
-    return {sink, context};
+    return {callback, false};
 }
-struct TextDelivery {
-    EngineSeam::TextSink sink = nullptr;
-    void *context = nullptr;
-};
 extern "C" void receiveText(void *opaque, const uint8_t *key, size_t keyLength, const uint8_t *value,
                             size_t valueLength) noexcept {
-    const auto &delivery = *static_cast<TextDelivery *>(opaque);
+    const auto &callback = *static_cast<const EngineSeam::TextCallback *>(opaque);
     requireSpan(key, keyLength);
     requireSpan(value, valueLength);
-    delivery.sink(delivery.context, {key, keyLength}, {value, valueLength});
+    callback.sink(callback.context, {key, keyLength}, {value, valueLength});
 }
 }
 
 EngineSeam::Status EngineSeam::transfer(const char *source, const char *destination, TransferOperation operation,
-                                        bool overwrite, FileSink sink, void *context) noexcept {
-    auto target = delivery(sink, context);
+                                        bool overwrite, FileCallback callback) noexcept {
+    auto target = delivery(callback);
     const int code = qimgv_file_transfer(source, destination, int(operation), overwrite ? 1 : 0, &receive, &target);
     return complete(code, target);
 }
 EngineSeam::Status EngineSeam::displace(DisplaceOperation operation, const char *source, const char *destination,
-                                        FileSink sink, void *context) noexcept {
-    auto target = delivery(sink, context);
+                                        FileCallback callback) noexcept {
+    auto target = delivery(callback);
     const int code = qimgv_file_displace(int(operation), source, destination, &receive, &target);
     return complete(code, target);
 }
 EngineSeam::Status EngineSeam::restoreTimestamps(const char *path, std::int64_t modifiedMs, std::int64_t accessedMs,
-                                                 FileSink sink, void *context) noexcept {
-    auto target = delivery(sink, context);
+                                                 FileCallback callback) noexcept {
+    auto target = delivery(callback);
     const int code = qimgv_file_restore_timestamps(path, modifiedMs, accessedMs, &receive, &target);
     return complete(code, target);
 }
-EngineSeam::Status EngineSeam::pngText(const char *path, TextSink sink, void *context) noexcept {
-    if(!sink)
+EngineSeam::Status EngineSeam::pngText(const char *path, TextCallback callback) noexcept {
+    if(!callback.sink)
         std::abort();
-    TextDelivery target{sink, context};
-    return status(qimgv_png_text_keys(path, &receiveText, &target));
+    return status(qimgv_png_text_keys(path, &receiveText, &callback));
 }
 int EngineSeam::decodePngDirect(const std::uint8_t *data, std::size_t length, std::uint8_t *output,
-                                std::size_t outputStride, int outputFormat, PngDecodeResult *result, TextSink textSink,
-                                void *textContext) noexcept {
-    TextDelivery target{textSink, textContext};
+                                std::size_t outputStride, int outputFormat, PngDecodeResult *result,
+                                TextCallback callback) noexcept {
     return qimgv_png_decode_direct(data, length, output, outputStride, outputFormat,
                                    reinterpret_cast<qimgv_png_decode_result *>(result),
-                                   textSink ? receiveText : nullptr, textSink ? &target : nullptr);
+                                   callback.sink ? &receiveText : nullptr, callback.sink ? &callback : nullptr);
 }
 void EngineSeam::freePngDecodeResult(PngDecodeResult *result) noexcept {
     qimgv_png_decode_result_free(reinterpret_cast<qimgv_png_decode_result *>(result));

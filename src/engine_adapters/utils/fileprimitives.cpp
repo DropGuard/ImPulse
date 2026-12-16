@@ -25,8 +25,8 @@ EngineFilePrimitives::Result EngineFilePrimitives::transfer(const QString &sourc
     const QByteArray from = source.toUtf8();
     const QByteArray to = destination.toUtf8();
     Result result;
-    acceptStatus(result,
-                 EngineSeam::transfer(from.constData(), to.constData(), operation, overwrite, &receiveResult, &result));
+    acceptStatus(result, EngineSeam::transfer(from.constData(), to.constData(), operation, overwrite,
+                                              {&receiveResult, &result}));
     return result;
 } catch(...) {
     qFatal("file transfer value conversion failed");
@@ -37,7 +37,7 @@ EngineFilePrimitives::Result EngineFilePrimitives::displace(DisplaceOperation op
     const QByteArray from = source.toUtf8();
     const QByteArray to = destination.toUtf8();
     Result result;
-    acceptStatus(result, EngineSeam::displace(operation, from.constData(), to.constData(), &receiveResult, &result));
+    acceptStatus(result, EngineSeam::displace(operation, from.constData(), to.constData(), {&receiveResult, &result}));
     return result;
 } catch(...) {
     qFatal("file displacement value conversion failed");
@@ -48,7 +48,7 @@ EngineFilePrimitives::Result EngineFilePrimitives::restoreTimestamps(const QStri
     const QByteArray encoded = path.toUtf8();
     Result result;
     acceptStatus(result,
-                 EngineSeam::restoreTimestamps(encoded.constData(), modifiedMs, accessedMs, &receiveResult, &result));
+                 EngineSeam::restoreTimestamps(encoded.constData(), modifiedMs, accessedMs, {&receiveResult, &result}));
     return result;
 } catch(...) {
     qFatal("timestamp value conversion failed");

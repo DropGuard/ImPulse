@@ -2,6 +2,10 @@
 #include "utils/filelog.h"
 #include <QCoreApplication>
 #include <QTimer>
+#include <csignal>
+#ifdef Q_OS_UNIX
+#include <sys/resource.h>
+#endif
 #include <thread>
 #include <vector>
 
@@ -9,11 +13,20 @@
 // the parent clean the directory only after the process-lifetime sink closes.
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
-    if(argc != 2)
+    const bool fatal = argc == 3 && QString::fromLocal8Bit(argv[2]) == QStringLiteral("--fatal-signal");
+    if(argc != 2 && !fatal)
         return 1;
     const auto directory = app.arguments().at(1);
     if(!FileLog::install(directory) || !FileLog::install(directory))
         return 2;
+    if(fatal) {
+#ifdef Q_OS_UNIX
+        const rlimit noCore{0, 0};
+        setrlimit(RLIMIT_CORE, &noCore);
+        std::raise(SIGSEGV);
+#endif
+        return 6;
+    }
     if(!EngineBridge::installLogSink(FileLog::rustSink()))
         return 5;
     EngineBridge engine;

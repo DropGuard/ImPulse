@@ -17,7 +17,7 @@ QHash<QString, QString> pngTextKeys(const QString &path) noexcept try {
     const QByteArray encoded = path.toUtf8();
     // The seam never retains borrowed spans or the sink. All allocating value
     // conversion and cleanup stays on this EH-enabled side of the call.
-    const auto status = EngineSeam::pngText(encoded.constData(), &collectPngText, &keys);
+    const auto status = EngineSeam::pngText(encoded.constData(), {&collectPngText, &keys});
     if(!status.ok())
         qWarning("PNG text read failed: %s", status.detail ? status.detail : "unknown engine error");
     return keys;

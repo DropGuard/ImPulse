@@ -2,6 +2,7 @@
 
 target_sources(qimgv_model PRIVATE
     buildoptions.cpp
+    fatalsignal.cpp
     filelog.cpp
     folderend.cpp
     imagefactory.cpp

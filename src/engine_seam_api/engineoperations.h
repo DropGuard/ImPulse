@@ -43,6 +43,16 @@ struct PngDecodeResult {
 };
 using FileSink = void (*)(void *, const FileResultView &) noexcept;
 using TextSink = void (*)(void *, Bytes, Bytes) noexcept;
+// The opaque context travels with its sink so the seam never adapts one
+// without the other. Rust trampolines cast the passed pointer to the pair.
+struct FileCallback {
+    FileSink sink = nullptr;
+    void *context = nullptr;
+};
+struct TextCallback {
+    TextSink sink = nullptr;
+    void *context = nullptr;
+};
 struct [[nodiscard]] Status {
     int code;
     const char *detail;
@@ -51,14 +61,14 @@ struct [[nodiscard]] Status {
     }
 };
 [[nodiscard]] Status transfer(const char *source, const char *destination, TransferOperation operation, bool overwrite,
-                              FileSink sink, void *context) noexcept;
-[[nodiscard]] Status displace(DisplaceOperation operation, const char *source, const char *destination, FileSink sink,
-                              void *context) noexcept;
+                              FileCallback callback) noexcept;
+[[nodiscard]] Status displace(DisplaceOperation operation, const char *source, const char *destination,
+                              FileCallback callback) noexcept;
 [[nodiscard]] Status restoreTimestamps(const char *path, std::int64_t modifiedMs, std::int64_t accessedMs,
-                                       FileSink sink, void *context) noexcept;
-[[nodiscard]] Status pngText(const char *path, TextSink sink, void *context) noexcept;
+                                       FileCallback callback) noexcept;
+[[nodiscard]] Status pngText(const char *path, TextCallback callback) noexcept;
 [[nodiscard]] int decodePngDirect(const std::uint8_t *data, std::size_t length, std::uint8_t *output,
                                   std::size_t outputStride, int outputFormat, PngDecodeResult *result,
-                                  TextSink textSink, void *textContext) noexcept;
+                                  TextCallback textCallback) noexcept;
 void freePngDecodeResult(PngDecodeResult *result) noexcept;
 }
