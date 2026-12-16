@@ -129,10 +129,90 @@ startup prunes older application parts. Sink errors go directly to stderr. Insta
 once at startup; the process sink remains alive for late destructor messages.
 CMake fetches SHA256-pinned spdlog with bundled fmt, header-only and private to the
 model; its MIT notices are installed with the application (no extra runtime DLL).
-Rust uses `log` with an `env_logger` stderr backend, defaulting to warnings;
-`QIMGV_RUST_LOG` overrides its filter. An embedding Rust logger takes precedence.
-Rust warnings are not copied into the Qt session file. `QIMGV_ENGINE_TRACE`
-remains the separate opt-in event trace.
+
+At startup the composition root calls `FileLog::install` and registers
+`FileLog::rustSink()` with the engine before the first engine starts. Rust
+workers pass borrowed UTF-8 module names and messages to the same synchronous
+sink. The callback runs on the reporting thread, so release
+engine state locks before logging. Rust records carry their original targets
+such as `[qimgv_engine::scan]`. Text logs can contain full paths.
+
+Rust defaults to `warn`. In the viewer `QIMGV_DEBUG=1` selects
+`warn,qimgv_engine=debug`. Set `QIMGV_RUST_LOG` to override that filter, for
+example `QIMGV_RUST_LOG=warn,qimgv_engine::scan=debug` or `QIMGV_RUST_LOG=off`.
+Qt categories use `QT_LOGGING_RULES` independently. Standalone engine users
+get `env_logger` on stderr. An existing host logger takes precedence.
+`QIMGV_ENGINE_TRACE` controls the separate opt-in event trace.
+
+Successful sink registration also chains the existing Rust panic hook.
+`qimgv_engine::panic` records the thread, source location and reason at error
+level, including for panics caught at the ABI. Set `RUST_BACKTRACE=1` before
+launch to include a stack trace. The same Rust filter applies to panic records.
+In guarded directory operations the hook captures the report immediately and
+forwards it to the session file after the state lock is released.
+
+Run `QIMGV_DIR_TRACE=1 QIMGV_STALL_MS=50 build/linux/src/impulse /path/to/folder`
+to diagnose a slow first open. The session log path appears on stderr at startup.
+`[dir-trace]` lines track target lookup, listing notices, snapshot export and
+parsing, model updates, navigation and thumbnail batches. `metadata-ms` measures
+file `DirEntry::metadata()` calls within `scan-ms`. `queue-ms` measures the time
+from engine publication to Qt reading the notice. `listing-signal-ms` includes
+synchronous view updates. Match thumbnail results by batch number, since a new
+request can cancel an older batch. `[stall]` reports long GUI event handlers.
+
+For desktop launches on Linux, copy the installed `impulse.desktop` into
+`~/.local/share/applications/` and set its `Exec` line to
+`Exec=env QIMGV_DEBUG=1 QIMGV_DIR_TRACE=1 QIMGV_STALL_MS=50 impulse %f`.
+This enables debug timings for decoding and directory navigation plus GUI
+events lasting at least 50 ms. The session header records the executable path
+and version. Decoder logs include full image paths. Remove the local override
+to use the installed desktop entry again.
+
+### Local latency metrics and Perfetto captures
+
+`QIMGV_DIAGNOSTICS=1` enables recording independently of debug logging.
+When unset it follows `QIMGV_DEBUG=1`. Set `QIMGV_DIAGNOSTICS=0` to keep
+debug logging alone. The recorder runs in Release builds and writes under
+`diagnostics/` in the application cache. Each file type retains ten recent
+files. The diagnostic JSON uses fixed event names and numeric context only.
+
+* `*.metrics.json` contains cumulative event counts and fixed-bucket latency
+  statistics at capture and normal exit. Percentiles are bucket upper bounds
+  capped at the observed maximum. Durations use microseconds. Cache hits and
+  misses count target lookups in the navigation preload window.
+* `*.trace.json` opens in [Perfetto](https://ui.perfetto.dev/). The recorder
+  holds the last 16,384 events. A background thread saves the current ring on
+  a trigger and refreshes it five seconds later or at exit. If the entire ring
+  turns over during that window, the refresh gets a separate file.
+
+The `Loader result delivery` metric measures from worker result publication to
+the Loader's queued Qt callback. It applies to ordinary loads and request-bound
+reload continuations. The `Loader job` span includes decode, EXIF tags and
+result publication, so this delivery interval is separate from worker time.
+
+The recorder watches the oldest queued command (200 ms), navigation to view
+delivery (500 ms), and named open to first delivery or row acceptance (1 s)
+even while the GUI is blocked. Completed foreground queue waits (100 ms),
+scaler jobs (500 ms) and reported GUI stalls (100 ms) also trigger capture.
+`QIMGV_STALL_MS` controls which GUI events StallWatch reports. Delivery ends
+when the view accepts pixels or a playback request. Physical presentation
+and work before `main` require a system profiler.
+
+In Perfetto, tracks separate overlapping operations. `args.thread` identifies
+the reporting thread within the process. For `View delivered`, `args.id` is
+the request and `args.job_id` links to `args.id` on the original loader job,
+including preloads. Directory samples use the engine session ID. Their
+`args.sample_us` comes from Rust durations measured in whole milliseconds at
+the notice boundary. Metadata time is included in scan time. To inspect waits
+and completed deliveries, open the SQL query tab and run
+
+```sql
+SELECT name, ts, dur / 1e6 AS ms, extract_arg(arg_set_id, 'args.id') AS request,
+       extract_arg(arg_set_id, 'args.job_id') AS job
+FROM slice
+WHERE name IN ('Navigation queue', 'Navigation delivery', 'View delivered')
+ORDER BY ts
+```
 
 ## Architecture contracts
 
