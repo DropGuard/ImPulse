@@ -236,8 +236,8 @@ void DocumentEditCoordinator::startSave(const QString &path, const QString &dest
     auto job = std::make_unique<SaveJob>(std::move(request));
     connect(job.get(), &SaveJob::finished, this,
             [this, path, ticket = flight.ticket.value, result = job->result()]() mutable {
-                auto completion = result.get();
-                onSaveFinished(ticket, path, completion.result, std::move(completion.receipt));
+                auto completed = result.get();
+                onSaveFinished(ticket, path, completed.result, std::move(completed.receipt));
             });
     pipeline.active = std::move(flight);
     m_pool.submit(PoolOwner::Saver, 2, std::move(job));

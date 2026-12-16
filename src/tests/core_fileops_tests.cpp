@@ -731,8 +731,9 @@ TEST_F(TestCoreFileOps, singleAndBatchRemovalNeverShowProgressAndReportTheirOutc
             int removed = !QFileInfo::exists(QDir(dir).filePath("a.png"));
             if(count == 2)
                 removed += !QFileInfo::exists(QDir(dir).filePath("b.png"));
-            if(!trash)
+            if(!trash) {
                 EXPECT_EQ(removed, count);
+            }
             if(removed == count) {
                 EXPECT_EQ(overlays.successCalls, 1);
                 EXPECT_EQ(overlays.lastSuccess,

@@ -107,7 +107,7 @@ TEST(EngineResample, RejectsShortBuffersAndInvalidDimensionsBeforeWriting) {
 // death tests at every consumer. The worker owns both execution and deletion.
 TEST(PoolOwnership, QObjectExecutionAndDestructionBelongToTheWorker) {
     struct Job final : QObject, PoolJob {
-        Job(std::atomic_bool &ran, std::atomic_bool &destroyed) : ran(ran), destroyed(destroyed) {
+        Job(std::atomic_bool &ranFlag, std::atomic_bool &destroyedFlag) : ran(ranFlag), destroyed(destroyedFlag) {
         }
         ~Job() override {
             destroyed.store(thread() == QThread::currentThread());

@@ -591,8 +591,9 @@ TEST_F(TestCoreDelivery, postedOrdinaryResultsForADoNotDisturbBAndValidPixelsRem
         EXPECT_EQ(m_overlays.messageCalls, messages);
         EXPECT_EQ(m_overlays.errorCalls, errors);
         EXPECT_EQ(bool(model->cachedImage(a)), succeeds);
-        if(succeeds)
+        if(succeeds) {
             EXPECT_EQ(model->cachedImage(a)->getImage()->pixelColor(0, 0), QColor(Qt::red));
+        }
     }
 }
 
