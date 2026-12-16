@@ -19,6 +19,9 @@
 #include "components/directorymanager/enginebridge.h"
 #include "utils/stuff.h"
 #include "utils/filelog.h"
+#include "utils/directorytrace.h"
+#include "utils/envflags.h"
+#include "utils/diagnostics.h"
 #include "utils/stallwatch.h"
 
 //------------------------------------------------------------------------------
@@ -28,6 +31,7 @@ void saveSettings() {
 //------------------------------------------------------------------------------
 int main(int argc, char *argv[]) {
     startupMs(); // the clock's epoch: main entry, not exec
+    const auto entered = Diagnostics::startupCheckpointUs();
 
     // force some env variables
 
@@ -58,6 +62,7 @@ int main(int argc, char *argv[]) {
     // ImpulseApplication is QApplication plus the dev stall watchdog
     // (utils/stallwatch.h): off unless QIMGV_STALL_MS or QIMGV_DEBUG arms it
     ImpulseApplication a(argc, argv);
+    const auto applicationReady = Diagnostics::startupCheckpointUs();
     QCoreApplication::setOrganizationName("ImPulse");
     QCoreApplication::setOrganizationDomain("github.com/DropGuard/ImPulse");
     QCoreApplication::setApplicationName("impulse");
@@ -85,13 +90,10 @@ int main(int argc, char *argv[]) {
     if(parser.isSet("build-options"))
         QCommandLineParser::showMessageAndExit(QCommandLineParser::MessageType::Information, buildOptionsText(), 0);
 
+    const auto argumentsReady = Diagnostics::startupCheckpointUs();
     // use some style workarounds
     a.setStyle(new ProxyStyle);
     QApplication::setEffectEnabled(Qt::UI_AnimateCombo, false);
-
-    // the engine crate's version is frozen Cargo metadata and carries no
-    // information; the release version is the app's own
-    qDebug() << "[impulse] version:" << appVersion.toString();
 
     // needed for mpv
 #ifndef _MSC_VER
@@ -110,16 +112,31 @@ int main(int argc, char *argv[]) {
     // the log handler goes up before anything reads config: startup-window
     // warnings (the QSettings @Variant load screams among them) previously
     // reached only stderr and never landed in the session log
-    FileLog::install(Settings::resolveCacheDir() + "/logs");
+    const auto styleReady = Diagnostics::startupCheckpointUs();
+    const QString cache = Settings::resolveCacheDir();
+    FileLog::install(cache + "/logs");
     if(!EngineBridge::installLogSink(FileLog::rustSink()))
         qWarning() << "Rust log sink unavailable, keeping the existing logger";
+    Diagnostics::Session diagnostics(cache + "/diagnostics");
+    using Diagnostics::Metric;
+    Diagnostics::record(Metric::ApplicationInit, entered, 0, applicationReady);
+    Diagnostics::record(Metric::CommandLine, applicationReady, 0, argumentsReady);
+    Diagnostics::record(Metric::StyleInit, argumentsReady, 0, styleReady);
+    Diagnostics::record(Metric::LoggingInit, styleReady);
+    if(DirectoryTrace::enabled() || environmentFlag("QIMGV_DEBUG"))
+        qDebug() << "[session] version" << appVersion.toString() << "executable"
+                 << QCoreApplication::applicationFilePath() << "directory-trace" << DirectoryTrace::enabled()
+                 << "stall-ms" << StallWatch::thresholdFromEnvironment();
     // globals
+    const auto settingsStart = Diagnostics::nowUs();
     inputMap = InputMap::getInstance();
     settings = Settings::getInstance();
     // Qt stores this in a plain process-global int, even when called through
     // a reader instance. Set it before any decode workers start; settings
     // changes take effect at the next launch, never during a decode.
     QImageReader::setAllocationLimit(settings->memoryAllocationLimit());
+    Diagnostics::record(Metric::SettingsInit, settingsStart);
+    const auto servicesStart = Diagnostics::nowUs();
     // Migration, not a property of being constructed. It used to live in the
     // Settings constructor, which made every `new Settings()` — tests included —
     // a potential deletion of the user's files, with an implicit contract that
@@ -131,11 +148,13 @@ int main(int argc, char *argv[]) {
     shrRes = SharedResources::getInstance();
 
     atexit(saveSettings);
-    qDebug() << "[probe] message right after install";
+    Diagnostics::record(Metric::ServicesInit, servicesStart);
 
     // -----------------------------------------------------------------------------
 
+    const auto coreStart = Diagnostics::nowUs();
     Core core;
+    Diagnostics::record(Metric::CoreInit, coreStart);
 
     if(parser.positionalArguments().count()) {
         qInfo() << "[startup] open submitted at" << startupMs() << "ms";

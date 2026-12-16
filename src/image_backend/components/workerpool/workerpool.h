@@ -116,6 +116,9 @@ class PoolJob {
     }
 
   protected:
+    quint64 jobId() const {
+        return m_jobId;
+    }
     // Called under the pool's mutex. A sleeping pipeline must wake only its
     // own condition variable here; it must never re-enter a pool operation.
     virtual void onCancelLocked() {
@@ -127,6 +130,7 @@ class PoolJob {
     }
 
   private:
+    quint64 m_jobId = 0;
     CancelToken m_cancel;
 };
 

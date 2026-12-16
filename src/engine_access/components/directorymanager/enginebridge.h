@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QSize>
 #include <QString>
@@ -182,6 +183,7 @@ class EngineBridge : public QObject {
     void stopWatch();
 
   signals:
+    void listingMeasured(quint64 session, quint64 scanMs, quint64 metadataMs, quint64 installMs, quint64 queueMs);
     void dirListed(const QString &dirPath);
     void listingChanged();
     void openFailed(const QString &dirPath, int statusCode);
@@ -196,6 +198,7 @@ class EngineBridge : public QObject {
     quint64 m_sessionEpoch = 0;
     QString m_requestedDir;
     QString m_listedDir;
+    QElapsedTimer m_openTimer;
     // Last declared, first destroyed: join notification producers before any
     // bridge state is torn down. QObject cancels queued calls after members.
     EngineHandle m_engine;

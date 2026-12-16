@@ -1,4 +1,5 @@
 #include "imagelib.h"
+#include "utils/diagnostics.h"
 #include "utils/resample.h"
 #include <QColorSpace>
 #include <QImageIOHandler>
@@ -134,8 +135,11 @@ QImage resample(const QImage &source, QSize size) {
     if(input.isNull() || output.isNull())
         return {};
     output.fill(0); // Rust borrows initialized bytes as a mutable slice.
-    if(!EngineResample::resize({input.constBits(), size_t(input.sizeInBytes())}, input.size(),
-                               {output.bits(), size_t(output.sizeInBytes())}, size))
+    const auto started = Diagnostics::nowUs();
+    const bool resized = EngineResample::resize({input.constBits(), size_t(input.sizeInBytes())}, input.size(),
+                                                {output.bits(), size_t(output.sizeInBytes())}, size);
+    Diagnostics::record(Diagnostics::Metric::Resample, started);
+    if(!resized)
         return {};
     output.setColorSpace(source.colorSpace());
     output.setDevicePixelRatio(source.devicePixelRatio());
@@ -192,7 +196,11 @@ std::unique_ptr<QImage> ImageLib::scaled(const std::shared_ptr<const QImage> &so
     if(result.isNull())
         result = input->scaled(destSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     const bool opaque = clampAndCheckOpaque(result);
-    if(sharpen && opaque && !EngineResample::sharpen({result.bits(), size_t(result.sizeInBytes())}, result.size()))
-        qWarning("Sharpening failed, displaying the scaled image");
+    if(sharpen && opaque) {
+        const auto started = Diagnostics::nowUs();
+        if(!EngineResample::sharpen({result.bits(), size_t(result.sizeInBytes())}, result.size()))
+            qWarning("Sharpening failed, displaying the scaled image");
+        Diagnostics::record(Diagnostics::Metric::Sharpen, started);
+    }
     return std::make_unique<QImage>(std::move(result));
 }

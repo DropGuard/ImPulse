@@ -1,6 +1,9 @@
 ﻿#include "directorypresenter.h"
 
+#include "utils/directorytrace.h"
+
 #include <QHash>
+#include <QScopeGuard>
 #include <QSet>
 #include <utility>
 
@@ -86,6 +89,7 @@ void DirectoryPresenter::syncRows() {
     if(!m_model || !m_viewSender)
         return;
     const auto &listing = m_model->listing();
+    auto timer = DirectoryTrace::timer();
     QHash<quint64, int> previous;
     QSet<QString> previousPaths;
     previous.reserve(m_rows.size());
@@ -119,9 +123,14 @@ void DirectoryPresenter::syncRows() {
     }
     const bool firstRows = m_rows.isEmpty() && !next.isEmpty();
     m_rows = std::move(next);
+    const qint64 planMs = timer.isValid() ? timer.restart() : 0;
     m_view->applyRows(plan);
     if(firstRows)
         selectAndFocus(0);
+    if(timer.isValid() && m_viewSender)
+        qDebug() << "[dir-trace] rows session" << listing.appliedSession() << "rev" << listing.appliedRevision()
+                 << m_viewSender->metaObject()->className() << "count" << count << "plan-ms" << planMs << "view-ms"
+                 << timer.elapsed();
 }
 
 bool DirectoryPresenter::showDirs() {
@@ -149,7 +158,15 @@ QList<QString> DirectoryPresenter::selectedPaths() const {
 void DirectoryPresenter::generateThumbnails(const QList<int> &indexes, int size, bool crop, bool force) {
     if(!m_view || !m_model)
         return;
+    const auto timer = DirectoryTrace::timer();
     m_thumbnailer.clearTasks();
+    const auto batch = m_thumbnailer.batch();
+    const auto logBatch = qScopeGuard([&] {
+        if(timer.isValid() && m_viewSender && m_model)
+            qDebug() << "[dir-trace] thumbnail batch" << batch << "session" << m_model->listing().appliedSession()
+                     << m_viewSender->metaObject()->className() << "rows" << indexes.size() << "dispatch-ms"
+                     << timer.elapsed();
+    });
     if(!m_showDirs) {
         for(int i : indexes)
             m_thumbnailer.getThumbnailAsync(m_model->listing().filePathAt(i), size, crop, force);

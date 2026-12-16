@@ -1,5 +1,6 @@
 #include "components/loadpolicycapture.h"
 #include "directorymodel.h"
+#include "utils/diagnostics.h"
 #include "utils/schedlog.h"
 
 #include "components/directorymanager/enginebridge.h"
@@ -137,6 +138,7 @@ bool DirectoryModel::publishImage(const std::shared_ptr<Image> &img, const QStri
     // the file was rewritten, and the watcher's notice was applied before this
     // delivery - with nothing cached the notice had nothing to reload, so the
     // old frame landed after it and stayed. One retry per disk mtime.
+    const auto started = Diagnostics::nowUs();
     const QDateTime onDisk = m_dirManager.lastModified(path);
     if(onDisk.isValid() && onDisk != img->lastModified() && m_staleRetried.value(path) != onDisk) {
         m_staleRetried.insert(path, onDisk);
@@ -151,6 +153,7 @@ bool DirectoryModel::publishImage(const std::shared_ptr<Image> &img, const QStri
         m_scaledCache.insert(path);
     else
         m_scaledCache.remove(path);
+    Diagnostics::record(Diagnostics::Metric::ImagePublish, started, img->decodeJobId);
     emit imageReady(img, path, scaled);
     return true;
 }
@@ -924,7 +927,9 @@ void DirectoryModel::loadPathImpl(const QString &filePath, bool forward, bool wi
     // are already held; a cached target takes no fresh tier-1 decode, whose
     // delivery would replace the held pixels with scaled ones and force a
     // full re-decode through the upgrade leg
-    m_loader.loadWindow(filePath, window, captureLoadPolicy(), !m_cache.contains(filePath));
+    const bool cached = m_cache.contains(filePath);
+    Diagnostics::mark(cached ? Diagnostics::Event::CacheHit : Diagnostics::Event::CacheMiss);
+    m_loader.loadWindow(filePath, window, captureLoadPolicy(), !cached);
     // the direction neighbor no earlier flip submitted
     if(!neighbor.isEmpty())
         preload(neighbor);

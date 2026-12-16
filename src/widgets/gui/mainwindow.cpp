@@ -1,6 +1,7 @@
 #include "appstate.h"
 #include "mainwindow.h"
 #include "components/animationsession.h"
+#include "utils/diagnostics.h"
 #include "gui/windowshell.h"
 #include "gui/overlayhost.h"
 #include "gui/dialoghost.h"
@@ -331,8 +332,14 @@ void MW::closeImage() {
 void MW::showImage(std::shared_ptr<const QImage> image) {
     if(settings->autoResizeWindow())
         m_windowShell->preShowResize(image->size());
-    auto pixmap = std::make_unique<QPixmap>(QPixmap::fromImage(*image));
+    const auto conversion = Diagnostics::nowUs();
+    // The worker has already prepared premultiplied display pixels. Avoid Qt's
+    // full-image opacity scan and RGB32 conversion on the UI thread.
+    auto pixmap = std::make_unique<QPixmap>(QPixmap::fromImage(*image, Qt::NoOpaqueDetection));
+    Diagnostics::record(Diagnostics::Metric::PixmapConversion, conversion);
+    const auto update = Diagnostics::nowUs();
     m_viewerWidget->showImage(std::move(pixmap));
+    Diagnostics::record(Diagnostics::Metric::ViewerUpdate, update);
     m_cropController->updateCropPanelData();
 }
 

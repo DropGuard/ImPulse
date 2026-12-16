@@ -70,6 +70,9 @@ class DirectoryManager : public QObject {
     quint64 appliedRevision() const {
         return m_appliedRevision;
     }
+    quint64 appliedSession() const {
+        return m_appliedSession;
+    }
     SortingMode appliedSortingMode() const {
         return m_appliedSort;
     }

@@ -105,6 +105,8 @@ class NavigationController : public QObject {
     };
     PresentationStamp presentationStamp() const;
     bool isPresentationCurrent(const PresentationStamp &stamp) const;
+    // The host has validated its publication. Null denotes a failed frame.
+    void onViewResult(const Image *image);
 
     // Says why an edit cannot proceed, for the states that refuse one. The
     // decision is the caller's (`interactionState() == Slideshow`); this only
@@ -162,6 +164,9 @@ class NavigationController : public QObject {
     bool loadPathInternal(const QString &path);
 
   private:
+    struct Trace;
+    using TracePtr = std::shared_ptr<Trace>;
+    static TracePtr makeOpenTrace(qint64 startUs, bool isFile);
     enum class RelativeAction {
         NextImage,
         PrevImage,
@@ -175,6 +180,7 @@ class NavigationController : public QObject {
         explicit RelativeCommand(RelativeAction requestedAction) : action(requestedAction) {
         }
         RelativeAction action;
+        TracePtr trace;
         // A stale adjacent path gets one fresh sibling snapshot, per command.
         enum class Neighbours {
             Cached,
@@ -183,6 +189,7 @@ class NavigationController : public QObject {
     };
     struct NamedOpen {
         QString path;
+        TracePtr trace;
         // Decoding and the listing race; only the listing decides admission.
         // A shown preview can still receive a later decode failure.
         enum class Frame {
@@ -234,18 +241,24 @@ class NavigationController : public QObject {
     };
     // Private transitions precede publication; every notifying effect below
     // must recheck the stamp before touching this controller again.
-    PresentationStamp beginPresentation(const QString &path, bool framePending);
+    PresentationStamp beginPresentation(const QString &path, bool framePending, const TracePtr &trace = {});
+    bool loadRow(int index, bool preload, const TracePtr &trace);
     void publishPresentation(PresentationCommit commit);
     void onFilesReconciled(const ListingFileChanges &changes);
     // Internal directory transitions keep the remaining relative commands.
     // Public setDirectory/reset retire them when another open supersedes them.
     bool changeDirectory(const QString &path, const QString &named = QString());
     bool resetDirectory();
-    bool retireIntent();
+    enum class Retirement {
+        Superseded,
+        Cancelled
+    };
+    bool retireIntent(Retirement reason);
     void awaitLanding(OpenLanding landing);
     void finishLanding(quint64 generation);
     void openAdjacentDirectory(const QString &path, RelativeCommand command, bool selectLast);
     void submitCommand(RelativeAction action);
+    void waitForSiblings(const RelativeCommand &command);
     void runCommands();
     void executeCommand(RelativeCommand command);
     void executeDirectoryCommand(RelativeCommand command, bool forward, bool selectLast);
@@ -278,6 +291,7 @@ class NavigationController : public QObject {
     bool m_armClockOnReady = false;
     bool m_framePending = false;
     quint64 m_presentationRevision = 0;
+    TracePtr m_delivery;
     OpenIntent m_openIntent;
     // Execution guard only: a reentrant key appends to the same FIFO.
     bool m_drainingCommands = false;

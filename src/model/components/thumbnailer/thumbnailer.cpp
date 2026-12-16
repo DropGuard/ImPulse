@@ -1,6 +1,7 @@
 #include "threadcontracts.h"
 #include "components/loadpolicycapture.h"
 #include "thumbnailer.h"
+#include "utils/directorytrace.h"
 
 #include <atomic>
 #include <utility>
@@ -85,6 +86,7 @@ void Thumbnailer::clearTasks() {
     // Invalidate even results already queued for delivery before cancel/drain.
     // The generation check and clear run serially on this object's thread.
     ++m_batch;
+    m_firstResultTimer = DirectoryTrace::timer();
     m_pool.drain(PoolOwner::Thumbnailer); // the queued jobs die with the returned vector
     m_pool.cancel(PoolOwner::Thumbnailer);
 }
@@ -113,8 +115,14 @@ void Thumbnailer::submitThumbnailJob(std::unique_ptr<ThumbnailerRunnable> job) {
         job.get(), &ThumbnailerRunnable::taskEnd, this,
         [this, batch = m_batch](const std::shared_ptr<Thumbnail> &thumbnail, const QString &filePath) {
             ThreadContract::requireOwner(this, "Thumbnailer result");
-            if(batch == m_batch)
-                emit thumbnailReady(thumbnail, filePath);
+            if(batch != m_batch)
+                return;
+            if(m_firstResultTimer.isValid()) {
+                qDebug() << "[dir-trace] first thumbnail result batch" << batch << "after-ms"
+                         << m_firstResultTimer.elapsed() << "has-image" << bool(thumbnail && thumbnail->image());
+                m_firstResultTimer.invalidate();
+            }
+            emit thumbnailReady(thumbnail, filePath);
         },
         Qt::QueuedConnection);
     m_pool.submit(PoolOwner::Thumbnailer, 0, std::move(job));

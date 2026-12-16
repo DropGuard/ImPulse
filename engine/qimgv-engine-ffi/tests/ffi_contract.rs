@@ -1099,7 +1099,27 @@ fn export_listing_header_and_row_identity() {
             QIMGV_OK
         );
     }
-    take_event(engine, Duration::from_secs(5)).expect("no DirListed event");
+    assert!(wait_flag(&flag, Duration::from_secs(5)));
+    let mut event = std::mem::MaybeUninit::uninit();
+    let mut times = QimgvListingTimes {
+        scan_ms: u64::MAX,
+        metadata_ms: u64::MAX,
+        install_ms: u64::MAX,
+        queue_ms: u64::MAX,
+    };
+    unsafe {
+        assert_eq!(
+            qimgv_engine_take_notice(engine, event.as_mut_ptr(), &mut times),
+            1
+        );
+        let notice = event.assume_init();
+        assert_eq!(notice.kind, QIMGV_EVENT_DIR_LISTED);
+        assert_eq!(notice.epoch, open_epoch);
+    }
+    assert_ne!(times.scan_ms, u64::MAX);
+    assert!(times.metadata_ms <= times.scan_ms);
+    assert_ne!(times.install_ms, u64::MAX);
+    assert_ne!(times.queue_ms, u64::MAX);
 
     let rd32 = |b: &[u8], off: usize| -> u32 {
         u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])

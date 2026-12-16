@@ -5,6 +5,7 @@
 #include "components/workerpool/workerpool.h"
 #include "settings.h"
 
+#include <QElapsedTimer>
 #include <functional>
 #include <memory>
 
@@ -17,6 +18,9 @@ class Thumbnailer : public QObject {
     explicit Thumbnailer(WorkerPool &_pool, const QString &cacheRoot = ThumbnailCache::rootDir());
     ~Thumbnailer() override;
     void clearTasks();
+    quint64 batch() const {
+        return m_batch;
+    }
     // Optional observation at entry to the real sweep, without sharing ownership
     // with the observer. Tests can hold that job while checking the store's lifetime.
     using SweepObserver = std::function<void(std::weak_ptr<const ThumbnailCache>)>;
@@ -36,6 +40,7 @@ class Thumbnailer : public QObject {
     void submitThumbnailJob(std::unique_ptr<ThumbnailerRunnable> job);
     // Accessed only on this QObject's thread, including queued result delivery.
     quint64 m_batch = 0;
+    QElapsedTimer m_firstResultTimer;
     WorkerPool &m_pool;
     std::shared_ptr<ThumbnailCache> m_cache;
     void startThumbnailerThread(QString filePath, int size, bool crop, bool force);

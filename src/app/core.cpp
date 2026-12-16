@@ -8,6 +8,7 @@
 #include "core.h"
 #include "components/animationsession.h"
 #include "utils/stuff.h"
+#include "utils/diagnostics.h"
 #include <utility>
 
 #include "utils/folderend.h"
@@ -197,8 +198,14 @@ void Core::finishStartup() {
 void Core::showGui() {
     if(!m_mw)
         return; // headless Core has nothing to show
-    qInfo() << "[startup] gui revealed at" << startupMs() << "ms";
+    const auto elapsed = startupMs();
+    const auto revealed = Diagnostics::nowUs();
+    if(revealed)
+        Diagnostics::record(Diagnostics::Metric::Startup, revealed - elapsed * 1000, 0, revealed);
+    qInfo() << "[startup] gui revealed at" << elapsed << "ms";
+    const auto showStart = Diagnostics::nowUs();
     m_view->showWindowDefault();
+    Diagnostics::record(Diagnostics::Metric::WindowShow, showStart);
     // the heavy-UI trigger is the window's own first show (shownOnce, wired
     // in the MW constructor) — the processEvents + 50 ms guess this used to
     // run is gone, along with the TODO that called it unreliable
@@ -638,17 +645,21 @@ void Core::guiSetImage(std::shared_ptr<Image> img) {
     if(!stillCurrent())
         return;
     if(!img) {
+        m_nav->onViewResult(nullptr);
         m_overlays->showMessage(tr("Error: could not load image."));
         return;
     }
     DocumentType type = img->type();
+    bool delivered = type == ANIMATED || type == VIDEO;
     if(type == STATIC) {
+        const auto started = Diagnostics::nowUs();
         // the display form, prepared on the worker: getImage()'s own format
         // may cost QPixmap::fromImage a full conversion pass on this thread
-        if(auto still = std::dynamic_pointer_cast<ImageStatic>(img))
-            m_view->showImage(still->displayImage());
-        else
-            m_view->showImage(img->getImage());
+        auto *still = dynamic_cast<ImageStatic *>(img.get());
+        auto pixels = still ? still->displayImage() : img->getImage();
+        delivered = pixels && !pixels->isNull();
+        m_view->showImage(std::move(pixels));
+        Diagnostics::record(Diagnostics::Metric::StaticPresentation, started, img->decodeJobId);
     } else if(type == ANIMATED) {
         auto animated = dynamic_cast<ImageAnimated *>(img.get());
         m_view->showAnimation(std::make_shared<AnimationSession>(m_pool, animated->animationSource()));
@@ -663,6 +674,7 @@ void Core::guiSetImage(std::shared_ptr<Image> img) {
     }
     if(!stillCurrent())
         return;
+    m_nav->onViewResult(delivered ? img.get() : nullptr);
     img->isEdited() ? m_overlays->showSaveOverlay() : m_overlays->hideSaveOverlay();
     if(!stillCurrent())
         return;

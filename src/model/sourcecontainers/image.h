@@ -36,6 +36,9 @@ class Image {
     qint64 fileSize() const;
     QDateTime lastModified() const;
     QMap<QString, QString> getExifTags();
+    // Set once before the loader publishes the image. Cache hits retain the
+    // original job identity, even if a later request uses the same pixels.
+    quint64 decodeJobId = 0;
 
   protected:
     virtual void load() = 0;

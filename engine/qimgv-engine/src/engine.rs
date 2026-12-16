@@ -112,6 +112,10 @@ pub enum Event {
         dir: PathBuf,
         epoch: u64,
         revision: u64,
+        scan_ms: u64,
+        metadata_ms: u64,
+        install_ms: u64,
+        published: Instant,
     },
     /// A sort committed within the installed session.
     SortChanged {
@@ -370,6 +374,7 @@ impl Engine {
                                     Ok(out) => {
                                         let dir = done.path.clone();
                                         let entry_count = out.files.len();
+                                        let dir_count = out.dirs.len();
                                         let apply_start = Instant::now();
                                         // `current` above pinned this scan to the request
                                         // still held in `listing`, so its `named` is the one
@@ -384,12 +389,16 @@ impl Engine {
                                         let install_ms = apply_start.elapsed().as_millis() as u64;
                                         log::debug!(target: "qimgv_engine::scan",
                                             "scan installed epoch={} dispatch={} revision={applied_revision} files={entry_count} dirs={} scan_ms={} install_ms={install_ms} sort={requested_sort:?}",
-                                            done.epoch, done.dispatch, out.dirs.len(), done.scan_ms
+                                            done.epoch, done.dispatch, dir_count, done.scan_ms
                                         );
                                         let _ = ev_tx.send(Event::DirListed {
                                             dir,
                                             epoch: done.epoch,
                                             revision: applied_revision,
+                                            scan_ms: done.scan_ms as u64,
+                                            metadata_ms: out.metadata_time.as_millis() as u64,
+                                            install_ms,
+                                            published: Instant::now(),
                                         });
                                         fire_notify(&notify);
                                     }

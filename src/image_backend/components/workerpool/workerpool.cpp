@@ -3,6 +3,7 @@
 #include <QRunnable>
 #include <QThread>
 #include "utils/schedlog.h"
+#include "utils/diagnostics.h"
 
 namespace {
 class PoolLockCallbackScope;
@@ -65,6 +66,8 @@ class WorkerPool::Task final : public QRunnable {
     std::unique_ptr<PoolJob> job;
     bool serial;
     bool running = false; // only changes under the pool's mutex
+    qint64 queuedUs = 0;
+    bool foreground = false;
 
   private:
     WorkerPool &m_pool;
@@ -123,6 +126,8 @@ void WorkerPool::enqueue(PoolOwner owner, int priority, std::unique_ptr<PoolJob>
             qFatal("WorkerPool: QObject job detach failed");
     }
     auto task = std::make_unique<Task>(*this, owner, std::move(job), serial);
+    task->queuedUs = Diagnostics::nowUs();
+    task->foreground = priority >= 2;
     {
         PoolLock lock(m_mutex);
         m_tasks.push_back(task.get());
@@ -223,6 +228,13 @@ void WorkerPool::execute(Task &task) {
     } else {
         task.running = true;
         lock.unlock(); // never hold application state across run()
+        const auto started = Diagnostics::nowUs();
+        const auto id = Diagnostics::nextId();
+        task.job->m_jobId = id;
+        if(started)
+            Diagnostics::record(task.foreground ? Diagnostics::Metric::ForegroundQueue
+                                                : Diagnostics::Metric::BackgroundQueue,
+                                task.queuedUs, id, started);
         qCDebug(lcSchedPool) << "run owner" << static_cast<int>(owner);
         if(auto *object = dynamic_cast<QObject *>(task.job.get())) {
             object->moveToThread(QThread::currentThread());
@@ -230,6 +242,14 @@ void WorkerPool::execute(Task &task) {
                 qFatal("WorkerPool: QObject job adoption failed");
         }
         task.job->run();
+        if(started) {
+            if(owner == PoolOwner::Loader)
+                Diagnostics::record(Diagnostics::Metric::Loader, started, id);
+            else if(owner == PoolOwner::Thumbnailer)
+                Diagnostics::record(Diagnostics::Metric::Thumbnail, started, id);
+            else if(owner == PoolOwner::Scaler)
+                Diagnostics::record(Diagnostics::Metric::Scaler, started, id);
+        }
         // The same worker posts this after the job's own queued delivery. The
         // constructing thread therefore observes its result before this count
         // clears. Waiting for destruction does not pump that thread's events.

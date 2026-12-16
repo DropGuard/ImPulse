@@ -8,6 +8,10 @@ use std::{panic, thread};
 
 use log::{Level, Log, Metadata, Record};
 
+pub(crate) fn environment_flag(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|value| value == "1")
+}
+
 fn builder(default: &str) -> env_logger::Builder {
     env_logger::Builder::from_env(env_logger::Env::new().filter_or("QIMGV_RUST_LOG", default))
 }
@@ -78,7 +82,7 @@ pub fn install_log_sink(sink: impl Fn(Level, &str, &str) + Send + Sync + 'static
     if thread::panicking() {
         return false; // Changing panic hooks during unwinding would panic.
     }
-    let default = if std::env::var_os("QIMGV_DEBUG").is_some_and(|v| v == "1") {
+    let default = if environment_flag("QIMGV_DEBUG") {
         "warn,qimgv_engine=debug"
     } else {
         "warn"

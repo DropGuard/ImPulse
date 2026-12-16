@@ -13,6 +13,7 @@ class LoaderRunnable : public QObject, public PoolJob {
     struct Result {
         std::optional<std::shared_ptr<Image>> image;
         bool scaled = false;
+        qint64 completedUs = 0;
     };
     LoaderRunnable(QString _path, bool _scaled, const LoadPolicy &policy, quint64 generation = 0);
     std::future<Result> result() {

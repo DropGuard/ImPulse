@@ -8,6 +8,7 @@
 
 #include "components/actionmanager/actionmanager.h"
 #include "settings.h"
+#include "utils/directorytrace.h"
 
 namespace {
 constexpr int PreloadBand = 2300; // px above and below the viewport
@@ -49,6 +50,8 @@ void FolderGridView::hide() {
 
 // the current row becomes the selection, and stays in view
 void FolderGridView::moveTo(int row) {
+    if(DirectoryTrace::enabled())
+        qDebug() << "[dir-trace] grid move rows" << itemCount() << "current" << currentRow() << "target" << row;
     if(!checkRange(row))
         return;
     const QModelIndex index = m_model->index(row, 0);
@@ -60,8 +63,11 @@ void FolderGridView::moveTo(int row) {
 // Qt's own cursor movement over the laid-out cells: up and down by a line,
 // page by a screenful, home and end. A move with nothing current does nothing.
 void FolderGridView::moveCursorBy(QAbstractItemView::CursorAction action) {
-    if(!itemCount() || !currentIndex().isValid())
+    if(!itemCount() || !currentIndex().isValid()) {
+        if(DirectoryTrace::enabled())
+            qDebug() << "[dir-trace] grid move skipped rows" << itemCount() << "current" << currentRow();
         return;
+    }
     const QModelIndex target = moveCursor(action, Qt::NoModifier);
     if(target.isValid())
         moveTo(target.row());

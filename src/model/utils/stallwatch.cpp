@@ -1,10 +1,16 @@
 #include "stallwatch.h"
+#include "utils/diagnostics.h"
+#include "utils/envflags.h"
 
 #include <QDebug>
 #include <QMetaEnum>
+#include <QThread>
 
 StallWatch::StallWatch(qint64 thresholdMs) : m_threshold(thresholdMs) {
     report = [](const Stall &s) {
+        const auto end = Diagnostics::nowUs();
+        if(end)
+            Diagnostics::record(Diagnostics::Metric::GuiEvent, end - s.ms * 1000, quint64(s.type), end);
         const char *name = QMetaEnum::fromType<QEvent::Type>().valueToKey(s.type);
         qInfo().noquote() << QStringLiteral("[stall] %1 ms  %2 -> %3 (depth %4)")
                                  .arg(QString::number(s.ms),
@@ -18,7 +24,9 @@ qint64 StallWatch::thresholdFromEnvironment() {
     const qint64 explicitMs = qEnvironmentVariableIntValue("QIMGV_STALL_MS", &ok);
     if(ok)
         return explicitMs;
-    return qEnvironmentVariableIsEmpty("QIMGV_DEBUG") ? 0 : 30;
+    if(environmentFlag("QIMGV_DEBUG"))
+        return 30;
+    return environmentFlag("QIMGV_DIAGNOSTICS") ? 100 : 0;
 }
 
 bool StallWatch::measure(const QObject *receiver, const QEvent *event, const std::function<bool()> &deliver) {
@@ -49,6 +57,10 @@ ImpulseApplication::ImpulseApplication(int &argc, char **argv)
 }
 
 bool ImpulseApplication::notify(QObject *receiver, QEvent *event) {
+    // Worker-thread deliveries have their own event loops and must not
+    // participate in the GUI thread's nesting depth or stall measurements.
+    if(!m_watch.armed() || QThread::currentThread() != thread())
+        return QApplication::notify(receiver, event);
     return m_watch.measure(receiver, event, [&] {
         return QApplication::notify(receiver, event);
     });

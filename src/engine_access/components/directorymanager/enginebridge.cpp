@@ -10,6 +10,19 @@
 
 #include "qimgv_engine.h"
 #include "settings.h"
+#include "utils/directorytrace.h"
+
+namespace {
+void traceNotice(bool trace, const QElapsedTimer &openTimer, const qimgv_event &event,
+                 const qimgv_listing_times &times) {
+    if(trace)
+        qDebug() << "[bridge trace] notice" << event.kind << "session" << event.epoch << "revision" << event.revision;
+    if(openTimer.isValid() && event.kind == QIMGV_EVENT_DIR_LISTED)
+        qDebug() << "[dir-trace] engine session" << event.epoch << "rev" << event.revision << "scan-ms" << times.scan_ms
+                 << "metadata-ms" << times.metadata_ms << "install-ms" << times.install_ms << "queue-ms"
+                 << times.queue_ms << "open-to-event-ms" << openTimer.elapsed();
+}
+} // namespace
 
 bool EngineBridge::installLogSink(LogSink sink) noexcept {
     return qimgv_engine_install_log_sink(sink) == 1;
@@ -121,10 +134,14 @@ bool EngineBridge::openDir(const QString &path, int sortMode, bool showHidden, c
     const QByteArray utf8 = target.toUtf8();
     qDebug() << "[EngineBridge] openDir" << path;
     uint64_t epoch = 0;
+    const auto timer = DirectoryTrace::timer();
     const int rc = qimgv_engine_open(m_engine.m_d->engine, utf8.constData(), sortMode, &epoch);
     if(rc == QIMGV_OK) {
+        m_openTimer = timer;
         m_sessionEpoch = epoch;
         m_requestedDir = path;
+        if(timer.isValid())
+            qDebug() << "[dir-trace] open session" << epoch << "named-file" << !named.isEmpty();
     }
     return rc == QIMGV_OK;
 }
@@ -322,10 +339,18 @@ bool EngineBridge::parseListing(const QByteArray &arena, Snapshot &out) {
 }
 
 bool EngineBridge::readSnapshot(Snapshot &out) {
+    auto timer = DirectoryTrace::timer();
     QByteArray arena;
     quint32 files = 0, dirs = 0;
     quint64 revision = 0;
-    return exportListing(arena, files, dirs, revision) && parseListing(arena, out);
+    const bool exported = exportListing(arena, files, dirs, revision);
+    const qint64 exportMs = timer.isValid() ? timer.restart() : 0;
+    const bool parsed = exported && parseListing(arena, out);
+    if(timer.isValid())
+        qDebug() << "[dir-trace] snapshot session" << (parsed ? out.session : m_sessionEpoch) << "rev" << revision
+                 << "bytes" << arena.size() << "export-ms" << exportMs << "parse-ms" << timer.elapsed() << "ok"
+                 << parsed;
+    return parsed;
 }
 
 bool EngineBridge::entryAt(int index, bool dirs, EngineEntry &out) const {
@@ -356,8 +381,9 @@ void EngineBridge::drainEvents() {
     bool listed = false;
     int failure = QIMGV_OK;
     qimgv_event event{};
+    qimgv_listing_times times{};
     for(;;) {
-        const int result = qimgv_engine_take_event(m_engine.m_d->engine, &event, nullptr, 0, nullptr, 0, nullptr);
+        const int result = qimgv_engine_take_notice(m_engine.m_d->engine, &event, &times);
         if(result != 1) {
             if(result != 0)
                 qWarning() << "[EngineBridge] take_event refused:" << result;
@@ -365,9 +391,7 @@ void EngineBridge::drainEvents() {
         }
         if(event.epoch != session)
             continue;
-        if(traceEnabled())
-            qDebug() << "[bridge trace] notice" << event.kind << "session" << event.epoch << "revision"
-                     << event.revision;
+        traceNotice(traceEnabled(), m_openTimer, event, times);
         if(event.kind == QIMGV_EVENT_OPEN_FAILED) {
             failure = event.code;
         } else {
@@ -378,6 +402,11 @@ void EngineBridge::drainEvents() {
     if(listed)
         m_listedDir = dir;
     const QPointer<EngineBridge> alive(this);
+    if(listed) {
+        emit listingMeasured(session, times.scan_ms, times.metadata_ms, times.install_ms, times.queue_ms);
+        if(!alive || m_sessionEpoch != session)
+            return;
+    }
     if(changed)
         emit listingChanged();
     if(!alive || m_sessionEpoch != session)

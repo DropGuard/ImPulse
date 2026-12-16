@@ -1,4 +1,5 @@
 #include "loaderrunnable.h"
+#include "utils/diagnostics.h"
 
 #include <QLoggingCategory>
 Q_LOGGING_CATEGORY(lcLoaderPerf, "qimgv.perf.loader", QtInfoMsg)
@@ -22,7 +23,11 @@ void LoaderRunnable::run() {
     QElapsedTimer t;
     t.start();
     const qint64 queuedNs = m_queued.isValid() ? m_queued.nsecsElapsed() : -1;
+    const auto started = Diagnostics::nowUs();
     auto image = ImageFactory::createImage(m_path, m_scaled, m_policy);
+    Diagnostics::record(Diagnostics::Metric::Decode, started, jobId());
+    if(image)
+        (*image)->decodeJobId = jobId();
     // the metadata rides with the pixels: an Exiv2 open and parse of the file
     // is disk work like the decode, and read lazily it ran on the UI thread
     // the first time the info overlay asked (every image shown). The future
@@ -34,6 +39,6 @@ void LoaderRunnable::run() {
     bool resultScaled = m_scaled && image.has_value() && (*image)->isScaledResult();
     qCDebug(lcLoaderPerf) << "path" << m_path << "queue_ms" << double(queuedNs) / 1e6 << "work_ms"
                           << double(t.nsecsElapsed()) / 1e6 << (resultScaled ? "[scaled]" : "[full]");
-    m_result.set_value({std::move(image), resultScaled});
+    m_result.set_value({std::move(image), resultScaled, Diagnostics::nowUs()});
     emit finished();
 }

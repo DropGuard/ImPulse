@@ -24,6 +24,8 @@
 #include <algorithm>
 #include <utility>
 
+#include "utils/diagnostics.h"
+#include "utils/directorytrace.h"
 #include "utils/folderend.h"
 #include "utils/schedlog.h"
 
@@ -35,6 +37,86 @@
 // onModelItemReady): a flip inside the window means the upgrade never starts,
 // rather than starting and being cancelled.
 inline constexpr int UpgradeDwellMs = 400;
+
+// A command can move through the FIFO, a sibling retry, a directory landing
+// and a frame callback. Only traced commands allocate this shared lifetime.
+// Dropping the last owner also covers no-ops and destruction inside a notify.
+struct NavigationController::Trace {
+    using Metric = Diagnostics::Metric;
+    using Event = Diagnostics::Event;
+
+    explicit Trace(Metric metric, qint64 start) : delivery(metric), startUs(start) {
+        Diagnostics::mark(delivery == Metric::OpenDelivery ? Event::OpenSubmitted : Event::NavigationSubmitted, id);
+    }
+
+    ~Trace() {
+        finish(Event::NavigationCancelled);
+        stopDirectoryWatch();
+    }
+
+    void watchQueue() {
+        if(std::exchange(watchingDelivery, false))
+            Diagnostics::unwatch(delivery, id);
+        Diagnostics::watch(Metric::NavigationQueue, startUs, id);
+    }
+
+    void execute() {
+        Diagnostics::unwatch(Metric::NavigationQueue, id);
+        if(!std::exchange(executed, true)) {
+            Diagnostics::record(Metric::NavigationQueue, startUs, id);
+            Diagnostics::mark(Event::NavigationExecuting, id);
+        }
+    }
+
+    void watchDelivery() {
+        if(!std::exchange(watchingDelivery, true))
+            Diagnostics::watch(delivery, startUs, id);
+    }
+
+    void watchDirectory() {
+        waitingForDirectory = true;
+        Diagnostics::watch(Metric::DirectoryReady, startUs, id);
+    }
+
+    void stopDirectoryWatch() {
+        if(std::exchange(waitingForDirectory, false))
+            Diagnostics::unwatch(Metric::DirectoryReady, id);
+    }
+
+    void directoryReady() {
+        stopDirectoryWatch();
+        Diagnostics::record(Metric::DirectoryReady, startUs, id);
+    }
+
+    void finish(Event event, quint64 jobId = 0) {
+        if(std::exchange(finished, true))
+            return;
+        if(delivery == Metric::NavigationDelivery && !watchingDelivery)
+            Diagnostics::unwatch(Metric::NavigationQueue, id);
+        if(watchingDelivery)
+            Diagnostics::unwatch(delivery, id);
+        if(event == Event::ViewDelivered)
+            Diagnostics::record(delivery, startUs, id);
+        Diagnostics::mark(event, id, jobId);
+    }
+
+    const Metric delivery;
+    const qint64 startUs;
+    const quint64 id = Diagnostics::nextId();
+    bool executed = false;
+    bool watchingDelivery = false;
+    bool waitingForDirectory = false;
+    bool finished = false;
+};
+
+NavigationController::TracePtr NavigationController::makeOpenTrace(qint64 startUs, bool isFile) {
+    if(!startUs || !isFile)
+        return {};
+    auto trace = std::make_shared<Trace>(Diagnostics::Metric::OpenDelivery, startUs);
+    trace->watchDelivery();
+    trace->watchDirectory();
+    return trace;
+}
 
 NavigationController::NavigationController(State *stateArg, INavigationHost *hostArg, ICoreView *viewArg,
                                            IOverlayHost *overlaysArg, DirectoryPresenter &thumbPresenterArg,
@@ -360,6 +442,8 @@ bool NavigationController::loadPath(const QString &path) {
 bool NavigationController::loadPathInternal(const QString &path) {
     if(path.isEmpty())
         return false;
+    const auto startUs = Diagnostics::nowUs();
+    const auto timer = DirectoryTrace::timer();
     QString target = path;
     if(target.startsWith("file://", Qt::CaseInsensitive))
         target.remove(0, 7);
@@ -381,8 +465,11 @@ bool NavigationController::loadPathInternal(const QString &path) {
         qDebug() << "Could not open target: " << target;
         return false;
     }
-    if(!retireIntent())
+    if(timer.isValid())
+        qDebug() << "[dir-trace] GUI target lookup-ms" << timer.elapsed();
+    if(!retireIntent(Retirement::Superseded))
         return false;
+    TracePtr trace = makeOpenTrace(startUs, fileInfo.isFile());
     auto stamp = presentationStamp();
     const auto stillCurrent = [guard, &stamp] {
         return guard && guard->isPresentationCurrent(stamp);
@@ -410,8 +497,11 @@ bool NavigationController::loadPathInternal(const QString &path) {
         if(!stillCurrent())
             return false;
         int index = m_model->listing().indexOfFile(fileInfo.absoluteFilePath());
-        if(index != -1)
-            return loadFileIndex(index, false, settings->usePreloader());
+        if(index != -1) {
+            if(trace)
+                trace->directoryReady();
+            return loadRow(index, settings->usePreloader(), trace);
+        }
         // cold open: this directory's listing has not landed yet (or has not
         // started). The named file's first frame no longer waits for it: the
         // decode starts now, concurrently with the engine's scan, and the
@@ -420,8 +510,8 @@ bool NavigationController::loadPathInternal(const QString &path) {
         // never this thread — so the frame may be shown for a file the
         // landing then refuses, and the refusal withdraws it.
         const QString filePath = fileInfo.absoluteFilePath();
-        awaitLanding(NamedOpen{filePath});
-        stamp = beginPresentation(filePath, true);
+        awaitLanding(NamedOpen{filePath, trace});
+        stamp = beginPresentation(filePath, true, trace);
         m_state->currentFilePath = stamp.path;
         if(!stillCurrent())
             return false;
@@ -480,12 +570,18 @@ void NavigationController::landNamedOpen(const NamedOpen &open) {
         }
         if(open.loadFailed())
             m_overlays->showMessage(tr("Load failed: ") + filePath);
+        if(open.trace && stillCurrent())
+            open.trace->directoryReady();
     } else {
         // refused: the engine's membership rule decided, and a frame
         // or delivery this open started is not a row. Retire it, and
         // say why the path is not openable.
         const bool reveal = m_state->delayModel;
         m_openIntent.commands.clear(); // a refused name has no rows to step
+        if(open.trace) {
+            open.trace->stopDirectoryWatch();
+            open.trace->finish(Diagnostics::Event::NavigationCancelled);
+        }
         stamp = beginPresentation(QString(), false);
         m_state->currentFilePath = stamp.path;
         if(!stillCurrent())
@@ -523,7 +619,7 @@ bool NavigationController::setDirectory(const QString &path, const QString &name
     // A new open supersedes the whole navigation intent, including a named
     // landing in a folder whose rows have already arrived. Automatic row
     // follows never retire it: they can run before this snapshot's callbacks.
-    return retireIntent() && changeDirectory(path, named);
+    return retireIntent(Retirement::Superseded) && changeDirectory(path, named);
 }
 
 bool NavigationController::changeDirectory(const QString &path, const QString &named) {
@@ -558,6 +654,11 @@ bool NavigationController::changeDirectory(const QString &path, const QString &n
 }
 
 bool NavigationController::loadFileIndex(int index, bool async, bool preload) {
+    Q_UNUSED(async)
+    return loadRow(index, preload, {});
+}
+
+bool NavigationController::loadRow(int index, bool preload, const TracePtr &trace) {
     if(!m_model)
         return false;
     auto entry = m_model->listing().fileEntryAt(index);
@@ -566,7 +667,7 @@ bool NavigationController::loadFileIndex(int index, bool async, bool preload) {
     // direction-aware preload: decode only the side of travel
     int oldIndex = m_model->listing().indexOfFile(m_state->currentFilePath);
     bool movingForward = (oldIndex == -1) ? true : (index >= oldIndex);
-    const auto stamp = beginPresentation(entry.path, true);
+    const auto stamp = beginPresentation(entry.path, true, trace);
     const QPointer<NavigationController> guard(this);
     const auto stillCurrent = [guard, stamp] {
         return guard && guard->isPresentationCurrent(stamp);
@@ -584,7 +685,6 @@ bool NavigationController::loadFileIndex(int index, bool async, bool preload) {
     // imageReady from the pool. `async` used to choose a synchronous
     // full-resolution decode on the UI thread instead, and every open from
     // the command line, every slideshow tick and every rename follow took it.
-    Q_UNUSED(async)
     // beginPresentation set pending before any notify: a cached file delivers
     // inside this call, and its leaf publication can retire the entire flow.
     m_model->loadFocused(stamp.path, movingForward, preload);
@@ -622,12 +722,26 @@ bool NavigationController::navigationPending() const {
     return !std::holds_alternative<std::monostate>(m_openIntent.landing);
 }
 
-bool NavigationController::retireIntent() {
+bool NavigationController::retireIntent(Retirement reason) {
     auto retired = std::exchange(m_openIntent, OpenIntent{});
     m_openIntent.generation = retired.generation + 1;
+    const auto event = reason == Retirement::Superseded ? Diagnostics::Event::NavigationSuperseded
+                                                        : Diagnostics::Event::NavigationCancelled;
+    if(m_delivery)
+        std::exchange(m_delivery, {})->finish(event);
+    if(Diagnostics::enabled()) {
+        for(const auto &command : retired.commands)
+            if(command.trace)
+                command.trace->finish(event);
+    }
+    if(const auto *directory = std::get_if<DirectoryLanding>(&retired.landing); directory && directory->command.trace)
+        directory->command.trace->finish(event);
     const auto *named = std::get_if<NamedOpen>(&retired.landing);
-    if(named)
+    if(named) {
+        if(named->trace)
+            named->trace->stopDirectoryWatch();
         m_framePending = false;
+    }
     // Retire private state before withdrawing model work, which can notify.
     const QPointer<NavigationController> guard(this);
     const auto stamp = presentationStamp();
@@ -687,7 +801,7 @@ void NavigationController::finishLanding(quint64 generation) {
                 return;
             const auto count = m_model->listing().fileCount();
             if(count)
-                loadFileIndex(directory->selectLast ? static_cast<int>(count) - 1 : 0, false, true);
+                loadRow(directory->selectLast ? static_cast<int>(count) - 1 : 0, true, directory->command.trace);
         }
     }
     if(guard)
@@ -697,7 +811,15 @@ void NavigationController::finishLanding(quint64 generation) {
 void NavigationController::submitCommand(RelativeAction action) {
     if(navigationDenied())
         return;
-    m_openIntent.commands.emplace_back(action);
+    auto &command = m_openIntent.commands.emplace_back(action);
+    if(const auto startUs = Diagnostics::nowUs()) {
+        command.trace = std::make_shared<Trace>(Diagnostics::Metric::NavigationDelivery, startUs);
+        if(m_openIntent.commands.size() == 1)
+            command.trace->watchQueue();
+    }
+    if(DirectoryTrace::enabled())
+        qDebug() << "[dir-trace] navigation submitted pending" << navigationPending() << "commands"
+                 << m_openIntent.commands.size();
     runCommands();
 }
 
@@ -713,6 +835,12 @@ void NavigationController::runCommands() {
     while(!navigationPending() && !m_openIntent.commands.empty()) {
         const auto command = m_openIntent.commands.front();
         m_openIntent.commands.pop_front();
+        if(command.trace)
+            command.trace->execute();
+        if(!m_openIntent.commands.empty() && m_openIntent.commands.front().trace)
+            m_openIntent.commands.front().trace->watchQueue();
+        if(DirectoryTrace::enabled())
+            qDebug() << "[dir-trace] navigation executing remaining" << m_openIntent.commands.size();
         executeCommand(command);
         if(!guard)
             return;
@@ -723,6 +851,11 @@ void NavigationController::openAdjacentDirectory(const QString &path, RelativeCo
     const QString origin = m_model->listing().directoryPath();
     const QPointer<NavigationController> guard(this);
     const auto stamp = presentationStamp();
+    // setDirectory invalidates the source decode even if the new open fails.
+    if(m_delivery)
+        std::exchange(m_delivery, {})->finish(Diagnostics::Event::NavigationSuperseded);
+    if(command.trace)
+        command.trace->watchDelivery();
     const bool accepted = m_model->setDirectory(path);
     if(!guard || !guard->isPresentationCurrent(stamp))
         return;
@@ -734,6 +867,13 @@ void NavigationController::openAdjacentDirectory(const QString &path, RelativeCo
     // Following commands wait until this first/last row or retry has landed.
     awaitLanding(DirectoryLanding{selectLast, origin, command});
     m_overlays->showMessageDirectory(QFileInfo(path).baseName());
+}
+
+void NavigationController::waitForSiblings(const RelativeCommand &command) {
+    m_openIntent.commands.push_front(command);
+    if(command.trace)
+        command.trace->watchQueue();
+    awaitLanding(SiblingWait{});
 }
 
 void NavigationController::executeDirectoryCommand(RelativeCommand command, bool forward, bool selectLast) {
@@ -748,8 +888,7 @@ void NavigationController::executeDirectoryCommand(RelativeCommand command, bool
     // Siblings arrive after rows. Keep this command at the head until their
     // snapshot can answer it, so subsequent image/jump/folder keys stay FIFO.
     if(!listing.siblingsKnown()) {
-        m_openIntent.commands.push_front(command);
-        awaitLanding(SiblingWait{});
+        waitForSiblings(command);
         return;
     }
     const QString adjacent = listing.adjacentDirectory(forward);
@@ -778,8 +917,8 @@ void NavigationController::executeCommand(RelativeCommand command) {
             stopSlideshow();
             if(!stillCurrent())
                 return;
-            loadFileIndex(command.action == RelativeAction::FirstImage ? 0 : m_model->listing().fileCount() - 1, true,
-                          settings->usePreloader());
+            loadRow(command.action == RelativeAction::FirstImage ? 0 : m_model->listing().fileCount() - 1,
+                    settings->usePreloader(), command.trace);
         }
         return;
     case RelativeAction::NextImage:
@@ -794,13 +933,13 @@ void NavigationController::executeCommand(RelativeCommand command) {
         return;
     const bool forward = command.action == RelativeAction::NextImage;
     if(m_state->shuffle) {
-        loadFileIndex(forward ? m_randomizer.next() : m_randomizer.prev(), true, false);
+        loadRow(forward ? m_randomizer.next() : m_randomizer.prev(), false, command.trace);
         return;
     }
     const int newIndex = m_model->listing().indexOfFile(m_state->currentFilePath) + (forward ? 1 : -1);
     const auto decision = FolderEnd::decide(m_folderEndAction, newIndex, m_model->listing().fileCount());
     switch(decision.outcome) {
-    case FolderEnd::Outcome::LoadIndex: loadFileIndex(decision.index, true, settings->usePreloader()); return;
+    case FolderEnd::Outcome::LoadIndex: loadRow(decision.index, settings->usePreloader(), command.trace); return;
     case FolderEnd::Outcome::EnterAdjacentFolder:
         command.action = forward ? RelativeAction::NextDirectory : RelativeAction::PrevDirectoryLast;
         executeDirectoryCommand(command, forward, !forward);
@@ -920,8 +1059,7 @@ void NavigationController::onLoadingFailed(const QString &path) {
         if(reopened) {
             auto command = retry.command;
             command.neighbours = RelativeCommand::Neighbours::Refreshed;
-            m_openIntent.commands.push_front(command);
-            awaitLanding(SiblingWait{});
+            waitForSiblings(command);
             return;
         }
     }
@@ -934,7 +1072,7 @@ void NavigationController::onLoadingFailed(const QString &path) {
         closeFrame = named->frameShown();
         clearTarget = m_state->currentFilePath.value() == named->path;
     }
-    if(!retireIntent())
+    if(!retireIntent(Retirement::Cancelled))
         return;
     const auto stamp = clearTarget ? beginPresentation(QString(), false) : presentationStamp();
     const auto stillCurrent = [guard, stamp] {
@@ -970,6 +1108,8 @@ void NavigationController::onLoadFailed(const QString &path) {
         return;
     }
     m_framePending = false;
+    if(m_delivery)
+        std::exchange(m_delivery, {})->finish(Diagnostics::Event::NavigationCancelled);
     const bool reveal = m_state->delayModel;
     const bool armClock = std::exchange(m_armClockOnReady, false);
     bool announce = true;
@@ -1014,10 +1154,24 @@ bool NavigationController::isPresentationCurrent(const PresentationStamp &stamp)
            m_state->currentFilePath.value() == stamp.path;
 }
 
-NavigationController::PresentationStamp NavigationController::beginPresentation(const QString &path, bool pending) {
+NavigationController::PresentationStamp NavigationController::beginPresentation(const QString &path, bool pending,
+                                                                                const TracePtr &trace) {
+    if(auto previous = std::exchange(m_delivery, trace))
+        previous->finish(Diagnostics::Event::NavigationSuperseded);
+    if(m_delivery)
+        m_delivery->watchDelivery();
     ++m_presentationRevision;
     m_framePending = pending;
     return {m_openIntent.generation, m_presentationRevision, path};
+}
+
+void NavigationController::onViewResult(const Image *image) {
+    if(!m_delivery)
+        return;
+    if(!image)
+        std::exchange(m_delivery, {})->finish(Diagnostics::Event::NavigationCancelled);
+    else if(image->filePath() == m_state->currentFilePath)
+        std::exchange(m_delivery, {})->finish(Diagnostics::Event::ViewDelivered, image->decodeJobId);
 }
 
 void NavigationController::publishPresentation(PresentationCommit commit) {
@@ -1102,7 +1256,7 @@ void NavigationController::onModelSortingChanged(SortingMode mode) {
 }
 
 void NavigationController::reset() {
-    if(retireIntent())
+    if(retireIntent(Retirement::Cancelled))
         resetDirectory();
 }
 

@@ -1,5 +1,6 @@
 #include "threadcontracts.h"
 #include "loader.h"
+#include "utils/diagnostics.h"
 #include "utils/schedlog.h"
 
 #include <vector>
@@ -95,6 +96,9 @@ void Loader::reloadAsync(const QString &path, bool scaled, const LoadPolicy &pol
         [this, path, completion = std::move(completion), result = job->result()]() mutable {
             ThreadContract::requireOwner(this, "Loader continuation");
             auto loaded = result.get();
+            if(loaded.completedUs)
+                Diagnostics::record(Diagnostics::Metric::LoaderDelivery, loaded.completedUs,
+                                    loaded.image ? (*loaded.image)->decodeJobId : 0);
             completion(std::move(loaded.image), path, loaded.scaled);
         },
         Qt::QueuedConnection);
@@ -155,6 +159,9 @@ void Loader::doLoadAsync(const QString &path, int priority, bool scaled, const L
         [this, path, token, result = job->result()]() mutable {
             ThreadContract::requireOwner(this, "Loader result");
             auto loaded = result.get();
+            if(loaded.completedUs)
+                Diagnostics::record(Diagnostics::Metric::LoaderDelivery, loaded.completedUs,
+                                    loaded.image ? (*loaded.image)->decodeJobId : 0);
             if(*token == currentGeneration(path))
                 onLoadFinished(std::move(loaded.image), path, loaded.scaled);
             else

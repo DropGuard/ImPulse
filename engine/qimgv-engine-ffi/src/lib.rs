@@ -157,6 +157,14 @@ pub struct QimgvEvent {
 }
 
 #[repr(C)]
+pub struct QimgvListingTimes {
+    pub scan_ms: u64,
+    pub metadata_ms: u64,
+    pub install_ms: u64,
+    pub queue_ms: u64,
+}
+
+#[repr(C)]
 pub struct QimgvProbeResult {
     pub format: c_int,
     pub animated: c_int,
@@ -206,6 +214,11 @@ const _: () = {
     assert!(offset_of!(QimgvEvent, epoch) == 8);
     assert!(offset_of!(QimgvEvent, seq) == 16);
     assert!(offset_of!(QimgvEvent, revision) == 24);
+    assert!(size_of::<QimgvListingTimes>() == 32);
+    assert!(offset_of!(QimgvListingTimes, scan_ms) == 0);
+    assert!(offset_of!(QimgvListingTimes, metadata_ms) == 8);
+    assert!(offset_of!(QimgvListingTimes, install_ms) == 16);
+    assert!(offset_of!(QimgvListingTimes, queue_ms) == 24);
     assert!(size_of::<QimgvMutation>() == 32);
     assert!(offset_of!(QimgvMutation, kind) == 0);
     assert!(offset_of!(QimgvMutation, is_dir) == 4);
@@ -822,6 +835,38 @@ pub unsafe extern "C" fn qimgv_engine_take_event(
     old_cap: usize,
     mutation: *mut QimgvMutation,
 ) -> c_int {
+    // SAFETY: forward the caller's buffers unchanged, without timing output.
+    unsafe {
+        take_event(
+            engine,
+            out,
+            (subject_buf, subject_cap),
+            (old_buf, old_cap),
+            mutation,
+            std::ptr::null_mut(),
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qimgv_engine_take_notice(
+    engine: *mut QimgvEngine,
+    out: *mut QimgvEvent,
+    times: *mut QimgvListingTimes,
+) -> c_int {
+    let empty = (std::ptr::null_mut(), 0);
+    // SAFETY: the caller provides the event and optional timing output. No payload is requested.
+    unsafe { take_event(engine, out, empty, empty, std::ptr::null_mut(), times) }
+}
+
+unsafe fn take_event(
+    engine: *mut QimgvEngine,
+    out: *mut QimgvEvent,
+    (subject_buf, subject_cap): (*mut c_char, usize),
+    (old_buf, old_cap): (*mut c_char, usize),
+    mutation: *mut QimgvMutation,
+    times: *mut QimgvListingTimes,
+) -> c_int {
     if engine.is_null() || out.is_null() {
         set_last_error("invalid argument");
         return QIMGV_ERR_INVALID;
@@ -850,9 +895,24 @@ pub unsafe extern "C" fn qimgv_engine_take_event(
                         dir,
                         epoch,
                         revision,
+                        scan_ms,
+                        metadata_ms,
+                        install_ms,
+                        published,
                     } => {
                         if !notice_only {
                             write_str(subject_buf, subject_cap, &dir.to_string_lossy())?;
+                        }
+                        if !times.is_null() {
+                            // SAFETY: take_notice requires a distinct writable timing output when supplied.
+                            unsafe {
+                                *times = QimgvListingTimes {
+                                    scan_ms: *scan_ms,
+                                    metadata_ms: *metadata_ms,
+                                    install_ms: *install_ms,
+                                    queue_ms: published.elapsed().as_millis() as u64,
+                                };
+                            }
                         }
                         // SAFETY: `out` was checked non-null at the top of
                         // take_event; the caller guarantees it is valid and

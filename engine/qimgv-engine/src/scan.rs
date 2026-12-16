@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::error::EngineError;
 use crate::filter::NameFilter;
@@ -21,6 +21,7 @@ pub struct ScanOptions {
 pub struct ScanOutput {
     pub files: Vec<EntryData>,
     pub dirs: Vec<EntryData>,
+    pub metadata_time: Duration,
 }
 
 /// One pass over a single directory. Per-entry failures are skipped with a
@@ -82,6 +83,12 @@ pub fn scan_directory(path: &Path, opts: &ScanOptions) -> Result<ScanOutput, Eng
     let named: std::collections::HashSet<PathBuf> =
         opts.overrides.lock().map(|o| o.clone()).unwrap_or_default();
     let mut out = ScanOutput::default();
+    let diagnostics = if std::env::var_os("QIMGV_DIAGNOSTICS").is_some() {
+        crate::logging::environment_flag("QIMGV_DIAGNOSTICS")
+    } else {
+        crate::logging::environment_flag("QIMGV_DEBUG")
+    };
+    let trace = crate::logging::environment_flag("QIMGV_DIR_TRACE") || diagnostics;
 
     let rd = fs::read_dir(path).map_err(|source| EngineError::Io {
         path: path.to_owned(),
@@ -147,7 +154,12 @@ pub fn scan_directory(path: &Path, opts: &ScanOptions) -> Result<ScanOutput, Eng
                 mtime: UNIX_EPOCH,
             });
         } else if allowed {
-            let meta = match entry.metadata() {
+            let start = trace.then(Instant::now);
+            let metadata = entry.metadata();
+            if let Some(start) = start {
+                out.metadata_time += start.elapsed();
+            }
+            let meta = match metadata {
                 Ok(m) => m,
                 Err(source) => {
                     log::warn!("scan: stat {full_str}: {source}");

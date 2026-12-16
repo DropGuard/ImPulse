@@ -9,11 +9,19 @@
 #include "gtest_qt.h"
 #include <QtTest/qtestcase.h>
 #include <QApplication>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QScopeGuard>
+#include <QSet>
 #include <QStringList>
+#include <QThread>
 
 #include "core.h"
+#include "utils/diagnostics.h"
 #include "components/actionmanager/actionmanager.h"
 #include "utils/imagefactory.h" // UiDecodePermit: the decode guard the opens answer to
 #include "gui/crop/croppanel.h" // CropPanel: the shownOnce probe
@@ -290,6 +298,76 @@ TEST_F(TestColdOpen, aRowStepIssuedDuringTheColdOpenRunsAtTheLanding) {
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     EXPECT_EQ(core.currentFilePath(), b);
     EXPECT_TRUE(core.directoryModel()->isLoaded(b));
+}
+
+TEST_F(TestColdOpen, diagnosticsCaptureThePendingCommandBeforeTheGuiResumes) {
+    const auto previous = qgetenv("QIMGV_DIAGNOSTICS");
+    const auto restore = qScopeGuard([&] {
+        if(previous.isNull())
+            qunsetenv("QIMGV_DIAGNOSTICS");
+        else
+            qputenv("QIMGV_DIAGNOSTICS", previous);
+    });
+    qputenv("QIMGV_DIAGNOSTICS", "1");
+    const QDir output(uniqueDir("diagnostics"));
+    const QDir images(uniqueDir("private-images"));
+    const auto first = images.filePath("first.png");
+    const auto second = images.filePath("second.png");
+    writeImage(first);
+    writeImage(second);
+    const auto read = [&](const QString &pattern) {
+        const auto files = output.entryList({pattern}, QDir::Files, QDir::Time);
+        if(files.isEmpty())
+            return QJsonObject{};
+        QFile file(output.filePath(files.front()));
+        if(!file.open(QIODevice::ReadOnly))
+            return QJsonObject{};
+        const auto bytes = file.readAll();
+        EXPECT_FALSE(bytes.contains("private-images"));
+        EXPECT_FALSE(bytes.contains(".png"));
+        return QJsonDocument::fromJson(bytes).object();
+    };
+    qint64 request = 0;
+    {
+        Diagnostics::Session session(output.path());
+        Core core;
+        ASSERT_TRUE(core.loadPath(first));
+        core.nextImage();
+        // Hold GUI delivery until the background recorder has published its
+        // first capture. Qt event-pumping waits would release the command.
+        QDeadlineTimer deadline(5000);
+        while(output.entryList({"*.trace.json"}).isEmpty() && !deadline.hasExpired())
+            QThread::msleep(10);
+        ASSERT_EQ(core.currentFilePath(), first);
+        const auto pending = read("*.trace.json")["traceEvents"].toArray();
+        for(const auto &value : pending) {
+            const auto row = value.toObject();
+            if(row["name"] == "Navigation queue timeout")
+                request = row["args"].toObject()["id"].toInteger();
+        }
+        ASSERT_GT(request, 0);
+        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && core.currentFilePath() == second, 10000);
+        EXPECT_TRUE(core.directoryModel()->isLoaded(second));
+    }
+    const auto completed = read("*.trace.json")["traceEvents"].toArray();
+    QSet<qint64> decodes;
+    qint64 deliveredJob = 0;
+    for(const auto &value : completed) {
+        const auto row = value.toObject();
+        const auto args = row["args"].toObject();
+        if(row["name"] == "Image decode")
+            decodes.insert(args["id"].toInteger());
+        if(row["name"] == "View delivered" && args["id"].toInteger() == request)
+            deliveredJob = args["job_id"].toInteger();
+    }
+    EXPECT_GT(deliveredJob, 0);
+    EXPECT_TRUE(decodes.contains(deliveredJob));
+    const auto summary = read("*.metrics.json");
+    const auto latency = summary["latency"].toObject();
+    EXPECT_EQ(latency["Navigation queue"].toObject()["slow"].toInt(), 1);
+    EXPECT_EQ(latency["Navigation delivery"].toObject()["count"].toInt(), 1);
+    EXPECT_EQ(summary["events"].toObject()["Navigation executing"].toInt(), 1);
+    EXPECT_FALSE(Diagnostics::enabled());
 }
 
 TEST_F(TestColdOpen, mixedRelativeCommandsKeepTheirOrderAcrossColdAndDirectoryLandings) {

@@ -164,6 +164,7 @@ add_library(qimgv_image_backend STATIC
     image_backend/components/imageexportjob.cpp
     image_backend/components/editdraftpersistence.cpp
     image_backend/components/workerpool/workerpool.cpp
+    image_backend/utils/diagnostics.cpp
     image_backend/utils/pngoutput.cpp
     image_backend/utils/schedlog.cpp
 )

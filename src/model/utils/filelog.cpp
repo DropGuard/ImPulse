@@ -1,4 +1,5 @@
 #include "filelog.h"
+#include "utils/envflags.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -160,7 +161,7 @@ bool install(const QString &dir) {
         return false;
     }
     fprintf(stderr, "[log] handler installed: %s\n", base.toLocal8Bit().constData());
-    if(!qEnvironmentVariableIsEmpty("QIMGV_DEBUG"))
+    if(environmentFlag("QIMGV_DEBUG"))
         QLoggingCategory::setFilterRules("qimgv.perf.*.debug = true\n");
     gPrevHandler.store(qInstallMessageHandler(fileLogHandler));
     installed = true;

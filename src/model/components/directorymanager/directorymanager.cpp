@@ -3,10 +3,11 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QHash>
-#include <QElapsedTimer>
 #include <QScopedValueRollback>
 
 #include "components/directorymanager/enginebridge.h"
+#include "utils/directorytrace.h"
+#include "utils/diagnostics.h"
 #include "utils/stuff.h"
 
 #include <algorithm>
@@ -18,6 +19,9 @@ DirectoryManager::DirectoryManager(EngineBridge &bridge) : m_bridge(bridge), m_s
     setSortingMode(settings->sortingMode());
     connect(settings, &Settings::settingsChanged, this, &DirectoryManager::readSettings);
 
+    // Always wire the measurement signal: Diagnostics::listing ignores samples
+    // when no session is active, and a later session need not race construction.
+    connect(&m_bridge, &EngineBridge::listingMeasured, this, Diagnostics::listing);
     connect(&m_bridge, &EngineBridge::listingChanged, this, &DirectoryManager::onEngineListingChanged);
     connect(&m_bridge, &EngineBridge::openFailed, this, &DirectoryManager::onEngineOpenFailed);
     m_snapshotRetry.setSingleShot(true);
@@ -267,6 +271,7 @@ void DirectoryManager::onEngineListingChanged() {
 void DirectoryManager::pullSnapshot() {
     if(!m_snapshotDirty || m_publishing)
         return;
+    const auto started = Diagnostics::nowUs();
     EngineBridge::Snapshot snapshot;
     if(!m_bridge.readSnapshot(snapshot)) {
         m_snapshotRetry.start(20);
@@ -278,7 +283,9 @@ void DirectoryManager::pullSnapshot() {
         return;
     {
         const QScopedValueRollback publishing(m_publishing, true);
+        const auto session = snapshot.session;
         applySnapshot(std::move(snapshot));
+        Diagnostics::record(Diagnostics::Metric::Snapshot, started, session);
     }
     if(m_snapshotDirty)
         m_snapshotRetry.start(0);
@@ -319,6 +326,7 @@ void DirectoryManager::onEngineOpenFailed(const QString &dirPath, int code) {
 }
 
 void DirectoryManager::applySnapshot(EngineBridge::Snapshot snapshot) {
+    auto timer = DirectoryTrace::timer();
     const auto makeEntries = [](std::vector<EngineBridge::EngineEntry> rows) {
         std::vector<FSEntry> entries;
         entries.reserve(rows.size());
@@ -373,11 +381,12 @@ void DirectoryManager::applySnapshot(EngineBridge::Snapshot snapshot) {
         }
     }
 
+    const qint64 prepareMs = timer.isValid() ? timer.restart() : 0;
     emit listingChanged();
-    // Startup and per-open timing, ms since the process started
-    // (QElapsedTimer's static epoch): the engine logs its own scan+sort split,
-    // and this line is the mirror-side counterpart — the gap between the two
-    // numbers is the mirror's cost, not the engine's.
+    if(timer.isValid())
+        qDebug() << "[dir-trace] mirror session" << snapshot.session << "rev" << snapshot.revision << "prepare-ms"
+                 << prepareMs << "listing-signal-ms" << timer.elapsed();
+    // This checkpoint includes the synchronous listingChanged receivers.
     qInfo() << "[snapshot] applied session" << snapshot.session << "rev" << snapshot.revision << "("
             << m_fileEntryVec.size() << "files," << m_dirEntryVec.size() << "dirs) at" << startupMs() << "ms";
     if(opened) {

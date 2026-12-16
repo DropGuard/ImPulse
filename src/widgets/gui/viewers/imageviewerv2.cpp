@@ -1,5 +1,6 @@
 #include "imageviewerv2.h"
 #include "components/animationsession.h"
+#include "utils/diagnostics.h"
 #include <limits>
 #include <QPointer>
 
@@ -537,10 +538,12 @@ void ImageViewerV2::showImage(std::unique_ptr<QPixmap> _pixmap) {
     if(!resetGuard || m_contentRevision != contentRevision)
         return;
     if(_pixmap) {
+        const auto install = Diagnostics::nowUs();
         m_pixmapItemScaled.hide();
         m_pixmap = std::move(_pixmap);
         m_pixmap->setDevicePixelRatio(m_dpr);
         m_pixmapItem.setPixmap(*m_pixmap);
+        Diagnostics::record(Diagnostics::Metric::PixmapInstall, install);
         Qt::TransformationMode mode = Qt::SmoothTransformation;
         if(m_scalingFilter == QI_FILTER_NEAREST)
             mode = Qt::FastTransformation;

@@ -105,6 +105,13 @@ typedef struct qimgv_event {
     uint64_t revision;
 } qimgv_event;
 
+typedef struct qimgv_listing_times {
+    uint64_t scan_ms;
+    uint64_t metadata_ms; /* included in scan_ms when QIMGV_DIR_TRACE=1 */
+    uint64_t install_ms;
+    uint64_t queue_ms; /* publication to notice read */
+} qimgv_listing_times;
+
 typedef struct qimgv_mutation {
     int32_t kind; /* QIMGV_MUT_* */
     int32_t is_dir;
@@ -167,6 +174,12 @@ QIMGV_PIN("qimgv_event.code", offsetof(qimgv_event, code) == 4);
 QIMGV_PIN("qimgv_event.epoch", offsetof(qimgv_event, epoch) == 8);
 QIMGV_PIN("qimgv_event.seq", offsetof(qimgv_event, seq) == 16);
 QIMGV_PIN("qimgv_event.revision", offsetof(qimgv_event, revision) == 24);
+
+QIMGV_PIN("qimgv_listing_times", sizeof(qimgv_listing_times) == 32);
+QIMGV_PIN("qimgv_listing_times.scan_ms", offsetof(qimgv_listing_times, scan_ms) == 0);
+QIMGV_PIN("qimgv_listing_times.metadata_ms", offsetof(qimgv_listing_times, metadata_ms) == 8);
+QIMGV_PIN("qimgv_listing_times.install_ms", offsetof(qimgv_listing_times, install_ms) == 16);
+QIMGV_PIN("qimgv_listing_times.queue_ms", offsetof(qimgv_listing_times, queue_ms) == 24);
 
 /* (int32,int32,u64,int64,int32) — index packs at 24, size pads to 32 */
 QIMGV_PIN("qimgv_mutation", sizeof(qimgv_mutation) == 32);
@@ -248,6 +261,10 @@ int qimgv_engine_dir_entry_at(qimgv_engine *engine, int index, qimgv_entry_meta 
  * mutation->index is the position at emission, not a stable row ID. */
 int qimgv_engine_take_event(qimgv_engine *engine, qimgv_event *out, char *subject_buf, size_t subject_cap,
                             char *old_buf, size_t old_cap, qimgv_mutation *mutation);
+
+/* Notice-only take_event. If supplied, times must point to separate writable
+ * storage. It is written only for a successfully dequeued DIR_LISTED notice. */
+int qimgv_engine_take_notice(qimgv_engine *engine, qimgv_event *out, qimgv_listing_times *times);
 
 /* Snapshot export, little-endian. The header is u32 file_count, u32 dir_count,
  * u64 session, u64 revision, i32 applied_sort and u32 directory_len, followed
