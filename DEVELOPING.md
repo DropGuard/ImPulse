@@ -130,10 +130,11 @@ once at startup; the process sink remains alive for late destructor messages.
 CMake fetches SHA256-pinned spdlog with bundled fmt, header-only and private to the
 model; its MIT notices are installed with the application (no extra runtime DLL).
 
-At startup the composition root calls `FileLog::install` and registers
-`FileLog::rustSink()` with the engine before the first engine starts. Rust
-workers pass borrowed UTF-8 module names and messages to the same synchronous
-sink. The callback runs on the reporting thread, so release
+At startup the composition root calls `Observability::install` (`src/app/
+observability.cpp`), which installs `FileLog`, registers `FileLog::rustSink()`
+with the engine before the first engine starts, and then starts the diagnostics
+session. Rust workers pass borrowed UTF-8 module names and messages to the same
+synchronous sink. The callback runs on the reporting thread, so release
 engine state locks before logging. Rust records carry their original targets
 such as `[qimgv_engine::scan]`. Text logs can contain full paths.
 
@@ -159,11 +160,18 @@ appends one line to the same session log before restoring the default action:
 --- impulse fatal signal SIGSEGV(11) code=1 addr=0x0 pc=0x... tid=... ---
 ```
 
-Signals already owned by another runtime (for example an ASan build) are left
-untouched. The marker identifies the fatal signal and faulting instruction;
-full stacks still come from the system core dump (`coredumpctl info`) or the
-sanitizer report. The marker is not a crash reporter and does not allocate or
-take locks.
+On Windows, the same hook records unhandled exceptions through
+`SetUnhandledExceptionFilter` in a matching line:
+
+```text
+--- impulse fatal exception ACCESS_VIOLATION(0xc0000005) pc=0x... tid=... ---
+```
+
+Handlers already owned by another runtime (for example an ASan build) are left
+untouched. The marker identifies the fatal signal or exception and faulting
+instruction; full stacks still come from the system core dump (`coredumpctl
+info`) or the sanitizer report. The marker is not a crash reporter and does not
+allocate or take locks.
 
 Run `QIMGV_DIR_TRACE=1 QIMGV_STALL_MS=50 build/linux/src/impulse /path/to/folder`
 to diagnose a slow first open. The session log path appears on stderr at startup.
@@ -583,7 +591,10 @@ platform, source/package identity and each untested capability before release.
 
 The `appimage` job in [ci.yml](.github/workflows/ci.yml) bundles the engine,
 exiv2, libmpv and standalone mpv for thumbnails, with translations beside the
-executable. The workflow owns its container, Qt version and triggers.
+executable. The workflow owns its container, Qt version and triggers. It runs
+`python3 scripts/check_debug_symbols.py AppDir/usr/bin/impulse` after deployment
+so a stripped release binary fails unless a matching separate debug file is
+supplied; core-dump stacks stay readable.
 
 Windows builds an x64 Inno Setup installer using CLANG64 dependencies plus
 `windeployqt`, `llvm-readobj`, Python and the official Inno Setup compiler.

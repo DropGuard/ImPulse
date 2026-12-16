@@ -321,6 +321,8 @@ jobs:
           rm -f AppDir/usr/lib/libsystemd.so* \
                 AppDir/usr/lib/libgcc_s.so* \
                 AppDir/usr/lib/libstdc++.so*
+      - name: verify release symbols
+        run: python3 scripts/check_debug_symbols.py AppDir/usr/bin/impulse
       - name: pack
         run: |
           VERSION=$(python3 scripts/release_version.py)

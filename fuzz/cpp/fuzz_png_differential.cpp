@@ -1,5 +1,6 @@
 #include <QBuffer>
 #include <QByteArray>
+#include <QColorSpace>
 #include <QGuiApplication>
 #include <QImage>
 #include <QImageReader>
@@ -65,6 +66,13 @@ bool inspect(const QByteArray &bytes, PngShape &shape) {
     return true;
 }
 
+bool sameMetadata(const QImage &left, const QImage &right) {
+    // Dots-per-meter is omitted: without a pHYs chunk Qt supplies an
+    // environment-dependent default while the direct decoder uses its fixed
+    // 3937. The fixed seed replay checks the pHYs assertion directly.
+    return left.colorSpace() == right.colorSpace();
+}
+
 bool samePixels(const QImage &left, const QImage &right) {
     if(left.size() != right.size() || left.format() != right.format())
         return false;
@@ -118,7 +126,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     QImage reference;
     if(!referenceReader.read(&reference))
         return 0;
-    if(!samePixels(direct, reference))
+    // Text keys are checked by the fixed seed replay test instead: Qt and the
+    // direct decoder may choose different byte encodings for malformed text
+    // chunks, which is not a pixel or layout contract violation.
+    if(!samePixels(direct, reference) || !sameMetadata(direct, reference))
         __builtin_trap();
     return 0;
 }

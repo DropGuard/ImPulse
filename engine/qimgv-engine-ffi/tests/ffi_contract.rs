@@ -1430,6 +1430,54 @@ impl Drop for DirectPng {
 }
 
 #[test]
+fn png_direct_emits_text_metadata_through_the_callback() {
+    let mut encoded = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut encoded, 1, 1);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .add_text_chunk("Software".to_owned(), "ImPulse".to_owned())
+            .unwrap();
+        encoder
+            .add_ztxt_chunk("Comment".to_owned(), "compressed".to_owned())
+            .unwrap();
+        encoder
+            .add_itxt_chunk("XML:com.adobe.xmp".to_owned(), "<x/>".to_owned())
+            .unwrap();
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[1, 2, 3]).unwrap();
+    }
+    let mut output = vec![0_u8; 4];
+    let mut result: QimgvPngDecodeResult = unsafe { std::mem::zeroed() };
+    let mut values: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let status = unsafe {
+        qimgv_png_decode_direct(
+            encoded.as_ptr(),
+            encoded.len(),
+            output.as_mut_ptr(),
+            4,
+            QIMGV_PNG_OUTPUT_BGRA32,
+            &mut result,
+            Some(collect_png_text),
+            &mut values as *mut _ as *mut c_void,
+        )
+    };
+    assert_eq!(status, QIMGV_OK);
+    unsafe {
+        qimgv_png_decode_result_free(&mut result);
+    }
+    assert_eq!(
+        values,
+        vec![
+            (b"Software".to_vec(), b"ImPulse".to_vec()),
+            (b"Comment".to_vec(), b"compressed".to_vec()),
+            (b"XML:com.adobe.xmp".to_vec(), b"<x/>".to_vec()),
+        ]
+    );
+}
+
+#[test]
 fn png_direct_writes_packed_indices_with_the_requested_row_stride() {
     let palette = [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0];
     // 5 pixels at 4 bits each: 3 bytes per row, with a padding nibble.

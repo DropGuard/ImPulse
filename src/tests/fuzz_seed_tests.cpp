@@ -2,6 +2,7 @@
 #include "components/directorymanager/enginebridge.h"
 #include "engine_stack_fixture.h"
 #include "utils/imagefactory.h"
+#include <QColorSpace>
 #include <QDir>
 #include <QFile>
 
@@ -26,6 +27,21 @@ TEST_F(TestFuzzSeeds, pngSeedsDecodeThroughProductionPath) {
         EXPECT_FALSE(pixels->isNull()) << qPrintable(name);
         EXPECT_GT(pixels->width(), 0) << qPrintable(name);
         EXPECT_GT(pixels->height(), 0) << qPrintable(name);
+        if(name == "text.png") {
+            EXPECT_EQ(pixels->text("Comment"), QStringLiteral("direct decode text"));
+            EXPECT_EQ(pixels->text("XML:com.adobe.xmp"), QStringLiteral("<x/>"));
+        } else if(name == "ztext.png") {
+            EXPECT_EQ(pixels->text("Comment"), QStringLiteral("compressed text"));
+        } else if(name == "metadata.png") {
+            EXPECT_EQ(pixels->dotsPerMeterX(), 2835);
+            EXPECT_EQ(pixels->dotsPerMeterY(), 2835);
+            EXPECT_EQ(pixels->colorSpace(), QColorSpace(QColorSpace::SRgb));
+        } else if(name == "indexed8.png") {
+            EXPECT_EQ(pixels->format(), QImage::Format_Indexed8);
+            EXPECT_EQ(pixels->colorTable().size(), 3);
+        } else if(name == "interlaced.png" || name == "multi_idat.png") {
+            EXPECT_EQ(pixels->size(), QSize(4, 4));
+        }
     }
 }
 

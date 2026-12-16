@@ -24,6 +24,9 @@ int main(int argc, char **argv) {
         const rlimit noCore{0, 0};
         setrlimit(RLIMIT_CORE, &noCore);
         std::raise(SIGSEGV);
+#elif defined(Q_OS_WIN)
+        volatile int *fault = nullptr;
+        *fault = 1;
 #endif
         return 6;
     }

@@ -125,11 +125,16 @@ TEST_F(TestFileLog, concurrentWritersKeepEveryRecordAcrossRotation) {
 }
 
 TEST_F(TestFileLog, fatalSignalAppendsCrashMarkerToSessionLog) {
-#if !defined(Q_OS_LINUX)
-    GTEST_SKIP() << "the fatal signal marker is installed on Linux only";
-#elif defined(IMPULSE_TEST_ASAN)
+#if defined(IMPULSE_TEST_ASAN)
     GTEST_SKIP() << "the sanitizer runtime owns fatal signal dispositions";
+#elif !defined(Q_OS_LINUX) && !defined(Q_OS_WIN)
+    GTEST_SKIP() << "the fatal signal marker is installed on Linux and Windows only";
 #else
+#if defined(Q_OS_LINUX)
+    const QByteArray marker("impulse fatal signal SIGSEGV(11)");
+#else
+    const QByteArray marker("impulse fatal exception ACCESS_VIOLATION");
+#endif
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
     QProcess child;
@@ -141,7 +146,7 @@ TEST_F(TestFileLog, fatalSignalAppendsCrashMarkerToSessionLog) {
     QFile file(dir.path() + "/" + files.first());
     ASSERT_TRUE(file.open(QIODevice::ReadOnly));
     const auto content = file.readAll();
-    EXPECT_TRUE(content.contains("impulse fatal signal SIGSEGV(11)")) << content.constData();
+    EXPECT_TRUE(content.contains(marker)) << content.constData();
     EXPECT_TRUE(content.contains("tid=")) << content.constData();
 #endif
 }

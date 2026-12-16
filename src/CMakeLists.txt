@@ -233,6 +233,7 @@ target_link_libraries(qimgv_controllers
 
 add_library(qimgv_app STATIC
     app/core.cpp
+    app/observability.cpp
     app/proxystyle.cpp
 )
 target_include_directories(qimgv_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/app)

@@ -9,6 +9,7 @@
 #include <QEvent>
 
 #include "appversion.h"
+#include "observability.h"
 #include "settings.h"
 #include "components/actionmanager/actionmanager.h"
 #include "utils/inputmap.h"
@@ -16,9 +17,7 @@
 #include "sharedresources.h"
 #include "proxystyle.h"
 #include "core.h"
-#include "components/directorymanager/enginebridge.h"
 #include "utils/stuff.h"
-#include "utils/filelog.h"
 #include "utils/directorytrace.h"
 #include "utils/envflags.h"
 #include "utils/diagnostics.h"
@@ -114,10 +113,7 @@ int main(int argc, char *argv[]) {
     // reached only stderr and never landed in the session log
     const auto styleReady = Diagnostics::startupCheckpointUs();
     const QString cache = Settings::resolveCacheDir();
-    FileLog::install(cache + "/logs");
-    if(!EngineBridge::installLogSink(FileLog::rustSink()))
-        qWarning() << "Rust log sink unavailable, keeping the existing logger";
-    Diagnostics::Session diagnostics(cache + "/diagnostics");
+    [[maybe_unused]] const auto observability = Observability::install(cache);
     using Diagnostics::Metric;
     Diagnostics::record(Metric::ApplicationInit, entered, 0, applicationReady);
     Diagnostics::record(Metric::CommandLine, applicationReady, 0, argumentsReady);
