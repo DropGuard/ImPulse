@@ -12,6 +12,7 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 qimgv-engine = { path = "../qimgv-engine" }
+png = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

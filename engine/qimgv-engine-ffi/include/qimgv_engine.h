@@ -133,6 +133,22 @@ typedef struct qimgv_probe_result {
     int32_t height;
 } qimgv_probe_result;
 
+typedef struct qimgv_png_decode_result {
+    uint32_t width;
+    uint32_t height;
+    uint32_t dots_per_meter_x;
+    uint32_t dots_per_meter_y;
+    int32_t srgb;
+    int32_t has_alpha;
+    int32_t indexed;
+    uint8_t *palette;
+    size_t palette_len;
+    uint8_t *transparency;
+    size_t transparency_len;
+    uint8_t *icc_profile;
+    size_t icc_profile_len;
+} qimgv_png_decode_result;
+
 typedef void (*qimgv_notify_fn)(void *user);
 /* Process-lifetime callback, callable concurrently on any thread, including
  * during a Rust panic. Must not throw or call back into the engine. Target and
@@ -161,6 +177,21 @@ typedef void (*qimgv_png_text_fn)(void *user, const uint8_t *key, size_t key_len
 #else
 #define QIMGV_PIN(what, cond) /* no compile-time assert available */
 #endif
+
+QIMGV_PIN("qimgv_png_decode_result", sizeof(qimgv_png_decode_result) == 80);
+QIMGV_PIN("qimgv_png_decode_result.width", offsetof(qimgv_png_decode_result, width) == 0);
+QIMGV_PIN("qimgv_png_decode_result.height", offsetof(qimgv_png_decode_result, height) == 4);
+QIMGV_PIN("qimgv_png_decode_result.dots_per_meter_x", offsetof(qimgv_png_decode_result, dots_per_meter_x) == 8);
+QIMGV_PIN("qimgv_png_decode_result.dots_per_meter_y", offsetof(qimgv_png_decode_result, dots_per_meter_y) == 12);
+QIMGV_PIN("qimgv_png_decode_result.srgb", offsetof(qimgv_png_decode_result, srgb) == 16);
+QIMGV_PIN("qimgv_png_decode_result.has_alpha", offsetof(qimgv_png_decode_result, has_alpha) == 20);
+QIMGV_PIN("qimgv_png_decode_result.indexed", offsetof(qimgv_png_decode_result, indexed) == 24);
+QIMGV_PIN("qimgv_png_decode_result.palette", offsetof(qimgv_png_decode_result, palette) == 32);
+QIMGV_PIN("qimgv_png_decode_result.palette_len", offsetof(qimgv_png_decode_result, palette_len) == 40);
+QIMGV_PIN("qimgv_png_decode_result.transparency", offsetof(qimgv_png_decode_result, transparency) == 48);
+QIMGV_PIN("qimgv_png_decode_result.transparency_len", offsetof(qimgv_png_decode_result, transparency_len) == 56);
+QIMGV_PIN("qimgv_png_decode_result.icc_profile", offsetof(qimgv_png_decode_result, icc_profile) == 64);
+QIMGV_PIN("qimgv_png_decode_result.icc_profile_len", offsetof(qimgv_png_decode_result, icc_profile_len) == 72);
 
 /* (u64,i64,int) */
 QIMGV_PIN("qimgv_entry_meta", sizeof(qimgv_entry_meta) == 24);
@@ -316,6 +347,21 @@ int qimgv_engine_sharpen(uint8_t *pixels, size_t len, uint32_t width, uint32_t h
  * image is a successful empty result; only an unreadable path returns IO.
  * The callback owns no memory, must not throw/unwind, and returns synchronously. */
 int qimgv_png_text_keys(const char *path_utf8, qimgv_png_text_fn callback, void *user);
+/* Pixel row layouts selected by output_format. output must provide
+ * output_stride * height bytes and output_stride must be at least the row size.
+ * BGRA32 writes four bytes per pixel with straight alpha (QImage RGB32/ARGB32
+ * layout); GRAY8 writes one sample per pixel; INDEXED8 writes palette indices.
+ * A PNG whose decoded color type does not match output_format returns INVALID. */
+#define QIMGV_PNG_OUTPUT_BGRA32 0
+#define QIMGV_PNG_OUTPUT_GRAY8 1
+#define QIMGV_PNG_OUTPUT_INDEXED8 2
+/* result is written only on QIMGV_OK; release it with
+ * qimgv_png_decode_result_free. */
+int qimgv_png_decode_direct(const uint8_t *data, size_t len, uint8_t *output, size_t output_stride, int output_format,
+                            qimgv_png_decode_result *result, qimgv_png_text_fn text_callback, void *text_user);
+/* Frees every buffer owned by result and zeroes it; NULL is tolerated. */
+void qimgv_png_decode_result_free(qimgv_png_decode_result *result);
+
 /* Stateless worker-safe displacement. Use qimgv_file_displace_operation.
  * Backup ignores destination. QIMGV_OK means the callback ran;
  * its code is FileOpResult's stable code (0 success, 2 directory refusal,

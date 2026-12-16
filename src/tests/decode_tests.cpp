@@ -8,6 +8,8 @@
 #include "components/loader/loader.h"
 #include "components/thumbnailer/thumbnailerrunnable.h"
 #include "utils/imagefactory.h"
+#include <QByteArrayView>
+#include <QColor>
 #include <QSignalSpy>
 #include <QSignalBlocker>
 #include <QScopeGuard>
@@ -17,6 +19,7 @@
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QTimer>
+#include <QVector>
 #include <thread>
 #if defined(Q_OS_UNIX)
 #include <sys/resource.h>
@@ -176,6 +179,82 @@ TEST_F(TestDecode, pngDecodesFullQualityInOneTier) {
     EXPECT_EQ(ready.count(), 1);
     EXPECT_EQ(ready.at(0).at(2).toBool(), false);
     EXPECT_EQ(spyImage(ready, 0)->size(), orig);
+}
+
+TEST_F(TestDecode, pngDecodePreservesQtFormatsAndSixteenBitPrecision) {
+    resetFixture();
+    UiDecodePermit permit("test: png output format parity");
+    const auto load = [&](const QString &name, const QImage &source) -> std::shared_ptr<const QImage> {
+        const QString path = m_fixtureDir + "/" + name;
+        EXPECT_TRUE(source.save(path, "PNG"));
+        auto image = ImageFactory::createImage(path, false, loadPolicy());
+        EXPECT_TRUE(image.has_value()) << qPrintable(name);
+        return image && *image ? (*image)->getImage() : nullptr;
+    };
+
+    QImage rgb(3, 2, QImage::Format_RGB32);
+    rgb.setPixel(0, 0, qRgb(1, 2, 3));
+    rgb.setPixel(1, 0, qRgb(4, 5, 6));
+    rgb.setPixel(2, 1, qRgb(250, 240, 230));
+    const auto loadedRgb = load("format-rgb.png", rgb);
+    ASSERT_TRUE(loadedRgb);
+    EXPECT_EQ(loadedRgb->format(), QImage::Format_RGB32);
+    for(int y = 0; y < rgb.height(); ++y)
+        for(int x = 0; x < rgb.width(); ++x)
+            EXPECT_EQ(loadedRgb->pixel(x, y), rgb.pixel(x, y));
+
+    QImage argb(2, 2, QImage::Format_ARGB32);
+    argb.setPixelColor(0, 0, QColor(10, 20, 30, 128));
+    argb.setPixelColor(1, 0, QColor(200, 100, 50, 255));
+    argb.setPixelColor(0, 1, QColor(1, 2, 3, 0));
+    argb.setPixelColor(1, 1, QColor(4, 5, 6, 77));
+    const auto loadedArgb = load("format-argb.png", argb);
+    ASSERT_TRUE(loadedArgb);
+    EXPECT_EQ(loadedArgb->format(), QImage::Format_ARGB32) << "RGBA PNGs decode to straight ARGB32";
+    for(int y = 0; y < argb.height(); ++y)
+        for(int x = 0; x < argb.width(); ++x)
+            EXPECT_EQ(loadedArgb->pixelColor(x, y), argb.pixelColor(x, y));
+
+    QImage gray(3, 2, QImage::Format_Grayscale8);
+    for(int y = 0; y < gray.height(); ++y)
+        for(int x = 0; x < gray.width(); ++x)
+            gray.scanLine(y)[x] = uchar(y * 80 + x * 50);
+    const auto loadedGray = load("format-gray8.png", gray);
+    ASSERT_TRUE(loadedGray);
+    EXPECT_EQ(loadedGray->format(), QImage::Format_Grayscale8);
+    for(int y = 0; y < gray.height(); ++y)
+        EXPECT_EQ(QByteArrayView(loadedGray->constScanLine(y), gray.width()),
+                  QByteArrayView(gray.constScanLine(y), gray.width()));
+
+    QImage gray16(2, 2, QImage::Format_Grayscale16);
+    for(int y = 0; y < gray16.height(); ++y) {
+        auto *line = reinterpret_cast<quint16 *>(gray16.scanLine(y));
+        for(int x = 0; x < gray16.width(); ++x)
+            line[x] = quint16(300 + y * 17 + x * 1000);
+    }
+    const auto loadedGray16 = load("format-gray16.png", gray16);
+    ASSERT_TRUE(loadedGray16);
+    EXPECT_EQ(loadedGray16->format(), QImage::Format_Grayscale16) << "16-bit PNGs must keep Qt precision";
+    for(int y = 0; y < gray16.height(); ++y)
+        EXPECT_EQ(QByteArrayView(loadedGray16->constScanLine(y), gray16.width() * 2),
+                  QByteArrayView(gray16.constScanLine(y), gray16.width() * 2));
+
+    QImage palette(5, 2, QImage::Format_Indexed8);
+    QVector<QRgb> colors;
+    colors << qRgb(255, 0, 0) << qRgb(0, 255, 0) << qRgba(0, 0, 255, 128);
+    palette.setColorTable(colors);
+    for(int y = 0; y < palette.height(); ++y)
+        for(int x = 0; x < palette.width(); ++x)
+            palette.setPixel(x, y, uchar((x + y) % 3));
+    const auto loadedPalette = load("format-palette.png", palette);
+    ASSERT_TRUE(loadedPalette);
+    EXPECT_EQ(loadedPalette->format(), QImage::Format_Indexed8) << "odd-width palette rows keep their stride";
+    for(int y = 0; y < palette.height(); ++y)
+        for(int x = 0; x < palette.width(); ++x)
+            EXPECT_EQ(loadedPalette->pixelIndex(x, y), palette.pixelIndex(x, y));
+    ASSERT_EQ(loadedPalette->colorTable().size(), colors.size());
+    for(int i = 0; i < colors.size(); ++i)
+        EXPECT_EQ(loadedPalette->colorTable().at(i), colors.at(i));
 }
 
 // The UI-decode guard is the instrument that keeps decodes off the GUI thread:

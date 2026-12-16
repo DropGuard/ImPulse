@@ -1374,3 +1374,168 @@ fn navigation_wire_distinguishes_unknown_from_empty_and_preserves_row_versions()
     }
 }
 
+fn encode_test_png(
+    color: png::ColorType,
+    depth: png::BitDepth,
+    width: u32,
+    height: u32,
+    palette: Option<&[u8]>,
+    data: &[u8],
+) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(color);
+        encoder.set_depth(depth);
+        if let Some(palette) = palette {
+            encoder.set_palette(palette.to_vec());
+        }
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(data).unwrap();
+    }
+    bytes
+}
+
+struct DirectPng {
+    output: Vec<u8>,
+    result: QimgvPngDecodeResult,
+}
+
+impl DirectPng {
+    fn decode(encoded: &[u8], stride: usize, height: usize, output_format: c_int) -> (c_int, Self) {
+        let mut output = vec![0xAA; stride * height];
+        let mut result: QimgvPngDecodeResult = unsafe { std::mem::zeroed() };
+        let status = unsafe {
+            qimgv_png_decode_direct(
+                encoded.as_ptr(),
+                encoded.len(),
+                output.as_mut_ptr(),
+                stride,
+                output_format,
+                &mut result,
+                None,
+                std::ptr::null_mut(),
+            )
+        };
+        (status, Self { output, result })
+    }
+}
+
+impl Drop for DirectPng {
+    fn drop(&mut self) {
+        unsafe {
+            qimgv_png_decode_result_free(&mut self.result);
+        }
+    }
+}
+
+#[test]
+fn png_direct_writes_packed_indices_with_the_requested_row_stride() {
+    let palette = [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0];
+    // 5 pixels at 4 bits each: 3 bytes per row, with a padding nibble.
+    let pixels = [0x01, 0x23, 0x10, 0x32, 0x10, 0x20];
+    let encoded = encode_test_png(
+        png::ColorType::Indexed,
+        png::BitDepth::Four,
+        5,
+        2,
+        Some(&palette),
+        &pixels,
+    );
+    let stride = 8; // QImage pads Indexed8 rows to four bytes
+    let (status, decoded) = DirectPng::decode(&encoded, stride, 2, QIMGV_PNG_OUTPUT_INDEXED8);
+    assert_eq!(status, QIMGV_OK);
+    assert_eq!((decoded.result.width, decoded.result.height), (5, 2));
+    assert_eq!(decoded.result.indexed, 1);
+    assert_eq!(decoded.result.has_alpha, 0);
+    assert_eq!(decoded.result.palette_len, palette.len());
+    let expected = [[0, 1, 2, 3, 1], [3, 2, 1, 0, 2]];
+    for (row, values) in expected.iter().enumerate() {
+        let start = row * stride;
+        assert_eq!(&decoded.output[start..start + 5], values);
+        assert!(
+            decoded.output[start + 5..start + 8]
+                .iter()
+                .all(|byte| *byte == 0xAA)
+        );
+    }
+    let palette_bytes =
+        unsafe { std::slice::from_raw_parts(decoded.result.palette, decoded.result.palette_len) };
+    assert_eq!(palette_bytes, palette);
+}
+
+#[test]
+fn png_direct_converts_rgb_rows_to_display_order() {
+    let encoded = encode_test_png(
+        png::ColorType::Rgb,
+        png::BitDepth::Eight,
+        2,
+        2,
+        None,
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    );
+    let (status, decoded) = DirectPng::decode(&encoded, 8, 2, QIMGV_PNG_OUTPUT_BGRA32);
+    assert_eq!(status, QIMGV_OK);
+    assert_eq!((decoded.result.width, decoded.result.height), (2, 2));
+    assert_eq!(decoded.result.indexed, 0);
+    assert_eq!(decoded.result.has_alpha, 0);
+    assert_eq!(
+        &decoded.output[..16],
+        &[3, 2, 1, 255, 6, 5, 4, 255, 9, 8, 7, 255, 12, 11, 10, 255]
+    );
+}
+
+#[test]
+fn png_direct_writes_straight_alpha_and_default_resolution() {
+    let encoded = encode_test_png(
+        png::ColorType::Rgba,
+        png::BitDepth::Eight,
+        1,
+        1,
+        None,
+        &[10, 20, 30, 128],
+    );
+    let (status, decoded) = DirectPng::decode(&encoded, 4, 1, QIMGV_PNG_OUTPUT_BGRA32);
+    assert_eq!(status, QIMGV_OK);
+    assert_eq!(decoded.result.indexed, 0);
+    assert_eq!(decoded.result.has_alpha, 1);
+    assert_eq!(&decoded.output[..4], &[30, 20, 10, 128]);
+    assert_eq!(
+        (
+            decoded.result.dots_per_meter_x,
+            decoded.result.dots_per_meter_y
+        ),
+        (3937, 3937)
+    );
+}
+
+#[test]
+fn png_direct_writes_grayscale_rows_and_rejects_layout_mismatch() {
+    let encoded = encode_test_png(
+        png::ColorType::Grayscale,
+        png::BitDepth::Eight,
+        2,
+        1,
+        None,
+        &[0, 200],
+    );
+    let (status, decoded) = DirectPng::decode(&encoded, 4, 1, QIMGV_PNG_OUTPUT_GRAY8);
+    assert_eq!(status, QIMGV_OK);
+    assert_eq!((decoded.result.width, decoded.result.height), (2, 1));
+    assert_eq!(decoded.result.indexed, 0);
+    assert_eq!(decoded.result.has_alpha, 0);
+    assert_eq!(&decoded.output[..4], &[0, 200, 0xAA, 0xAA]);
+
+    let (status, _) = DirectPng::decode(&encoded, 4, 1, 99);
+    assert_eq!(status, QIMGV_ERR_INVALID);
+    let indexed = encode_test_png(
+        png::ColorType::Indexed,
+        png::BitDepth::Eight,
+        1,
+        1,
+        Some(&[255, 0, 0]),
+        &[0],
+    );
+    let (status, _) = DirectPng::decode(&indexed, 4, 1, QIMGV_PNG_OUTPUT_BGRA32);
+    assert_eq!(status, QIMGV_ERR_INVALID);
+}

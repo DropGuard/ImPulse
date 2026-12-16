@@ -16,6 +16,7 @@ libblur = "=0.24.4"
 novtb = { version = "=0.1.14", features = ["rayon"] }
 kamadak-exif = "0.6"
 flate2 = "1.0"
+png = "0.18.1"
 inotify = "0.11"
 libc = "0.2"
 

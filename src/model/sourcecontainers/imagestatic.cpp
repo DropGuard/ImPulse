@@ -1,6 +1,7 @@
 #include "imagestatic.h"
 
 #include "utils/fileoperations.h"
+#include "utils/pngdecode.h"
 
 #include <QBuffer>
 #include <QImageIOHandler>
@@ -82,7 +83,15 @@ void ImageStatic::loadGeneric(const QByteArray &bytes) {
         }
     }
     QImage *tmp = new QImage();
-    r.read(tmp);
+    if(m_docInfo->format() == "png") {
+        *tmp = decodePng(bytes, r.size(), r.imageFormat());
+        // Variants outside the direct decoder's layout contract (16-bit,
+        // monochrome, grayscale-with-tRNS) keep the Qt handler semantics.
+        if(tmp->isNull())
+            r.read(tmp);
+    } else {
+        r.read(tmp);
+    }
     const qint64 decodedNs = timer.isValid() ? timer.nsecsElapsed() : 0;
     std::unique_ptr<const QImage> img(tmp);
     img = ImageLib::exifRotated(std::move(img), m_docInfo.get()->exifOrientation());

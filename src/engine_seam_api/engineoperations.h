@@ -8,6 +8,9 @@
 // this thread). Consumers must copy on the EH-enabled side. No Qt/codec values
 // or allocating callbacks may enter this target.
 namespace EngineSeam {
+inline constexpr int PngOutputBgra32 = 0;
+inline constexpr int PngOutputGray8 = 1;
+inline constexpr int PngOutputIndexed8 = 2;
 using EngineFile::DisplaceOperation;
 using EngineFile::ResultCode;
 using EngineFile::TransferOperation;
@@ -22,6 +25,21 @@ struct FileResultView {
     Bytes detail;
     Bytes path;
     bool sourceRemoved;
+};
+struct PngDecodeResult {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t dotsPerMeterX = 0;
+    std::uint32_t dotsPerMeterY = 0;
+    int srgb = 0;
+    int hasAlpha = 0;
+    int indexed = 0;
+    std::uint8_t *palette = nullptr;
+    std::size_t paletteLength = 0;
+    std::uint8_t *transparency = nullptr;
+    std::size_t transparencyLength = 0;
+    std::uint8_t *iccProfile = nullptr;
+    std::size_t iccProfileLength = 0;
 };
 using FileSink = void (*)(void *, const FileResultView &) noexcept;
 using TextSink = void (*)(void *, Bytes, Bytes) noexcept;
@@ -39,4 +57,8 @@ struct [[nodiscard]] Status {
 [[nodiscard]] Status restoreTimestamps(const char *path, std::int64_t modifiedMs, std::int64_t accessedMs,
                                        FileSink sink, void *context) noexcept;
 [[nodiscard]] Status pngText(const char *path, TextSink sink, void *context) noexcept;
+[[nodiscard]] int decodePngDirect(const std::uint8_t *data, std::size_t length, std::uint8_t *output,
+                                  std::size_t outputStride, int outputFormat, PngDecodeResult *result,
+                                  TextSink textSink, void *textContext) noexcept;
+void freePngDecodeResult(PngDecodeResult *result) noexcept;
 }

@@ -64,6 +64,9 @@ pub const QIMGV_EVENT_SIBLINGS_LISTED: c_int = 5;
 pub const QIMGV_OPENED_DIR: c_int = qimgv_engine::model::OPENED_DIR as c_int;
 pub const QIMGV_OPENED_FILE: c_int = qimgv_engine::model::OPENED_FILE as c_int;
 pub const QIMGV_UNKNOWN_SIZE: u64 = qimgv_engine::model::UNKNOWN_SIZE;
+pub const QIMGV_PNG_OUTPUT_BGRA32: c_int = 0;
+pub const QIMGV_PNG_OUTPUT_GRAY8: c_int = 1;
+pub const QIMGV_PNG_OUTPUT_INDEXED8: c_int = 2;
 
 // --- sort modes (the sort_mode arguments) -----------------------------------
 // The two this library orders names by. The size and time modes need entry
@@ -167,6 +170,23 @@ pub struct QimgvListingTimes {
 }
 
 #[repr(C)]
+pub struct QimgvPngDecodeResult {
+    pub width: u32,
+    pub height: u32,
+    pub dots_per_meter_x: u32,
+    pub dots_per_meter_y: u32,
+    pub srgb: c_int,
+    pub has_alpha: c_int,
+    pub indexed: c_int,
+    pub palette: *mut u8,
+    pub palette_len: usize,
+    pub transparency: *mut u8,
+    pub transparency_len: usize,
+    pub icc_profile: *mut u8,
+    pub icc_profile_len: usize,
+}
+
+#[repr(C)]
 pub struct QimgvProbeResult {
     pub format: c_int,
     pub animated: c_int,
@@ -222,6 +242,20 @@ const _: () = {
     assert!(offset_of!(QimgvListingTimes, metadata_ms) == 8);
     assert!(offset_of!(QimgvListingTimes, install_ms) == 16);
     assert!(offset_of!(QimgvListingTimes, queue_ms) == 24);
+    assert!(size_of::<QimgvPngDecodeResult>() == 80);
+    assert!(offset_of!(QimgvPngDecodeResult, width) == 0);
+    assert!(offset_of!(QimgvPngDecodeResult, height) == 4);
+    assert!(offset_of!(QimgvPngDecodeResult, dots_per_meter_x) == 8);
+    assert!(offset_of!(QimgvPngDecodeResult, dots_per_meter_y) == 12);
+    assert!(offset_of!(QimgvPngDecodeResult, srgb) == 16);
+    assert!(offset_of!(QimgvPngDecodeResult, has_alpha) == 20);
+    assert!(offset_of!(QimgvPngDecodeResult, indexed) == 24);
+    assert!(offset_of!(QimgvPngDecodeResult, palette) == 32);
+    assert!(offset_of!(QimgvPngDecodeResult, palette_len) == 40);
+    assert!(offset_of!(QimgvPngDecodeResult, transparency) == 48);
+    assert!(offset_of!(QimgvPngDecodeResult, transparency_len) == 56);
+    assert!(offset_of!(QimgvPngDecodeResult, icc_profile) == 64);
+    assert!(offset_of!(QimgvPngDecodeResult, icc_profile_len) == 72);
     assert!(size_of::<QimgvMutation>() == 32);
     assert!(offset_of!(QimgvMutation, kind) == 0);
     assert!(offset_of!(QimgvMutation, is_dir) == 4);
@@ -816,7 +850,7 @@ pub unsafe extern "C" fn qimgv_engine_export_listing(
 mod media;
 pub use media::{
     qimgv_engine_probe, qimgv_engine_probe_bytes, qimgv_engine_resample, qimgv_engine_sharpen,
-    qimgv_png_text_keys,
+    qimgv_png_decode_direct, qimgv_png_decode_result_free, qimgv_png_text_keys,
 };
 
 // --- watcher ----------------------------------------------------------------

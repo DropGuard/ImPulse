@@ -143,11 +143,13 @@ add_library(qimgv_engine_adapters STATIC
     engine_adapters/utils/metaprobe.cpp
     engine_adapters/utils/resample.cpp
     engine_adapters/utils/pngtext.cpp
+    engine_adapters/utils/pngdecode.cpp
     engine_adapters/utils/fileprimitives.cpp)
 target_include_directories(qimgv_engine_adapters
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../engine/qimgv-engine-ffi/include
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/engine_adapters ${CMAKE_CURRENT_SOURCE_DIR}/engine_seam_api/types)
-target_link_libraries(qimgv_engine_adapters PUBLIC Qt6::Core PRIVATE qimgv_engine_ffi qimgv_engine_seam qimgv_sanitizers)
+target_link_libraries(qimgv_engine_adapters PUBLIC Qt6::Core Qt6::Gui
+    PRIVATE qimgv_engine_ffi qimgv_engine_seam qimgv_sanitizers)
 
 # Codec objects never leave this private, independently linked backend. Only
 # model sees its narrow API; neither GUI usage requirements nor Qt's plugin

@@ -2,6 +2,27 @@
 #include "qimgv_engine.h"
 #include <cstdlib>
 
+static_assert(sizeof(EngineSeam::PngDecodeResult) == sizeof(qimgv_png_decode_result));
+static_assert(offsetof(EngineSeam::PngDecodeResult, width) == offsetof(qimgv_png_decode_result, width));
+static_assert(offsetof(EngineSeam::PngDecodeResult, height) == offsetof(qimgv_png_decode_result, height));
+static_assert(offsetof(EngineSeam::PngDecodeResult, dotsPerMeterX) ==
+              offsetof(qimgv_png_decode_result, dots_per_meter_x));
+static_assert(offsetof(EngineSeam::PngDecodeResult, dotsPerMeterY) ==
+              offsetof(qimgv_png_decode_result, dots_per_meter_y));
+static_assert(offsetof(EngineSeam::PngDecodeResult, srgb) == offsetof(qimgv_png_decode_result, srgb));
+static_assert(offsetof(EngineSeam::PngDecodeResult, hasAlpha) == offsetof(qimgv_png_decode_result, has_alpha));
+static_assert(offsetof(EngineSeam::PngDecodeResult, indexed) == offsetof(qimgv_png_decode_result, indexed));
+static_assert(offsetof(EngineSeam::PngDecodeResult, palette) == offsetof(qimgv_png_decode_result, palette));
+static_assert(offsetof(EngineSeam::PngDecodeResult, paletteLength) == offsetof(qimgv_png_decode_result, palette_len));
+static_assert(offsetof(EngineSeam::PngDecodeResult, transparency) == offsetof(qimgv_png_decode_result, transparency));
+static_assert(offsetof(EngineSeam::PngDecodeResult, transparencyLength) ==
+              offsetof(qimgv_png_decode_result, transparency_len));
+static_assert(offsetof(EngineSeam::PngDecodeResult, iccProfile) == offsetof(qimgv_png_decode_result, icc_profile));
+static_assert(offsetof(EngineSeam::PngDecodeResult, iccProfileLength) ==
+              offsetof(qimgv_png_decode_result, icc_profile_len));
+static_assert(EngineSeam::PngOutputBgra32 == QIMGV_PNG_OUTPUT_BGRA32);
+static_assert(EngineSeam::PngOutputGray8 == QIMGV_PNG_OUTPUT_GRAY8);
+static_assert(EngineSeam::PngOutputIndexed8 == QIMGV_PNG_OUTPUT_INDEXED8);
 static_assert(int(EngineSeam::ResultCode::Success) == QIMGV_FILE_RESULT_SUCCESS);
 static_assert(int(EngineSeam::ResultCode::DestinationFileExists) == QIMGV_FILE_RESULT_DESTINATION_FILE_EXISTS);
 static_assert(int(EngineSeam::ResultCode::DestinationDirExists) == QIMGV_FILE_RESULT_DESTINATION_DIR_EXISTS);
@@ -90,4 +111,14 @@ EngineSeam::Status EngineSeam::pngText(const char *path, TextSink sink, void *co
         std::abort();
     TextDelivery target{sink, context};
     return status(qimgv_png_text_keys(path, &receiveText, &target));
+}
+int EngineSeam::decodePngDirect(const std::uint8_t *data, std::size_t length, std::uint8_t *output,
+                                std::size_t outputStride, int outputFormat, PngDecodeResult *result, TextSink textSink,
+                                void *textContext) noexcept {
+    return qimgv_png_decode_direct(data, length, output, outputStride, outputFormat,
+                                   reinterpret_cast<qimgv_png_decode_result *>(result),
+                                   textSink ? receiveText : nullptr, textContext);
+}
+void EngineSeam::freePngDecodeResult(PngDecodeResult *result) noexcept {
+    qimgv_png_decode_result_free(reinterpret_cast<qimgv_png_decode_result *>(result));
 }
