@@ -422,10 +422,11 @@ For a selected source and all its configurations, use the explicit local mode:
 python3 scripts/lint.py build/linux --profile full --show-sites --files src/model/components/savejob.cpp
 ```
 
-`--files` cannot be combined with `--gate`; it checks only the selected source
-(and its compile configurations). Cppcheck may replay its native cache for
-non-gate runs; gate runs always use current locations. `CPPCHECK_CACHE`,
-`LINT_DRIVER`, `CLANG_BUNDLE` and `ANALYSIS_POLICY` test these contracts.
+`--files` and `--changed` are local feedback only and cannot be combined with
+`--gate` or each other. `--changed` selects compilation-database sources changed
+since `origin/rustcore`; header-only changes are rejected. Cppcheck may replay
+its native cache for non-gate runs; gate runs always use current locations.
+`ANALYSIS_*` tests cover the analysis tooling; `LINT` is the whole-tree gate.
 
 The pinned spdlog/fmt sources are external analysis scope. Cppcheck uses their
 active header configuration, with one exact-site workaround for its 2.19 false

@@ -291,7 +291,7 @@ qimgv_gtest_discover(gui_widget_tests)
 # Every Python test runs under PEP 597: an I/O call that falls back to the
 # locale's encoding (cp936 on the Windows box, UTF-8 here) raises instead of
 # reading fine on one platform and dying on the other. The variables are
-# inherited, so the lint.py children of LINT_DRIVER run under them too.
+# inherited, so the lint.py children of ANALYSIS_DRIVER run under them too.
 # ENCODING_RULES below is the static half, for branches that never run here.
 set(PY_TEST_ENV "PYTHONPATH=;PYTHONWARNDEFAULTENCODING=1;PYTHONWARNINGS=error::EncodingWarning;${TEST_ENV}")
 
@@ -361,24 +361,24 @@ set_tests_properties(ANALYSIS_POLICY PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIM
 
 # Lint driver contract: real analysis, analyzer failures and warning baselines.
 # Skips (77) without the tools required by the lint gate.
-add_test(NAME LINT_DRIVER
+add_test(NAME ANALYSIS_DRIVER
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/lint_driver_test.py)
-set_tests_properties(LINT_DRIVER PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT ${QIMGV_TEST_LINT_DRIVER_TIMEOUT})
+set_tests_properties(ANALYSIS_DRIVER PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT ${QIMGV_TEST_LINT_DRIVER_TIMEOUT})
 
 # Real Clazy/tidy module coverage, shared owned headers and frontend failures.
-add_test(NAME CLANG_BUNDLE
+add_test(NAME ANALYSIS_CLANG_BUNDLE
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/clang_bundle_test.py)
-set_tests_properties(CLANG_BUNDLE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT ${QIMGV_TEST_BUNDLE_TIMEOUT})
+set_tests_properties(ANALYSIS_CLANG_BUNDLE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT ${QIMGV_TEST_BUNDLE_TIMEOUT})
 
 # Cppcheck's native cache must replay findings and recheck changed inputs.
-add_test(NAME CPPCHECK_CACHE
+add_test(NAME ANALYSIS_CPPCHECK_CACHE
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/lint_cache_test.py)
-set_tests_properties(CPPCHECK_CACHE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT ${QIMGV_TEST_TOOL_TIMEOUT})
+set_tests_properties(ANALYSIS_CPPCHECK_CACHE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT ${QIMGV_TEST_TOOL_TIMEOUT})
 
 # Worker limits from LINT_JOBS and free memory; no external tools required.
-add_test(NAME LINT_JOBS
+add_test(NAME ANALYSIS_JOBS
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/lint_jobs_test.py)
-set_tests_properties(LINT_JOBS PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT ${QIMGV_TEST_RULE_TIMEOUT})
+set_tests_properties(ANALYSIS_JOBS PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT ${QIMGV_TEST_RULE_TIMEOUT})
 
 # every text-mode I/O call in the tree's Python names its encoding, checked on
 # the AST so a Windows-only or /proc-only branch is seen from Linux too. No
@@ -405,7 +405,7 @@ add_test(NAME BENCHMARK_REPORT COMMAND ${Python3_EXECUTABLE}
 set_tests_properties(BENCHMARK_REPORT PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 45)
 
 # Compiler/analyzer contract tests take the same exclusive boundary as Cargo/LINT.
-set_tests_properties(LAYER_COMPILE LINT_DRIVER CLANG_BUNDLE CPPCHECK_CACHE
+set_tests_properties(LAYER_COMPILE ANALYSIS_DRIVER ANALYSIS_CLANG_BUNDLE ANALYSIS_CPPCHECK_CACHE
     PROPERTIES RUN_SERIAL TRUE RESOURCE_LOCK qimgv_heavy)
 
 add_test(NAME CHECK_INFRASTRUCTURE

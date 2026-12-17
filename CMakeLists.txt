@@ -294,6 +294,9 @@ if(LINT_TESTS)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/analysis_full.py
                      ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(LINT PROPERTIES LABELS lint TIMEOUT ${QIMGV_TEST_LINT_TIMEOUT})
+else()
+    message(STATUS "LINT_TESTS=OFF: whole-tree LINT is disabled in local builds; CI enables it, "
+                   "or run scripts/lint.py build/<preset> --changed before pushing")
 endif()
 
 # Miri over the Rust pure layer, opt-in for the same reason LINT is: ~8 minutes

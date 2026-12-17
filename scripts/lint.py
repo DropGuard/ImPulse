@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Run the real static analyzers against the compilation database.
 
-Usage: lint.py [build-dir] [--profile review|full] [--gate] [--show-sites] [--files source.cpp ...]
+Usage: lint.py [build-dir] [--profile review|full] [--gate] [--show-sites] [--files source.cpp ... | --changed]
 review runs Clazy, naming checks and Cppcheck; full also runs the bugprone checks.
 --gate compares this profile's unique finding sites with its reviewed ledger.
+--changed selects compilation-database sources changed since origin/rustcore,
+including uncommitted and untracked files; local feedback only.
 Compiler warnings are enforced by the normal build, without another syntax pass.
 Cppcheck manages its native incremental cache; --gate and --no-cache bypass it.
 """
@@ -39,11 +41,16 @@ parser.add_argument('--no-cache', action='store_true', help='disable Cppcheck na
 parser.add_argument('--clazy-plugin', help='Clazy clang-tidy module; defaults to the configured CMake path')
 parser.add_argument('--separate-clang-tools', action='store_true', help='run standalone Clazy and clang-tidy separately')
 parser.add_argument('--files', nargs='+', help='source paths relative to the invoking directory; local feedback only')
+parser.add_argument('--changed', action='store_true',
+                    help='analyze compilation-database sources changed since origin/rustcore; local feedback only')
 ARGS = parser.parse_args()
-if ARGS.gate and ARGS.files:
-    parser.error('--files is local feedback and cannot be combined with --gate')
+if ARGS.files and ARGS.changed:
+    parser.error('--files and --changed cannot be combined')
+if ARGS.gate and (ARGS.files or ARGS.changed):
+    parser.error('--files and --changed are local feedback and cannot be combined with --gate')
 BUILD = os.path.abspath(ARGS.build_dir)
 GATE = ARGS.gate
+SELECTED = bool(ARGS.files or ARGS.changed)
 SHOW_SITES = ARGS.show_sites
 REPORT = {"status": "running", "phases": [], "coverage": []}
 BASELINE = os.path.join(ROOT, 'scripts', 'lint-baseline.txt')
@@ -103,6 +110,27 @@ def entries():
     if not result:
         raise ValueError('compilation database contains no source files')
     return result
+
+
+DEFAULT_CHANGED_BASE = 'origin/rustcore'
+HEADER_SUFFIXES = ('.h', '.hh', '.hpp', '.hxx', '.inl')
+SOURCE_SUFFIXES = ('.c', '.cc', '.cpp', '.cxx')
+
+
+def git_changed_paths(base):
+    def git(*args):
+        result = subprocess.run(['git', '-C', ROOT, '-c', 'core.quotepath=false', *args],
+                                capture_output=True, text=True, encoding='utf-8', errors='replace')
+        if result.returncode:
+            sys.exit(f'cannot resolve changed files: git {args[0]} failed: {result.stderr.strip()}')
+        return result.stdout
+
+    merge_base = git('merge-base', base, 'HEAD').strip()
+    if not merge_base:
+        sys.exit(f'cannot resolve changed files: no merge-base between {base} and HEAD')
+    tracked = git('diff', '--name-only', '--diff-filter=ACMR', merge_base)
+    untracked = git('ls-files', '--others', '--exclude-standard')
+    return sorted({path for path in (tracked + '\n' + untracked).splitlines() if path})
 
 
 def resolve(tool):
@@ -470,19 +498,52 @@ def main():
             if missing:
                 parser.error('not compilation database sources: ' + ', '.join(sorted(missing)))
             srcs = [e for e in srcs if os.path.normcase(os.path.realpath(e['file'])) in requested]
+        elif ARGS.changed:
+            known = {os.path.normcase(os.path.realpath(e['file'])) for e in srcs}
+            requested = set()
+            headers = []
+            missing_sources = []
+            for relative in git_changed_paths(DEFAULT_CHANGED_BASE):
+                absolute = os.path.join(ROOT, relative)
+                if skipped(absolute):
+                    continue
+                normalized = os.path.normcase(os.path.realpath(absolute))
+                if normalized in known:
+                    requested.add(normalized)
+                elif relative.lower().endswith(HEADER_SUFFIXES):
+                    headers.append(relative)
+                elif relative.lower().endswith(SOURCE_SUFFIXES):
+                    missing_sources.append(relative)
+            if not requested:
+                if headers:
+                    parser.error('only headers changed (' + ', '.join(sorted(headers)) +
+                                 '); changed-source lint cannot cover them, run the full lint gate')
+                if missing_sources:
+                    parser.error('changed sources are not in the compilation database: ' +
+                                 ', '.join(sorted(missing_sources)) +
+                                 '; reconfigure the build or run the full lint gate')
+                print('no changed compilation-database sources to lint', flush=True)
+                return
+            if missing_sources:
+                print('note: changed sources outside the compilation database were not analyzed: ' +
+                      ', '.join(sorted(missing_sources)), file=sys.stderr, flush=True)
+            if headers:
+                print('note: changed headers are analyzed only through the selected translation units: ' +
+                      ', '.join(sorted(headers)), file=sys.stderr, flush=True)
+            srcs = [e for e in srcs if os.path.normcase(os.path.realpath(e['file'])) in requested]
         versions = dict(instrument_versions(srcs))
         module = clang_module()
         if module:
             versions['ClazyClangTidy'] = json.dumps(module)
         fp = fingerprint(srcs, versions)
-        REPORT.update(scope='selected-sources' if ARGS.files else 'complete-database',
-                      profile=ARGS.profile, full_analysis_gate=bool(GATE and ARGS.profile == 'full' and not ARGS.files),
+        REPORT.update(scope='selected-sources' if SELECTED else 'complete-database',
+                      profile=ARGS.profile, full_analysis_gate=bool(GATE and ARGS.profile == 'full' and not SELECTED),
                       analysis_cache='bypassed' if GATE or ARGS.no_cache else 'cppcheck-native',
                       instrument=fp, configurations=len(srcs), sources=len({e['file'] for e in srcs}),
                       resources=budget(),
                       database_sha256=database_hash())
     print(f'{len(srcs)} translation units, build dir {BUILD}, profile {ARGS.profile}, instrument {fp}')
-    if ARGS.files:
+    if SELECTED:
         print('LOCAL FEEDBACK ONLY: selected sources; headers and other translation units may remain unchecked. '
               'This run cannot certify the lint baseline.')
     now = {}
@@ -555,7 +616,7 @@ def main():
             for problem in problems:
                 print('  ', problem)
             sys.exit(1)
-        print('\n(local feedback only; selected sources cannot certify a profile baseline)' if ARGS.files else
+        print('\n(local feedback only; selected sources cannot certify a profile baseline)' if SELECTED else
               '\n(report only; --gate compares this profile against scripts/lint-baseline.txt)')
         return
 

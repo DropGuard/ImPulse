@@ -48,8 +48,8 @@ with tempfile.TemporaryDirectory(prefix='check-contract-') as temporary:
 if len(sys.argv) > 1:
     inventory = json.loads(run(['ctest', '--test-dir', sys.argv[1], '--show-only=json-v1']).stdout)
     tests = {test['name']: {p['name']: p['value'] for p in test['properties']} for test in inventory['tests']}
-    for name in ('ENGINE_RUST', 'RUST_CLIPPY', 'LAYER_COMPILE', 'LINT_DRIVER', 'CLANG_BUNDLE', 'CPPCHECK_CACHE',
-                 'CHECK_INFRASTRUCTURE'):
+    for name in ('ENGINE_RUST', 'RUST_CLIPPY', 'LAYER_COMPILE', 'ANALYSIS_DRIVER', 'ANALYSIS_CLANG_BUNDLE',
+                 'ANALYSIS_CPPCHECK_CACHE', 'CHECK_INFRASTRUCTURE'):
         assert tests[name]['RUN_SERIAL'] is True, name
         assert 'qimgv_heavy' in tests[name]['RESOURCE_LOCK'], name
     if 'LINT' in tests:

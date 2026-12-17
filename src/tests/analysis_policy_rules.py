@@ -179,7 +179,7 @@ check('scripts/check_resources.py' in resources and 'CMAKE_JOB_POOL_COMPILE' in 
       'native feedback must share the process budget, including autogen')
 check('RUN_SERIAL TRUE RESOURCE_LOCK qimgv_heavy' in cmake
       and 'set(_heavy_checks ENGINE_RUST RUST_CLIPPY)' in cmake
-      and 'set_tests_properties(LAYER_COMPILE LINT_DRIVER CLANG_BUNDLE CPPCHECK_CACHE' in read('src/tests/CMakeLists.txt')
+      and 'set_tests_properties(LAYER_COMPILE ANALYSIS_DRIVER ANALYSIS_CLANG_BUNDLE ANALYSIS_CPPCHECK_CACHE' in read('src/tests/CMakeLists.txt')
       and 'list(APPEND _heavy_checks LINT)' in cmake
       and 'list(APPEND _heavy_checks MIRI)' in cmake,
       'all analyzer/Cargo heavy tests must retain the exclusive boundary')

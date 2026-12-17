@@ -146,7 +146,8 @@ with tempfile.TemporaryDirectory(prefix='lint-driver-') as tmp:
     unfinished(run(tmp, '--files', a_path, tus=2, files=1),
                ('clazy', 'clang-tidy'), 1, ('a.cpp',))
     for profile in ('review', 'full'):
-        for options in (('--gate', '--files', a_path), ('--files', leaf), ('--unknown-option',),
+        for options in (('--gate', '--files', a_path), ('--gate', '--changed'),
+                        ('--files', a_path, '--changed'), ('--files', leaf), ('--unknown-option',),
                         ('--profile', 'unknown')):
             rejected = subprocess.run([sys.executable, LINT, tmp, '--profile', profile, *options],
                                       capture_output=True, text=True, encoding='utf-8', env=CHILD_ENV)
@@ -154,9 +155,80 @@ with tempfile.TemporaryDirectory(prefix='lint-driver-') as tmp:
                   f'invalid scope/options must fail before analysis: {profile} {options}\n{rejected.stderr}')
     usage = subprocess.run([sys.executable, LINT, '--help'],
                            capture_output=True, text=True, encoding='utf-8', env=CHILD_ENV)
-    check(usage.returncode == 0 and '--files' in usage.stdout and '--profile' in usage.stdout
-          and 'lint:' not in usage.stderr,
+    check(usage.returncode == 0 and '--files' in usage.stdout and '--changed' in usage.stdout
+          and '--profile' in usage.stdout and 'lint:' not in usage.stderr,
           'help must not start analyzers')
+
+    # --changed selects working-tree and untracked sources in the compilation
+    # database; headers-only or uncompiled sources must ask for full lint.
+    changed_root = os.path.join(tmp, 'changed-fixture')
+    changed_scripts = os.path.join(changed_root, 'scripts')
+    os.makedirs(changed_scripts)
+    for name in ('lint.py', 'lint_jobs.py', 'clang_bundle.py', 'check_resources.py'):
+        shutil.copyfile(os.path.join(os.path.dirname(LINT), name), os.path.join(changed_scripts, name))
+    shutil.copyfile(os.path.join(ROOT, '.clang-tidy'), os.path.join(changed_root, '.clang-tidy'))
+    changed_lint = os.path.join(changed_scripts, 'lint.py')
+    changed_build = os.path.join(tmp, 'changed-build')
+    os.makedirs(changed_build)
+    changed_db = os.path.join(changed_build, 'compile_commands.json')
+    changed_sources = [os.path.join(changed_root, name) for name in ('a.cpp', 'b.cpp')]
+    changed_a = 'int a() { return 1; }\n'
+    changed_b = 'int b() { return 2; }\n'
+    write(changed_sources[0], changed_a)
+    write(changed_sources[1], changed_b)
+    def write_changed_db(paths):
+        write(changed_db, json.dumps([
+            {'directory': changed_root, 'file': path,
+             'arguments': ['c++', '-I' + changed_root, '-c', path, '-o', path + '.o']}
+            for path in paths]))
+    write_changed_db(changed_sources)
+    def git(*args):
+        result = subprocess.run(['git', '-C', changed_root, *args], capture_output=True, text=True,
+                                encoding='utf-8', errors='replace')
+        check(result.returncode == 0, f'changed fixture git {" ".join(args)} failed:\n{result.stderr}')
+        return result.stdout
+    git('init')
+    git('add', '-A')
+    git('-c', 'user.name=Impulse Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'base')
+    git('update-ref', 'refs/remotes/origin/rustcore', 'HEAD')
+    write(changed_sources[0], changed_a + 'int changed_value() { return 7; }\n')
+    changed = run(changed_build, '--changed', script=changed_lint, tus=1, files=1)
+    with open(os.path.join(changed_build, 'analysis', 'feedback-report.json'), encoding='utf-8') as stream:
+        changed_report = json.load(stream)
+    check(changed.returncode == 0 and changed_report['scope'] == 'selected-sources'
+          and changed_report['full_analysis_gate'] is False and 'LOCAL FEEDBACK ONLY' in changed.stdout,
+          f'--changed must analyze only the changed TU as local feedback:\n{changed.stdout}{changed.stderr}')
+    untracked_path = os.path.join(changed_root, 'c.cpp')
+    write(untracked_path, 'int c() { return 9; }\n')
+    write_changed_db(changed_sources + [untracked_path])
+    changed = run(changed_build, '--changed', script=changed_lint, tus=2, files=2)
+    check(changed.returncode == 0, f'--changed must include untracked database sources:\n{changed.stderr}')
+    write(changed_sources[0], changed_a)
+    os.unlink(untracked_path)
+    write_changed_db(changed_sources)
+    header_path = os.path.join(changed_root, 'only.h')
+    write(header_path, '#pragma once\n')
+    header_only = subprocess.run([sys.executable, changed_lint, changed_build, '--profile', 'full', '--changed'],
+                                 capture_output=True, text=True, encoding='utf-8', env=CHILD_ENV)
+    check(header_only.returncode == 2 and 'only headers changed' in header_only.stderr
+          and 'full lint gate' in header_only.stderr and 'lint: clazy start' not in header_only.stderr,
+          f'header-only changes must not claim a pass:\n{header_only.stdout}{header_only.stderr}')
+    os.unlink(header_path)
+    missing_path = os.path.join(changed_root, 'missing.cpp')
+    write(missing_path, 'int missing() { return 0; }\n')
+    missing = subprocess.run([sys.executable, changed_lint, changed_build, '--profile', 'full', '--changed'],
+                             capture_output=True, text=True, encoding='utf-8', env=CHILD_ENV)
+    check(missing.returncode == 2 and 'not in the compilation database' in missing.stderr
+          and 'lint: clazy start' not in missing.stderr,
+          f'uncompiled sources must not be silently ignored:\n{missing.stdout}{missing.stderr}')
+    os.unlink(missing_path)
+    write(os.path.join(changed_root, 'README.md'), '# note\n')
+    no_sources = subprocess.run([sys.executable, changed_lint, changed_build, '--profile', 'full', '--changed'],
+                                capture_output=True, text=True, encoding='utf-8', env=CHILD_ENV)
+    check(no_sources.returncode == 0 and 'no changed compilation-database sources to lint' in no_sources.stdout
+          and 'lint: clazy start' not in no_sources.stderr,
+          f'non-source changes should report a clean no-op:\n{no_sources.stdout}{no_sources.stderr}')
+    os.unlink(os.path.join(changed_root, 'README.md'))
     write(a_path, valid_a)
     write(b_path, valid_b)
     write(database, json.dumps(db))
