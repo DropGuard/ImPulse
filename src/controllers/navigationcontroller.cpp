@@ -466,7 +466,7 @@ void NavigationController::landNamedOpen(const NamedOpen &open) {
         refuseNamedOpen(open, presentationStamp());
 }
 
-void NavigationController::adoptNamedOpen(const NamedOpen &open, PresentationStamp stamp) {
+void NavigationController::adoptNamedOpen(const NamedOpen &open, const PresentationStamp &stamp) {
     const QPointer<NavigationController> guard(this);
     const auto stillCurrent = [guard, &stamp] {
         return guard && guard->isPresentationCurrent(stamp);

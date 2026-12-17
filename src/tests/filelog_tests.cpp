@@ -70,7 +70,8 @@ TEST_F(TestFileLog, rustRecordsRespectLevelAndBorrowedByteLengths) {
     for(std::uint8_t level = 1; level <= 5; ++level)
         log.writeRust(level, target.substr(0, target.find('.')), message);
     ASSERT_TRUE(file.open(QIODevice::ReadOnly));
-    for(const char severity : QByteArray("EWIDT")) {
+    const QByteArray severities("EWIDT");
+    for(const char severity : severities) {
         const auto line = file.readLine();
         EXPECT_TRUE(line.contains(QByteArray(" ") + severity + " [tid="));
         EXPECT_TRUE(line.contains(QByteArray("[engine::scan] ") + message));

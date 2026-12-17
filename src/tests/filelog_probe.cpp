@@ -26,7 +26,8 @@ int main(int argc, char **argv) {
         std::raise(SIGSEGV);
 #elif defined(Q_OS_WIN)
         volatile int *fault = nullptr;
-        *fault = 1;
+        // cppcheck-suppress nullPointer
+        *fault = 1; // Intentional: exercises the unhandled-exception filter.
 #endif
         return 6;
     }

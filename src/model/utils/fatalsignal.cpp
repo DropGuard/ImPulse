@@ -104,7 +104,7 @@ void fatalSignal(int signal, siginfo_t *info, void *context) noexcept {
     }
     gHandling = 1;
     if(gLogFd >= 0) {
-        char buffer[256];
+        char buffer[256]{};
         char *cursor = buffer;
         cursor = appendText(cursor, "\n--- impulse fatal signal ");
         cursor = appendText(cursor, signalName(signal));
@@ -163,7 +163,7 @@ LONG WINAPI fatalExceptionFilter(EXCEPTION_POINTERS *exceptionInfo) noexcept {
     if(gLogHandle != INVALID_HANDLE_VALUE && exceptionInfo && exceptionInfo->ExceptionRecord) {
         const EXCEPTION_RECORD *record = exceptionInfo->ExceptionRecord;
         const DWORD code = static_cast<DWORD>(record->ExceptionCode);
-        char buffer[256];
+        char buffer[256]{};
         char *cursor = buffer;
         cursor = appendText(cursor, "\n--- impulse fatal exception ");
         cursor = appendText(cursor, exceptionName(code));

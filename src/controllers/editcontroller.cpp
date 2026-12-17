@@ -256,10 +256,12 @@ void EditController::finishSave(const QPointer<EditController> &self, Navigation
     }
     // Model ownership of the saved draft is already resolved. Only a
     // still-current UI follows the new path and publishes.
+    if(!self)
+        return;
     if(self->m_state.currentFilePath == filePath && newPath != filePath &&
        self->m_model->listing().containsFile(newPath) && self->m_state.viewMode.value() == MODE_DOCUMENT) {
         const bool followed = self->m_nav.loadPath(newPath);
-        if(!self || !followed)
+        if(!followed || self.isNull())
             return;
         // The successful follow deliberately advances the target. Adopt it
         // only after its guarded navigation has returned.

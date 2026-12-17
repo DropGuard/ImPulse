@@ -73,7 +73,7 @@ void applyText(QImage &image, const QHash<QString, QString> &textKeys) {
 bool outputMatchesFormat(QImage::Format format, const EngineSeam::PngDecodeResult &output) {
     switch(format) {
     case QImage::Format_Indexed8: return output.indexed != 0;
-    case QImage::Format_Grayscale8: return output.indexed == 0 && output.hasAlpha == 0;
+    case QImage::Format_Grayscale8:
     case QImage::Format_RGB32: return output.indexed == 0 && output.hasAlpha == 0;
     case QImage::Format_ARGB32: return output.indexed == 0 && output.hasAlpha != 0;
     default: return false;

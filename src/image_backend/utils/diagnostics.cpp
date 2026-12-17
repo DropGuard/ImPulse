@@ -24,7 +24,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 struct Definition {
-    const char *name;
+    const char *name = nullptr;
     qint64 thresholdUs = 0;
 };
 constexpr Definition metrics[] = {{"Navigation queue", 200000},
@@ -132,12 +132,12 @@ enum class Kind {
     Timeout
 };
 struct Entry {
-    Kind kind;
-    const char *name;
-    qint64 start;
-    qint64 duration;
-    quint64 id;
-    quint64 thread;
+    Kind kind = Kind::Span;
+    const char *name = nullptr;
+    qint64 start = 0;
+    qint64 duration = 0;
+    quint64 id = 0;
+    quint64 thread = 0;
     quint64 jobId = 0;
 };
 
@@ -212,9 +212,9 @@ struct Watch {
 };
 
 struct Recorder {
-    explicit Recorder(const QString &directory) {
-        prefix = directory + "/impulse-" + QDateTime::currentDateTimeUtc().toString("yyyyMMdd-hhmmsszzz-") +
-                 QString::number(QCoreApplication::applicationPid());
+    explicit Recorder(const QString &directory)
+        : prefix(directory + "/impulse-" + QDateTime::currentDateTimeUtc().toString("yyyyMMdd-hhmmsszzz-") +
+                 QString::number(QCoreApplication::applicationPid())) {
     }
 
     QString prefix;
@@ -225,7 +225,7 @@ struct Recorder {
     bool triggered = false;
     Summary summary;
     std::array<Watch, std::size(metrics)> watches{};
-    std::array<Entry, 16384> ring;
+    std::array<Entry, 16384> ring{};
     size_t written = 0;
 
     void append(const Entry &entry) {

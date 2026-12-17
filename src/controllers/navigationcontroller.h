@@ -266,7 +266,7 @@ class NavigationController : public QObject {
     void executeDirectoryCommand(RelativeCommand command, bool forward, bool selectLast);
     // Adopt or refuse the named path before relative commands can use its row.
     void landNamedOpen(const NamedOpen &open);
-    void adoptNamedOpen(const NamedOpen &open, PresentationStamp stamp);
+    void adoptNamedOpen(const NamedOpen &open, const PresentationStamp &stamp);
     void refuseNamedOpen(const NamedOpen &open, PresentationStamp stamp);
 
     // the navigation slice of State this controller writes: currentFilePath,

@@ -215,6 +215,11 @@ void DocumentEditCoordinator::startSave(const QString &path, const QString &dest
     request.replacingSource = QFileInfo(path) == QFileInfo(destination);
     if(!id.isNull()) {
         const auto draft = m_drafts.find(id);
+        if(!draft) {
+            if(completion)
+                completion(SaveResult::Failed);
+            return;
+        }
         request.edited = true;
         request.pixels = draft->image->getImage();
         request.sourceDigest = draft->sourceDigest;

@@ -339,17 +339,20 @@ TEST_F(TestColdOpen, diagnosticsCaptureThePendingCommandBeforeTheGuiResumes) {
         while(output.entryList({"*.trace.json"}).isEmpty() && !deadline.hasExpired())
             QThread::msleep(10);
         ASSERT_EQ(core.currentFilePath(), first);
-        const auto pending = read("*.trace.json")["traceEvents"].toArray();
+        const auto pendingDoc = read("*.trace.json");
+        const auto pending = pendingDoc["traceEvents"].toArray();
         for(const auto &value : pending) {
             const auto row = value.toObject();
+            const auto args = row["args"].toObject();
             if(row["name"] == "Navigation queue timeout")
-                request = row["args"].toObject()["id"].toInteger();
+                request = args["id"].toInteger();
         }
         ASSERT_GT(request, 0);
         ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && core.currentFilePath() == second, 10000);
         EXPECT_TRUE(core.directoryModel()->isLoaded(second));
     }
-    const auto completed = read("*.trace.json")["traceEvents"].toArray();
+    const auto completedDoc = read("*.trace.json");
+    const auto completed = completedDoc["traceEvents"].toArray();
     QSet<qint64> decodes;
     qint64 deliveredJob = 0;
     for(const auto &value : completed) {
@@ -364,9 +367,12 @@ TEST_F(TestColdOpen, diagnosticsCaptureThePendingCommandBeforeTheGuiResumes) {
     EXPECT_TRUE(decodes.contains(deliveredJob));
     const auto summary = read("*.metrics.json");
     const auto latency = summary["latency"].toObject();
-    EXPECT_EQ(latency["Navigation queue"].toObject()["slow"].toInt(), 1);
-    EXPECT_EQ(latency["Navigation delivery"].toObject()["count"].toInt(), 1);
-    EXPECT_EQ(summary["events"].toObject()["Navigation executing"].toInt(), 1);
+    const auto queueLatency = latency["Navigation queue"].toObject();
+    const auto deliveryLatency = latency["Navigation delivery"].toObject();
+    const auto events = summary["events"].toObject();
+    EXPECT_EQ(queueLatency["slow"].toInt(), 1);
+    EXPECT_EQ(deliveryLatency["count"].toInt(), 1);
+    EXPECT_EQ(events["Navigation executing"].toInt(), 1);
     EXPECT_FALSE(Diagnostics::enabled());
 }
 
