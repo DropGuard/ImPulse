@@ -8,7 +8,7 @@ target_sources(qimgv_model PRIVATE
     directorymodel.cpp
     documentexportqueue.cpp
     documentdrafts.cpp
-    documenteditcoordinator.cpp
+    documentoperations.cpp
     directorypresenter.cpp
     editdraftstore.cpp
     editjob.cpp

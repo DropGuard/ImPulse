@@ -24,6 +24,9 @@ int conflictKey(const FileOpsService::Conflict &conflict) {
 }
 } // namespace
 
+// One worker-owned operation, from incremental scan through commits and cleanup.
+// These phases mutate the same task graph; keeping their state private here
+// avoids an inherited mutable "plan" shared across implementation files.
 struct FileOperationRunner::Impl {
     using Mode = FileOpsService::Mode;
     using RemovalMode = FileOpsService::RemovalMode;
@@ -31,11 +34,13 @@ struct FileOperationRunner::Impl {
     using Resolution = FileOpsService::Resolution;
     using Conflict = FileOpsService::Conflict;
     using ItemResult = FileOpsService::ItemResult;
+    using Report = FileOperationRunner::Report;
+
     struct Node {
         QString source;
         QString requestedSource;
         QString destination;
-        EntryKind kind = Missing;
+        FileOperationPaths::EntryKind kind = FileOperationPaths::Missing;
         int parent = -1;
         std::vector<int> children;
         FileOpResult preflight = FileOpResult::SUCCESS;
@@ -68,9 +73,6 @@ struct FileOperationRunner::Impl {
     int scanningDirectory = -1;
     std::unique_ptr<QDirIterator> iterator;
     std::vector<Task> tasks;
-    int confirmedNode = -1;
-    int confirmedKind = -1;
-    std::optional<Resolution> resolution;
 
     void incompleteAncestors(int index) {
         for(int parent = nodes[size_t(index)].parent; parent >= 0; parent = nodes[size_t(parent)].parent)
@@ -322,6 +324,38 @@ struct FileOperationRunner::Impl {
         return FileOpResult::SUCCESS;
     }
 
+    void skipNode(Report &report, int nodeIndex, FileOpResult outcome, bool skipped = false) {
+        tasks.pop_back();
+        result(report, nodeIndex, std::move(outcome), skipped);
+        children(nodeIndex, true);
+    }
+
+    void startOperation() {
+        started = true;
+        if(!removalMode && mode != Mode::Rename) {
+            destinationDirectory = resolvedPath(destinationDirectory, destinationCheck);
+            if(destinationDirectory.isEmpty() && destinationCheck == FileOpResult::SUCCESS) {
+                destinationCheck = FileOpResult::DESTINATION_DOES_NOT_EXIST;
+                destinationCheck.detail = QStringLiteral("The destination directory is empty.");
+            }
+        }
+    }
+
+    void advanceScan(Report &report, const CancelToken &cancel) {
+        if(rootCursor < sources.size())
+            scanRoot(report);
+        else if(iterator || !directories.empty())
+            scanDirectory(report, cancel);
+        else {
+            scanned = true;
+            report.total = quint64(nodes.size());
+        }
+    }
+
+    int confirmedNode = -1;
+    int confirmedKind = -1;
+    std::optional<Resolution> resolution;
+
     void renameDestination(const QString &name) {
         if(confirmedNode < 0 || tasks.empty() || tasks.back().node != confirmedNode)
             return;
@@ -380,12 +414,6 @@ struct FileOperationRunner::Impl {
             node.backup.clear();
         }
         result(report, index, outcome, false, sourceRemoved);
-    }
-
-    void skipNode(Report &report, int nodeIndex, FileOpResult outcome, bool skipped = false) {
-        tasks.pop_back();
-        result(report, nodeIndex, std::move(outcome), skipped);
-        children(nodeIndex, true);
     }
 
     bool validatePlacement(Report &report, const Task &task, Node &node) {
@@ -606,28 +634,6 @@ struct FileOperationRunner::Impl {
             sourceRemoved = outcome == FileOpResult::SUCCESS;
         }
         result(report, task.node, outcome, false, sourceRemoved);
-    }
-
-    void startOperation() {
-        started = true;
-        if(!removalMode && mode != Mode::Rename) {
-            destinationDirectory = resolvedPath(destinationDirectory, destinationCheck);
-            if(destinationDirectory.isEmpty() && destinationCheck == FileOpResult::SUCCESS) {
-                destinationCheck = FileOpResult::DESTINATION_DOES_NOT_EXIST;
-                destinationCheck.detail = QStringLiteral("The destination directory is empty.");
-            }
-        }
-    }
-
-    void advanceScan(Report &report, const CancelToken &cancel) {
-        if(rootCursor < sources.size())
-            scanRoot(report);
-        else if(iterator || !directories.empty())
-            scanDirectory(report, cancel);
-        else {
-            scanned = true;
-            report.total = quint64(nodes.size());
-        }
     }
 
     void prepareDestinations() {

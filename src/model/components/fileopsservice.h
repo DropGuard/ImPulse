@@ -10,10 +10,11 @@ class WorkerPool;
 class FileOpsJob;
 class FileOperationRunner;
 
-// The GUI-thread coordinator for file operations. It owns directory-tree
-// planning, merge/conflict interaction, progress and cancellation; Rust owns
-// each file/link transfer transaction. Filesystem work belongs to short-lived
-// WorkerPool jobs, and waiting for a conflict holds no worker thread.
+// The GUI-thread coordinator for file operations. FileOperationRunner owns the
+// worker-side directory scan, task graph and resumable execution state; this
+// service owns scheduling, conflict interaction, progress, cancellation and
+// result delivery. Rust owns each file/link transaction. Waiting for a conflict
+// holds no worker thread.
 class FileOpsService : public QObject {
     Q_OBJECT
 
