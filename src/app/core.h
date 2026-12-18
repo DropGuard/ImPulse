@@ -128,13 +128,9 @@ class Core : public QObject, public INavigationHost {
     IUserInteractions *userInteractions() const {
         return m_ui;
     }
-    // The overlay surface, for the same reason and with the same lifetime rule.
-    void setOverlayHost(IOverlayHost *host) {
-        m_overlays = host;
-        m_fileOps->setOverlayHost(host);
-        m_transfer->setOverlayHost(host);
-        m_editing->setOverlayHost(host);
-    }
+    // Replaces both the command source and notification destination. The
+    // borrowed host must outlive its attachment, including pending callbacks.
+    void setOverlayHost(IOverlayHost *host);
     IOverlayHost *overlayHost() const {
         return m_overlays;
     }
@@ -217,6 +213,8 @@ class Core : public QObject, public INavigationHost {
     void initGui();
     void initComponents();
     void connectComponents();
+    void connectOverlayRequests();
+    QList<QMetaObject::Connection> m_overlayConnections;
     void connectWindowComponents();
     void initActions();
     void connectWindowActions();

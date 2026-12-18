@@ -50,6 +50,9 @@ class NavigationController : public QObject {
                                   Scheduler &scheduler, QObject *parent = nullptr);
     // the listing materializes on first load — the model arrives then
     void attachModel(DirectoryModel *model);
+    void setOverlayHost(IOverlayHost *overlays) {
+        m_overlays = overlays;
+    }
     // the coordinator pushes settings-derived policy on settingsChanged
     void setFolderEndAction(FolderEndAction action);
     void applySlideshowSettings(int intervalMs, bool loop);

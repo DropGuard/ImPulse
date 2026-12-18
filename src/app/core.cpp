@@ -242,14 +242,10 @@ void Core::connectComponents() {
 
     connect(&m_folderViewPresenter, &DirectoryPresenter::droppedInto, m_fileOps, &FileOpsController::interactiveMove);
 
-    connect(scriptManager, &ScriptManager::error, m_overlays, &IOverlayHost::showError);
-
-    connect(m_overlays, &IOverlayHost::copyRequested, m_fileOps, &FileOpsController::copyCurrentFile);
-    connect(m_overlays, &IOverlayHost::moveRequested, m_fileOps, &FileOpsController::moveCurrentFile);
-    connect(m_overlays, &IOverlayHost::saveAsClicked, m_editing, &EditController::requestSavePath);
-    connect(m_overlays, &IOverlayHost::saveRequested, m_editing, &EditController::saveCurrentFile);
-    connect(m_overlays, &IOverlayHost::renameRequested, m_fileOps, &FileOpsController::renameCurrentSelection);
-    connect(m_overlays, &IOverlayHost::discardEditsRequested, m_editing, &EditController::discardEdits);
+    connect(scriptManager, &ScriptManager::error, this, [this](const QString &message) {
+        m_overlays->showError(message);
+    });
+    connectOverlayRequests();
 
     connect(m_model->scaler.get(), &Scaler::scalingFinished, this, &Core::onScalingFinished);
     connect(m_model.get(), &DirectoryModel::editDraftWriteFailed, this, [this] {
@@ -261,6 +257,33 @@ void Core::connectComponents() {
 
     if(m_mw)
         connectWindowComponents();
+}
+
+void Core::setOverlayHost(IOverlayHost *host) {
+    if(!host)
+        qFatal("Core::setOverlayHost requires a live host");
+    if(m_overlays == host)
+        return;
+    for(const auto &connection : std::as_const(m_overlayConnections))
+        disconnect(connection);
+    m_overlayConnections.clear();
+    m_overlays = host;
+    m_nav->setOverlayHost(host);
+    m_fileOps->setOverlayHost(host);
+    m_transfer->setOverlayHost(host);
+    m_editing->setOverlayHost(host);
+    connectOverlayRequests();
+}
+
+void Core::connectOverlayRequests() {
+    m_overlayConnections = {
+        connect(m_overlays, &IOverlayHost::copyRequested, m_fileOps, &FileOpsController::copyCurrentFile),
+        connect(m_overlays, &IOverlayHost::moveRequested, m_fileOps, &FileOpsController::moveCurrentFile),
+        connect(m_overlays, &IOverlayHost::saveAsClicked, m_editing, &EditController::requestSavePath),
+        connect(m_overlays, &IOverlayHost::saveRequested, m_editing, &EditController::saveCurrentFile),
+        connect(m_overlays, &IOverlayHost::renameRequested, m_fileOps, &FileOpsController::renameCurrentSelection),
+        connect(m_overlays, &IOverlayHost::discardEditsRequested, m_editing, &EditController::discardEdits),
+    };
 }
 
 // The window-connected bindings and relays: view binding, dialog host signals, and the
@@ -307,9 +330,13 @@ void Core::initActions() {
     actionManager->connectAction("exit", this, &Core::close);
     actionManager->connectAction("removeFile", m_fileOps, &FileOpsController::removePermanent);
     actionManager->connectAction("moveToTrash", m_fileOps, &FileOpsController::moveToTrash);
-    actionManager->connectAction("copyFile", m_overlays, &IOverlayHost::triggerCopyOverlay);
+    actionManager->connectAction("copyFile", this, [this] {
+        m_overlays->triggerCopyOverlay();
+    });
     actionManager->connectAction("quickCopy", m_fileOps, &FileOpsController::quickCopyToFixedDirectory);
-    actionManager->connectAction("moveFile", m_overlays, &IOverlayHost::triggerMoveOverlay);
+    actionManager->connectAction("moveFile", this, [this] {
+        m_overlays->triggerMoveOverlay();
+    });
     actionManager->connectAction("jumpToFirst", m_nav, &NavigationController::jumpToFirst);
     actionManager->connectAction("jumpToLast", m_nav, &NavigationController::jumpToLast);
     // script actions are dynamic — no registered QAction exists for an
@@ -326,7 +353,9 @@ void Core::initActions() {
     actionManager->connectAction("sortByName", m_nav, &NavigationController::sortByName);
     actionManager->connectAction("sortByTime", m_nav, &NavigationController::sortByTime);
     actionManager->connectAction("sortBySize", m_nav, &NavigationController::sortBySize);
-    actionManager->connectAction("toggleImageInfo", m_overlays, &IOverlayHost::toggleImageInfoOverlay);
+    actionManager->connectAction("toggleImageInfo", this, [this] {
+        m_overlays->toggleImageInfoOverlay();
+    });
     actionManager->connectAction("toggleShuffle", m_nav, &NavigationController::toggleShuffle);
     actionManager->connectAction("showInDirectory", m_fileOps, &FileOpsController::showInDirectory);
     actionManager->connectAction("toggleSlideshow", m_nav, &NavigationController::toggleSlideshow);

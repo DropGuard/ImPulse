@@ -14,6 +14,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QScopeGuard>
 #include <QThread>
 #include <atomic>
 #include <chrono>
@@ -1097,6 +1098,50 @@ TEST_F(TestCoreFileOps, aSeamReplacedAfterConstructionReachesTheFileOperations) 
     // the fixture's fakes outlive the test body; the replacements do not
     core().setUserInteractions(&m_ui);
     core().setOverlayHost(&m_overlays);
+}
+
+TEST_F(TestCoreFileOps, replacingOverlayMovesNavigationGuardsActionsAndRequests) {
+    const QString first = QDir(m_alpha).filePath("a.png");
+    const QString second = QDir(m_alpha).filePath("b.png");
+    writeImage(second);
+    ASSERT_TRUE(core().loadPath(first));
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+
+    coretest::FakeOverlayHost replacement;
+    const auto restore = qScopeGuard([this] {
+        core().setOverlayHost(&m_overlays);
+        m_overlays.pendingSurfaces = false;
+    });
+    core().setOverlayHost(&replacement);
+    core().setOverlayHost(&replacement);
+    const int oldCopyCalls = m_overlays.copyMenuTriggers;
+    const int oldMoveCalls = m_overlays.moveMenuTriggers;
+    ASSERT_TRUE(actionManager->invokeAction("copyFile"));
+    ASSERT_TRUE(actionManager->invokeAction("moveFile"));
+    EXPECT_EQ(replacement.copyMenuTriggers, 1);
+    EXPECT_EQ(replacement.moveMenuTriggers, 1);
+    EXPECT_EQ(m_overlays.copyMenuTriggers, oldCopyCalls);
+    EXPECT_EQ(m_overlays.moveMenuTriggers, oldMoveCalls);
+
+    replacement.pendingSurfaces = true;
+    const int oldMessages = m_overlays.messageCalls;
+    EXPECT_FALSE(core().loadPath(second));
+    EXPECT_EQ(core().currentFilePath(), first);
+    EXPECT_EQ(replacement.messageCalls, 1);
+    EXPECT_EQ(m_overlays.messageCalls, oldMessages);
+    replacement.pendingSurfaces = false;
+    m_overlays.pendingSurfaces = true;
+    ASSERT_TRUE(core().loadPath(second));
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    EXPECT_EQ(core().currentFilePath(), second);
+
+    emit m_overlays.renameRequested("old-host.png");
+    EXPECT_FALSE(core().fileOps().fileOperationBusy());
+    EXPECT_TRUE(QFileInfo::exists(second));
+    emit replacement.renameRequested("new-host.png");
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy() && core().isSettled(), 10000);
+    EXPECT_FALSE(QFileInfo::exists(second));
+    EXPECT_TRUE(QFileInfo::exists(QDir(m_alpha).filePath("new-host.png")));
 }
 
 TEST_F(TestCoreFileOps, moveToTrashKeepsFilesWhenConfirmationDeclined) {
