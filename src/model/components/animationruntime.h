@@ -29,6 +29,10 @@ struct AnimationOutputBudget {
 };
 
 struct AnimationPlaybackState {
+    // Stops publication and wakes both mailbox and capacity waiters. Frames
+    // are released after unlocking because their cleanup takes the budget lock.
+    void stop();
+
     std::mutex mutex;
     std::condition_variable changed;
     std::shared_ptr<const AnimationSource> source;
@@ -74,6 +78,7 @@ std::shared_ptr<const QImage> trackedImage(const std::shared_ptr<const QImage> &
                                            const std::shared_ptr<BudgetCredit> &credit);
 bool interrupted(const std::shared_ptr<AnimationOutputBudget> &budget, quint64 revision);
 bool reserveOutput(const std::shared_ptr<AnimationOutputBudget> &budget, qsizetype bytes, quint64 revision);
+std::shared_ptr<void> reserveDisplayOutput(const std::shared_ptr<AnimationOutputBudget> &budget, qsizetype bytes);
 void releaseReservation(const std::shared_ptr<AnimationOutputBudget> &budget);
 CommitResult commitReservation(const std::shared_ptr<AnimationOutputBudget> &budget, qsizetype actualBytes,
                                quint64 revision, const std::shared_ptr<BudgetCredit> &credit);

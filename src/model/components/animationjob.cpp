@@ -48,19 +48,7 @@ void AnimationJob::run() {
 }
 
 void AnimationJob::onCancelLocked() {
-    std::optional<AnimationFrame> discardedFrame;
-    {
-        std::lock_guard<std::mutex> lock(m_state->mutex);
-        m_state->stopped = true;
-        m_state->budget->stopped.store(true, std::memory_order_release);
-        discardedFrame.swap(m_state->frame);
-        m_state->source.reset();
-        m_state->seekIndex.reset();
-        m_state->demand = false;
-    }
-    discardedFrame.reset();
-    notifyBudget(m_state->budget);
-    m_state->changed.notify_all();
+    m_state->stop();
 }
 
 bool AnimationJob::waitForWork(std::optional<int> &seek, quint64 &revision, quint64 &activeRevision) {

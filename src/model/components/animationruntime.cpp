@@ -15,6 +15,42 @@
 AnimationOutputBudget::AnimationOutputBudget(qsizetype limit) : byteLimit(qMax<qsizetype>(0, limit)) {
 }
 
+void AnimationPlaybackState::stop() {
+    std::optional<AnimationFrame> discardedFrame;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        receiver = nullptr;
+        stopped = true;
+        budget->stopped.store(true, std::memory_order_release);
+        discardedFrame.swap(frame);
+        source.reset();
+        seekIndex.reset();
+        demand = false;
+    }
+    discardedFrame.reset();
+    releaseReservation(budget);
+    changed.notify_all();
+}
+
+std::shared_ptr<void> reserveDisplayOutput(const std::shared_ptr<AnimationOutputBudget> &budget, qsizetype bytes) {
+    if(bytes <= 0 || budget->stopped.load(std::memory_order_acquire))
+        return {};
+    auto credit = std::make_shared<BudgetCredit>(budget, true);
+    {
+        std::lock_guard<std::mutex> lock(budget->mutex);
+        if(budget->stopped.load(std::memory_order_acquire) || bytes > budget->byteLimit ||
+           budget->liveBytes > budget->byteLimit || budget->reservedBytes > budget->byteLimit - budget->liveBytes ||
+           bytes > budget->byteLimit - budget->liveBytes - budget->reservedBytes)
+            return {};
+        budget->liveBytes += bytes;
+        budget->displayBytes += bytes;
+        credit->bytes = bytes;
+        // A display lease can make an unreserved decode permanently impossible.
+        budget->changed.notify_all();
+    }
+    return std::static_pointer_cast<void>(std::move(credit));
+}
+
 FrameDeliveryGuard::FrameDeliveryGuard(std::shared_ptr<AnimationPlaybackState> owner) : state(std::move(owner)) {
 }
 

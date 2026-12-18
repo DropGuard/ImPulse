@@ -105,24 +105,7 @@ std::optional<AnimationFrame> AnimationSession::takeFrame(std::shared_ptr<void> 
 }
 
 std::shared_ptr<void> AnimationSession::reserveDisplay(qsizetype bytes) {
-    if(bytes <= 0 || m_state->budget->stopped.load(std::memory_order_acquire))
-        return {};
-    auto credit = std::make_shared<BudgetCredit>(m_state->budget, true);
-    const auto budget = m_state->budget;
-    {
-        std::lock_guard<std::mutex> lock(budget->mutex);
-        if(budget->stopped.load(std::memory_order_acquire) || bytes > budget->byteLimit ||
-           budget->liveBytes > budget->byteLimit || budget->reservedBytes > budget->byteLimit - budget->liveBytes ||
-           bytes > budget->byteLimit - budget->liveBytes - budget->reservedBytes)
-            return {};
-        budget->liveBytes += bytes;
-        budget->displayBytes += bytes;
-        credit->bytes = bytes;
-        // A display lease can make an in-flight, not-yet-reserved decode
-        // permanently impossible. Wake it so the predicate can reject promptly.
-        budget->changed.notify_all();
-    }
-    return std::static_pointer_cast<void>(std::move(credit));
+    return reserveDisplayOutput(m_state->budget, bytes);
 }
 
 bool AnimationSession::atEnd() const {
@@ -154,23 +137,5 @@ AnimationSession::BufferStats AnimationSession::bufferStats() const {
 }
 
 void AnimationSession::stop() {
-    std::optional<AnimationFrame> discardedFrame;
-    {
-        std::lock_guard<std::mutex> lock(m_state->mutex);
-        m_state->receiver = nullptr;
-        m_state->stopped = true;
-        m_state->budget->stopped.store(true, std::memory_order_release);
-        discardedFrame.swap(m_state->frame);
-        m_state->source.reset();
-        m_state->seekIndex.reset();
-        m_state->demand = false;
-    }
-    discardedFrame.reset();
-    {
-        std::lock_guard<std::mutex> lock(m_state->budget->mutex);
-        m_state->budget->reservedBytes = 0;
-        m_state->budget->waitingForCapacity = false;
-        m_state->budget->changed.notify_all();
-    }
-    m_state->changed.notify_all();
+    m_state->stop();
 }
