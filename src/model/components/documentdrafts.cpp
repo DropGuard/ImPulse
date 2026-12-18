@@ -4,10 +4,8 @@
 
 #include <utility>
 
-DocumentDrafts::DocumentDrafts(WorkerPool &pool, EntryRefLookup entryRefAt, RevisionLookup draftRevisionAt,
-                               ChangedCallback noteDraftChanged, QObject *parent)
-    : QObject(parent), m_entryRefAt(std::move(entryRefAt)), m_draftRevisionAt(std::move(draftRevisionAt)),
-      m_noteDraftChanged(std::move(noteDraftChanged)), m_store(pool) {
+DocumentDrafts::DocumentDrafts(WorkerPool &pool, EntryRefLookup entryRefAt, QObject *parent)
+    : QObject(parent), m_entryRefAt(std::move(entryRefAt)), m_store(pool) {
     connect(&m_store, &EditDraftStore::writeFailed, this, &DocumentDrafts::writeFailed);
 }
 
@@ -36,7 +34,7 @@ bool DocumentDrafts::hasEdit(const QString &path) const {
 
 DocumentInput::DraftSnapshot DocumentDrafts::snapshotAt(const QString &path) const {
     DocumentInput::DraftSnapshot snapshot;
-    snapshot.revision = m_draftRevisionAt(path);
+    snapshot.version = versionAt(path);
     snapshot.id = editAt(path);
     const auto draft = m_edits.constFind(snapshot.id);
     if(draft != m_edits.cend()) {
@@ -44,6 +42,25 @@ DocumentInput::DraftSnapshot DocumentDrafts::snapshotAt(const QString &path) con
         snapshot.pixels = draft->image->getImage();
     }
     return snapshot;
+}
+
+std::shared_ptr<const DocumentInput::DraftVersion> DocumentDrafts::versionAt(const QString &path) const {
+    for(auto it = m_versions.begin(); it != m_versions.end();) {
+        if(it.value().expired())
+            it = m_versions.erase(it);
+        else
+            ++it;
+    }
+    auto version = m_versions.value(path).lock();
+    if(!version) {
+        version = std::make_shared<const DocumentInput::DraftVersion>();
+        m_versions.insert(path, version);
+    }
+    return version;
+}
+
+void DocumentDrafts::noteChanged(const QString &path) {
+    m_versions.remove(path);
 }
 
 QString DocumentDrafts::recoveryPath(const QUuid &id) const {
@@ -72,7 +89,7 @@ bool DocumentDrafts::land(const DocumentInput::EntryRef &expected, const QString
     }
     draft.image = base->editedCopy(path, pixels);
     m_edits.insert(id, std::move(draft));
-    m_noteDraftChanged(path);
+    noteChanged(path);
     m_store.write(id, path, pixels);
     return true;
 }
@@ -80,7 +97,7 @@ bool DocumentDrafts::land(const DocumentInput::EntryRef &expected, const QString
 void DocumentDrafts::finish(const QUuid &id) {
     const auto draft = m_edits.constFind(id);
     if(draft != m_edits.cend())
-        m_noteDraftChanged(draft->sourcePath);
+        noteChanged(draft->sourcePath);
     m_edits.remove(id);
     m_store.remove(id);
 }
@@ -109,7 +126,7 @@ bool DocumentDrafts::detachUnbound() {
     bool detached = false;
     for(auto it = m_edits.begin(); it != m_edits.end(); ++it) {
         if(it->entryId != 0 && editAt(it->sourcePath) != it.key()) {
-            m_noteDraftChanged(it->sourcePath);
+            noteChanged(it->sourcePath);
             it->entryId = 0;
             detached = true;
         }
@@ -123,13 +140,13 @@ bool DocumentDrafts::applyDisplacement(quint64 entryId, const QString &newPath) 
         if(it->entryId != entryId)
             continue;
         if(newPath.isEmpty()) {
-            m_noteDraftChanged(it->sourcePath);
+            noteChanged(it->sourcePath);
             it->entryId = 0;
             detached = true;
         } else {
             const auto oldPath = it->sourcePath;
-            m_noteDraftChanged(oldPath);
-            m_noteDraftChanged(newPath);
+            noteChanged(oldPath);
+            noteChanged(newPath);
             const auto pixels = it->image->getImage();
             it->sourcePath = newPath;
             it->image = it->image->editedCopy(newPath, pixels);

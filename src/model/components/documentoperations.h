@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "components/fullpixelscoordinator.h"
+#include "documentexportqueue.h"
 #include "components/savejob.h"
 #include "documentdrafts.h"
 #include "documentinput.h"
@@ -20,35 +21,44 @@
 class Image;
 class ImageStatic;
 class WorkerPool;
+struct ListingFileChanges;
 
-// Per-file edit and save FIFO: queued keystrokes, continuations, saves and
-// full-pixels steps share one lineage per path, with worker results applying
-// back into DocumentDrafts. File loading, cache and display stay with
-// DirectoryModel through the Deps callbacks.
-class DocumentEditCoordinator : public QObject {
+// Owns per-file document-operation ordering and save completion. The host
+// supplies current listing/cache observations and services image refreshes;
+// draft persistence, pixel reads and explicit exports remain internal helpers.
+class DocumentOperations : public QObject {
     Q_OBJECT
   public:
     using EditTransform = std::function<std::unique_ptr<const QImage>(std::shared_ptr<const QImage>)>;
     using SaveResult = SaveJob::Result;
     using SaveCompletion = std::function<void(SaveResult)>;
+    using PixelResult = FullPixelsCoordinator::PixelResult;
     using PixelCompletion = FullPixelsCoordinator::PixelCompletion;
-    using ReloadCompletion = std::function<void(std::shared_ptr<Image>)>;
-
+    // DirectoryModel supplies owner-thread listing/cache observations. On save,
+    // this service owns the changed-path barrier; it requests refresh through
+    // the host, which owns Loader/cache/publication. Completion means the refresh
+    // request settled, whether or not a frame was shown.
     struct Deps {
-        std::function<DocumentInput::EntryRef(const QString &)> entryRefAt;
+        using RefreshCompletion = std::function<void()>;
         std::function<DocumentInput::MirrorSnapshot(const QString &)> mirrorAt;
-        std::function<QDateTime(const QString &)> listingLastModified;
-        std::function<bool(const QString &)> listingContains;
         std::function<std::shared_ptr<Image>(const QString &)> cachedImage;
-        std::function<DocumentInput::TaskTicket(const QString &, QObject *, PixelCompletion, DocumentInput::EntryRef)>
-            createFullPixelsFlight;
-        std::function<void(quint64, const DocumentInput::OperationContext &)> startFullPixels;
-        std::function<void(const QString &, ReloadCompletion)> reloadAfterSave;
-        std::function<bool(const std::shared_ptr<Image> &, const QString &, bool)> publishImage;
-        std::function<void(const QString &)> clearForSaveRefresh;
+        std::function<void(const QString &, RefreshCompletion)> requestSaveRefresh;
+        std::function<void(const QString &)> evictCachedImage;
     };
 
-    DocumentEditCoordinator(WorkerPool &pool, DocumentDrafts &drafts, Deps deps);
+    DocumentOperations(WorkerPool &pool, Deps deps);
+    ~DocumentOperations() override;
+
+    bool hasEdit(const QString &path) const;
+    void discardEdit(const QString &path);
+    QList<RecoverableEdit> recoverableEdits() const;
+    bool pixelsBusy() const;
+    bool exportBusy() const;
+    using ExportCompletion = DocumentExportQueue::Completion;
+    void exportTemporaryPng(std::shared_ptr<const QImage> pixels, const QString &directory, int quality,
+                            QObject *receiver, ExportCompletion completion);
+    void exportRecoveredEdit(const QUuid &id, const QString &destPath, QObject *receiver,
+                             std::function<void(bool)> completion);
 
     bool editImage(const QString &filePath, const EditTransform &transform);
     void afterEdits(const QString &filePath, std::function<void()> command);
@@ -58,19 +68,25 @@ class DocumentEditCoordinator : public QObject {
     bool saveBusy() const;
     void saveFile(const QString &filePath, const QString &destPath, SaveCompletion completion);
     void requestFullPixels(const QString &path, QObject *receiver, PixelCompletion completion);
-    bool saveRefreshPending(const QString &path) const;
-    bool deferSaveRefresh(const QString &path);
-    void observeListingChanges(const std::function<bool(const QString &)> &affected);
 
   signals:
     void imageUpdated(const QString &filePath);
     void editFailed(const QString &filePath);
     void saveStateChanged();
+    void draftWriteFailed();
+    void draftDetached();
 
   private:
+    friend class DirectoryModel;
+
+    void onListingOpened();
+    void onFilesChanged(const ListingFileChanges &changes);
+    bool deferSaveRefresh(const QString &path);
+    std::shared_ptr<ImageStatic> editedImageAt(const QString &path) const;
+
     using TaskTicket = DocumentInput::TaskTicket;
     using EntryRef = DocumentInput::EntryRef;
-    using OperationContext = DocumentInput::OperationContext;
+    using SourceBinding = DocumentInput::SourceBinding;
 
     struct EditKeystroke {
         EditTransform transform;
@@ -85,7 +101,7 @@ class DocumentEditCoordinator : public QObject {
     struct FullPixelsStep {
         TaskTicket ticket;
     };
-    struct EditStep {
+    struct OperationStep {
         EntryRef requested;
         std::variant<EditKeystroke, Continuation, SaveStep, FullPixelsStep> action;
     };
@@ -112,43 +128,42 @@ class DocumentEditCoordinator : public QObject {
         SaveCompletion completed;
         std::variant<SaveWriting, SaveRefreshing> phase;
     };
-    struct EditPipeline {
-        EditPipeline(EntryRef requested, const QString &path) : context(requested, path) {
+    struct Pipeline {
+        Pipeline(EntryRef requested, const QString &path) : source(requested, path) {
         }
         bool hasActiveStep() const {
             return !std::holds_alternative<std::monostate>(active);
         }
-        OperationContext context;
-        std::deque<EditStep> queued;
-        std::deque<EditStep> reentrant;
+        SourceBinding source;
+        std::deque<OperationStep> queued;
+        std::deque<OperationStep> reentrant;
         std::variant<std::monostate, EditFlight, SaveFlight> active;
         bool dispatching = false;
         bool inContinuation = false;
         unsigned deliveries = 0;
     };
 
-    void enqueueEditStep(const QString &path, EditStep step);
-    void dispatchEditSteps(const QString &path);
-    void retireEditPipeline(const QString &path, const std::shared_ptr<EditPipeline> &pipeline);
-    std::optional<DocumentInput::InputVersion> boundInput(const QString &path, OperationContext &context,
+    void observeListingChanges(const std::function<bool(const QString &)> &affected);
+    void enqueue(const QString &path, OperationStep step);
+    void dispatch(const QString &path);
+    void retirePipeline(const QString &path, const std::shared_ptr<Pipeline> &pipeline);
+    std::optional<DocumentInput::InputVersion> boundInput(const QString &path, SourceBinding &source,
                                                           EntryRef requested) const;
-    bool startEdit(const QString &path, EditTransform transform, EditPipeline &pipeline, EntryRef requested);
-    void startSave(const QString &path, const QString &destination, SaveCompletion completion, EditPipeline &pipeline,
+    bool startEdit(const QString &path, EditTransform transform, Pipeline &pipeline, EntryRef requested);
+    void startSave(const QString &path, const QString &destination, SaveCompletion completion, Pipeline &pipeline,
                    EntryRef requested);
     void onEditFinished(quint64 ticket, const QString &path, const std::shared_ptr<ImageStatic> &base,
                         const QByteArray &digest, const std::shared_ptr<const QImage> &pixels);
     void onSaveFinished(quint64 ticket, const QString &path, SaveResult result, SaveJob::Receipt receipt);
-    void reloadSaveImage(quint64 ticket, const QString &path, const QString &changed);
     void finishSaveRefresh(quint64 ticket, const QString &path, const QString &changed);
     void completeSave(quint64 ticket, const QString &path);
     SaveFlight *saveFor(const QString &path, quint64 ticket);
-    bool landEdit(const EditFlight &flight, const QString &path, const std::shared_ptr<ImageStatic> &base,
-                  const QByteArray &digest, const std::shared_ptr<const QImage> &pixels);
-
     WorkerPool &m_pool;
-    DocumentDrafts &m_drafts;
-    Deps m_deps;
-    QHash<QString, std::shared_ptr<EditPipeline>> m_pipelines;
+    const Deps m_deps;
+    DocumentDrafts m_drafts;
+    DocumentExportQueue m_exports;
+    FullPixelsCoordinator m_fullPixels;
+    QHash<QString, std::shared_ptr<Pipeline>> m_pipelines;
     unsigned m_deliveries = 0;
     quint64 m_nextTicket = 0;
 };

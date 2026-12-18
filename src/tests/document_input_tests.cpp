@@ -153,23 +153,20 @@ TEST(TestDocumentInput, anObservedDiskChangePermanentlyRetiresTheSavedInput) {
     EXPECT_EQ(binding.state(), BindingState::Retired);
 }
 
-TEST(TestDocumentInput, aContextCannotRewriteAnAlreadyCapturedRequestsInput) {
+TEST(TestDocumentInput, advancingTheQueueCannotRewriteAnAlreadyCapturedRequestsInput) {
     const QString path = QStringLiteral("/images/a.png");
     const auto first = stamp(1700000002000LL);
-    OperationContext context(original, path);
-    context.applySave(saved(original, path, first), mirror(original, 2, first), first);
-    ASSERT_EQ(context.source.state(), BindingState::Bound);
-    SourceBinding running = context.source;
-    const auto captured = running.version();
+    SourceBinding queued(original, path);
+    queued.advanceAfterSave(saved(original, path, first), mirror(original, 2, first), first);
+    ASSERT_EQ(queued.state(), BindingState::Bound);
+    SourceBinding running = queued;
 
     const auto second = stamp(1700000004000LL);
-    context.applySave(saved(original, path, second), mirror(original, 3, second), second);
-    EXPECT_EQ(context.source.stamp(), second);
-    EXPECT_EQ(context.source.contentRevision(), 3U);
-    EXPECT_EQ(captured.stamp, first);
-    EXPECT_EQ(captured.contentRevision, 2U);
-    EXPECT_EQ(running.stamp(), captured.stamp);
-    EXPECT_EQ(running.contentRevision(), captured.contentRevision);
+    queued.advanceAfterSave(saved(original, path, second), mirror(original, 3, second), second);
+    EXPECT_EQ(queued.stamp(), second);
+    EXPECT_EQ(queued.contentRevision(), 3U);
+    EXPECT_EQ(running.stamp(), first);
+    EXPECT_EQ(running.contentRevision(), 2U);
     ASSERT_TRUE(running.receipt());
     EXPECT_EQ(running.receipt()->modified, first.modified);
 }
@@ -191,17 +188,17 @@ TEST(TestDocumentInput, aReplacingSaveCanUseAnEquivalentDestinationSpelling) {
 TEST(TestDocumentInput, aBindingRecognizesOnlyItsOwnRow) {
     const QString path = QStringLiteral("/images/a.png");
     const auto first = stamp(1700000002000LL);
-    OperationContext context(original, path);
-    context.applySave(saved(original, path, first), mirror(original, 2, first), first);
+    SourceBinding queued(original, path);
+    queued.advanceAfterSave(saved(original, path, first), mirror(original, 2, first), first);
     const auto second = stamp(1700000004000LL);
-    context.applySave(saved(original, path, second), mirror(original, 3, second), second);
-    EXPECT_TRUE(context.source.accepts(original));
-    EXPECT_FALSE(context.source.accepts({7, 99}));
-    EXPECT_FALSE(context.source.accepts({8, 10}));
-    EXPECT_FALSE(context.source.accepts({7, 0}));
-    EXPECT_FALSE(context.source.observe(mirror({7, 99}, 1, second), second));
-    EXPECT_FALSE(context.source.accepts(original));
-    EXPECT_TRUE(context.source.recognizes(original));
+    queued.advanceAfterSave(saved(original, path, second), mirror(original, 3, second), second);
+    EXPECT_TRUE(queued.accepts(original));
+    EXPECT_FALSE(queued.accepts({7, 99}));
+    EXPECT_FALSE(queued.accepts({8, 10}));
+    EXPECT_FALSE(queued.accepts({7, 0}));
+    EXPECT_FALSE(queued.observe(mirror({7, 99}, 1, second), second));
+    EXPECT_FALSE(queued.accepts(original));
+    EXPECT_TRUE(queued.recognizes(original));
 }
 
 TEST(TestDocumentInput, retiringAnInputDoesNotEraseItsOperationsRowLineage) {
@@ -219,20 +216,20 @@ TEST(TestDocumentInput, retiringAnInputDoesNotEraseItsOperationsRowLineage) {
 TEST(TestDocumentInput, aNewSuccessfulSaveCreatesANewVersionWithoutRevivingRetiredRequests) {
     const QString path = QStringLiteral("/images/a.png");
     const auto first = stamp(1700000002000LL);
-    OperationContext context(original, path);
-    context.applySave(saved(original, path, first), mirror(original, 2, first), first);
-    SourceBinding running = context.source;
+    SourceBinding queued(original, path);
+    queued.advanceAfterSave(saved(original, path, first), mirror(original, 2, first), first);
+    SourceBinding running = queued;
     const auto external = stamp(1700000003000LL);
-    EXPECT_FALSE(context.source.observe(mirror(original, 3, external), external));
+    EXPECT_FALSE(queued.observe(mirror(original, 3, external), external));
     EXPECT_FALSE(running.observe(mirror(original, 3, external), external));
     ASSERT_EQ(running.state(), BindingState::Retired);
 
     const auto second = stamp(1700000004000LL);
     const auto output = saved(original, path, second);
-    context.applySave(output, mirror(original, 4, second), second);
-    EXPECT_EQ(context.source.state(), BindingState::Bound);
-    EXPECT_EQ(context.source.contentRevision(), 4U);
-    EXPECT_TRUE(context.source.accepts(original));
+    queued.advanceAfterSave(output, mirror(original, 4, second), second);
+    EXPECT_EQ(queued.state(), BindingState::Bound);
+    EXPECT_EQ(queued.contentRevision(), 4U);
+    EXPECT_TRUE(queued.accepts(original));
     EXPECT_EQ(running.state(), BindingState::Retired);
     EXPECT_FALSE(running.observe(mirror(original, 4, second), second));
     EXPECT_FALSE(running.acceptSave(output, ExecutionPhase::Queued, mirror(original, 4, second), second));

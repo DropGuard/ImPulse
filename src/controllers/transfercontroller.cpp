@@ -91,8 +91,8 @@ void TransferController::copyFileClipboard() {
     const quint64 ticket = ++m_copyTicket;
     if(m_model->listing().isEmpty())
         return;
-    m_model->requestFullPixels(
-        m_selection.selectedPath(), this, [this, ticket](const DirectoryModel::PixelResult &result) {
+    m_model->documents().requestFullPixels(
+        m_selection.selectedPath(), this, [this, ticket](const DocumentOperations::PixelResult &result) {
             if(ticket != m_copyTicket || result.state == FullPixelsJob::State::Cancelled)
                 return;
             if(result.state != FullPixelsJob::State::Ready) {
@@ -117,7 +117,7 @@ void TransferController::copyFileClipboard() {
                     guard->m_overlays->showMessage(tr("File copied"));
             };
             if(needsExport)
-                m_model->exportTemporaryPng(result.pixels, settings->tmpDir(), 30, this, publish);
+                m_model->documents().exportTemporaryPng(result.pixels, settings->tmpDir(), 30, this, publish);
             else
                 publish({});
         });

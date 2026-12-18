@@ -17,7 +17,8 @@ Loader::~Loader() {
     m_pool.drain(PoolOwner::Loader); // the queued jobs die with the returned vector
     m_pool.cancel(PoolOwner::Loader);
     m_pool.waitForOwner(PoolOwner::Loader);
-    // Named save continuations cannot be pruned with the navigation window.
+    // Request-bound refreshes belong to Loader, including their worker barrier;
+    // DocumentOperations may wait for the callback while the model is alive.
     m_pool.waitForOwner(PoolOwner::SaveReload);
 }
 

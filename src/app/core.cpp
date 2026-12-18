@@ -248,10 +248,10 @@ void Core::connectComponents() {
     connectOverlayRequests();
 
     connect(m_model->scaler.get(), &Scaler::scalingFinished, this, &Core::onScalingFinished);
-    connect(m_model.get(), &DirectoryModel::editDraftWriteFailed, this, [this] {
+    connect(&m_model->documents(), &DocumentOperations::draftWriteFailed, this, [this] {
         m_overlays->showError(tr("Could not update edit recovery on disk."));
     });
-    connect(m_model.get(), &DirectoryModel::editDraftDetached, this, [this] {
+    connect(&m_model->documents(), &DocumentOperations::draftDetached, this, [this] {
         m_overlays->showMessage(tr("The original is no longer available. Your edit is in Recover edits."));
     });
 
@@ -568,7 +568,7 @@ void Core::print() {
     const QString pdfPath = QDir(m_model->listing().directoryPath()).filePath(QFileInfo(path).baseName() + ".pdf");
     const quint64 token = ++m_printToken;
     m_printBusy = true;
-    m_model->requestFullPixels(path, this, [this, token, pdfPath](DirectoryModel::PixelResult result) {
+    m_model->documents().requestFullPixels(path, this, [this, token, pdfPath](DocumentOperations::PixelResult result) {
         if(m_closing || token != m_printToken)
             return;
         // Keep busy through the display call, including a synchronous reentry
@@ -659,8 +659,8 @@ bool Core::isSettled() const {
     // submitted behind it. The duplicate-print guard is separate and is not
     // used to gate navigation.
     return m_model && m_model->listing().isSettled() && !m_model->loaderBusy() && !m_nav->framePending() &&
-           !m_nav->navigationPending() && !m_model->editBusy() && !m_model->pixelsBusy() && !m_model->exportBusy() &&
-           !m_fileOps->fileOperationBusy();
+           !m_nav->navigationPending() && !m_model->documents().editBusy() && !m_model->documents().pixelsBusy() &&
+           !m_model->documents().exportBusy() && !m_fileOps->fileOperationBusy();
 }
 
 void Core::guiSetImage(std::shared_ptr<Image> img) {

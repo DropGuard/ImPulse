@@ -1414,7 +1414,7 @@ TEST_F(TestCoreNav, aNestedDiscardKeepsTheCleanFramesOverlayAndExifEffects) {
     ASSERT_TRUE(core.loadPath(file));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     core.editing().rotateRight();
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(file), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->documents().hasEdit(file), 10000);
     ASSERT_EQ(view.lastImageSize, QSize(5, 8));
     ASSERT_TRUE(core.viewState().currentInfo.value().edited);
     int cleanShows = -1;
@@ -1422,7 +1422,8 @@ TEST_F(TestCoreNav, aNestedDiscardKeepsTheCleanFramesOverlayAndExifEffects) {
     bool discarded = false;
     view.onNextImage = [&] {
         core.editing().discardEdits();
-        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !model->hasEdit(file) && view.lastImageSize == QSize(8, 5), 10000);
+        ASSERT_TRY_TRUE_TIMEOUT(
+            core.isSettled() && !model->documents().hasEdit(file) && view.lastImageSize == QSize(8, 5), 10000);
         cleanShows = overlays.saveOverlayShows;
         cleanExif = overlays.exifCalls;
         discarded = true;
@@ -1527,7 +1528,7 @@ TEST_F(TestCoreNav, anOpenFromSaveCompletionKeepsTheSaveAndRetiresItsRemainingUi
     ASSERT_TRUE(core.loadPath(source));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     core.editing().rotateRight();
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(source), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->documents().hasEdit(source), 10000);
     const int successes = overlays.successCalls;
     bool redirected = false;
     // The clean redisplay hides the edit overlay first. The second hide is
@@ -1540,7 +1541,7 @@ TEST_F(TestCoreNav, anOpenFromSaveCompletionKeepsTheSaveAndRetiresItsRemainingUi
     };
     core.editing().saveCurrentFile();
     ASSERT_TRY_TRUE_TIMEOUT(redirected && core.isSettled(), 10000);
-    EXPECT_FALSE(model->hasEdit(source));
+    EXPECT_FALSE(model->documents().hasEdit(source));
     EXPECT_EQ(QImage(source).size(), QSize(5, 8));
     EXPECT_EQ(core.currentFilePath(), replacement);
     EXPECT_EQ(core.viewState().currentInfo.value().filePath, replacement);
@@ -1600,7 +1601,7 @@ TEST_F(TestCoreNav, aSavedCleanFrameCanDestroyTheCoresLastModelOwner) {
     ASSERT_TRUE(core->loadPath(file));
     ASSERT_TRY_TRUE_TIMEOUT(core->isSettled(), 10000);
     core->editing().rotateRight();
-    ASSERT_TRY_TRUE_TIMEOUT(core->isSettled() && model->hasEdit(file), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core->isSettled() && model->documents().hasEdit(file), 10000);
     ASSERT_EQ(view.lastImageSize, QSize(5, 8));
     view.onNextImage = [&] {
         core.reset();
@@ -1636,11 +1637,12 @@ TEST_F(TestCoreNav, savingOverASiblingCanDestroyTheLastModelOwnerDuringItsFirstR
     ASSERT_TRUE(core->loadPath(source));
     ASSERT_TRY_TRUE_TIMEOUT(core->isSettled() && model->listing().containsFile(destination), 10000);
     core->editing().rotateRight();
-    ASSERT_TRY_TRUE_TIMEOUT(core->isSettled() && model->hasEdit(source), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core->isSettled() && model->documents().hasEdit(source), 10000);
     QObject receiver;
     int refreshes = 0;
-    QObject::connect(model.data(), &DirectoryModel::imageUpdated, &receiver, [&](const QString &path) {
-        if((path == source || path == destination) && model->saveBusy() && !model->hasEdit(source)) {
+    QObject::connect(&model->documents(), &DocumentOperations::imageUpdated, &receiver, [&](const QString &path) {
+        if((path == source || path == destination) && model->documents().saveBusy() &&
+           !model->documents().hasEdit(source)) {
             ++refreshes;
             core.reset();
         }

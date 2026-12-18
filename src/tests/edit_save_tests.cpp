@@ -237,7 +237,7 @@ TEST_F(TestEditSave, theEditedImageExportGetsAUniqueTempFileOwnedByItsMime) {
         },
         10000));
     core().editing().rotateLeft();
-    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->hasEdit(img) && core().isSettled(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->documents().hasEdit(img) && core().isSettled(), 10000);
     auto image = core().directoryModel()->cachedImage(img);
     ASSERT_TRUE(image);
     EXPECT_TRUE(image->isEdited());
@@ -357,7 +357,7 @@ TEST_F(TestEditSave, theNavigationGateAsksTheDraftsNotTheDecoder) {
     ASSERT_EQ(core().viewState().viewMode.value(), MODE_DOCUMENT);
     ASSERT_EQ(core().currentFilePath(), img);
     core().editing().flipH();
-    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->hasEdit(img) && core().isSettled(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->documents().hasEdit(img) && core().isSettled(), 10000);
     const auto draft = core().directoryModel()->cachedImage(img);
     ASSERT_TRUE(draft);
     EXPECT_TRUE(draft->isEdited());
@@ -402,7 +402,8 @@ TEST_F(TestEditSave, folderViewSelectionIsNeverEdited) {
     core.editing().crop(QRect(0, 0, 4, 4));
 
     for(const QString &path : {a, b}) {
-        EXPECT_FALSE(core.directoryModel()->hasEdit(path)) << qPrintable(path + QStringLiteral(" carries a draft"));
+        EXPECT_FALSE(core.directoryModel()->documents().hasEdit(path))
+            << qPrintable(path + QStringLiteral(" carries a draft"));
     }
 }
 
@@ -420,7 +421,7 @@ TEST_F(TestEditSave, anEditDecodesNothingOnTheUiThread) {
     // cached: the full-resolution original is already held
     const int cached = UiDecodePermit::unpermittedDecodes();
     ASSERT_TRUE(actionManager->invokeAction(QStringLiteral("flipH")));
-    ASSERT_TRY_TRUE_TIMEOUT(model->hasEdit(img) && core().isSettled(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(model->documents().hasEdit(img) && core().isSettled(), 10000);
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), cached) << "an edit of a cached image decoded on the UI thread";
     const auto editedCached = model->cachedImage(img);
     ASSERT_TRUE(editedCached);
@@ -428,7 +429,7 @@ TEST_F(TestEditSave, anEditDecodesNothingOnTheUiThread) {
 
     // uncached: the original must be decoded, and the pool does it
     core().editing().discardEdits();
-    ASSERT_TRY_TRUE_TIMEOUT(!model->hasEdit(img) && core().isSettled(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(!model->documents().hasEdit(img) && core().isSettled(), 10000);
     const auto restored = model->cachedImage(img);
     ASSERT_TRUE(restored && restored->getImage());
     EXPECT_FALSE(restored->isEdited());
@@ -438,7 +439,7 @@ TEST_F(TestEditSave, anEditDecodesNothingOnTheUiThread) {
     ASSERT_FALSE(model->isLoaded(img));
     const int uncached = UiDecodePermit::unpermittedDecodes();
     actionManager->action(QStringLiteral("flipH"))->trigger();
-    ASSERT_TRY_TRUE_TIMEOUT(model->hasEdit(img) && core().isSettled(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(model->documents().hasEdit(img) && core().isSettled(), 10000);
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uncached)
         << "an edit of an uncached image decoded on the UI thread";
     const auto editedUncached = model->cachedImage(img);
@@ -459,7 +460,7 @@ TEST_F(TestEditSave, keystrokesQueuedBehindAnEditApplyInOrder) {
     ASSERT_TRUE(actionManager->invokeAction(QStringLiteral("rotateRight")));
     actionManager->action(QStringLiteral("rotateRight"))->trigger();
     ASSERT_TRUE(actionManager->invokeAction(QStringLiteral("rotateRight")));
-    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->hasEdit(img) && core().isSettled(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->documents().hasEdit(img) && core().isSettled(), 10000);
 
     const auto held = core().directoryModel()->cachedImage(img);
     ASSERT_TRUE(held);
@@ -504,7 +505,7 @@ TEST_F(TestEditSave, anEditInFlightHoldsNavigationAndSettlesOnlyWhenItLands) {
     EXPECT_TRUE(m_overlays.lastMessage.contains(QStringLiteral("Commit or discard")))
         << qPrintable(m_overlays.lastMessage);
     editHold.release();
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(a), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->documents().hasEdit(a), 10000);
     const auto edited = model->cachedImage(a);
     ASSERT_TRUE(edited);
     EXPECT_EQ(edited->getImage()->pixelColor(0, 0), QColor(Qt::blue));
@@ -516,7 +517,7 @@ TEST_F(TestEditSave, anEditInFlightHoldsNavigationAndSettlesOnlyWhenItLands) {
     core.editing().discardEdits();
     discardHold.release();
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
-    EXPECT_FALSE(model->hasEdit(a)) << "the in-flight edit landed after the discard";
+    EXPECT_FALSE(model->documents().hasEdit(a)) << "the in-flight edit landed after the discard";
     ASSERT_TRY_TRUE_TIMEOUT(model->cachedImage(a) != nullptr, 10000);
     const auto original = model->cachedImage(a);
     ASSERT_TRUE(original);
@@ -528,7 +529,7 @@ TEST_F(TestEditSave, anEditInFlightHoldsNavigationAndSettlesOnlyWhenItLands) {
     core.editing().flipH();
     core.editing().saveCurrentFile();
     saveHold.release();
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !model->hasEdit(a), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !model->documents().hasEdit(a), 10000);
     EXPECT_EQ(QImage(a).pixelColor(0, 0), QColor(Qt::blue)) << "the save wrote the original, not the edit";
     EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
 }
@@ -572,21 +573,21 @@ TEST_F(TestEditSave, aRewriteBeforeTheEditRunsIsWhatTheEditApplies) {
         testpool::PoolHold hold(pool);
         ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
         core.editing().flipH();
-        ASSERT_TRUE(model->editPending(img)) << "the flip did not wait behind the hold";
+        ASSERT_TRUE(model->documents().editPending(img)) << "the flip did not wait behind the hold";
         QImage rewritten(4, 2, QImage::Format_RGB32);
         rewritten.fill(Qt::green);
         ASSERT_TRUE(rewritten.save(img, "png"));
         ASSERT_NE(QFileInfo(img).lastModified(), stamp);
         hold.release();
 
-        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
+        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->documents().hasEdit(img), 10000);
         const auto draft = model->cachedImage(img);
         ASSERT_TRUE(draft && draft->isEdited());
         EXPECT_EQ(draft->size(), QSize(4, 2)) << "the edit applied to pixels from before the rewrite";
         EXPECT_EQ(draft->getImage()->pixelColor(0, 0), QColor(Qt::green));
 
         core.editing().saveCurrentFile();
-        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !model->hasEdit(img), 10000);
+        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !model->documents().hasEdit(img), 10000);
         EXPECT_EQ(QImage(img).size(), QSize(4, 2)) << "the save wrote the pre-rewrite image over the rewrite";
         EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
     }
@@ -613,7 +614,7 @@ TEST_F(TestEditSave, aSaveInFlightKeepsTheUiResponsiveAndDeniesNavigation) {
     for(const bool edited : {false, true}) {
         if(edited) {
             core.editing().flipH();
-            ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(a), 10000);
+            ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->documents().hasEdit(a), 10000);
         }
         testpool::PoolHold hold(pool);
         ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
@@ -627,7 +628,7 @@ TEST_F(TestEditSave, aSaveInFlightKeepsTheUiResponsiveAndDeniesNavigation) {
         });
 
         core.editing().saveCurrentFile();
-        EXPECT_TRUE(model->savePending(a));
+        EXPECT_TRUE(model->documents().savePending(a));
         EXPECT_TRUE(m_overlays.saving);
         EXPECT_FALSE(core.isSettled());
         ASSERT_TRY_TRUE_TIMEOUT(uiTurn, 5000);
@@ -642,13 +643,13 @@ TEST_F(TestEditSave, aSaveInFlightKeepsTheUiResponsiveAndDeniesNavigation) {
         hold.release();
         pool.waitForOwner(PoolOwner::Saver);
         // The worker's report is queued, not yet applied by this UI thread.
-        EXPECT_TRUE(model->savePending(a));
+        EXPECT_TRUE(model->documents().savePending(a));
         EXPECT_TRUE(m_overlays.saving);
         EXPECT_FALSE(core.isSettled());
         ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !m_overlays.saving, 10000);
         EXPECT_EQ(m_overlays.successCalls, successes + 1);
         EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), decodes) << "save or redisplay decoded on the UI thread";
-        EXPECT_FALSE(model->hasEdit(a));
+        EXPECT_FALSE(model->documents().hasEdit(a));
         const auto savedImage = model->cachedImage(a);
         ASSERT_TRUE(savedImage);
         EXPECT_FALSE(savedImage->isScaledResult());
@@ -668,16 +669,16 @@ TEST_F(TestEditSave, anEditQueuedDuringSaveSurvivesTheSaveCompletion) {
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     const auto &model = core.directoryModel();
     core.editing().flipH();
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->documents().hasEdit(img), 10000);
     testpool::PoolHold hold(pool);
     ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
     const int decodes = UiDecodePermit::unpermittedDecodes();
     core.editing().saveCurrentFile();
-    ASSERT_TRUE(model->savePending(img));
+    ASSERT_TRUE(model->documents().savePending(img));
     core.editing().flipH();
     hold.release();
 
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->documents().hasEdit(img), 10000);
     EXPECT_EQ(QImage(img).pixelColor(0, 0), QColor(Qt::blue)) << "the later edit leaked into the first save";
     const auto edited = model->cachedImage(img);
     ASSERT_TRUE(edited);
@@ -700,15 +701,15 @@ TEST_F(TestEditSave, saveAsDoesNotDiscardAnEditQueuedDuringItsSave) {
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     const auto &model = core.directoryModel();
     core.editing().flipH();
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(a), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->documents().hasEdit(a), 10000);
     testpool::PoolHold hold(pool);
     ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
     core.editing().saveCurrentFileAs(b);
-    ASSERT_TRUE(model->savePending(a));
+    ASSERT_TRUE(model->documents().savePending(a));
     core.editing().rotateRight();
     hold.release();
 
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(a), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->documents().hasEdit(a), 10000);
     EXPECT_EQ(core.currentFilePath(), a) << "Save As navigated away from a later queued edit";
     EXPECT_EQ(QImage(b).pixelColor(0, 0), QColor(Qt::blue));
     EXPECT_EQ(QImage(a).pixelColor(0, 0), QColor(Qt::red));
@@ -729,7 +730,7 @@ TEST_F(TestEditSave, savesEditsAndDiscardQueuedDuringSaveStayInOrder) {
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     const auto &model = core.directoryModel();
     core.editing().flipH();
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->documents().hasEdit(img), 10000);
     testpool::PoolHold hold(pool);
     ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
     const int decodes = UiDecodePermit::unpermittedDecodes();
@@ -741,7 +742,7 @@ TEST_F(TestEditSave, savesEditsAndDiscardQueuedDuringSaveStayInOrder) {
     hold.release();
 
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && m_overlays.successCalls == 3, 10000);
-    EXPECT_FALSE(model->hasEdit(img));
+    EXPECT_FALSE(model->documents().hasEdit(img));
     EXPECT_FALSE(m_overlays.saving);
     EXPECT_EQ(QImage(img).pixelColor(0, 0), QColor(Qt::red));
     const auto original = model->cachedImage(img);
@@ -766,65 +767,66 @@ TEST_F(TestEditSave, aFailedEditDropsOldKeystrokesButKeepsContinuationWorkBefore
     const auto &model = core.directoryModel();
     QObject receiver;
     QStringList order;
-    std::optional<DirectoryModel::SaveResult> saved;
-    std::optional<DirectoryModel::PixelResult> pixels;
-    QSignalSpy failures(model.get(), &DirectoryModel::editFailed);
-    QObject::connect(model.get(), &DirectoryModel::editFailed, &receiver, [&](const QString &path) {
+    std::optional<DocumentOperations::SaveResult> saved;
+    std::optional<DocumentOperations::PixelResult> pixels;
+    QSignalSpy failures(&model->documents(), &DocumentOperations::editFailed);
+    QObject::connect(&model->documents(), &DocumentOperations::editFailed, &receiver, [&](const QString &path) {
         EXPECT_EQ(path, img);
         order.append("failed");
     });
-    QObject::connect(model.get(), &DirectoryModel::imageUpdated, &receiver, [&](const QString &path) {
-        if(path == img && model->hasEdit(img))
+    QObject::connect(&model->documents(), &DocumentOperations::imageUpdated, &receiver, [&](const QString &path) {
+        if(path == img && model->documents().hasEdit(img))
             order.append("edit");
     });
     testpool::PoolHold hold(pool);
     ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
     const int decodes = UiDecodePermit::unpermittedDecodes();
 
-    ASSERT_TRUE(model->editImage(img, [](std::shared_ptr<const QImage>) {
+    ASSERT_TRUE(model->documents().editImage(img, [](std::shared_ptr<const QImage>) {
         return std::unique_ptr<const QImage>();
     }));
-    ASSERT_TRUE(model->editImage(img, [obsoleteRuns](std::shared_ptr<const QImage> source) {
+    ASSERT_TRUE(model->documents().editImage(img, [obsoleteRuns](std::shared_ptr<const QImage> source) {
         ++*obsoleteRuns;
         QImage edited = *source;
         edited.fill(Qt::yellow);
         return std::make_unique<const QImage>(std::move(edited));
     }));
-    model->afterEdits(img, [&] {
+    model->documents().afterEdits(img, [&] {
         order.append("continuation");
         EXPECT_EQ(failures.count(), 1);
         // This new keystroke belongs here, before the save already in the FIFO.
-        EXPECT_TRUE(model->editImage(img, [validRuns](std::shared_ptr<const QImage> source) {
+        EXPECT_TRUE(model->documents().editImage(img, [validRuns](std::shared_ptr<const QImage> source) {
             ++*validRuns;
             return std::make_unique<const QImage>(source->flipped(Qt::Horizontal));
         }));
     });
-    model->saveFile(img, img, [&](DirectoryModel::SaveResult result) {
+    model->documents().saveFile(img, img, [&](DocumentOperations::SaveResult result) {
         EXPECT_FALSE(pixels.has_value());
         EXPECT_EQ(validRuns->load(), 1);
         saved = result;
         order.append("save");
     });
-    model->requestFullPixels(img, &receiver, [&](DirectoryModel::PixelResult result) {
+    model->documents().requestFullPixels(img, &receiver, [&](DocumentOperations::PixelResult result) {
         ASSERT_TRUE(saved.has_value());
-        EXPECT_EQ(*saved, DirectoryModel::SaveResult::Saved);
+        EXPECT_EQ(*saved, DocumentOperations::SaveResult::Saved);
         pixels = std::move(result);
         order.append("pixels");
     });
-    EXPECT_TRUE(model->editPending(img));
-    EXPECT_TRUE(model->pixelsBusy());
+    EXPECT_TRUE(model->documents().editPending(img));
+    EXPECT_TRUE(model->documents().pixelsBusy());
     EXPECT_TRUE(order.isEmpty());
     hold.release();
 
-    ASSERT_TRY_TRUE_TIMEOUT(pixels.has_value() && !model->editBusy() && !model->pixelsBusy() && !model->loaderBusy(),
+    ASSERT_TRY_TRUE_TIMEOUT(pixels.has_value() && !model->documents().editBusy() && !model->documents().pixelsBusy() &&
+                                !model->loaderBusy(),
                             10000);
     EXPECT_EQ(failures.count(), 1);
     EXPECT_EQ(obsoleteRuns->load(), 0);
     EXPECT_EQ(validRuns->load(), 1);
     EXPECT_EQ(order, (QStringList{"failed", "continuation", "edit", "save", "pixels"}));
     ASSERT_TRUE(saved.has_value());
-    EXPECT_EQ(*saved, DirectoryModel::SaveResult::Saved);
-    EXPECT_FALSE(model->hasEdit(img));
+    EXPECT_EQ(*saved, DocumentOperations::SaveResult::Saved);
+    EXPECT_FALSE(model->documents().hasEdit(img));
     EXPECT_EQ(QImage(img).convertToFormat(QImage::Format_ARGB32), expected);
     EXPECT_EQ(pixels->state, FullPixelsJob::State::Ready);
     EXPECT_FALSE(pixels->edited);
@@ -840,12 +842,12 @@ TEST_F(TestEditSave, aFailedSaveKeepsItsDraftAndCanBeRetried) {
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     const auto &model = core().directoryModel();
     core().editing().flipH();
-    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled() && model->hasEdit(img), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled() && model->documents().hasEdit(img), 10000);
     const QByteArray original = readTestFile(img);
     const int decodes = UiDecodePermit::unpermittedDecodes();
     core().editing().saveCurrentFileAs(QDir(m_base).filePath("missing/out.png"));
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled() && m_overlays.errorCalls == 1, 10000);
-    EXPECT_TRUE(model->hasEdit(img));
+    EXPECT_TRUE(model->documents().hasEdit(img));
     EXPECT_FALSE(m_overlays.saving);
     EXPECT_EQ(readTestFile(img), original);
     const auto draft = model->cachedImage(img);
@@ -853,7 +855,7 @@ TEST_F(TestEditSave, aFailedSaveKeepsItsDraftAndCanBeRetried) {
     EXPECT_EQ(draft->getImage()->pixelColor(0, 0), QColor(Qt::blue));
 
     core().editing().saveCurrentFile();
-    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled() && !model->hasEdit(img), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled() && !model->documents().hasEdit(img), 10000);
     EXPECT_EQ(QImage(img).pixelColor(0, 0), QColor(Qt::blue));
     const auto saved = model->cachedImage(img);
     ASSERT_TRUE(saved);
@@ -901,7 +903,7 @@ TEST_F(TestEditSave, editedSavesKeepMetadataOnUnicodePaths) {
     for(const bool saveAs : {false, true}) {
         SCOPED_TRACE(saveAs ? "Save As" : "overwrite");
         core.editing().flipH();
-        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(source), 10000);
+        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->documents().hasEdit(source), 10000);
         const auto draft = model->cachedImage(source);
         ASSERT_NE(draft, nullptr);
         const auto pixels = draft->getImage();
@@ -920,7 +922,7 @@ TEST_F(TestEditSave, editedSavesKeepMetadataOnUnicodePaths) {
         else
             core.editing().saveCurrentFile();
         ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && m_overlays.successCalls == successes + 1, 10000);
-        EXPECT_FALSE(model->hasEdit(source));
+        EXPECT_FALSE(model->documents().hasEdit(source));
         EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), decodes);
         const QString output = saveAs ? copy : source;
         EXPECT_EQ(QImage(output), expected);
@@ -970,12 +972,12 @@ TEST_F(TestEditSave, aSourceRewriteBeforeSaveRunsKeepsTheDraftForANewPng) {
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     const auto &model = core.directoryModel();
     core.editing().flipH();
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->documents().hasEdit(img), 10000);
     const int decodes = UiDecodePermit::unpermittedDecodes();
     testpool::PoolHold hold(pool);
     ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
     core.editing().saveCurrentFile();
-    ASSERT_TRUE(model->savePending(img));
+    ASSERT_TRUE(model->documents().savePending(img));
     QImage replacement(4, 2, QImage::Format_RGB32);
     replacement.fill(Qt::green);
     ASSERT_TRUE(replacement.save(img, "png"));
@@ -983,19 +985,19 @@ TEST_F(TestEditSave, aSourceRewriteBeforeSaveRunsKeepsTheDraftForANewPng) {
     hold.release();
 
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && m_overlays.errorCalls == 1, 10000);
-    EXPECT_TRUE(model->hasEdit(img));
+    EXPECT_TRUE(model->documents().hasEdit(img));
     EXPECT_FALSE(m_overlays.saving);
     EXPECT_EQ(readTestFile(img), rewritten);
     EXPECT_TRUE(m_overlays.lastError.contains(QStringLiteral("original changed")));
     const QByteArray existingBefore = readTestFile(existing);
     core.editing().saveCurrentFileAs(existing);
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && m_overlays.errorCalls == 2, 10000);
-    EXPECT_TRUE(model->hasEdit(img));
+    EXPECT_TRUE(model->documents().hasEdit(img));
     EXPECT_EQ(readTestFile(existing), existingBefore);
 
     const QString recovered = QDir(m_base).filePath("kept.png");
     core.editing().saveCurrentFileAs(recovered);
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !model->hasEdit(img), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !model->documents().hasEdit(img), 10000);
     EXPECT_EQ(QImage(recovered).pixelColor(0, 0), QColor(Qt::blue));
     EXPECT_EQ(readTestFile(img), rewritten);
     const auto image = model->cachedImage(img);
@@ -1019,10 +1021,10 @@ TEST_F(TestEditSave, aSaveRedisplayIgnoresOlderLoaderDeliveries) {
     const auto oldFrame = model->cachedImage(img);
     ASSERT_TRUE(oldFrame);
     core.editing().flipH();
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(img), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->documents().hasEdit(img), 10000);
     bool injected = false;
-    QObject::connect(model.get(), &DirectoryModel::imageUpdated, &core, [&](const QString &path) {
-        if(injected || path != img || !model->savePending(img) || model->hasEdit(img))
+    QObject::connect(&model->documents(), &DocumentOperations::imageUpdated, &core, [&](const QString &path) {
+        if(injected || path != img || !model->documents().savePending(img) || model->documents().hasEdit(img))
             return;
         injected = true;
         // Two older deliveries also exercise the loader's bounded stale retry:
@@ -1040,7 +1042,7 @@ TEST_F(TestEditSave, aSaveRedisplayIgnoresOlderLoaderDeliveries) {
 
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && m_overlays.successCalls == 2, 10000);
     EXPECT_TRUE(injected);
-    EXPECT_FALSE(model->hasEdit(img));
+    EXPECT_FALSE(model->documents().hasEdit(img));
     EXPECT_EQ(QImage(img).pixelColor(0, 0), QColor(Qt::blue)) << "an older decode supplied the second save's pixels";
     const auto saved = model->cachedImage(img);
     ASSERT_TRUE(saved);
@@ -1088,19 +1090,19 @@ TEST_F(TestEditSave, aRecoveredExportStaysBusyThroughItsQueuedGuiDelivery) {
     store.write(id, source, pixels);
     ASSERT_TRUE(store.flush());
     DirectoryModel model(pool, bridge);
-    ASSERT_EQ(model.recoverableEdits().size(), 1);
+    ASSERT_EQ(model.documents().recoverableEdits().size(), 1);
     testpool::PoolHold hold(pool);
     ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
 
     QObject receiver;
     int callbacks = 0;
     bool succeeded = false;
-    model.exportRecoveredEdit(id, destination, &receiver, [&](bool success) {
+    model.documents().exportRecoveredEdit(id, destination, &receiver, [&](bool success) {
         ++callbacks;
         succeeded = success;
-        EXPECT_FALSE(model.exportBusy());
+        EXPECT_FALSE(model.documents().exportBusy());
     });
-    EXPECT_TRUE(model.exportBusy());
+    EXPECT_TRUE(model.documents().exportBusy());
     EXPECT_EQ(callbacks, 0);
     EXPECT_FALSE(QFileInfo::exists(destination));
     EXPECT_TRUE(QFileInfo::exists(store.pathOf(id)));
@@ -1110,18 +1112,18 @@ TEST_F(TestEditSave, aRecoveredExportStaysBusyThroughItsQueuedGuiDelivery) {
     // Run completion and GUI consumption are separate boundaries: no event
     // processing here may deliver the queued report on this thread.
     EXPECT_TRUE(QFileInfo::exists(destination));
-    EXPECT_TRUE(model.exportBusy());
+    EXPECT_TRUE(model.documents().exportBusy());
     EXPECT_EQ(callbacks, 0);
     EXPECT_TRUE(QFileInfo::exists(store.pathOf(id)));
     ASSERT_TRY_EQ_TIMEOUT(callbacks, 1, 10000);
     EXPECT_TRUE(succeeded);
-    EXPECT_FALSE(model.exportBusy());
+    EXPECT_FALSE(model.documents().exportBusy());
     const QImage exported(destination);
     ASSERT_FALSE(exported.isNull());
     EXPECT_EQ(exported.size(), QSize(12, 6));
     EXPECT_EQ(exported.pixelColor(0, 0), QColor(Qt::blue));
     pool.waitForOwner(PoolOwner::EditDrafts);
-    EXPECT_TRUE(model.recoverableEdits().isEmpty());
+    EXPECT_TRUE(model.documents().recoverableEdits().isEmpty());
     EXPECT_FALSE(QFileInfo::exists(store.pathOf(id)));
 }
 
@@ -1146,21 +1148,22 @@ TEST_F(TestEditSave, aFailedRecoveredExportRetainsItsDraftAndCanRetryFromItsCall
     QObject receiver;
     QList<bool> results;
     bool draftRetainedBeforeRetry = false;
-    model.exportRecoveredEdit(id, existing, &receiver, [&](bool success) {
+    model.documents().exportRecoveredEdit(id, existing, &receiver, [&](bool success) {
         results.append(success);
-        EXPECT_FALSE(model.exportBusy());
-        draftRetainedBeforeRetry = model.recoverableEdits().size() == 1 &&
-                                   model.recoverableEdits().constFirst().id == id && !store.read(id).isNull();
-        model.exportRecoveredEdit(id, retry, &receiver, [&](bool retried) {
+        EXPECT_FALSE(model.documents().exportBusy());
+        draftRetainedBeforeRetry = model.documents().recoverableEdits().size() == 1 &&
+                                   model.documents().recoverableEdits().constFirst().id == id &&
+                                   !store.read(id).isNull();
+        model.documents().exportRecoveredEdit(id, retry, &receiver, [&](bool retried) {
             results.append(retried);
-            EXPECT_FALSE(model.exportBusy());
+            EXPECT_FALSE(model.documents().exportBusy());
         });
-        EXPECT_TRUE(model.exportBusy());
+        EXPECT_TRUE(model.documents().exportBusy());
     });
-    EXPECT_TRUE(model.exportBusy());
+    EXPECT_TRUE(model.documents().exportBusy());
     hold.release();
     pool.waitForOwner(PoolOwner::Export);
-    EXPECT_TRUE(model.exportBusy());
+    EXPECT_TRUE(model.documents().exportBusy());
     EXPECT_TRUE(results.isEmpty());
     EXPECT_EQ(readTestFile(existing), original);
     ASSERT_TRY_EQ_TIMEOUT(results.size(), 2, 10000);
@@ -1171,7 +1174,7 @@ TEST_F(TestEditSave, aFailedRecoveredExportRetainsItsDraftAndCanRetryFromItsCall
     ASSERT_FALSE(exported.isNull());
     EXPECT_EQ(exported.pixelColor(0, 0), QColor(Qt::blue));
     pool.waitForOwner(PoolOwner::EditDrafts);
-    EXPECT_TRUE(model.recoverableEdits().isEmpty());
+    EXPECT_TRUE(model.documents().recoverableEdits().isEmpty());
     EXPECT_FALSE(QFileInfo::exists(store.pathOf(id)));
 }
 
@@ -1192,24 +1195,24 @@ TEST_F(TestEditSave, aRecoveredExportOutlivesItsReceiverAndStillConsumesTheDraft
 
     auto receiver = std::make_unique<QObject>();
     int callbacks = 0;
-    model.exportRecoveredEdit(id, destination, receiver.get(), [&](bool) {
+    model.documents().exportRecoveredEdit(id, destination, receiver.get(), [&](bool) {
         ++callbacks;
     });
     receiver.reset();
-    EXPECT_TRUE(model.exportBusy());
+    EXPECT_TRUE(model.documents().exportBusy());
     EXPECT_FALSE(QFileInfo::exists(destination));
     hold.release();
     pool.waitForOwner(PoolOwner::Export);
     EXPECT_TRUE(QFileInfo::exists(destination));
-    EXPECT_TRUE(model.exportBusy());
+    EXPECT_TRUE(model.documents().exportBusy());
     EXPECT_EQ(callbacks, 0);
-    ASSERT_TRY_TRUE_TIMEOUT(!model.exportBusy(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(!model.documents().exportBusy(), 10000);
     pool.waitForOwner(PoolOwner::EditDrafts);
     EXPECT_EQ(callbacks, 0);
     const QImage exported(destination);
     ASSERT_FALSE(exported.isNull());
     EXPECT_EQ(exported.pixelColor(0, 0), QColor(Qt::blue));
-    EXPECT_TRUE(model.recoverableEdits().isEmpty());
+    EXPECT_TRUE(model.documents().recoverableEdits().isEmpty());
     EXPECT_FALSE(QFileInfo::exists(store.pathOf(id)));
 }
 
@@ -1225,22 +1228,22 @@ TEST_F(TestEditSave, exportingADetachedSnapshotPreservesANewerLiveEditOfTheSameP
     DirectoryModel model(pool, bridge);
     ASSERT_TRUE(model.setDirectory(m_alpha));
     ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(source), 10000);
-    ASSERT_TRUE(model.editImage(source, [](std::shared_ptr<const QImage> input) {
+    ASSERT_TRUE(model.documents().editImage(source, [](std::shared_ptr<const QImage> input) {
         auto edited = std::make_unique<QImage>(*input);
         edited->fill(Qt::blue);
         return edited;
     }));
-    ASSERT_TRY_TRUE_TIMEOUT(model.hasEdit(source) && !model.editBusy(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(model.documents().hasEdit(source) && !model.documents().editBusy(), 10000);
 
     // A real directory transition detaches the first draft; opening its source
     // again creates a separate live edit rather than adopting the recovery.
     ASSERT_TRUE(model.setDirectory(otherDirectory));
-    ASSERT_TRY_EQ_TIMEOUT(model.recoverableEdits().size(), 1, 10000);
-    const QUuid oldId = model.recoverableEdits().constFirst().id;
+    ASSERT_TRY_EQ_TIMEOUT(model.documents().recoverableEdits().size(), 1, 10000);
+    const QUuid oldId = model.documents().recoverableEdits().constFirst().id;
     ASSERT_TRUE(model.setDirectory(m_alpha));
     ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(source) && model.listing().isSettled(), 10000);
-    EXPECT_FALSE(model.hasEdit(source));
-    ASSERT_TRUE(model.editImage(source, [](std::shared_ptr<const QImage> input) {
+    EXPECT_FALSE(model.documents().hasEdit(source));
+    ASSERT_TRUE(model.documents().editImage(source, [](std::shared_ptr<const QImage> input) {
         auto edited = std::make_unique<QImage>(*input);
         edited->fill(Qt::green);
         return edited;
@@ -1248,33 +1251,33 @@ TEST_F(TestEditSave, exportingADetachedSnapshotPreservesANewerLiveEditOfTheSameP
     // Queue the newer edit's GUI landing before the export report, while the
     // export still captures the old detached draft. Neither wait pumps events.
     pool.waitForOwner(PoolOwner::Editor);
-    EXPECT_TRUE(model.editBusy());
-    EXPECT_FALSE(model.hasEdit(source));
-    ASSERT_EQ(model.recoverableEdits().size(), 1);
-    EXPECT_EQ(model.recoverableEdits().constFirst().id, oldId);
+    EXPECT_TRUE(model.documents().editBusy());
+    EXPECT_FALSE(model.documents().hasEdit(source));
+    ASSERT_EQ(model.documents().recoverableEdits().size(), 1);
+    EXPECT_EQ(model.documents().recoverableEdits().constFirst().id, oldId);
 
     QObject receiver;
     std::optional<bool> result;
-    model.exportRecoveredEdit(oldId, destination, &receiver, [&](bool success) {
+    model.documents().exportRecoveredEdit(oldId, destination, &receiver, [&](bool success) {
         result = success;
-        EXPECT_FALSE(model.exportBusy());
-        EXPECT_TRUE(model.hasEdit(source));
+        EXPECT_FALSE(model.documents().exportBusy());
+        EXPECT_TRUE(model.documents().hasEdit(source));
     });
     pool.waitForOwner(PoolOwner::Export);
-    EXPECT_TRUE(model.exportBusy());
+    EXPECT_TRUE(model.documents().exportBusy());
     EXPECT_FALSE(result.has_value());
     ASSERT_TRY_TRUE_TIMEOUT(result.has_value(), 10000);
     EXPECT_TRUE(*result);
     const QImage exported(destination);
     ASSERT_FALSE(exported.isNull());
     EXPECT_EQ(exported.pixelColor(0, 0), QColor(Qt::blue));
-    ASSERT_TRUE(model.hasEdit(source));
+    ASSERT_TRUE(model.documents().hasEdit(source));
     const auto live = model.cachedImage(source);
     ASSERT_TRUE(live && live->isEdited());
     EXPECT_EQ(live->getImage()->pixelColor(0, 0), QColor(Qt::green));
     EXPECT_EQ(readTestFile(source), original);
     pool.waitForOwner(PoolOwner::EditDrafts);
-    EXPECT_TRUE(model.recoverableEdits().isEmpty());
+    EXPECT_TRUE(model.documents().recoverableEdits().isEmpty());
     const auto persisted = store.recoverable();
     ASSERT_EQ(persisted.size(), 1);
     EXPECT_NE(persisted.front().id, oldId);

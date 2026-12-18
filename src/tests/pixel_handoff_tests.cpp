@@ -126,9 +126,9 @@ TEST_F(TestPixelHandoff, fullPixelsJobRunsOffUiAndBusyLastsThroughQueuedDelivery
     QTimer::singleShot(0, &receiver, [&timerRan] {
         timerRan = true;
     });
-    model.requestFullPixels(path, &receiver, [&](DirectoryModel::PixelResult result) {
+    model.documents().requestFullPixels(path, &receiver, [&](DocumentOperations::PixelResult result) {
         completed = true;
-        EXPECT_TRUE(model.pixelsBusy()) << "the flight retired before its callback returned";
+        EXPECT_TRUE(model.documents().pixelsBusy()) << "the flight retired before its callback returned";
         EXPECT_EQ(result.state, FullPixelsJob::State::Ready);
         EXPECT_EQ(result.path, path);
         EXPECT_EQ(result.type, DocumentType::STATIC);
@@ -137,7 +137,7 @@ TEST_F(TestPixelHandoff, fullPixelsJobRunsOffUiAndBusyLastsThroughQueuedDelivery
         EXPECT_FALSE(result.edited);
     });
 
-    EXPECT_TRUE(model.pixelsBusy());
+    EXPECT_TRUE(model.documents().pixelsBusy());
     EXPECT_FALSE(completed);
     ASSERT_TRY_TRUE_TIMEOUT(timerRan, 5000);
     EXPECT_FALSE(completed) << "a held worker did not hold the full-pixels result";
@@ -145,11 +145,11 @@ TEST_F(TestPixelHandoff, fullPixelsJobRunsOffUiAndBusyLastsThroughQueuedDelivery
 
     hold.release();
     pool.waitForOwner(PoolOwner::FullPixels);
-    EXPECT_TRUE(model.pixelsBusy()) << "worker-idle preceded queued UI delivery";
+    EXPECT_TRUE(model.documents().pixelsBusy()) << "worker-idle preceded queued UI delivery";
     EXPECT_FALSE(completed);
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
     ASSERT_TRY_TRUE_TIMEOUT(completed, 10000);
-    EXPECT_FALSE(model.pixelsBusy());
+    EXPECT_FALSE(model.documents().pixelsBusy());
 }
 
 TEST_F(TestPixelHandoff, cachedFullPixelsHitIsQueuedAndReturnsTheFullImage) {
@@ -171,18 +171,18 @@ TEST_F(TestPixelHandoff, cachedFullPixelsHitIsQueuedAndReturnsTheFullImage) {
     QObject receiver;
     bool completed = false;
     const int uiDecodes = UiDecodePermit::unpermittedDecodes();
-    model.requestFullPixels(path, &receiver, [&](DirectoryModel::PixelResult result) {
+    model.documents().requestFullPixels(path, &receiver, [&](DocumentOperations::PixelResult result) {
         completed = true;
-        EXPECT_TRUE(model.pixelsBusy());
+        EXPECT_TRUE(model.documents().pixelsBusy());
         EXPECT_EQ(result.state, FullPixelsJob::State::Ready);
         EXPECT_EQ(result.path, path);
         ASSERT_NE(result.pixels, nullptr);
         EXPECT_EQ(result.pixels->size(), original);
     });
     EXPECT_FALSE(completed) << "a cache hit must not call back inline";
-    EXPECT_TRUE(model.pixelsBusy());
+    EXPECT_TRUE(model.documents().pixelsBusy());
     ASSERT_TRY_TRUE_TIMEOUT(completed, 10000);
-    EXPECT_FALSE(model.pixelsBusy());
+    EXPECT_FALSE(model.documents().pixelsBusy());
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
 }
 
@@ -197,12 +197,12 @@ TEST_F(TestPixelHandoff, draftFullPixelsSurviveAnExternalSourceChangeWithoutUiDe
     ASSERT_TRUE(model.setDirectory(m_fixtureDir));
     ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(path), 10000);
     const quint64 beforeChange = model.listing().fileEntryAt(model.listing().indexOfFile(path)).contentRevision;
-    ASSERT_TRUE(model.editImage(path, [](std::shared_ptr<const QImage> source) {
+    ASSERT_TRUE(model.documents().editImage(path, [](std::shared_ptr<const QImage> source) {
         QImage edited = *source;
         edited.fill(Qt::blue);
         return std::make_unique<const QImage>(std::move(edited));
     }));
-    ASSERT_TRY_TRUE_TIMEOUT(model.hasEdit(path), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(model.documents().hasEdit(path), 10000);
 
     QImage external(24, 12, QImage::Format_RGB32);
     external.fill(Qt::green);
@@ -219,9 +219,9 @@ TEST_F(TestPixelHandoff, draftFullPixelsSurviveAnExternalSourceChangeWithoutUiDe
     QObject receiver;
     bool completed = false;
     const int uiDecodes = UiDecodePermit::unpermittedDecodes();
-    model.requestFullPixels(path, &receiver, [&](DirectoryModel::PixelResult result) {
+    model.documents().requestFullPixels(path, &receiver, [&](DocumentOperations::PixelResult result) {
         completed = true;
-        EXPECT_TRUE(model.pixelsBusy());
+        EXPECT_TRUE(model.documents().pixelsBusy());
         EXPECT_EQ(result.state, FullPixelsJob::State::Ready);
         EXPECT_EQ(result.path, path);
         EXPECT_TRUE(result.edited);
@@ -231,7 +231,7 @@ TEST_F(TestPixelHandoff, draftFullPixelsSurviveAnExternalSourceChangeWithoutUiDe
     });
     EXPECT_FALSE(completed) << "a draft hit must still deliver asynchronously";
     ASSERT_TRY_TRUE_TIMEOUT(completed, 10000);
-    EXPECT_FALSE(model.pixelsBusy());
+    EXPECT_FALSE(model.documents().pixelsBusy());
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
 }
 
@@ -247,38 +247,38 @@ TEST_F(TestPixelHandoff, fullPixelsWaitsBehindEditAndSourceSave) {
     testpool::PoolHold hold(pool);
     ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
 
-    ASSERT_TRUE(model.editImage(path, [](std::shared_ptr<const QImage> source) {
+    ASSERT_TRUE(model.documents().editImage(path, [](std::shared_ptr<const QImage> source) {
         QImage edited = *source;
         edited.fill(Qt::blue);
         return std::make_unique<const QImage>(std::move(edited));
     }));
-    std::optional<DirectoryModel::SaveResult> saved;
-    model.saveFile(path, path, [&saved](DirectoryModel::SaveResult result) {
+    std::optional<DocumentOperations::SaveResult> saved;
+    model.documents().saveFile(path, path, [&saved](DocumentOperations::SaveResult result) {
         saved = result;
     });
-    EXPECT_TRUE(model.editPending(path));
-    EXPECT_FALSE(model.savePending(path));
+    EXPECT_TRUE(model.documents().editPending(path));
+    EXPECT_FALSE(model.documents().savePending(path));
 
     QObject receiver;
     bool completed = false;
     const int uiDecodes = UiDecodePermit::unpermittedDecodes();
-    model.requestFullPixels(path, &receiver, [&](DirectoryModel::PixelResult result) {
+    model.documents().requestFullPixels(path, &receiver, [&](DocumentOperations::PixelResult result) {
         completed = true;
-        EXPECT_TRUE(model.pixelsBusy());
+        EXPECT_TRUE(model.documents().pixelsBusy());
         ASSERT_TRUE(saved.has_value());
-        EXPECT_EQ(*saved, DirectoryModel::SaveResult::Saved);
-        EXPECT_FALSE(model.hasEdit(path));
+        EXPECT_EQ(*saved, DocumentOperations::SaveResult::Saved);
+        EXPECT_FALSE(model.documents().hasEdit(path));
         EXPECT_EQ(result.state, FullPixelsJob::State::Ready);
         EXPECT_EQ(result.path, path);
         ASSERT_NE(result.pixels, nullptr);
         EXPECT_EQ(result.pixels->pixelColor(0, 0), QColor(Qt::blue));
     });
-    EXPECT_TRUE(model.pixelsBusy());
+    EXPECT_TRUE(model.documents().pixelsBusy());
     EXPECT_FALSE(completed);
 
     hold.release();
     ASSERT_TRY_TRUE_TIMEOUT(completed, 10000);
-    EXPECT_FALSE(model.pixelsBusy());
+    EXPECT_FALSE(model.documents().pixelsBusy());
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
 }
 
@@ -298,11 +298,12 @@ TEST_F(TestPixelHandoff, aRetiredPixelInputDoesNotHideALaterSaveSourceConflict) 
     bool publishedSave = false;
     bool firstSaved = false;
     bool externalChange = false;
-    std::optional<DirectoryModel::SaveResult> secondSave;
+    std::optional<DocumentOperations::SaveResult> secondSave;
     const int uiDecodes = UiDecodePermit::unpermittedDecodes();
     QObject::connect(&model, &DirectoryModel::imageReady, &model,
                      [&](std::shared_ptr<Image>, const QString &readyPath, bool) {
-                         if(readyPath != path || publishedSave || !model.savePending(path) || model.hasEdit(path))
+                         if(readyPath != path || publishedSave || !model.documents().savePending(path) ||
+                            model.documents().hasEdit(path))
                              return;
                          publishedSave = true;
                          const QFileInfo info(path);
@@ -310,8 +311,8 @@ TEST_F(TestPixelHandoff, aRetiredPixelInputDoesNotHideALaterSaveSourceConflict) 
                                                          static_cast<quint64>(info.size())));
                          DirectoryManagerTestPeer::publish(model.listing(), snapshot);
                      });
-    QObject::connect(&model, &DirectoryModel::imageUpdated, &model, [&](const QString &changed) {
-        if(changed != path || !firstSaved || externalChange || !model.hasEdit(path))
+    QObject::connect(&model.documents(), &DocumentOperations::imageUpdated, &model, [&](const QString &changed) {
+        if(changed != path || !firstSaved || externalChange || !model.documents().hasEdit(path))
             return;
         // landEdit emits before the dispatcher starts the following save. A
         // same-row external rewrite retires the earlier input, not the user's
@@ -328,31 +329,31 @@ TEST_F(TestPixelHandoff, aRetiredPixelInputDoesNotHideALaterSaveSourceConflict) 
     });
     testpool::PoolHold hold(pool);
     ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
-    ASSERT_TRUE(model.editImage(path, [](std::shared_ptr<const QImage> source) {
+    ASSERT_TRUE(model.documents().editImage(path, [](std::shared_ptr<const QImage> source) {
         QImage result = *source;
         result.fill(Qt::blue);
         return std::make_unique<const QImage>(std::move(result));
     }));
-    model.saveFile(path, path, [&](DirectoryModel::SaveResult result) {
-        EXPECT_EQ(result, DirectoryModel::SaveResult::Saved);
+    model.documents().saveFile(path, path, [&](DocumentOperations::SaveResult result) {
+        EXPECT_EQ(result, DocumentOperations::SaveResult::Saved);
         firstSaved = true;
     });
-    ASSERT_TRUE(model.editImage(path, [](std::shared_ptr<const QImage> source) {
+    ASSERT_TRUE(model.documents().editImage(path, [](std::shared_ptr<const QImage> source) {
         QImage result = *source;
         result.fill(Qt::red);
         return std::make_unique<const QImage>(std::move(result));
     }));
-    model.saveFile(path, path, [&](DirectoryModel::SaveResult result) {
-        EXPECT_TRUE(model.editBusy());
+    model.documents().saveFile(path, path, [&](DocumentOperations::SaveResult result) {
+        EXPECT_TRUE(model.documents().editBusy());
         secondSave = result;
     });
     hold.release();
-    ASSERT_TRY_TRUE_TIMEOUT(secondSave.has_value() && !model.editBusy() && !model.loaderBusy(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(secondSave.has_value() && !model.documents().editBusy() && !model.loaderBusy(), 10000);
     EXPECT_TRUE(publishedSave);
     EXPECT_TRUE(firstSaved);
     EXPECT_TRUE(externalChange);
-    EXPECT_EQ(*secondSave, DirectoryModel::SaveResult::SourceChanged);
-    EXPECT_TRUE(model.hasEdit(path));
+    EXPECT_EQ(*secondSave, DocumentOperations::SaveResult::SourceChanged);
+    EXPECT_TRUE(model.documents().hasEdit(path));
     EXPECT_EQ(QImage(path).pixelColor(0, 0), QColor(Qt::green));
     const auto draft = model.cachedImage(path);
     ASSERT_TRUE(draft);
@@ -433,18 +434,18 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
     qint64 savedMs = 0;
     quint64 savedSize = 0;
     QByteArray savedBytes;
-    std::optional<DirectoryModel::SaveResult> saved;
-    std::optional<DirectoryModel::PixelResult> pixels;
+    std::optional<DocumentOperations::SaveResult> saved;
+    std::optional<DocumentOperations::PixelResult> pixels;
     const int uiDecodes = UiDecodePermit::unpermittedDecodes();
     QObject::connect(&model, &DirectoryModel::imageReady, &receiver,
                      [&](std::shared_ptr<Image>, const QString &readyPath, bool scaled) {
-                         if(readyPath != path || !model.savePending(path) || redisplayed)
+                         if(readyPath != path || !model.documents().savePending(path) || redisplayed)
                              return;
                          redisplayed = true;
                          EXPECT_FALSE(scaled);
                          EXPECT_FALSE(saved.has_value());
                          EXPECT_FALSE(pixels.has_value());
-                         EXPECT_FALSE(model.hasEdit(path));
+                         EXPECT_FALSE(model.documents().hasEdit(path));
                          const QFileInfo savedFile(path);
                          savedModified = savedFile.lastModified();
                          savedMs = savedModified.toMSecsSinceEpoch();
@@ -475,36 +476,36 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
                              ASSERT_TRUE(advanceFileSnapshot(snapshot, path, savedMs, savedSize));
                          }
                          DirectoryManagerTestPeer::publish(model.listing(), snapshot);
-                         EXPECT_TRUE(model.savePending(path));
+                         EXPECT_TRUE(model.documents().savePending(path));
                          EXPECT_FALSE(saved.has_value());
                          EXPECT_EQ(model.listing().fileEntryAt(index).mtimeMs, savedMs);
                      });
 
-    ASSERT_TRUE(model.editImage(path, [](std::shared_ptr<const QImage> source) {
+    ASSERT_TRUE(model.documents().editImage(path, [](std::shared_ptr<const QImage> source) {
         QImage edited = *source;
         edited.fill(Qt::blue);
         return std::make_unique<const QImage>(std::move(edited));
     }));
-    model.saveFile(path, path, [&](DirectoryModel::SaveResult result) {
+    model.documents().saveFile(path, path, [&](DocumentOperations::SaveResult result) {
         EXPECT_TRUE(redisplayed);
         EXPECT_FALSE(pixels.has_value());
         saved = result;
     });
-    EXPECT_TRUE(model.editPending(path));
-    EXPECT_FALSE(model.savePending(path));
-    model.requestFullPixels(path, &receiver, [&](DirectoryModel::PixelResult result) {
+    EXPECT_TRUE(model.documents().editPending(path));
+    EXPECT_FALSE(model.documents().savePending(path));
+    model.documents().requestFullPixels(path, &receiver, [&](DocumentOperations::PixelResult result) {
         pixels = std::move(result);
-        EXPECT_TRUE(model.pixelsBusy());
+        EXPECT_TRUE(model.documents().pixelsBusy());
         ASSERT_TRUE(saved.has_value());
-        EXPECT_EQ(*saved, DirectoryModel::SaveResult::Saved);
-        EXPECT_FALSE(model.hasEdit(path));
+        EXPECT_EQ(*saved, DocumentOperations::SaveResult::Saved);
+        EXPECT_FALSE(model.documents().hasEdit(path));
         EXPECT_EQ(pixels->path, path);
     });
-    EXPECT_TRUE(model.pixelsBusy());
+    EXPECT_TRUE(model.documents().pixelsBusy());
     EXPECT_FALSE(pixels.has_value());
     editHold.release();
     ASSERT_TRY_TRUE_TIMEOUT(saved.has_value(), 10000);
-    ASSERT_EQ(*saved, DirectoryModel::SaveResult::Saved);
+    ASSERT_EQ(*saved, DocumentOperations::SaveResult::Saved);
     ASSERT_TRUE(redisplayed);
     ASSERT_TRUE(pixelsHold.has_value());
     if(publication == OwnSavePublication::NewRowWithSavedStamp) {
@@ -520,7 +521,7 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
         EXPECT_EQ(pixels->state, FullPixelsJob::State::Cancelled) << verdict.why;
         EXPECT_FALSE(pixels->pixels) << verdict.why;
         EXPECT_EQ(pixels->path, path);
-        EXPECT_FALSE(model.pixelsBusy());
+        EXPECT_FALSE(model.documents().pixelsBusy());
         EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
         return;
     }
@@ -589,7 +590,7 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
 
     pixelsHold->release();
     pool.waitForOwner(PoolOwner::FullPixels);
-    EXPECT_TRUE(model.pixelsBusy());
+    EXPECT_TRUE(model.documents().pixelsBusy());
     EXPECT_FALSE(pixels.has_value()) << "worker completion must not deliver inline";
     if(publication == OwnSavePublication::BeforePixelsDelivery) {
         // No event-loop turn between worker completion and this publication:
@@ -613,7 +614,7 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
         EXPECT_FALSE(pixels->pixels) << verdict.why;
     }
     EXPECT_EQ(pixels->path, path);
-    EXPECT_FALSE(model.pixelsBusy());
+    EXPECT_FALSE(model.documents().pixelsBusy());
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
 }
 
@@ -634,45 +635,45 @@ TEST_F(TestPixelHandoff, ownSaveSnapshotBeforeSaverReportDefersReloadAndKeepsQue
     const int index = model.listing().indexOfFile(path);
     const auto originalEntry = model.listing().fileEntryAt(index);
     ASSERT_EQ(originalEntry.mtimeMs, originalMs);
-    ASSERT_TRUE(model.editImage(path, [](std::shared_ptr<const QImage> source) {
+    ASSERT_TRUE(model.documents().editImage(path, [](std::shared_ptr<const QImage> source) {
         QImage edited = *source;
         edited.fill(Qt::blue);
         return std::make_unique<const QImage>(std::move(edited));
     }));
-    ASSERT_TRY_TRUE_TIMEOUT(model.hasEdit(path) && !model.editPending(path), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(model.documents().hasEdit(path) && !model.documents().editPending(path), 10000);
     const auto draft = model.cachedImage(path);
     ASSERT_TRUE(draft && draft->getImage());
     const QImage expected = draft->getImage()->convertToFormat(QImage::Format_ARGB32);
     QSignalSpy divergences(&model, &DirectoryModel::divergenceDetected);
     QSignalSpy modified(&model, &DirectoryModel::fileModified);
-    QSignalSpy updated(&model, &DirectoryModel::imageUpdated);
+    QSignalSpy updated(&model.documents(), &DocumentOperations::imageUpdated);
     QSignalSpy ready(&model, &DirectoryModel::imageReady);
     QObject receiver;
     QStringList completions;
-    std::optional<DirectoryModel::SaveResult> saved;
-    std::optional<DirectoryModel::PixelResult> pixels;
+    std::optional<DocumentOperations::SaveResult> saved;
+    std::optional<DocumentOperations::PixelResult> pixels;
     testpool::PoolHold hold(pool);
     ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
     const int uiDecodes = UiDecodePermit::unpermittedDecodes();
-    model.saveFile(path, path, [&](DirectoryModel::SaveResult result) {
+    model.documents().saveFile(path, path, [&](DocumentOperations::SaveResult result) {
         EXPECT_FALSE(pixels.has_value());
         saved = result;
         completions.append("save");
     });
-    model.requestFullPixels(path, &receiver, [&](DirectoryModel::PixelResult result) {
+    model.documents().requestFullPixels(path, &receiver, [&](DocumentOperations::PixelResult result) {
         ASSERT_TRUE(saved.has_value());
-        EXPECT_EQ(*saved, DirectoryModel::SaveResult::Saved);
+        EXPECT_EQ(*saved, DocumentOperations::SaveResult::Saved);
         pixels = std::move(result);
         completions.append("pixels");
     });
-    ASSERT_TRUE(model.savePending(path));
+    ASSERT_TRUE(model.documents().savePending(path));
     hold.release();
     pool.waitForOwner(PoolOwner::Saver);
 
     // No GUI turn: the write is finished, but its receipt has not retired the
     // draft or moved the save from Writing to Refreshing.
-    ASSERT_TRUE(model.savePending(path));
-    ASSERT_TRUE(model.hasEdit(path));
+    ASSERT_TRUE(model.documents().savePending(path));
+    ASSERT_TRUE(model.documents().hasEdit(path));
     EXPECT_FALSE(saved.has_value());
     EXPECT_FALSE(pixels.has_value());
     const QFileInfo savedFile(path);
@@ -684,10 +685,10 @@ TEST_F(TestPixelHandoff, ownSaveSnapshotBeforeSaverReportDefersReloadAndKeepsQue
     EXPECT_EQ(model.listing().fileEntryAt(index).id, originalEntry.id);
     EXPECT_GT(model.listing().fileEntryAt(index).contentRevision, originalEntry.contentRevision);
     EXPECT_EQ(model.listing().fileEntryAt(index).mtimeMs, savedMs);
-    EXPECT_TRUE(model.savePending(path));
-    EXPECT_TRUE(model.hasEdit(path));
+    EXPECT_TRUE(model.documents().savePending(path));
+    EXPECT_TRUE(model.documents().hasEdit(path));
     EXPECT_EQ(model.cachedImage(path), draft);
-    EXPECT_TRUE(model.pixelsBusy());
+    EXPECT_TRUE(model.documents().pixelsBusy());
     EXPECT_FALSE(model.loaderBusy());
     EXPECT_EQ(divergences.count(), 0);
     EXPECT_EQ(modified.count(), 0);
@@ -695,12 +696,12 @@ TEST_F(TestPixelHandoff, ownSaveSnapshotBeforeSaverReportDefersReloadAndKeepsQue
     EXPECT_EQ(ready.count(), 0);
     EXPECT_TRUE(completions.isEmpty());
 
-    ASSERT_TRY_TRUE_TIMEOUT(saved.has_value() && pixels.has_value() && !model.editBusy() && !model.pixelsBusy() &&
-                                !model.loaderBusy(),
+    ASSERT_TRY_TRUE_TIMEOUT(saved.has_value() && pixels.has_value() && !model.documents().editBusy() &&
+                                !model.documents().pixelsBusy() && !model.loaderBusy(),
                             10000);
     EXPECT_EQ(completions, (QStringList{"save", "pixels"}));
-    EXPECT_EQ(*saved, DirectoryModel::SaveResult::Saved);
-    EXPECT_FALSE(model.hasEdit(path));
+    EXPECT_EQ(*saved, DocumentOperations::SaveResult::Saved);
+    EXPECT_FALSE(model.documents().hasEdit(path));
     EXPECT_EQ(divergences.count(), 0);
     EXPECT_EQ(modified.count(), 0);
     EXPECT_EQ(updated.count(), 1);
@@ -737,16 +738,16 @@ TEST_F(TestPixelHandoff, aSameStampRewriteDuringTheCatchupIsAnOrdinaryReread) {
 }
 
 TEST_F(TestPixelHandoff, saveAsAndFailedSavesCannotAuthorizeANewSourceRow) {
-    for(const auto expected : {DirectoryModel::SaveResult::Saved, DirectoryModel::SaveResult::Failed,
-                               DirectoryModel::SaveResult::SourceChanged}) {
+    for(const auto expected : {DocumentOperations::SaveResult::Saved, DocumentOperations::SaveResult::Failed,
+                               DocumentOperations::SaveResult::SourceChanged}) {
         SCOPED_TRACE(static_cast<int>(expected));
         resetFixture();
-        const bool sourceChanged = expected == DirectoryModel::SaveResult::SourceChanged;
+        const bool sourceChanged = expected == DocumentOperations::SaveResult::SourceChanged;
         const QString path = m_fixtureDir + "/non-replacing-save.png";
         const QString destination =
             sourceChanged ? path
-                          : m_fixtureDir +
-                                (expected == DirectoryModel::SaveResult::Failed ? "/output.no-encoder" : "/output.png");
+                          : m_fixtureDir + (expected == DocumentOperations::SaveResult::Failed ? "/output.no-encoder"
+                                                                                               : "/output.png");
         ASSERT_TRUE(writeBigImage(path, "png", QSize(16, 12)));
         const QFileInfo original(path);
         const auto originalMs = original.lastModified().toMSecsSinceEpoch();
@@ -761,25 +762,25 @@ TEST_F(TestPixelHandoff, saveAsAndFailedSavesCannotAuthorizeANewSourceRow) {
         ASSERT_TRUE(bridge.readSnapshot(snapshot));
         const int index = model.listing().indexOfFile(path);
         const auto originalId = model.listing().fileEntryAt(index).id;
-        ASSERT_TRUE(model.editImage(path, [](std::shared_ptr<const QImage> source) {
+        ASSERT_TRUE(model.documents().editImage(path, [](std::shared_ptr<const QImage> source) {
             QImage edited = *source;
             edited.fill(Qt::blue);
             return std::make_unique<const QImage>(std::move(edited));
         }));
-        ASSERT_TRY_TRUE_TIMEOUT(!model.editBusy(), 10000);
-        ASSERT_TRUE(model.hasEdit(path));
+        ASSERT_TRY_TRUE_TIMEOUT(!model.documents().editBusy(), 10000);
+        ASSERT_TRUE(model.documents().hasEdit(path));
         testpool::PoolHold hold(pool);
         ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
         QObject receiver;
-        std::optional<DirectoryModel::SaveResult> saved;
-        std::optional<DirectoryModel::PixelResult> pixels;
+        std::optional<DocumentOperations::SaveResult> saved;
+        std::optional<DocumentOperations::PixelResult> pixels;
         const auto uiDecodes = UiDecodePermit::unpermittedDecodes();
-        model.saveFile(path, destination, [&](DirectoryModel::SaveResult result) {
+        model.documents().saveFile(path, destination, [&](DocumentOperations::SaveResult result) {
             saved = result;
         });
-        ASSERT_TRUE(model.savePending(path));
-        model.requestFullPixels(path, &receiver, [&](DirectoryModel::PixelResult result) {
-            EXPECT_TRUE(model.pixelsBusy());
+        ASSERT_TRUE(model.documents().savePending(path));
+        model.documents().requestFullPixels(path, &receiver, [&](DocumentOperations::PixelResult result) {
+            EXPECT_TRUE(model.documents().pixelsBusy());
             ASSERT_TRUE(saved.has_value());
             pixels = std::move(result);
         });
@@ -796,7 +797,7 @@ TEST_F(TestPixelHandoff, saveAsAndFailedSavesCannotAuthorizeANewSourceRow) {
         EXPECT_EQ(pixels->state, FullPixelsJob::State::Cancelled);
         EXPECT_FALSE(pixels->pixels);
         EXPECT_EQ(pixels->path, path);
-        EXPECT_FALSE(model.pixelsBusy());
+        EXPECT_FALSE(model.documents().pixelsBusy());
         EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
     }
 }
@@ -821,10 +822,10 @@ TEST_F(TestPixelHandoff, aSameStampNewRowWithoutOwnSaveCancelsFullPixels) {
     testpool::PoolHold hold(pool);
     ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
     QObject receiver;
-    std::optional<DirectoryModel::PixelResult> pixels;
+    std::optional<DocumentOperations::PixelResult> pixels;
     const int uiDecodes = UiDecodePermit::unpermittedDecodes();
-    model.requestFullPixels(path, &receiver, [&](DirectoryModel::PixelResult result) {
-        EXPECT_TRUE(model.pixelsBusy());
+    model.documents().requestFullPixels(path, &receiver, [&](DocumentOperations::PixelResult result) {
+        EXPECT_TRUE(model.documents().pixelsBusy());
         pixels = std::move(result);
     });
     ASSERT_TRUE(replaceFileSnapshot(snapshot, path, capturedMs, capturedSize));
@@ -834,12 +835,12 @@ TEST_F(TestPixelHandoff, aSameStampNewRowWithoutOwnSaveCancelsFullPixels) {
     EXPECT_EQ(model.listing().fileEntryAt(index).size, capturedSize);
     hold.release();
     pool.waitForOwner(PoolOwner::FullPixels);
-    EXPECT_TRUE(model.pixelsBusy());
+    EXPECT_TRUE(model.documents().pixelsBusy());
     ASSERT_TRY_TRUE_TIMEOUT(pixels.has_value(), 10000);
     EXPECT_EQ(pixels->state, FullPixelsJob::State::Cancelled);
     EXPECT_FALSE(pixels->pixels);
     EXPECT_EQ(pixels->path, path);
-    EXPECT_FALSE(model.pixelsBusy());
+    EXPECT_FALSE(model.documents().pixelsBusy());
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
 }
 
@@ -856,18 +857,18 @@ TEST_F(TestPixelHandoff, aFullPixelsRequestCancelsWhenTheDirectoryEpochChanges) 
     ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
 
     QObject receiver;
-    std::optional<DirectoryModel::PixelResult> result;
-    model.requestFullPixels(path, &receiver, [&result](DirectoryModel::PixelResult value) {
+    std::optional<DocumentOperations::PixelResult> result;
+    model.documents().requestFullPixels(path, &receiver, [&result](DocumentOperations::PixelResult value) {
         result = std::move(value);
     });
     ASSERT_TRUE(model.setDirectory(m_fixtureDir + "/subdir"));
     hold.release();
     pool.waitForOwner(PoolOwner::FullPixels);
-    EXPECT_TRUE(model.pixelsBusy());
+    EXPECT_TRUE(model.documents().pixelsBusy());
     ASSERT_TRY_TRUE_TIMEOUT(result.has_value(), 10000);
     EXPECT_EQ(result->state, FullPixelsJob::State::Cancelled);
     EXPECT_EQ(result->path, path);
-    EXPECT_FALSE(model.pixelsBusy());
+    EXPECT_FALSE(model.documents().pixelsBusy());
 }
 
 TEST_F(TestPixelHandoff, aFullPixelsRequestCancelsAfterItsRowIsRenamed) {
@@ -884,8 +885,8 @@ TEST_F(TestPixelHandoff, aFullPixelsRequestCancelsAfterItsRowIsRenamed) {
     ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
 
     QObject receiver;
-    std::optional<DirectoryModel::PixelResult> result;
-    model.requestFullPixels(path, &receiver, [&result](DirectoryModel::PixelResult value) {
+    std::optional<DocumentOperations::PixelResult> result;
+    model.documents().requestFullPixels(path, &receiver, [&result](DocumentOperations::PixelResult value) {
         result = std::move(value);
     });
     // Keep the decode queued while the independent file-operation worker commits.
@@ -904,11 +905,11 @@ TEST_F(TestPixelHandoff, aFullPixelsRequestCancelsAfterItsRowIsRenamed) {
 
     hold.release();
     pool.waitForOwner(PoolOwner::FullPixels);
-    EXPECT_TRUE(model.pixelsBusy());
+    EXPECT_TRUE(model.documents().pixelsBusy());
     ASSERT_TRY_TRUE_TIMEOUT(result.has_value(), 10000);
     EXPECT_EQ(result->state, FullPixelsJob::State::Cancelled);
     EXPECT_EQ(result->path, path) << "the request followed the rename instead of its original path";
-    EXPECT_FALSE(model.pixelsBusy());
+    EXPECT_FALSE(model.documents().pixelsBusy());
 }
 
 TEST_F(TestPixelHandoff, aContentRevisionChangeInvalidatesPixelsEvenWhenDiskStampReturns) {
@@ -929,8 +930,8 @@ TEST_F(TestPixelHandoff, aContentRevisionChangeInvalidatesPixelsEvenWhenDiskStam
     ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
 
     QObject receiver;
-    std::optional<DirectoryModel::PixelResult> result;
-    model.requestFullPixels(path, &receiver, [&result](DirectoryModel::PixelResult value) {
+    std::optional<DocumentOperations::PixelResult> result;
+    model.documents().requestFullPixels(path, &receiver, [&result](DocumentOperations::PixelResult value) {
         result = std::move(value);
     });
 
@@ -958,11 +959,11 @@ TEST_F(TestPixelHandoff, aContentRevisionChangeInvalidatesPixelsEvenWhenDiskStam
 
     hold.release();
     pool.waitForOwner(PoolOwner::FullPixels);
-    EXPECT_TRUE(model.pixelsBusy());
+    EXPECT_TRUE(model.documents().pixelsBusy());
     ASSERT_TRY_TRUE_TIMEOUT(result.has_value(), 10000);
     EXPECT_EQ(result->state, FullPixelsJob::State::Cancelled);
     EXPECT_EQ(result->path, path);
-    EXPECT_FALSE(model.pixelsBusy());
+    EXPECT_FALSE(model.documents().pixelsBusy());
 }
 
 TEST_F(TestPixelHandoff, aDeadFullPixelsReceiverGetsNoCallbackAndDoesNotKeepTheModelBusy) {
@@ -979,16 +980,16 @@ TEST_F(TestPixelHandoff, aDeadFullPixelsReceiverGetsNoCallbackAndDoesNotKeepTheM
 
     auto receiver = std::make_unique<QObject>();
     bool called = false;
-    model.requestFullPixels(path, receiver.get(), [&called](DirectoryModel::PixelResult) {
+    model.documents().requestFullPixels(path, receiver.get(), [&called](DocumentOperations::PixelResult) {
         called = true;
     });
-    EXPECT_TRUE(model.pixelsBusy());
+    EXPECT_TRUE(model.documents().pixelsBusy());
     receiver.reset();
 
     hold.release();
     pool.waitForOwner(PoolOwner::FullPixels);
-    EXPECT_TRUE(model.pixelsBusy()) << "the queued report has not retired yet";
-    ASSERT_TRY_TRUE_TIMEOUT(!model.pixelsBusy(), 10000);
+    EXPECT_TRUE(model.documents().pixelsBusy()) << "the queued report has not retired yet";
+    ASSERT_TRY_TRUE_TIMEOUT(!model.documents().pixelsBusy(), 10000);
     EXPECT_FALSE(called);
 }
 
@@ -1035,8 +1036,8 @@ TEST_F(TestPixelHandoff, aLateMirrorCatchupToTheCapturedStampDoesNotCancelDecode
     const quint64 finalRevision = finalEntry->contentRevision;
 
     QObject receiver;
-    std::optional<DirectoryModel::PixelResult> result;
-    model.requestFullPixels(path, &receiver, [&result](DirectoryModel::PixelResult value) {
+    std::optional<DocumentOperations::PixelResult> result;
+    model.documents().requestFullPixels(path, &receiver, [&result](DocumentOperations::PixelResult value) {
         result = std::move(value);
     });
     ASSERT_EQ(model.listing().fileEntryAt(index).contentRevision, originalRevision);
@@ -1048,12 +1049,12 @@ TEST_F(TestPixelHandoff, aLateMirrorCatchupToTheCapturedStampDoesNotCancelDecode
 
     hold.release();
     pool.waitForOwner(PoolOwner::FullPixels);
-    EXPECT_TRUE(model.pixelsBusy());
+    EXPECT_TRUE(model.documents().pixelsBusy());
     ASSERT_TRY_TRUE_TIMEOUT(result.has_value(), 10000);
     EXPECT_EQ(result->state, FullPixelsJob::State::Failed)
         << "a row catching up to the request's captured disk stamp is not a later rewrite";
     EXPECT_EQ(result->path, path);
-    EXPECT_FALSE(model.pixelsBusy());
+    EXPECT_FALSE(model.documents().pixelsBusy());
 }
 
 TEST_F(TestPixelHandoff, aLateIntermediateMirrorNoticeDoesNotCancelCapturedFullPixels) {
@@ -1083,8 +1084,8 @@ TEST_F(TestPixelHandoff, aLateIntermediateMirrorNoticeDoesNotCancelCapturedFullP
         const QFileInfo captured(path);
         const qint64 capturedMs = captured.lastModified().toMSecsSinceEpoch();
         QObject receiver;
-        std::optional<DirectoryModel::PixelResult> result;
-        model.requestFullPixels(path, &receiver, [&result](DirectoryModel::PixelResult value) {
+        std::optional<DocumentOperations::PixelResult> result;
+        model.documents().requestFullPixels(path, &receiver, [&result](DocumentOperations::PixelResult value) {
             result = std::move(value);
         });
         ASSERT_TRUE(advanceFileSnapshot(intermediate, path, capturedMs - 1000, 0));
@@ -1093,7 +1094,7 @@ TEST_F(TestPixelHandoff, aLateIntermediateMirrorNoticeDoesNotCancelCapturedFullP
         EXPECT_GT(model.listing().fileEntryAt(index).contentRevision, initialRevision);
         EXPECT_EQ(model.listing().fileEntryAt(index).size, 0u);
         EXPECT_EQ(QFileInfo(path).size(), captured.size());
-        EXPECT_TRUE(model.pixelsBusy());
+        EXPECT_TRUE(model.documents().pixelsBusy());
         EXPECT_FALSE(result.has_value());
 
         auto finalSnapshot = intermediate;
@@ -1102,13 +1103,13 @@ TEST_F(TestPixelHandoff, aLateIntermediateMirrorNoticeDoesNotCancelCapturedFullP
             DirectoryManagerTestPeer::publish(model.listing(), finalSnapshot);
         hold.release();
         pool.waitForOwner(PoolOwner::FullPixels);
-        EXPECT_TRUE(model.pixelsBusy());
+        EXPECT_TRUE(model.documents().pixelsBusy());
         ASSERT_TRY_TRUE_TIMEOUT(result.has_value(), 10000);
         EXPECT_EQ(result->state, FullPixelsJob::State::Ready);
         ASSERT_TRUE(result->pixels);
         EXPECT_EQ(result->pixels->size(), QSize(48, 24));
         EXPECT_EQ(result->path, path);
-        EXPECT_FALSE(model.pixelsBusy());
+        EXPECT_FALSE(model.documents().pixelsBusy());
         if(!catchupBeforeDelivery)
             DirectoryManagerTestPeer::publish(model.listing(), finalSnapshot);
     }
@@ -1134,8 +1135,8 @@ TEST_F(TestPixelHandoff, aDiskChangeDuringMirrorCatchupPermanentlyCancelsFullPix
     const QFileInfo captured(path);
     const qint64 capturedMs = captured.lastModified().toMSecsSinceEpoch();
     QObject receiver;
-    std::optional<DirectoryModel::PixelResult> result;
-    model.requestFullPixels(path, &receiver, [&result](DirectoryModel::PixelResult value) {
+    std::optional<DocumentOperations::PixelResult> result;
+    model.documents().requestFullPixels(path, &receiver, [&result](DocumentOperations::PixelResult value) {
         result = std::move(value);
     });
 
@@ -1154,7 +1155,7 @@ TEST_F(TestPixelHandoff, aDiskChangeDuringMirrorCatchupPermanentlyCancelsFullPix
     ASSERT_TRY_TRUE_TIMEOUT(result.has_value(), 10000);
     EXPECT_EQ(result->state, FullPixelsJob::State::Cancelled);
     EXPECT_FALSE(result->pixels);
-    EXPECT_FALSE(model.pixelsBusy());
+    EXPECT_FALSE(model.documents().pixelsBusy());
 }
 
 TEST_F(TestPixelHandoff, aLaterContentChangeCannotReuseTheMirrorCatchupEvenAfterRestoringItsStamp) {
@@ -1184,8 +1185,8 @@ TEST_F(TestPixelHandoff, aLaterContentChangeCannotReuseTheMirrorCatchupEvenAfter
     ASSERT_TRUE(capturedEntry.has_value());
 
     QObject receiver;
-    std::optional<DirectoryModel::PixelResult> result;
-    model.requestFullPixels(path, &receiver, [&result](DirectoryModel::PixelResult value) {
+    std::optional<DocumentOperations::PixelResult> result;
+    model.documents().requestFullPixels(path, &receiver, [&result](DocumentOperations::PixelResult value) {
         result = std::move(value);
     });
     notifications.unblock();
@@ -1212,10 +1213,10 @@ TEST_F(TestPixelHandoff, aLaterContentChangeCannotReuseTheMirrorCatchupEvenAfter
     EXPECT_EQ(QFileInfo(path).size(), capturedBytes.size());
     hold.release();
     pool.waitForOwner(PoolOwner::FullPixels);
-    EXPECT_TRUE(model.pixelsBusy());
+    EXPECT_TRUE(model.documents().pixelsBusy());
     ASSERT_TRY_TRUE_TIMEOUT(result.has_value(), 10000);
     EXPECT_EQ(result->state, FullPixelsJob::State::Cancelled);
-    EXPECT_FALSE(model.pixelsBusy());
+    EXPECT_FALSE(model.documents().pixelsBusy());
 }
 
 TEST_F(TestPixelHandoff, discardingADraftBeforeQueuedPixelsDeliveryCancelsTheSnapshot) {
@@ -1227,25 +1228,25 @@ TEST_F(TestPixelHandoff, discardingADraftBeforeQueuedPixelsDeliveryCancelsTheSna
     DirectoryModel model(pool, m_bridge);
     ASSERT_TRUE(model.setDirectory(m_fixtureDir));
     ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(path), 10000);
-    ASSERT_TRUE(model.editImage(path, [](std::shared_ptr<const QImage> source) {
+    ASSERT_TRUE(model.documents().editImage(path, [](std::shared_ptr<const QImage> source) {
         QImage edited = *source;
         edited.fill(Qt::blue);
         return std::make_unique<const QImage>(std::move(edited));
     }));
-    ASSERT_TRY_TRUE_TIMEOUT(model.hasEdit(path), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(model.documents().hasEdit(path), 10000);
 
     QObject receiver;
-    std::optional<DirectoryModel::PixelResult> result;
-    model.requestFullPixels(path, &receiver, [&result](DirectoryModel::PixelResult value) {
+    std::optional<DocumentOperations::PixelResult> result;
+    model.documents().requestFullPixels(path, &receiver, [&result](DocumentOperations::PixelResult value) {
         result = std::move(value);
     });
-    EXPECT_TRUE(model.pixelsBusy());
-    model.discardEdit(path);
-    EXPECT_FALSE(model.hasEdit(path));
-    EXPECT_TRUE(model.pixelsBusy()) << "the request remains in flight until its queued result is delivered";
+    EXPECT_TRUE(model.documents().pixelsBusy());
+    model.documents().discardEdit(path);
+    EXPECT_FALSE(model.documents().hasEdit(path));
+    EXPECT_TRUE(model.documents().pixelsBusy()) << "the request remains in flight until its queued result is delivered";
 
     ASSERT_TRY_TRUE_TIMEOUT(result.has_value(), 10000);
     EXPECT_EQ(result->state, FullPixelsJob::State::Cancelled);
     EXPECT_EQ(result->path, path);
-    EXPECT_FALSE(model.pixelsBusy());
+    EXPECT_FALSE(model.documents().pixelsBusy());
 }

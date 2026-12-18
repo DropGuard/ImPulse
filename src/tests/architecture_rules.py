@@ -104,7 +104,7 @@ R22_CAPTURE_OWNERS = {
     'model/components/loadpolicycapture.h',
     'model/components/loadpolicycapture.cpp',
     'model/components/directorymodel.cpp',
-    'model/components/documenteditcoordinator.cpp',
+    'model/components/documentoperations.cpp',
     'model/components/thumbnailer/thumbnailer.cpp',
     'model/components/fullpixelscoordinator.cpp',
 }

@@ -69,7 +69,7 @@ class EditController : public QObject {
     void saveFile(const QString &filePath, const QString &newPath, bool showSuccess = true);
     void finishSave(const QPointer<EditController> &self, NavigationController::PresentationStamp stamp,
                     QString selection, const QString &filePath, const QString &newPath, bool showSuccess,
-                    DirectoryModel::SaveResult result);
+                    DocumentOperations::SaveResult result);
     template <typename... Args>
     void edit_template(const std::function<std::unique_ptr<const QImage>(std::shared_ptr<const QImage>, Args...)> &func,
                        Args &&...as);

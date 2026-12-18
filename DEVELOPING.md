@@ -345,7 +345,13 @@ and `src/tests/layer_roots.py` / `layer_compile.py`.
 **Edits persist as drafts until explicitly saved.** Drafts bind to engine row
 IDs; save detects an observed source digest change and commits through
 `QSaveFile`. This is not an atomic compare-and-swap against another writer. See
-`EditDraftStore`, `DirectoryModel` and `SaveJob`.
+`DocumentOperations`, `EditDraftStore` and `SaveJob`.
+
+Document operations for a path are ordered, and each request is judged against
+the source version it captured. A successful save does not authorize unrelated
+or already-running work to adopt a newer source. Save completion waits for its
+required image refresh to settle; the listing/cache owner remains responsible
+for loading and publication.
 
 ## Tests and analysis
 

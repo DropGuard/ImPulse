@@ -121,7 +121,7 @@ TEST_F(TestPrint, originalTargetAndPdfPathSurviveNavigationAndReentrantPrintsCol
     QCoreApplication::processEvents();
     EXPECT_TRUE(zeroTimerRan) << "print blocked the UI while its worker was held";
     EXPECT_TRUE(m_shown.isEmpty());
-    EXPECT_TRUE(model->pixelsBusy());
+    EXPECT_TRUE(model->documents().pixelsBusy());
     EXPECT_FALSE(model->loaderBusy());
     EXPECT_FALSE(core.isSettled()) << "pixel requests were omitted from Core's settled predicate";
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
@@ -140,7 +140,7 @@ TEST_F(TestPrint, originalTargetAndPdfPathSurviveNavigationAndReentrantPrintsCol
     hold.release();
     pool.waitForAll();
     EXPECT_TRUE(m_shown.isEmpty());
-    EXPECT_TRUE(model->pixelsBusy());
+    EXPECT_TRUE(model->documents().pixelsBusy());
     EXPECT_FALSE(core.isSettled()) << "an idle worker is not a delivered UI result";
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && m_shown.size() == 1, 10000);
     EXPECT_TRUE(reentered);
@@ -199,7 +199,7 @@ TEST_F(TestPrint, tierOneJpegCacheIsNeverPrintedAsFullQuality) {
     QCoreApplication::processEvents();
     EXPECT_TRUE(zeroTimerRan);
     EXPECT_TRUE(m_shown.isEmpty()) << "print used the cached screen-sized preview as full pixels";
-    EXPECT_TRUE(model->pixelsBusy());
+    EXPECT_TRUE(model->documents().pixelsBusy());
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
     hold.release();
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && m_shown.size() == 1, 10000);
@@ -221,13 +221,13 @@ TEST_F(TestPrint, printWaitsForEarlierEditAndSaveAndUsesTheirFullPixels) {
         testpool::PoolHold hold(pool);
         ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
         core.editing().flipH();
-        ASSERT_TRUE(model->editPending(file));
+        ASSERT_TRUE(model->documents().editPending(file));
         ASSERT_TRUE(requestPrint(core));
         QCoreApplication::processEvents();
         EXPECT_TRUE(m_shown.isEmpty());
         EXPECT_FALSE(core.isSettled());
         hold.release();
-        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && m_shown.size() == 1 && model->hasEdit(file), 10000);
+        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && m_shown.size() == 1 && model->documents().hasEdit(file), 10000);
     }
     ASSERT_TRUE(m_shown.constFirst().pixels);
     EXPECT_EQ(m_shown.constFirst().pixels->size(), QSize(16, 8));
@@ -236,12 +236,12 @@ TEST_F(TestPrint, printWaitsForEarlierEditAndSaveAndUsesTheirFullPixels) {
         testpool::PoolHold hold(pool);
         ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
         core.editing().saveCurrentFile();
-        ASSERT_TRUE(model->savePending(file));
+        ASSERT_TRUE(model->documents().savePending(file));
         ASSERT_TRUE(requestPrint(core));
         QCoreApplication::processEvents();
         EXPECT_EQ(m_shown.size(), 1);
         hold.release();
-        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && m_shown.size() == 2 && !model->hasEdit(file), 10000);
+        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && m_shown.size() == 2 && !model->documents().hasEdit(file), 10000);
     }
     ASSERT_TRUE(m_shown.constLast().pixels);
     EXPECT_EQ(m_shown.constLast().pixels->size(), QSize(16, 8));
@@ -351,12 +351,12 @@ TEST_F(TestPrint, closingOrDestroyingCoreSuppressesPendingPrintDelivery) {
         model->unload(file);
         const int errorBaseline = m_overlays.errorCalls;
         ASSERT_TRUE(requestPrint(*core));
-        ASSERT_TRUE(model->pixelsBusy());
+        ASSERT_TRUE(model->documents().pixelsBusy());
         // Finish the worker without pumping UI. A hold across Core teardown
         // would deadlock Thumbnailer's destructor on the pool's only worker.
         hold.release();
         pool.waitForOwner(PoolOwner::FullPixels);
-        ASSERT_TRUE(model->pixelsBusy()) << "the queued UI result must still be pending";
+        ASSERT_TRUE(model->documents().pixelsBusy()) << "the queued UI result must still be pending";
         ASSERT_TRUE(m_shown.isEmpty());
         if(destroy) {
             core.reset();
@@ -364,8 +364,8 @@ TEST_F(TestPrint, closingOrDestroyingCoreSuppressesPendingPrintDelivery) {
             ASSERT_TRUE(QMetaObject::invokeMethod(core.get(), "close", Qt::DirectConnection));
             ASSERT_TRUE(requestPrint(*core)); // closing is terminal even headless
         }
-        EXPECT_TRUE(model->pixelsBusy());
-        ASSERT_TRY_TRUE_TIMEOUT(!model->pixelsBusy(), 10000);
+        EXPECT_TRUE(model->documents().pixelsBusy());
+        ASSERT_TRY_TRUE_TIMEOUT(!model->documents().pixelsBusy(), 10000);
         EXPECT_TRUE(m_shown.isEmpty());
         EXPECT_EQ(m_overlays.errorCalls, errorBaseline);
     }
@@ -387,10 +387,11 @@ TEST_F(TestPrint, showPrintCanSynchronouslyDestroyCoreAndRetirePixelRequest) {
         const std::weak_ptr<int> activeCallable(keepAlive);
         const auto activeModel = core->directoryModel();
         fixture->m_shown.append({std::move(pixels), outputPath, QThread::currentThread()});
-        EXPECT_TRUE(activeModel->pixelsBusy());
+        EXPECT_TRUE(activeModel->documents().pixelsBusy());
         core.reset();
         EXPECT_FALSE(activeCallable.expired()) << "Core destroyed the display callable still executing";
-        EXPECT_TRUE(activeModel->pixelsBusy()) << "the pixel flight retired before its display callback returned";
+        EXPECT_TRUE(activeModel->documents().pixelsBusy())
+            << "the pixel flight retired before its display callback returned";
         *returned = true;
     };
     core = std::make_unique<Core>(deps);
@@ -410,8 +411,8 @@ TEST_F(TestPrint, showPrintCanSynchronouslyDestroyCoreAndRetirePixelRequest) {
     ASSERT_TRUE(requestPrint(*core));
     EXPECT_TRUE(core);
     EXPECT_FALSE(callbackReturned);
-    EXPECT_TRUE(model->pixelsBusy());
-    ASSERT_TRY_TRUE_TIMEOUT(callbackReturned && !model->pixelsBusy(), 10000);
+    EXPECT_TRUE(model->documents().pixelsBusy());
+    ASSERT_TRY_TRUE_TIMEOUT(callbackReturned && !model->documents().pixelsBusy(), 10000);
     EXPECT_FALSE(core);
     EXPECT_TRUE(coreGuard.isNull());
     EXPECT_TRUE(callableLifetime.expired()) << "the active callable outlived its completed invocation";

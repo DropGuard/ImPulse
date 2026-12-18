@@ -200,14 +200,14 @@ TEST_F(TestCoreDelivery, commandsAboutTheImageOnScreenDecodeNothingOnTheUiThread
     // after the discard must decode nothing either
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     core().editing().flipH();
-    ASSERT_TRY_TRUE_TIMEOUT(model->hasEdit(file) && core().isSettled(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(model->documents().hasEdit(file) && core().isSettled(), 10000);
     const int shownBefore = m_view.showImageCalls;
     before = UiDecodePermit::unpermittedDecodes();
     core().editing().discardEdits();
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), before) << "the redisplay after a discard decoded";
     ASSERT_TRY_TRUE_TIMEOUT(m_view.showImageCalls > shownBefore && core().isSettled(), 10000);
     EXPECT_EQ(m_view.lastImageSize, QSize(16, 8)) << "the original never came back to the view";
-    EXPECT_FALSE(model->hasEdit(file));
+    EXPECT_FALSE(model->documents().hasEdit(file));
 }
 
 TEST_F(TestCoreDelivery, renameCurrentSelectionOverwritesThroughTheFileOperationConflict) {
@@ -351,7 +351,7 @@ TEST_F(TestCoreDelivery, externalModificationFollowsTheDiskButNeverClobbersEdits
     // on watcher latency.
     core().editing().flipH();
     // the flip's own landing repaints: the baseline is taken after it
-    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->hasEdit(file) && core().isSettled(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->documents().hasEdit(file) && core().isSettled(), 10000);
     const auto edited = core().directoryModel()->cachedImage(file);
     ASSERT_TRUE(edited);
     EXPECT_TRUE(edited->isEdited());
@@ -827,12 +827,12 @@ TEST_F(TestCoreDelivery, reloadAndSaveRedisplayPreserveAnInFlightDraftAndFrame) 
         testpool::PoolHold hold(pool);
         ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
         core.editing().flipH();
-        ASSERT_TRUE(model->editPending(file));
+        ASSERT_TRUE(model->documents().editPending(file));
         ASSERT_TRUE(actionManager->invokeAction(QStringLiteral("reloadImage")));
         EXPECT_FALSE(model->cachedImage(file)) << "the queued edit was mistaken for an already-landed draft";
         hold.release();
     }
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->hasEdit(file), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && model->documents().hasEdit(file), 10000);
     const auto draft = model->cachedImage(file);
     ASSERT_TRUE(draft && draft->isEdited());
     EXPECT_EQ(draft->getImage()->pixelColor(0, 0), QColor(Qt::blue));
@@ -843,12 +843,12 @@ TEST_F(TestCoreDelivery, reloadAndSaveRedisplayPreserveAnInFlightDraftAndFrame) 
         testpool::PoolHold hold(pool);
         ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
         core.editing().saveCurrentFile();
-        ASSERT_TRUE(model->savePending(file)) << "the save did not enter its pool-owned flight";
+        ASSERT_TRUE(model->documents().savePending(file)) << "the save did not enter its pool-owned flight";
         core.fileOps().reloadImage(file); // while saving, the save owns redisplay
-        EXPECT_TRUE(model->savePending(file));
+        EXPECT_TRUE(model->documents().savePending(file));
         hold.release();
     }
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !model->hasEdit(file), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && !model->documents().hasEdit(file), 10000);
     EXPECT_EQ(QImage(file).pixelColor(0, 0), QColor(Qt::blue)) << "the queued save lost the draft";
     const auto saved = model->cachedImage(file);
     ASSERT_TRUE(saved);

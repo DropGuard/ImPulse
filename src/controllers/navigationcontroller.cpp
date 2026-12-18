@@ -74,7 +74,7 @@ void NavigationController::attachModel(DirectoryModel *m) {
     connect(&m_model->listing(), &DirectoryManager::loaded, this, &NavigationController::onModelLoaded);
     connect(&m_model->listing(), &DirectoryManager::loadingFailed, this, &NavigationController::onLoadingFailed);
     connect(m_model, &DirectoryModel::imageReady, this, &NavigationController::onModelItemReady);
-    connect(m_model, &DirectoryModel::imageUpdated, this, &NavigationController::onModelItemUpdated);
+    connect(&m_model->documents(), &DocumentOperations::imageUpdated, this, &NavigationController::onModelItemUpdated);
     connect(m_model, &DirectoryModel::sortingChanged, this, &NavigationController::onModelSortingChanged);
     connect(m_model, &DirectoryModel::loadFailed, this, &NavigationController::onLoadFailed);
     connect(m_model, &DirectoryModel::filesReconciled, this, &NavigationController::onFilesReconciled);
@@ -303,7 +303,7 @@ void NavigationController::onFilesReconciled(const ListingFileChanges &changes) 
 // (the rename follow, the external-change reload) bypass the gate — they are
 // self-healing, not user intent.
 bool NavigationController::navigationDenied() {
-    if(m_model && m_model->saveBusy()) {
+    if(m_model && m_model->documents().saveBusy()) {
         m_overlays->showMessage(tr("Saving… Please wait."));
         return true;
     }
@@ -316,7 +316,8 @@ bool NavigationController::navigationDenied() {
         if(!m_model || m_state->currentFilePath.value().isEmpty())
             return false;
         // a keystroke still computing is pending work before it is a draft
-        return m_model->hasEdit(m_state->currentFilePath) || m_model->editPending(m_state->currentFilePath);
+        return m_model->documents().hasEdit(m_state->currentFilePath) ||
+               m_model->documents().editPending(m_state->currentFilePath);
     }();
     if(pending) {
         m_overlays->showMessage(tr("Commit or discard your changes first."));

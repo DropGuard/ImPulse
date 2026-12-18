@@ -41,9 +41,9 @@ EditController::EditController(const State &state, const SelectionQuery &selecti
 void EditController::attachModel(DirectoryModel *model) {
     m_model = model;
     // an edit computes on the pool, so its failure arrives after the keystroke
-    connect(m_model, &DirectoryModel::editFailed, this, &EditController::onEditFailed);
-    connect(m_model, &DirectoryModel::saveStateChanged, this, [this] {
-        m_overlays->setSaving(m_model->saveBusy());
+    connect(&m_model->documents(), &DocumentOperations::editFailed, this, &EditController::onEditFailed);
+    connect(&m_model->documents(), &DocumentOperations::saveStateChanged, this, [this] {
+        m_overlays->setSaving(m_model->documents().saveBusy());
     });
 }
 
@@ -55,10 +55,11 @@ void EditController::onEditFailed() {
 // the queue the model keeps: it is not this object's to outlive.
 void EditController::afterEdits(const QString &path, std::function<void()> command) {
     const auto stamp = m_nav.presentationStamp();
-    m_model->afterEdits(path, [self = QPointer<EditController>(this), stamp, path, command = std::move(command)] {
-        if(self && self->m_nav.isPresentationCurrent(stamp) && self->m_selection.selectedPath() == path)
-            command();
-    });
+    m_model->documents().afterEdits(
+        path, [self = QPointer<EditController>(this), stamp, path, command = std::move(command)] {
+            if(self && self->m_nav.isPresentationCurrent(stamp) && self->m_selection.selectedPath() == path)
+                command();
+        });
 }
 
 void EditController::setOverlayHost(IOverlayHost *overlays) {
@@ -175,7 +176,7 @@ void EditController::edit_template(
     if(path.isEmpty())
         return;
     // the transform runs on the pool, after this frame is gone: it owns copies
-    DirectoryModel::EditTransform transform = [editFunc, as...](std::shared_ptr<const QImage> pixels) mutable {
+    DocumentOperations::EditTransform transform = [editFunc, as...](std::shared_ptr<const QImage> pixels) mutable {
         return editFunc(std::move(pixels), as...);
     };
     const QPointer<EditController> guard(this);
@@ -183,7 +184,7 @@ void EditController::edit_template(
     const auto stillCurrent = [guard, stamp] {
         return guard && guard->m_nav.isPresentationCurrent(stamp);
     };
-    const bool accepted = m_model->editImage(path, transform);
+    const bool accepted = m_model->documents().editImage(path, transform);
     if(!stillCurrent())
         return;
     if(!accepted) {
@@ -235,29 +236,27 @@ void EditController::cropAndSave(QRect rect) {
 
 void EditController::finishSave(const QPointer<EditController> &self, NavigationController::PresentationStamp stamp,
                                 QString selection, const QString &filePath, const QString &newPath, bool showSuccess,
-                                DirectoryModel::SaveResult result) {
+                                DocumentOperations::SaveResult result) {
     const auto stillCurrent = [&] {
         return self && self->m_nav.isPresentationCurrent(stamp) && self->m_selection.selectedPath() == selection;
     };
     if(!stillCurrent())
         return;
-    if(result == DirectoryModel::SaveResult::SourceChanged) {
+    if(result == DocumentOperations::SaveResult::SourceChanged) {
         self->m_overlays->showError(tr("The original changed. Keep your edit by saving to a new PNG file."));
         return;
     }
-    if(result != DirectoryModel::SaveResult::Saved) {
+    if(result != DocumentOperations::SaveResult::Saved) {
         self->m_overlays->showError(tr("Could not save file"));
         return;
     }
-    if(!self->m_model->hasEdit(filePath)) {
+    if(!self->m_model->documents().hasEdit(filePath)) {
         self->m_overlays->hideSaveOverlay();
         if(!stillCurrent())
             return;
     }
     // Model ownership of the saved draft is already resolved. Only a
     // still-current UI follows the new path and publishes.
-    if(!self)
-        return;
     if(self->m_state.currentFilePath == filePath && newPath != filePath &&
        self->m_model->listing().containsFile(newPath) && self->m_state.viewMode.value() == MODE_DOCUMENT) {
         const bool followed = self->m_nav.loadPath(newPath);
@@ -281,7 +280,7 @@ void EditController::finishSave(const QPointer<EditController> &self, Navigation
 void EditController::saveFile(const QString &filePath, const QString &newPath, bool showSuccess) {
     auto stamp = m_nav.presentationStamp();
     QString selection = m_selection.selectedPath();
-    m_model->saveFile(
+    m_model->documents().saveFile(
         filePath, newPath,
         [self = QPointer<EditController>(this), stamp, selection, filePath, newPath, showSuccess](auto result) mutable {
             if(self)
@@ -307,7 +306,7 @@ void EditController::discardEdits() {
     afterEdits(path, [this, path] {
         const QPointer<EditController> guard(this);
         const auto stamp = m_nav.presentationStamp();
-        m_model->discardEdit(path);
+        m_model->documents().discardEdit(path);
         if(guard && guard->m_nav.isPresentationCurrent(stamp))
             m_overlays->hideSaveOverlay();
     });
@@ -316,7 +315,7 @@ void EditController::discardEdits() {
 void EditController::recoverEdits() {
     if(!m_windowed)
         return;
-    const auto edits = m_model->recoverableEdits();
+    const auto edits = m_model->documents().recoverableEdits();
     if(edits.isEmpty()) {
         m_overlays->showMessage(tr("No edits to recover."));
         return;
@@ -341,7 +340,7 @@ void EditController::recoverEdits() {
         return;
     // Export owns its worker operation and resolves draft consumption even
     // after this UI retires. Only the report's presentation is conditional.
-    m_model->exportRecoveredEdit(draft.id, destination, this, [guard, stamp](bool recovered) {
+    m_model->documents().exportRecoveredEdit(draft.id, destination, this, [guard, stamp](bool recovered) {
         if(!guard || !guard->m_nav.isPresentationCurrent(stamp))
             return;
         if(recovered)

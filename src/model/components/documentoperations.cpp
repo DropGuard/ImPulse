@@ -1,8 +1,10 @@
-#include "documenteditcoordinator.h"
+#include "documentoperations.h"
+#include "threadcontracts.h"
 
 #include "components/loadpolicycapture.h"
 #include "components/workerpool/workerpool.h"
 #include "editjob.h"
+#include "directorymanager/directorymanager.h"
 #include "settings.h"
 #include "sourcecontainers/imagestatic.h"
 #include "sourcecontainers/image.h"
@@ -14,66 +16,144 @@
 
 using DocumentInput::diskStampFor;
 
-DocumentEditCoordinator::DocumentEditCoordinator(WorkerPool &pool, DocumentDrafts &drafts, Deps deps)
-    : m_pool(pool), m_drafts(drafts), m_deps(std::move(deps)) {
+DocumentOperations::DocumentOperations(WorkerPool &pool, Deps deps)
+    : m_pool(pool), m_deps(std::move(deps)), m_drafts(pool,
+                                                      [this](const QString &path) {
+                                                          return m_deps.mirrorAt(path).entry;
+                                                      }),
+      m_exports(pool, m_drafts),
+      m_fullPixels(pool, m_drafts,
+                   FullPixelsCoordinator::Deps{.mirrorAt = m_deps.mirrorAt, .cachedImage = m_deps.cachedImage}) {
+    connect(&m_drafts, &DocumentDrafts::writeFailed, this, &DocumentOperations::draftWriteFailed);
 }
 
-bool DocumentEditCoordinator::editImage(const QString &filePath, const EditTransform &transform) {
-    const auto requested = m_deps.entryRefAt(filePath);
+DocumentOperations::~DocumentOperations() {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
+    // No event loop is pumped here. Unstarted edits are discarded; submitted
+    // edit/save jobs are joined before operation state is destroyed. Pixel and
+    // export helpers join their own jobs; the host keeps refresh services alive.
+    m_pool.drain(PoolOwner::Editor);
+    m_pool.waitForOwner(PoolOwner::Editor);
+    m_pool.waitForOwner(PoolOwner::Saver);
+}
+
+std::shared_ptr<ImageStatic> DocumentOperations::editedImageAt(const QString &path) const {
+    return m_drafts.editedImageAt(path);
+}
+
+bool DocumentOperations::hasEdit(const QString &path) const {
+    return m_drafts.hasEdit(path);
+}
+
+void DocumentOperations::discardEdit(const QString &path) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
+    const auto id = m_drafts.editAt(path);
+    if(id.isNull())
+        return;
+    m_drafts.finish(id);
+    m_deps.evictCachedImage(path);
+    emit imageUpdated(path);
+}
+
+QList<RecoverableEdit> DocumentOperations::recoverableEdits() const {
+    return m_drafts.recoverableEdits();
+}
+
+void DocumentOperations::onListingOpened() {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
+    if(m_drafts.detachUnbound())
+        emit draftDetached();
+}
+
+void DocumentOperations::onFilesChanged(const ListingFileChanges &changes) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
+    const auto affected = [&changes](const QString &path) {
+        return changes.hasAdditions || changes.contentChanged.contains(path) ||
+               std::any_of(changes.displaced.cbegin(), changes.displaced.cend(), [&path](const auto &file) {
+                   return file.oldPath == path;
+               });
+    };
+    m_fullPixels.observeRunningFlights(affected);
+    observeListingChanges(affected);
+    bool detached = false;
+    for(const auto &file : changes.displaced)
+        detached = m_drafts.applyDisplacement(file.id, file.newPath) || detached;
+    if(detached)
+        emit draftDetached();
+}
+
+bool DocumentOperations::pixelsBusy() const {
+    return m_fullPixels.pixelsBusy();
+}
+
+bool DocumentOperations::exportBusy() const {
+    return m_exports.busy();
+}
+
+void DocumentOperations::exportTemporaryPng(std::shared_ptr<const QImage> pixels, const QString &directory, int quality,
+                                            QObject *receiver, ExportCompletion completion) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
+    m_exports.exportTemporaryPng(std::move(pixels), directory, quality, receiver, std::move(completion));
+}
+
+void DocumentOperations::exportRecoveredEdit(const QUuid &id, const QString &destPath, QObject *receiver,
+                                             std::function<void(bool)> completion) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
+    m_exports.exportRecoveredEdit(id, destPath, receiver, std::move(completion));
+}
+
+bool DocumentOperations::editImage(const QString &filePath, const EditTransform &transform) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
+    const auto requested = m_deps.mirrorAt(filePath).entry;
     if(requested.entryId == 0)
         return false;
-    enqueueEditStep(filePath, {requested, EditKeystroke{transform}});
+    enqueue(filePath, {requested, EditKeystroke{transform}});
     return true;
 }
 
-void DocumentEditCoordinator::afterEdits(const QString &filePath, std::function<void()> command) {
-    enqueueEditStep(filePath, {m_deps.entryRefAt(filePath), Continuation{std::move(command)}});
+void DocumentOperations::afterEdits(const QString &filePath, std::function<void()> command) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
+    enqueue(filePath, {m_deps.mirrorAt(filePath).entry, Continuation{std::move(command)}});
 }
 
-bool DocumentEditCoordinator::editPending(const QString &filePath) const {
+bool DocumentOperations::editPending(const QString &filePath) const {
     const auto pipeline = m_pipelines.value(filePath);
     return pipeline && (pipeline->hasActiveStep() || !pipeline->queued.empty() || !pipeline->reentrant.empty());
 }
 
-bool DocumentEditCoordinator::editBusy() const {
+bool DocumentOperations::editBusy() const {
     return m_deliveries != 0 || !m_pipelines.isEmpty();
 }
 
-bool DocumentEditCoordinator::savePending(const QString &filePath) const {
+bool DocumentOperations::savePending(const QString &filePath) const {
     const auto pipeline = m_pipelines.value(filePath);
     return pipeline && std::holds_alternative<SaveFlight>(pipeline->active);
 }
 
-bool DocumentEditCoordinator::saveBusy() const {
+bool DocumentOperations::saveBusy() const {
     return std::any_of(m_pipelines.cbegin(), m_pipelines.cend(), [](const auto &pipeline) {
         return std::holds_alternative<SaveFlight>(pipeline->active);
     });
 }
 
-void DocumentEditCoordinator::saveFile(const QString &filePath, const QString &destPath, SaveCompletion completion) {
-    enqueueEditStep(filePath, {m_deps.entryRefAt(filePath), SaveStep{destPath, std::move(completion)}});
+void DocumentOperations::saveFile(const QString &filePath, const QString &destPath, SaveCompletion completion) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
+    enqueue(filePath, {m_deps.mirrorAt(filePath).entry, SaveStep{destPath, std::move(completion)}});
 }
 
-void DocumentEditCoordinator::requestFullPixels(const QString &path, QObject *receiver, PixelCompletion completion) {
+void DocumentOperations::requestFullPixels(const QString &path, QObject *receiver, PixelCompletion completion) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     // Row-bound like editImage and saveFile: while the named open's row has
     // not landed there is no identity to name, and the FIFO would carry id 0
     // through guards that only ever see two equal bogus references.
-    const auto requested = m_deps.entryRefAt(path);
+    const auto requested = m_deps.mirrorAt(path).entry;
     if(requested.entryId == 0)
         return;
-    const auto ticket = m_deps.createFullPixelsFlight(path, receiver, std::move(completion), requested);
-    enqueueEditStep(path, {requested, FullPixelsStep{ticket}});
+    const auto ticket = m_fullPixels.createFlight(path, receiver, std::move(completion), requested);
+    enqueue(path, {requested, FullPixelsStep{ticket}});
 }
 
-bool DocumentEditCoordinator::saveRefreshPending(const QString &path) const {
-    return std::any_of(m_pipelines.cbegin(), m_pipelines.cend(), [&path](const auto &pipeline) {
-        const auto *flight = std::get_if<SaveFlight>(&pipeline->active);
-        const auto *refresh = flight ? std::get_if<SaveRefreshing>(&flight->phase) : nullptr;
-        return refresh && refresh->paths.contains(path);
-    });
-}
-
-bool DocumentEditCoordinator::deferSaveRefresh(const QString &path) {
+bool DocumentOperations::deferSaveRefresh(const QString &path) {
     for(auto it = m_pipelines.cbegin(); it != m_pipelines.cend(); ++it) {
         auto *flight = std::get_if<SaveFlight>(&it.value()->active);
         if(flight && (it.key() == path || flight->destination == path)) {
@@ -85,47 +165,47 @@ bool DocumentEditCoordinator::deferSaveRefresh(const QString &path) {
     return false;
 }
 
-void DocumentEditCoordinator::observeListingChanges(const std::function<bool(const QString &)> &affected) {
+void DocumentOperations::observeListingChanges(const std::function<bool(const QString &)> &affected) {
     for(auto pipeline = m_pipelines.cbegin(); pipeline != m_pipelines.cend(); ++pipeline) {
         // The next save supplies its own output. Its watcher publication can
         // precede the receipt and must not retire the preceding saved source.
         if(std::holds_alternative<SaveFlight>(pipeline.value()->active))
             continue;
-        auto &source = pipeline.value()->context.source;
+        auto &source = pipeline.value()->source;
         if(source.state() != DocumentInput::BindingState::Uncaptured && affected(pipeline.key()))
             source.observe(m_deps.mirrorAt(pipeline.key()), diskStampFor(pipeline.key()));
     }
 }
 
-void DocumentEditCoordinator::enqueueEditStep(const QString &path, EditStep step) {
+void DocumentOperations::enqueue(const QString &path, OperationStep step) {
     auto pipeline = m_pipelines.value(path);
     // Completion delivery stays busy, but a new call after the FIFO emptied
     // is a new operation, not a queued beneficiary of the previous save.
     if(!pipeline || (!pipeline->dispatching && pipeline->deliveries != 0 && pipeline->queued.empty() &&
                      pipeline->reentrant.empty() && !pipeline->hasActiveStep())) {
-        pipeline = std::make_shared<EditPipeline>(step.requested, path);
+        pipeline = std::make_shared<Pipeline>(step.requested, path);
         m_pipelines.insert(path, pipeline);
     }
     if(pipeline->inContinuation)
         pipeline->reentrant.push_back(std::move(step));
     else
         pipeline->queued.push_back(std::move(step));
-    dispatchEditSteps(path);
+    dispatch(path);
 }
 
-void DocumentEditCoordinator::dispatchEditSteps(const QString &path) {
+void DocumentOperations::dispatch(const QString &path) {
     const auto pipeline = m_pipelines.value(path);
     if(!pipeline || pipeline->dispatching)
         return;
     pipeline->dispatching = true;
-    QPointer<DocumentEditCoordinator> self(this);
+    QPointer<DocumentOperations> self(this);
     while(!pipeline->queued.empty() && !pipeline->hasActiveStep()) {
         auto step = std::move(pipeline->queued.front());
         pipeline->queued.pop_front();
         if(auto *edit = std::get_if<EditKeystroke>(&step.action)) {
             if(!startEdit(path, std::move(edit->transform), *pipeline, step.requested)) {
                 pipeline->queued.erase(std::remove_if(pipeline->queued.begin(), pipeline->queued.end(),
-                                                      [](const EditStep &queued) {
+                                                      [](const OperationStep &queued) {
                                                           return std::holds_alternative<EditKeystroke>(queued.action);
                                                       }),
                                        pipeline->queued.end());
@@ -145,39 +225,38 @@ void DocumentEditCoordinator::dispatchEditSteps(const QString &path) {
         } else if(auto *save = std::get_if<SaveStep>(&step.action)) {
             startSave(path, save->destination, std::move(save->completion), *pipeline, step.requested);
         } else {
-            m_deps.startFullPixels(std::get<FullPixelsStep>(step.action).ticket.value, pipeline->context);
+            m_fullPixels.startFullPixels(std::get<FullPixelsStep>(step.action).ticket.value, pipeline->source);
         }
         if(!self)
             return;
     }
     pipeline->dispatching = false;
-    retireEditPipeline(path, pipeline);
+    retirePipeline(path, pipeline);
 }
 
-void DocumentEditCoordinator::retireEditPipeline(const QString &path, const std::shared_ptr<EditPipeline> &pipeline) {
+void DocumentOperations::retirePipeline(const QString &path, const std::shared_ptr<Pipeline> &pipeline) {
     if(!pipeline->dispatching && pipeline->deliveries == 0 && pipeline->queued.empty() && pipeline->reentrant.empty() &&
        !pipeline->hasActiveStep() && m_pipelines.value(path) == pipeline)
         m_pipelines.remove(path);
 }
 
-std::optional<DocumentInput::InputVersion>
-DocumentEditCoordinator::boundInput(const QString &path, OperationContext &context, EntryRef requested) const {
+std::optional<DocumentInput::InputVersion> DocumentOperations::boundInput(const QString &path, SourceBinding &source,
+                                                                          EntryRef requested) const {
     const auto mirror = m_deps.mirrorAt(path);
-    if(context.source.state() != DocumentInput::BindingState::Uncaptured)
-        context.source.observe(mirror, diskStampFor(path));
-    if(!context.source.recognizes(requested) || context.source.entry() != mirror.entry)
+    if(source.state() != DocumentInput::BindingState::Uncaptured)
+        source.observe(mirror, diskStampFor(path));
+    if(!source.recognizes(requested) || source.entry() != mirror.entry)
         return std::nullopt;
-    return DocumentInput::InputVersion{mirror.entry, path, mirror.contentRevision, diskStampFor(path),
-                                       m_drafts.snapshotAt(path)};
+    return DocumentInput::InputVersion{mirror.entry, path, mirror.contentRevision, diskStampFor(path)};
 }
 
 // Hands one keystroke to the pool. What it applies to: the draft when one
 // exists, else the full-resolution original when the cache holds one decoded
 // from the bytes the listing describes (a tier-1 frame is not the image), else
 // nothing - and the job decodes the original itself, off this thread.
-bool DocumentEditCoordinator::startEdit(const QString &path, EditTransform transform, EditPipeline &pipeline,
-                                        EntryRef requested) {
-    const auto input = boundInput(path, pipeline.context, requested);
+bool DocumentOperations::startEdit(const QString &path, EditTransform transform, Pipeline &pipeline,
+                                   EntryRef requested) {
+    const auto input = boundInput(path, pipeline.source, requested);
     if(!input)
         return false;
     std::shared_ptr<ImageStatic> source = m_drafts.editedImageAt(path);
@@ -185,7 +264,7 @@ bool DocumentEditCoordinator::startEdit(const QString &path, EditTransform trans
     QDateTime sourceStamp;
     if(firstEdit) {
         auto cached = std::dynamic_pointer_cast<ImageStatic>(m_deps.cachedImage(path));
-        if(cached && !cached->isScaledResult() && cached->lastModified() == m_deps.listingLastModified(path)) {
+        if(cached && !cached->isScaledResult() && cached->lastModified() == input->stamp.modified) {
             sourceStamp = cached->lastModified();
             source = std::move(cached);
         }
@@ -193,15 +272,15 @@ bool DocumentEditCoordinator::startEdit(const QString &path, EditTransform trans
     EditFlight flight{{++m_nextTicket}, *input, firstEdit};
     auto job = std::make_unique<EditJob>(flight.ticket.value, path, firstEdit, std::move(source), sourceStamp,
                                          captureLoadPolicy(), std::move(transform));
-    connect(job.get(), &EditJob::finished, this, &DocumentEditCoordinator::onEditFinished);
+    connect(job.get(), &EditJob::finished, this, &DocumentOperations::onEditFinished, Qt::QueuedConnection);
     pipeline.active = std::move(flight);
     m_pool.submit(PoolOwner::Editor, 2, std::move(job));
     return true;
 }
 
-void DocumentEditCoordinator::startSave(const QString &path, const QString &destination, SaveCompletion completion,
-                                        EditPipeline &pipeline, EntryRef requested) {
-    const auto input = boundInput(path, pipeline.context, requested);
+void DocumentOperations::startSave(const QString &path, const QString &destination, SaveCompletion completion,
+                                   Pipeline &pipeline, EntryRef requested) {
+    const auto input = boundInput(path, pipeline.source, requested);
     if(!input) {
         if(completion)
             completion(SaveResult::Failed);
@@ -224,7 +303,7 @@ void DocumentEditCoordinator::startSave(const QString &path, const QString &dest
         request.pixels = draft->image->getImage();
         request.sourceDigest = draft->sourceDigest;
     } else {
-        const auto cached = m_deps.listingContains(path) ? m_deps.cachedImage(path) : nullptr;
+        const auto cached = m_deps.cachedImage(path);
         if(cached && cached->type() == DocumentType::ANIMATED) {
             request.copyFile = true;
         } else if(const auto image = std::dynamic_pointer_cast<ImageStatic>(cached)) {
@@ -239,24 +318,27 @@ void DocumentEditCoordinator::startSave(const QString &path, const QString &dest
                       request.replacingSource, destination,
                       std::move(completion),   SaveWriting{id, request.pixels, {}}};
     auto job = std::make_unique<SaveJob>(std::move(request));
-    connect(job.get(), &SaveJob::finished, this,
-            [this, path, ticket = flight.ticket.value, result = job->result()]() mutable {
-                auto completed = result.get();
-                onSaveFinished(ticket, path, completed.result, std::move(completed.receipt));
-            });
+    connect(
+        job.get(), &SaveJob::finished, this,
+        [this, path, ticket = flight.ticket.value, result = job->result()]() mutable {
+            auto completed = result.get();
+            onSaveFinished(ticket, path, completed.result, std::move(completed.receipt));
+        },
+        Qt::QueuedConnection);
     pipeline.active = std::move(flight);
     m_pool.submit(PoolOwner::Saver, 2, std::move(job));
     emit saveStateChanged();
 }
 
-DocumentEditCoordinator::SaveFlight *DocumentEditCoordinator::saveFor(const QString &path, quint64 ticket) {
+DocumentOperations::SaveFlight *DocumentOperations::saveFor(const QString &path, quint64 ticket) {
     const auto pipeline = m_pipelines.value(path);
     auto *flight = pipeline ? std::get_if<SaveFlight>(&pipeline->active) : nullptr;
     return flight && flight->ticket.value == ticket ? flight : nullptr;
 }
 
-void DocumentEditCoordinator::onSaveFinished(quint64 ticket, const QString &path, SaveResult result,
-                                             SaveJob::Receipt receipt) {
+void DocumentOperations::onSaveFinished(quint64 ticket, const QString &path, SaveResult result,
+                                        SaveJob::Receipt receipt) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     SaveFlight *flight = saveFor(path, ticket);
     auto *writing = flight ? std::get_if<SaveWriting>(&flight->phase) : nullptr;
     if(!writing)
@@ -267,7 +349,7 @@ void DocumentEditCoordinator::onSaveFinished(quint64 ticket, const QString &path
         writing->changedPaths.insert(flight->destination);
         // A first edit may have decoded its own original without caching it.
         // Later saves must wait for that original too, not fail on a cache gap.
-        if(!writing->draftId.isNull() || !m_deps.listingContains(path))
+        if(!writing->draftId.isNull() || m_deps.mirrorAt(path).entry.entryId == 0)
             writing->changedPaths.insert(path);
     }
     // The watch may see our commit before this report. It defers those paths
@@ -275,16 +357,22 @@ void DocumentEditCoordinator::onSaveFinished(quint64 ticket, const QString &path
     // divergence. Redisplay is full quality, but never on this thread.
     SaveRefreshing refresh{result, std::move(receipt), {}};
     for(const auto &changed : std::as_const(writing->changedPaths)) {
-        if(m_deps.listingContains(changed) && !m_drafts.hasEdit(changed))
+        if(m_deps.mirrorAt(changed).entry.entryId != 0 && !m_drafts.hasEdit(changed))
             refresh.paths.insert(changed);
     }
     const auto refreshing = refresh.paths;
     const QString destination = flight->destination;
     flight->phase = std::move(refresh);
-    QPointer<DocumentEditCoordinator> self(this);
+    QPointer<DocumentOperations> self(this);
+    // Register every refresh before notifying listeners, so reentrant loads
+    // see the model's ownership for all paths affected by this save.
     for(const auto &changed : refreshing) {
-        m_deps.clearForSaveRefresh(changed);
-        reloadSaveImage(ticket, path, changed);
+        m_deps.requestSaveRefresh(changed, [self, ticket, path, changed] {
+            if(self)
+                self->finishSaveRefresh(ticket, path, changed);
+        });
+    }
+    for(const auto &changed : refreshing) {
         emit imageUpdated(changed);
         if(!self)
             return;
@@ -297,36 +385,14 @@ void DocumentEditCoordinator::onSaveFinished(quint64 ticket, const QString &path
         completeSave(ticket, path);
 }
 
-void DocumentEditCoordinator::reloadSaveImage(quint64 ticket, const QString &path, const QString &changed) {
-    // The save owns redisplay now; a preceding F5 cannot publish over it.
-    QPointer<DocumentEditCoordinator> weak(this);
-    m_deps.reloadAfterSave(changed, [weak, ticket, path, changed](std::shared_ptr<Image> image) {
-        if(!weak)
-            return;
-        auto *self = weak.data();
-        SaveFlight *flight = self->saveFor(path, ticket);
-        const auto *refresh = flight ? std::get_if<SaveRefreshing>(&flight->phase) : nullptr;
-        if(!refresh || !refresh->paths.contains(changed))
-            return;
-        const bool published = self->m_deps.publishImage(image, changed, false);
-        if(!weak)
-            return;
-        if(!published) {
-            self->reloadSaveImage(ticket, path, changed);
-            return;
-        }
-        self->finishSaveRefresh(ticket, path, changed);
-    });
-}
-
-void DocumentEditCoordinator::finishSaveRefresh(quint64 ticket, const QString &path, const QString &changed) {
+void DocumentOperations::finishSaveRefresh(quint64 ticket, const QString &path, const QString &changed) {
     SaveFlight *flight = saveFor(path, ticket);
     auto *refresh = flight ? std::get_if<SaveRefreshing>(&flight->phase) : nullptr;
     if(refresh && refresh->paths.remove(changed) && refresh->paths.isEmpty())
         completeSave(ticket, path);
 }
 
-void DocumentEditCoordinator::completeSave(quint64 ticket, const QString &path) {
+void DocumentOperations::completeSave(quint64 ticket, const QString &path) {
     const auto pipeline = m_pipelines.value(path);
     SaveFlight *found = saveFor(path, ticket);
     const auto *pending = found ? std::get_if<SaveRefreshing>(&found->phase) : nullptr;
@@ -340,12 +406,13 @@ void DocumentEditCoordinator::completeSave(quint64 ticket, const QString &path) 
     ++m_deliveries;
     // The saved input and observed encoded source are a predecessor output,
     // consumed by this FIFO, not labels retrofitted onto anonymous commands.
-    pipeline->context.applySave({flight.input, flight.destination, result, flight.replacingSource, refresh.receipt},
-                                m_deps.mirrorAt(path), diskStampFor(path));
-    QPointer<DocumentEditCoordinator> self(this);
+    pipeline->source.advanceAfterSave(
+        {flight.input, flight.destination, result, flight.replacingSource, refresh.receipt}, m_deps.mirrorAt(path),
+        diskStampFor(path));
+    QPointer<DocumentOperations> self(this);
     // Register all later work before callbacks may try to navigate. An empty
     // delivery alone is not a navigation lock (Save As may switch its view).
-    dispatchEditSteps(path);
+    dispatch(path);
     if(!self)
         return;
     emit saveStateChanged();
@@ -358,12 +425,12 @@ void DocumentEditCoordinator::completeSave(quint64 ticket, const QString &path) 
     }
     --pipeline->deliveries;
     --m_deliveries;
-    retireEditPipeline(path, pipeline);
+    retirePipeline(path, pipeline);
 }
 
-void DocumentEditCoordinator::onEditFinished(quint64 ticket, const QString &path,
-                                             const std::shared_ptr<ImageStatic> &base, const QByteArray &digest,
-                                             const std::shared_ptr<const QImage> &pixels) {
+void DocumentOperations::onEditFinished(quint64 ticket, const QString &path, const std::shared_ptr<ImageStatic> &base,
+                                        const QByteArray &digest, const std::shared_ptr<const QImage> &pixels) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
     const auto pipeline = m_pipelines.value(path);
     auto *found = pipeline ? std::get_if<EditFlight>(&pipeline->active) : nullptr;
     if(!found || found->ticket.value != ticket)
@@ -375,15 +442,18 @@ void DocumentEditCoordinator::onEditFinished(quint64 ticket, const QString &path
     // Landing emits imageUpdated. Reentrant calls join the registered FIFO,
     // but cannot dispatch before the edit's success/failure has been applied.
     pipeline->dispatching = true;
-    QPointer<DocumentEditCoordinator> self(this);
-    const bool landed = pixels && base && landEdit(flight, path, base, digest, pixels);
+    QPointer<DocumentOperations> self(this);
+    const bool landed =
+        pixels && base && m_drafts.land(flight.input.entry, path, base, digest, pixels, flight.firstEdit);
+    if(landed)
+        emit imageUpdated(path);
     if(!self)
         return;
     if(!landed) {
         // Later keystrokes targeted this failed result; commands (including
         // saves and full-pixels requests) still get their turn.
         pipeline->queued.erase(std::remove_if(pipeline->queued.begin(), pipeline->queued.end(),
-                                              [](const EditStep &queued) {
+                                              [](const OperationStep &queued) {
                                                   return std::holds_alternative<EditKeystroke>(queued.action);
                                               }),
                                pipeline->queued.end());
@@ -392,19 +462,10 @@ void DocumentEditCoordinator::onEditFinished(quint64 ticket, const QString &path
             return;
     }
     pipeline->dispatching = false;
-    dispatchEditSteps(path);
+    dispatch(path);
     if(!self)
         return;
     --pipeline->deliveries;
     --m_deliveries;
-    retireEditPipeline(path, pipeline);
-}
-
-bool DocumentEditCoordinator::landEdit(const EditFlight &flight, const QString &path,
-                                       const std::shared_ptr<ImageStatic> &base, const QByteArray &digest,
-                                       const std::shared_ptr<const QImage> &pixels) {
-    if(!m_drafts.land(flight.input.entry, path, base, digest, pixels, flight.firstEdit))
-        return false;
-    emit imageUpdated(path);
-    return true;
+    retirePipeline(path, pipeline);
 }

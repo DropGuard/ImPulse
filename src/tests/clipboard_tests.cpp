@@ -126,7 +126,7 @@ class TestClipboard : public ::testing::Test {
             if(model) {
                 qInfo() << "[clipboard waitLoaded] listingSettled" << model->listing().isSettled() << "appliedRevision"
                         << model->listing().appliedRevision() << "loaderBusy" << model->loaderBusy() << "editBusy"
-                        << model->editBusy() << "pixelsBusy" << model->pixelsBusy();
+                        << model->documents().editBusy() << "pixelsBusy" << model->documents().pixelsBusy();
             }
             const auto *navigation = core.findChild<NavigationController *>();
             if(navigation)
@@ -322,7 +322,7 @@ TEST_F(TestClipboard, copyingFullPixelsRunsOffThreadAndKeepsTheOriginalTarget) {
         heartbeat = true;
     });
     core.transfer().copyFileClipboard();
-    EXPECT_TRUE(model->pixelsBusy());
+    EXPECT_TRUE(model->documents().pixelsBusy());
     ASSERT_TRUE(core.loadPath(b));
     QCoreApplication::processEvents();
     EXPECT_TRUE(heartbeat);
@@ -331,7 +331,7 @@ TEST_F(TestClipboard, copyingFullPixelsRunsOffThreadAndKeepsTheOriginalTarget) {
 
     hold.release();
     pool.waitForOwner(PoolOwner::FullPixels);
-    EXPECT_TRUE(model->pixelsBusy()) << "worker idle retired a request before its UI delivery";
+    EXPECT_TRUE(model->documents().pixelsBusy()) << "worker idle retired a request before its UI delivery";
     EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
     ASSERT_TRUE(waitLoaded(core));
     EXPECT_EQ(core.currentFilePath(), b);
@@ -363,14 +363,14 @@ TEST_F(TestClipboard, anEditedFileCopyEncodesOnTheWorkerAndStaysPendingUntilPubl
         heartbeat = true;
     });
     core.transfer().copyFileClipboard();
-    ASSERT_TRY_TRUE_TIMEOUT(model->exportBusy(), 5000);
+    ASSERT_TRY_TRUE_TIMEOUT(model->documents().exportBusy(), 5000);
     ASSERT_TRY_TRUE_TIMEOUT(heartbeat, 5000);
     EXPECT_FALSE(core.isSettled());
     EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
 
     hold.release();
     pool.waitForOwner(PoolOwner::Export);
-    EXPECT_TRUE(model->exportBusy()) << "worker completion retired the pending GUI publication";
+    EXPECT_TRUE(model->documents().exportBusy()) << "worker completion retired the pending GUI publication";
     EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
     ASSERT_TRUE(waitLoaded(core));
     const auto *mime = QApplication::clipboard()->mimeData();
@@ -399,7 +399,7 @@ TEST_F(TestClipboard, aSupersededPngExportDiscardsItsArtifactWithoutPublishing) 
     testpool::PoolHold hold(pool);
     ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
     core.transfer().copyFileClipboard();
-    ASSERT_TRY_TRUE_TIMEOUT(model->exportBusy(), 5000);
+    ASSERT_TRY_TRUE_TIMEOUT(model->documents().exportBusy(), 5000);
     const int messages = m_overlays.messageCalls;
     core.transfer().copyPathClipboard();
     EXPECT_EQ(QApplication::clipboard()->text(), file);
@@ -513,7 +513,7 @@ TEST_F(TestClipboard, destroyingCoreDuringClipboardInstallationDoesNotUseTheOldR
     });
 
     core->transfer().copyFileClipboard();
-    ASSERT_TRY_TRUE_TIMEOUT(!core && !model->pixelsBusy(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(!core && !model->documents().pixelsBusy(), 10000);
     EXPECT_EQ(QApplication::clipboard()->mimeData()->urls().value(0), QUrl::fromLocalFile(file));
     EXPECT_TRUE(QApplication::clipboard()->mimeData()->hasImage());
     EXPECT_EQ(m_overlays.messageCalls, messagesBefore) << "a destroyed receiver announced copy success";
@@ -578,7 +578,7 @@ TEST_F(TestClipboard, aCopyQueuedBehindAnEditUsesTheDraftWithoutWaitingOnTheUi) 
     core.transfer().copyFileClipboard();
     QCoreApplication::processEvents();
     EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
-    EXPECT_TRUE(core.directoryModel()->pixelsBusy());
+    EXPECT_TRUE(core.directoryModel()->documents().pixelsBusy());
     hold.release();
     ASSERT_TRUE(waitLoaded(core));
     const QImage copied = QApplication::clipboard()->image();
@@ -607,27 +607,27 @@ TEST_F(TestClipboard, multipleEditsSavedBeforeCopyKeepOrderedPixelsAndOriginalUr
     ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
     QApplication::clipboard()->setText("unchanged");
     bool saveFinished = false;
-    DirectoryModel::SaveResult saveResult = DirectoryModel::SaveResult::Failed;
+    DocumentOperations::SaveResult saveResult = DocumentOperations::SaveResult::Failed;
     core.editing().rotateRight();
     core.editing().flipV();
-    core.directoryModel()->saveFile(file, file, [&](DirectoryModel::SaveResult result) {
+    core.directoryModel()->documents().saveFile(file, file, [&](DocumentOperations::SaveResult result) {
         saveResult = result;
         saveFinished = true;
     });
-    core.directoryModel()->afterEdits(file, [&core, file] {
+    core.directoryModel()->documents().afterEdits(file, [&core, file] {
         core.directoryModel()->unload(file);
     });
     core.transfer().copyFileClipboard();
     QCoreApplication::processEvents();
     EXPECT_FALSE(saveFinished);
     EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
-    EXPECT_TRUE(core.directoryModel()->pixelsBusy());
+    EXPECT_TRUE(core.directoryModel()->documents().pixelsBusy());
     hold.release();
 
     ASSERT_TRUE(waitLoaded(core));
     ASSERT_TRUE(saveFinished);
-    EXPECT_EQ(saveResult, DirectoryModel::SaveResult::Saved);
-    EXPECT_FALSE(core.directoryModel()->hasEdit(file));
+    EXPECT_EQ(saveResult, DocumentOperations::SaveResult::Saved);
+    EXPECT_FALSE(core.directoryModel()->documents().hasEdit(file));
     const QImage committed(file);
     ASSERT_EQ(committed.size(), QSize(8, 16));
     // writeRectImage is red on the left and blue on the right. The ordered
@@ -670,16 +670,16 @@ TEST_F(TestClipboard, copyAfterSaveUsesLaterDraftAndCapturedFileAfterFolderSelec
     ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
     QApplication::clipboard()->setText("unchanged");
     bool saveFinished = false;
-    DirectoryModel::SaveResult saveResult = DirectoryModel::SaveResult::Failed;
+    DocumentOperations::SaveResult saveResult = DocumentOperations::SaveResult::Failed;
     const auto model = core.directoryModel();
-    ASSERT_TRUE(model->editImage(a, [](std::shared_ptr<const QImage> source) {
+    ASSERT_TRUE(model->documents().editImage(a, [](std::shared_ptr<const QImage> source) {
         return ImageLib::flippedH(source);
     }));
-    model->saveFile(a, a, [&](DirectoryModel::SaveResult result) {
+    model->documents().saveFile(a, a, [&](DocumentOperations::SaveResult result) {
         saveResult = result;
         saveFinished = true;
     });
-    ASSERT_TRUE(model->editImage(a, [](std::shared_ptr<const QImage> source) {
+    ASSERT_TRUE(model->documents().editImage(a, [](std::shared_ptr<const QImage> source) {
         return ImageLib::rotated(source, 90);
     }));
     core.transfer().copyFileClipboard();
@@ -692,13 +692,13 @@ TEST_F(TestClipboard, copyAfterSaveUsesLaterDraftAndCapturedFileAfterFolderSelec
     QCoreApplication::processEvents();
     EXPECT_FALSE(saveFinished);
     EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
-    EXPECT_TRUE(model->pixelsBusy());
+    EXPECT_TRUE(model->documents().pixelsBusy());
     hold.release();
 
     ASSERT_TRUE(waitLoaded(core));
     ASSERT_TRUE(saveFinished);
-    EXPECT_EQ(saveResult, DirectoryModel::SaveResult::Saved);
-    EXPECT_TRUE(model->hasEdit(a)) << "the post-save edit was lost";
+    EXPECT_EQ(saveResult, DocumentOperations::SaveResult::Saved);
+    EXPECT_TRUE(model->documents().hasEdit(a)) << "the post-save edit was lost";
     EXPECT_EQ(core.selection().selectedPath(), b);
     const QImage saved(a);
     ASSERT_EQ(saved.size(), QSize(16, 8));
@@ -750,7 +750,7 @@ TEST_F(TestClipboard, copyingAnimationsAndVideosDoesNotReadPixelsOnTheUi) {
         const int uiDecodes = UiDecodePermit::unpermittedDecodes();
         core.transfer().copyFileClipboard();
         QCoreApplication::processEvents();
-        EXPECT_TRUE(core.directoryModel()->pixelsBusy());
+        EXPECT_TRUE(core.directoryModel()->documents().pixelsBusy());
         EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"))
             << "a cached animation was decoded or installed without its worker request";
         hold.release();
@@ -806,7 +806,7 @@ TEST_F(TestClipboard, changingDirectoryOrClosingRetiresPendingClipboardResults) 
             ASSERT_TRUE(core.loadPath(m_beta));
         }
         hold.release();
-        ASSERT_TRY_TRUE_TIMEOUT(!core.directoryModel()->pixelsBusy(), 10000);
+        ASSERT_TRY_TRUE_TIMEOUT(!core.directoryModel()->documents().pixelsBusy(), 10000);
         EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
         EXPECT_EQ(m_overlays.errorCalls, 0);
         if(close) {
@@ -814,7 +814,7 @@ TEST_F(TestClipboard, changingDirectoryOrClosingRetiresPendingClipboardResults) 
             core.transfer().copyFileClipboard();
             core.transfer().copyPathClipboard();
             coretest::drainEvents();
-            EXPECT_FALSE(core.directoryModel()->pixelsBusy());
+            EXPECT_FALSE(core.directoryModel()->documents().pixelsBusy());
             EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
             EXPECT_EQ(m_overlays.messageCalls, messagesBefore);
         }
@@ -838,10 +838,10 @@ TEST_F(TestClipboard, destroyingTheCopyReceiverDiscardsAnAlreadyPostedPixelResul
     core->transfer().copyFileClipboard();
     hold.release();
     pool.waitForOwner(PoolOwner::FullPixels);
-    EXPECT_TRUE(model->pixelsBusy());
+    EXPECT_TRUE(model->documents().pixelsBusy());
     core.reset();
     coretest::drainEvents();
-    EXPECT_FALSE(model->pixelsBusy());
+    EXPECT_FALSE(model->documents().pixelsBusy());
     EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
 }
 

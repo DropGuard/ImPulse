@@ -14,9 +14,9 @@
 
 class ImageStatic;
 
-// The drafts currently owned by this model: identity/path binding, landing
-// edited pixels, recovery-store persistence and listing-event relocation.
-// The edit/save FIFO and the file loading/cache remain with DirectoryModel.
+// Draft identity, versions and recovery persistence for DocumentOperations.
+// Snapshots keep their version alive. Changes invalidate that version locally;
+// neither the operation queue nor pixel readers maintain draft state.
 class DocumentDrafts : public QObject {
     Q_OBJECT
   public:
@@ -28,11 +28,7 @@ class DocumentDrafts : public QObject {
     };
 
     using EntryRefLookup = std::function<DocumentInput::EntryRef(const QString &path)>;
-    using RevisionLookup = std::function<quint64(const QString &path)>;
-    using ChangedCallback = std::function<void(const QString &path)>;
-
-    DocumentDrafts(WorkerPool &pool, EntryRefLookup entryRefAt, RevisionLookup draftRevisionAt,
-                   ChangedCallback noteDraftChanged, QObject *parent = nullptr);
+    DocumentDrafts(WorkerPool &pool, EntryRefLookup entryRefAt, QObject *parent = nullptr);
 
     QUuid editAt(const QString &path) const;
     std::optional<Draft> find(const QUuid &id) const;
@@ -58,8 +54,11 @@ class DocumentDrafts : public QObject {
 
   private:
     EntryRefLookup m_entryRefAt;
-    RevisionLookup m_draftRevisionAt;
-    ChangedCallback m_noteDraftChanged;
+    std::shared_ptr<const DocumentInput::DraftVersion> versionAt(const QString &path) const;
+    void noteChanged(const QString &path);
+    // Weak entries retain no historical versions. Snapshot capture prunes
+    // expired entries, bounding the table by live snapshots plus the last capture.
+    mutable QHash<QString, std::weak_ptr<const DocumentInput::DraftVersion>> m_versions;
     QHash<QUuid, Draft> m_edits;
     EditDraftStore m_store;
 };

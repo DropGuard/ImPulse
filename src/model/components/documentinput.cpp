@@ -53,10 +53,6 @@ const std::optional<SaveJob::Receipt> &SourceBinding::receipt() const {
     return m_receipt;
 }
 
-InputVersion SourceBinding::version(DraftSnapshot draft) const {
-    return {m_entry, m_path, m_contentRevision, m_stamp, std::move(draft)};
-}
-
 bool SourceBinding::recognizes(EntryRef requested) const {
     // One row for the binding's whole life: the engine keeps the ID across an
     // in-place replace, so there is no predecessor row to remember.
@@ -67,14 +63,16 @@ bool SourceBinding::accepts(EntryRef requested) const {
     return m_state != BindingState::Retired && recognizes(requested);
 }
 
-std::optional<SourceBinding> SourceBinding::savedSuccessor(const SaveOutput &output, ExecutionPhase phase,
-                                                           const MirrorSnapshot &mirror, const DiskStamp &disk) const {
-    if(!isSourceSave(output, phase, m_entry, m_path))
-        return std::nullopt;
+void SourceBinding::advanceAfterSave(const SaveOutput &output, const MirrorSnapshot &mirror, const DiskStamp &disk) {
+    if(!isSourceSave(output, ExecutionPhase::Queued, m_entry, m_path)) {
+        if(m_state != BindingState::Uncaptured)
+            observe(mirror, disk);
+        return;
+    }
     SourceBinding successor(m_entry, m_path);
     successor.m_contentRevision = output.input.contentRevision;
-    successor.acceptSave(output, phase, mirror, disk);
-    return successor;
+    successor.acceptSave(output, ExecutionPhase::Queued, mirror, disk);
+    *this = std::move(successor);
 }
 
 bool SourceBinding::capture(const MirrorSnapshot &mirror, const DiskStamp &disk) {
@@ -141,18 +139,6 @@ bool SourceBinding::observe(const MirrorSnapshot &mirror, const DiskStamp &disk)
 
 void SourceBinding::retire() {
     m_state = BindingState::Retired;
-}
-
-OperationContext::OperationContext(EntryRef requested, QString sourcePath)
-    : origin(requested), path(std::move(sourcePath)), source(requested, path) {
-}
-
-void OperationContext::applySave(SaveOutput saved, const MirrorSnapshot &mirror, const DiskStamp &disk) {
-    if(auto successor = source.savedSuccessor(saved, ExecutionPhase::Queued, mirror, disk))
-        source = std::move(*successor);
-    else if(source.state() != BindingState::Uncaptured)
-        source.observe(mirror, disk);
-    output = std::move(saved);
 }
 
 } // namespace DocumentInput

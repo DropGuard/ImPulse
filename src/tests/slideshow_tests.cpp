@@ -447,9 +447,9 @@ TEST_F(TestSlideshow, editingIsRefusedWhileTheSlideshowRuns) {
     // Surface callbacks can reach the controller without an action.
     core().editing().flipH();
     EXPECT_TRUE(!img->isEdited()) << "the edit landed while the slideshow was running";
-    EXPECT_FALSE(core().directoryModel()->editPending(core().currentFilePath()))
+    EXPECT_FALSE(core().directoryModel()->documents().editPending(core().currentFilePath()))
         << "the refused edit was queued on the pool anyway";
-    EXPECT_FALSE(core().directoryModel()->hasEdit(core().currentFilePath()));
+    EXPECT_FALSE(core().directoryModel()->documents().hasEdit(core().currentFilePath()));
     EXPECT_EQ(m_overlays.messageCalls, messagesBefore + 1);
     EXPECT_EQ(m_overlays.lastMessage, QStringLiteral("Stop the slideshow before editing."));
     EXPECT_TRUE(core().viewState().slideshow);        // the clock is untouched
@@ -466,15 +466,15 @@ TEST_F(TestSlideshow, editingIsRefusedWhileTheSlideshowRuns) {
     EXPECT_EQ(refused.count(), 2);
     EXPECT_EQ(m_overlays.messageCalls, messagesBefore + 3);
     EXPECT_EQ(m_overlays.lastMessage, QStringLiteral("Stop the slideshow before editing."));
-    EXPECT_FALSE(core().directoryModel()->editPending(files.at(0)));
-    EXPECT_FALSE(core().directoryModel()->hasEdit(files.at(0)));
+    EXPECT_FALSE(core().directoryModel()->documents().editPending(files.at(0)));
+    EXPECT_FALSE(core().directoryModel()->documents().hasEdit(files.at(0)));
     EXPECT_TRUE(core().viewState().slideshow);
     EXPECT_EQ(core().currentFilePath(), files.at(0));
 
     // stopping the slideshow is the whole resolution — nothing else
     core().stopSlideshow();
     ASSERT_TRUE(actionManager->invokeAction(QStringLiteral("flipH")));
-    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->hasEdit(files.at(0)) && core().isSettled(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->documents().hasEdit(files.at(0)) && core().isSettled(), 10000);
     EXPECT_EQ(refused.count(), 2);
     // Re-read: an edit is a draft the model holds against the path, and
     // cachedImage() returns it. The pointer captured at the top is the

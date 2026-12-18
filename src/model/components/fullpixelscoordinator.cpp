@@ -1,14 +1,17 @@
 #include "components/loadpolicycapture.h"
 #include "fullpixelscoordinator.h"
+#include "documentdrafts.h"
 
 #include "sourcecontainers/imagestatic.h"
 
 #include <QMetaObject>
+#include <algorithm>
 #include <utility>
 
 using DocumentInput::diskStampFor;
 
-FullPixelsCoordinator::FullPixelsCoordinator(Deps deps) : m_deps(std::move(deps)) {
+FullPixelsCoordinator::FullPixelsCoordinator(WorkerPool &pool, DocumentDrafts &drafts, Deps deps)
+    : m_pool(pool), m_drafts(drafts), m_deps(std::move(deps)) {
     qRegisterMetaType<PixelResult>("FullPixelsJob::Result");
 }
 
@@ -16,9 +19,9 @@ FullPixelsCoordinator::~FullPixelsCoordinator() {
     // everything submitted under this owner retires with the flights: the
     // unstarted come back from the drain and die, the running are waited out,
     // and no delivery outlives the object that would have judged it
-    m_deps.pool.drain(PoolOwner::FullPixels);
-    m_deps.pool.cancel(PoolOwner::FullPixels);
-    m_deps.pool.waitForOwner(PoolOwner::FullPixels);
+    m_pool.drain(PoolOwner::FullPixels);
+    m_pool.cancel(PoolOwner::FullPixels);
+    m_pool.waitForOwner(PoolOwner::FullPixels);
 }
 
 DocumentInput::TaskTicket FullPixelsCoordinator::createFlight(const QString &path, QObject *receiver,
@@ -35,7 +38,7 @@ DocumentInput::TaskTicket FullPixelsCoordinator::createFlight(const QString &pat
     return ticket;
 }
 
-void FullPixelsCoordinator::startFullPixels(quint64 ticket, const DocumentInput::OperationContext &context) {
+void FullPixelsCoordinator::startFullPixels(quint64 ticket, const DocumentInput::SourceBinding &source) {
     auto it = m_flights.find(ticket);
     if(it == m_flights.end())
         return;
@@ -46,7 +49,8 @@ void FullPixelsCoordinator::startFullPixels(quint64 ticket, const DocumentInput:
 
     PixelResult result;
     result.path = it->path;
-    if(it->requested.directoryEpoch != m_deps.directoryEpoch) {
+    const auto mirror = m_deps.mirrorAt(it->path);
+    if(it->requested.directoryEpoch != mirror.entry.directoryEpoch) {
         result.state = FullPixelsJob::State::Cancelled;
         queueFullPixelsResult(ticket, std::move(result));
         return;
@@ -58,15 +62,15 @@ void FullPixelsCoordinator::startFullPixels(quint64 ticket, const DocumentInput:
     }
     // This is a value copy. No later edit/save in the FIFO can grant this
     // already-started request a different input or replacement authorization.
-    it->source = context.source;
-    if(!it->source.accepts(it->requested) || !it->source.capture(m_deps.mirrorAt(it->path), diskStampFor(it->path))) {
+    it->source = source;
+    if(!it->source.accepts(it->requested) || !it->source.capture(mirror, diskStampFor(it->path))) {
         result.state = FullPixelsJob::State::Cancelled;
         queueFullPixelsResult(ticket, std::move(result));
         return;
     }
     it->phase = DocumentInput::ExecutionPhase::Running;
-    it->input = it->source.version(m_deps.draftAt(it->path));
-    const auto &draft = it->input.draft;
+    it->draft = m_drafts.snapshotAt(it->path);
+    const auto &draft = it->draft;
     // The draft is the model's own answer for this row — its pixels do not
     // depend on what the disk holds now, and the delivery's freshness checks
     // (binding state, mirror row, the disk stamp the request captured) still
@@ -81,8 +85,8 @@ void FullPixelsCoordinator::startFullPixels(quint64 ticket, const DocumentInput:
         return;
     }
 
-    const auto &stamp = it->input.stamp;
-    if(draft.id.isNull() && stamp.isFile) {
+    const auto &stamp = it->source.stamp();
+    if(stamp.isFile) {
         const auto cached = std::dynamic_pointer_cast<ImageStatic>(m_deps.cachedImage(it->path));
         if(cached && cached->type() == DocumentType::STATIC && !cached->isScaledResult() &&
            cached->lastModified() == stamp.modified && cached->fileSize() == stamp.size) {
@@ -108,18 +112,17 @@ void FullPixelsCoordinator::submitFullPixels(quint64 ticket) {
     const auto it = m_flights.constFind(ticket);
     if(it == m_flights.cend())
         return;
-    const auto input = it->source.version(it->input.draft);
     // The receipt-bound request decodes what the disk holds: the binding's
     // stamp-and-row guards accepted the save's observation on the UI thread,
     // and the read itself is the same one any load takes.
-    auto job = std::make_unique<FullPixelsJob>(ticket, input.path, captureLoadPolicy());
+    auto job = std::make_unique<FullPixelsJob>(ticket, it->source.path(), captureLoadPolicy());
     connect(
         job.get(), &FullPixelsJob::finished, this,
         [this](quint64 completedTicket, PixelResult completed) {
             finishFullPixels(completedTicket, std::move(completed));
         },
         Qt::QueuedConnection);
-    m_deps.pool.submit(PoolOwner::FullPixels, 2, std::move(job));
+    m_pool.submit(PoolOwner::FullPixels, 2, std::move(job));
 }
 
 void FullPixelsCoordinator::queueFullPixelsResult(quint64 ticket, PixelResult result) {
@@ -135,7 +138,7 @@ bool FullPixelsCoordinator::fullPixelsStillCurrent(const FullPixelsFlight &fligh
     const auto mirror = m_deps.mirrorAt(flight.path);
     return flight.source.state() != DocumentInput::BindingState::Retired && mirror.entry.entryId != 0 &&
            mirror.entry == flight.source.entry() && mirror.contentRevision == flight.source.contentRevision() &&
-           diskStampFor(flight.path) == flight.source.stamp() && m_deps.draftAt(flight.path) == flight.input.draft;
+           diskStampFor(flight.path) == flight.source.stamp() && m_drafts.snapshotAt(flight.path) == flight.draft;
 }
 
 void FullPixelsCoordinator::finishFullPixels(quint64 ticket, PixelResult result) {
@@ -168,26 +171,8 @@ void FullPixelsCoordinator::retireFullPixels(quint64 ticket) {
     const auto it = m_flights.find(ticket);
     if(it == m_flights.end())
         return;
-    const QString path = it->path;
     it->phase = DocumentInput::ExecutionPhase::Finished;
     m_flights.erase(it);
-    const bool anotherForPath =
-        std::any_of(m_flights.cbegin(), m_flights.cend(), [&path](const FullPixelsFlight &flight) {
-            return flight.path == path;
-        });
-    if(!anotherForPath)
-        m_draftRevisions.remove(path);
-}
-
-void FullPixelsCoordinator::noteDraftChanged(const QString &path) {
-    if(std::any_of(m_flights.cbegin(), m_flights.cend(), [&path](const FullPixelsFlight &flight) {
-           return flight.path == path;
-       }))
-        m_draftRevisions.insert(path, ++m_nextDraftRevision);
-}
-
-quint64 FullPixelsCoordinator::draftRevisionAt(const QString &path) const {
-    return m_draftRevisions.value(path);
 }
 
 void FullPixelsCoordinator::observeRunningFlights(const std::function<bool(const QString &)> &affected) {

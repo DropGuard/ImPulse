@@ -11,10 +11,7 @@
 #include "cache/cache.h"
 #include "directorymanager/directorymanager.h"
 #include "documentinput.h"
-#include "documentdrafts.h"
-#include "documenteditcoordinator.h"
-#include "fullpixelscoordinator.h"
-#include "documentexportqueue.h"
+#include "documentoperations.h"
 #include "savejob.h"
 #include "scaler/scaler.h"
 #include "loader/loader.h"
@@ -46,6 +43,15 @@ class DirectoryModel : public QObject {
     }
     const DirectoryManager &listing() const {
         return m_dirManager;
+    }
+
+    // Document commands and their signals belong to this owner. Listing/cache
+    // loading stays on the model; document helpers remain internal.
+    DocumentOperations &documents() {
+        return m_documents;
+    }
+    const DocumentOperations &documents() const {
+        return m_documents;
     }
 
     void load(const QString &filePath, bool asyncHint);
@@ -95,58 +101,12 @@ class DirectoryModel : public QObject {
     // whose honest answer for an undecodable file is "nothing is held".
     std::shared_ptr<Image> cachedImage(const QString &filePath) const;
 
-    using PixelResult = FullPixelsCoordinator::PixelResult;
-    using PixelCompletion = FullPixelsCoordinator::PixelCompletion;
-    // Captures this path's row and directory epoch. Completion is always queued
-    // to this object's thread and guarded by receiver's lifetime.
-    void requestFullPixels(const QString &path, QObject *receiver, PixelCompletion completion);
-    bool pixelsBusy() const;
-
-    using EditTransform = std::function<std::unique_ptr<const QImage>(std::shared_ptr<const QImage>)>;
-    // Queues one edit of the file; false when the file is not a listed row.
-    // The transform runs on the pool, so it must own everything it captures.
-    // Edits of one file run one at a time, each on the previous result; a
-    // failure the pool reports arrives as editFailed().
-    bool editImage(const QString &filePath, const EditTransform &transform);
-    // Runs `command` once every edit of the file queued before it has
-    // landed, at once when none is pending: a save or a discard issued
-    // behind a keystroke acts on that keystroke's result, never races it.
-    void afterEdits(const QString &filePath, std::function<void()> command);
-    // Whether the file's edit/save pipeline is still in flight. A save keeps
-    // its place until its result lands, just as an edit does.
-    bool editPending(const QString &filePath) const;
-    bool editBusy() const;
-    bool savePending(const QString &filePath) const;
-    bool saveBusy() const;
-    void discardEdit(const QString &filePath);
-    QList<RecoverableEdit> recoverableEdits() const;
-    // Output stays pending until its queued result is applied. Explicit
-    // exports finish even when the receiver disappears; only notification
-    // depends on the receiver. Temporary artifacts own their file's cleanup.
-    bool exportBusy() const {
-        return m_exports.busy();
-    }
-    using ExportCompletion = DocumentExportQueue::Completion;
-    void exportTemporaryPng(std::shared_ptr<const QImage> pixels, const QString &directory, int quality,
-                            QObject *receiver, ExportCompletion completion);
-    void exportRecoveredEdit(const QUuid &id, const QString &destPath, QObject *receiver,
-                             std::function<void(bool)> completion);
-
     void unload(const QString &filePath);
     bool isLoaded(int index) const;
     bool isLoaded(const QString &filePath) const;
-    // whether the file carries an uncommitted edit. An edit only exists as a
-    // draft, so this is answered from the drafts and never decodes; asking
-    // getImage()->isEdited() instead decodes an uncached file to read a flag.
-    bool hasEdit(const QString &filePath) const;
     void reload(const QString &filePath);
     void unloadExcept(const QString &filePath, bool keepNearby);
 
-    using SaveResult = SaveJob::Result;
-    using SaveCompletion = std::function<void(SaveResult)>;
-    // Serializes with the file's edits and commands; completion runs on this
-    // object's thread after the save result has been applied.
-    void saveFile(const QString &filePath, const QString &destPath, SaveCompletion completion);
   signals:
     void filesReconciled(const ListingFileChanges &changes);
     void fileModified(const QString &filePath);
@@ -159,55 +119,38 @@ class DirectoryModel : public QObject {
     void loadFailed(const QString &path);
     void sortingChanged(SortingMode);
     void imageReady(std::shared_ptr<Image> img, const QString &, bool scaled);
-    void imageUpdated(const QString &filePath);
-    void editDraftWriteFailed();
-    void editDraftDetached();
-    // an edit the pool could not compute: no draft came of it
-    void editFailed(const QString &filePath);
-    void saveStateChanged();
 
   private:
-    using TaskTicket = DocumentInput::TaskTicket;
-    using EntryRef = DocumentInput::EntryRef;
-    using DiskStamp = DocumentInput::DiskStamp;
-    using OperationContext = DocumentInput::OperationContext;
-
-    WorkerPool &m_pool;
     DirectoryManager m_dirManager;
     Loader m_loader;
     QSet<QString> m_scaledCache; // paths whose cached image is tier-1 (scaled)
     Cache m_cache;
     struct ReloadFlight {
         quint64 ticket;
-        quint64 entryId;
+        DocumentInput::EntryRef entry;
+        // Saves wait for publication; ordinary F5 reloads have no completion.
+        // Replacements retain all waiters until the newest refresh settles.
+        QList<std::function<void()>> completions;
     };
     // Retained through UI delivery, not just while the worker is busy.
     QHash<QString, ReloadFlight> m_reloads;
     quint64 m_nextReloadTicket = 0;
     quint64 m_directoryEpoch = 0;
-    EntryRef entryRefAt(const QString &path) const;
     DocumentInput::MirrorSnapshot mirrorAt(const QString &path) const;
-    void startReload(const QString &path);
+    void startReload(const QString &path, std::function<void()> completion = {});
     void reloadImage(quint64 ticket, const QString &path);
-    DocumentDrafts m_drafts;
     void onListingOpened();
 
-    DocumentEditCoordinator m_editCoordinator;
-    DocumentExportQueue m_exports;
-    // the full-pixels flights, as their own owner; declared last so its pool
-    // drain (its destructor) runs first when this object dies
-    FullPixelsCoordinator m_fullPixels;
-    // One judgment, one spelling: the path's redisplay is spoken for — a save
-    // flight still owes the file its refresh, or a reload is in flight. Every
-    // frame delivery and every new decode request asks this first; a delivery
-    // that skips it lands a stale frame over the save's own redisplay.
+    // Owns document requests and their jobs. Declared after the borrowed
+    // listing/cache/loader services so those outlive its shutdown.
+    DocumentOperations m_documents;
+    // One request table owns redisplay for ordinary reloads and save refreshes.
     bool redisplayHeld(const QString &path) const;
     bool publishImage(const std::shared_ptr<Image> &img, const QString &path, bool scaled);
     void refreshModifiedFile(const QString &filePath, bool contentChanged);
     // The load body the public entries share; `allowUnlisted` is the named
     // open's single exception to membership (loadNamed).
     void loadPathImpl(const QString &filePath, bool forward, bool withPreload, bool allowUnlisted);
-    void reloadAfterSave(const QString &changed, DocumentEditCoordinator::ReloadCompletion completion);
 
     // the disk mtime the last divergence announcement was made for, per path:
     // one external save surfaces as several wire/mirror cycles, and each must

@@ -1171,7 +1171,7 @@ TEST_F(TestCoreFileOps, saveRequestTravelingTheInjectedHostWritesTheEdit) {
     core().editing().crop(QRect(0, 0, 6, 8));
     // the crop lands from the pool; its landing is what lights the prompt,
     // so the reset below must come after it
-    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->hasEdit(img) && core().isSettled(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->documents().hasEdit(img) && core().isSettled(), 10000);
     EXPECT_EQ(QImage(img).size(), QSize(8, 8));
     // the edit itself lit the prompt (the edited-state nudge); the leg
     // under test is measured from a clean slate

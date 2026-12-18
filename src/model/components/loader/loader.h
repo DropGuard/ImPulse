@@ -24,8 +24,9 @@ class Loader : public QObject {
     // generation keeps the stale job's pool record from deduplicating its retry.
     using Completion = std::function<void(std::optional<std::shared_ptr<Image>>, const QString &, bool)>;
     // A request-bound continuation receives only this request's result, rather
-    // than sharing the path-only broadcast with older decodes. Its SaveReload
-    // owner survives navigation's pruning and its completion is never invalidated.
+    // than sharing the path-only broadcast with older decodes. Loader owns these
+    // SaveReload jobs and their worker shutdown barrier; their completion is not
+    // invalidated by navigation's ordinary-load pruning.
     void reloadAsync(const QString &path, bool scaled, const LoadPolicy &policy, Completion completion = {});
     // The flight window over the Loader's queue. `target` is the file on
     // screen: its queued job (if any) is re-submitted at priority 2 so it

@@ -4,7 +4,6 @@
 #include "utils/schedlog.h"
 
 #include "components/directorymanager/enginebridge.h"
-#include "editjob.h"
 #include "sourcecontainers/imagestatic.h"
 
 #include <QFile>
@@ -13,89 +12,30 @@
 #include <algorithm>
 #include <utility>
 
-using DocumentInput::diskStampFor;
-
 DirectoryModel::DirectoryModel(WorkerPool &pool, EngineBridge &bridge, QObject *parent)
-    : QObject(parent), scaler(std::make_unique<Scaler>(&m_cache, pool)), m_pool(pool), m_dirManager(bridge),
-      m_loader(pool), m_drafts(
-                          pool,
-                          [this](const QString &path) {
-                              return entryRefAt(path);
-                          },
-                          [this](const QString &path) {
-                              return m_fullPixels.draftRevisionAt(path);
-                          },
-                          [this](const QString &path) {
-                              m_fullPixels.noteDraftChanged(path);
-                          }),
-      m_editCoordinator(pool, m_drafts,
-                        {
-                            [this](const QString &path) {
-                                return entryRefAt(path);
-                            },
-                            [this](const QString &path) {
-                                return mirrorAt(path);
-                            },
-                            [this](const QString &path) {
-                                return m_dirManager.lastModified(path);
-                            },
-                            [this](const QString &path) {
-                                return m_dirManager.containsFile(path);
-                            },
-                            [this](const QString &path) {
-                                return m_cache.get(path);
-                            },
-                            [this](const QString &path, QObject *receiver,
-                                   DocumentEditCoordinator::PixelCompletion completion, EntryRef requested) {
-                                return m_fullPixels.createFlight(path, receiver, std::move(completion), requested);
-                            },
-                            [this](quint64 ticket, const OperationContext &context) {
-                                m_fullPixels.startFullPixels(ticket, context);
-                            },
-                            [this](const QString &changed, DocumentEditCoordinator::ReloadCompletion completion) {
-                                reloadAfterSave(changed, std::move(completion));
-                            },
-                            [this](const std::shared_ptr<Image> &img, const QString &path, bool scaled) {
-                                return publishImage(img, path, scaled);
-                            },
-                            [this](const QString &path) {
-                                unload(path);
-                                m_scaledCache.remove(path);
-                            },
-                        }),
-      m_exports(
-          pool, this,
-          [this](const QUuid &id) {
-              DocumentExportQueue::RecoveredDraft result;
-              result.recoveryPath = m_drafts.recoveryPath(id);
-              if(const auto draft = m_drafts.find(id)) {
-                  result.present = true;
-                  result.boundToLiveDocument = draft->entryId != 0;
-                  result.pixels = draft->image->getImage();
-              }
-              return result;
-          },
-          [this](const QUuid &id, const std::shared_ptr<const QImage> &exportedPixels) {
-              return m_drafts.finishIfCurrent(id, exportedPixels);
-          }),
-      m_fullPixels({pool, m_directoryEpoch,
-                    [this](const QString &p) {
-                        return mirrorAt(p);
-                    },
-                    [this](const QString &p) {
-                        return m_drafts.snapshotAt(p);
-                    },
-                    [this](const QString &p) {
-                        return m_cache.get(p);
-                    }}) {
-    qRegisterMetaType<ImageExportJob::Artifact>("ImageExportJob::Artifact");
+    : QObject(parent), scaler(std::make_unique<Scaler>(&m_cache, pool)), m_dirManager(bridge), m_loader(pool),
+      m_documents(pool, DocumentOperations::Deps{
+                            .mirrorAt =
+                                [this](const QString &path) {
+                                    return mirrorAt(path);
+                                },
+                            .cachedImage =
+                                [this](const QString &path) {
+                                    return m_cache.get(path);
+                                },
+                            .requestSaveRefresh =
+                                [this](const QString &path, auto completion) {
+                                    startReload(path, std::move(completion));
+                                },
+                            .evictCachedImage =
+                                [this](const QString &path) {
+                                    unload(path);
+                                    m_scaledCache.remove(path);
+                                },
+                        }) {
     connect(&m_dirManager, &DirectoryManager::loaded, this, &DirectoryModel::onListingOpened);
     connect(&m_dirManager, &DirectoryManager::filesChanged, this, &DirectoryModel::onFilesChanged);
     connect(&m_dirManager, &DirectoryManager::sortingChanged, this, &DirectoryModel::onSortingChanged);
-    connect(&m_drafts, &DocumentDrafts::writeFailed, this, &DirectoryModel::editDraftWriteFailed);
-    connect(&m_editCoordinator, &DocumentEditCoordinator::imageUpdated, this, &DirectoryModel::imageUpdated);
-    connect(&m_editCoordinator, &DocumentEditCoordinator::editFailed, this, &DirectoryModel::editFailed);
-    connect(&m_editCoordinator, &DocumentEditCoordinator::saveStateChanged, this, &DirectoryModel::saveStateChanged);
     connect(&m_loader, &Loader::loadFinished, this, &DirectoryModel::onImageReady);
     connect(&m_loader, &Loader::loadFailed, this, [this](const QString &path) {
         if(!redisplayHeld(path))
@@ -105,15 +45,6 @@ DirectoryModel::DirectoryModel(WorkerPool &pool, EngineBridge &bridge, QObject *
 
 DirectoryModel::~DirectoryModel() {
     m_loader.clearTasks();
-    // an edit still queued dies unreported with the vector; one already
-    // computing is waited out, so no report outlives the flights it names
-    m_pool.drain(PoolOwner::Editor);
-    m_pool.waitForOwner(PoolOwner::Editor);
-    // Explicit writes already submitted finish, queued ones included. Their
-    // reports are disconnected when this object dies; no save is cancelled.
-    m_pool.waitForOwner(PoolOwner::Saver);
-    m_pool.waitForOwner(PoolOwner::SaveReload);
-    m_pool.waitForOwner(PoolOwner::Export);
 }
 
 // -----------------------------------------------------------------------------
@@ -150,7 +81,11 @@ void DirectoryModel::moveFileTo(const QString &srcFile, const QString &destDirPa
 bool DirectoryModel::setDirectory(const QString &path, const QString &named) {
     ++m_directoryEpoch;
     m_loader.invalidate();
-    m_reloads.clear();
+    // Required save refreshes still settle their waiters, but their captured
+    // directory epoch prevents publication into this new listing.
+    m_reloads.removeIf([](const auto &entry) {
+        return entry.value().completions.isEmpty();
+    });
     m_cache.clear();
     m_scaledCache.clear();
     return m_dirManager.setDirectory(path, named);
@@ -189,7 +124,7 @@ void DirectoryModel::onImageReady(std::shared_ptr<Image> img, const QString &pat
 }
 
 bool DirectoryModel::publishImage(const std::shared_ptr<Image> &img, const QString &path, bool scaled) {
-    if(m_drafts.editedImageAt(path))
+    if(m_documents.editedImageAt(path))
         return true;
     if(!img) {
         emit loadFailed(path);
@@ -221,21 +156,10 @@ bool DirectoryModel::publishImage(const std::shared_ptr<Image> &img, const QStri
     return true;
 }
 
-void DirectoryModel::saveFile(const QString &filePath, const QString &destPath, SaveCompletion completion) {
-    m_editCoordinator.saveFile(filePath, destPath, std::move(completion));
-}
-
 bool DirectoryModel::redisplayHeld(const QString &path) const {
-    return m_editCoordinator.saveRefreshPending(path) || m_reloads.contains(path);
-}
-
-void DirectoryModel::reloadAfterSave(const QString &changed, DocumentEditCoordinator::ReloadCompletion completion) {
-    // The save owns redisplay now; a preceding F5 cannot publish over it.
-    m_reloads.remove(changed);
-    m_loader.reloadAsync(changed, false, captureLoadPolicy(),
-                         [completion = std::move(completion)](auto image, const QString &, bool) mutable {
-                             completion(image.value_or(nullptr));
-                         });
+    // A pending model-owned reload withholds ordinary frames until it publishes
+    // (or determines that its captured listing row is no longer current).
+    return m_reloads.contains(path);
 }
 
 void DirectoryModel::onSortingChanged() {
@@ -243,36 +167,25 @@ void DirectoryModel::onSortingChanged() {
 }
 
 void DirectoryModel::onListingOpened() {
-    if(m_drafts.detachUnbound())
-        emit editDraftDetached();
+    m_documents.onListingOpened();
 }
 
 void DirectoryModel::onFilesChanged(const ListingFileChanges &changes) {
-    const auto affected = [&changes](const QString &path) {
-        return changes.hasAdditions || changes.contentChanged.contains(path) ||
-               std::any_of(changes.displaced.cbegin(), changes.displaced.cend(), [&path](const auto &file) {
-                   return file.oldPath == path;
-               });
-    };
-    m_fullPixels.observeRunningFlights(affected);
-    m_editCoordinator.observeListingChanges(affected);
-    bool detached = false;
     for(const auto &file : changes.displaced) {
         m_loader.invalidate(file.oldPath);
-        m_reloads.remove(file.oldPath);
+        const auto reload = m_reloads.constFind(file.oldPath);
+        if(reload != m_reloads.cend() && reload->completions.isEmpty())
+            m_reloads.remove(file.oldPath);
         unload(file.oldPath);
         m_announcedDivergences.remove(file.oldPath);
     }
-    for(const auto &file : changes.displaced)
-        detached = m_drafts.applyDisplacement(file.id, file.newPath) || detached;
-    if(detached)
-        emit editDraftDetached();
+    m_documents.onFilesChanged(changes);
     for(const auto &path : changes.contentChanged) {
         // An observed content revision retires ordinary results even when
         // the source kept its timestamp. Request-bound reloads own their
         // separate continuation and are not discarded by invalidation.
         const bool pending = m_loader.invalidate(path);
-        if(pending && !m_cache.contains(path) && !m_drafts.editedImageAt(path) && !redisplayHeld(path))
+        if(pending && !m_cache.contains(path) && !m_documents.editedImageAt(path) && !redisplayHeld(path))
             m_loader.loadAsync(path, captureLoadPolicy());
         refreshModifiedFile(path, true);
     }
@@ -287,9 +200,9 @@ void DirectoryModel::refreshModifiedFile(const QString &filePath, bool contentCh
     QDateTime modTime = m_dirManager.lastModified(filePath);
     if(!modTime.isValid())
         return;
-    if(m_editCoordinator.deferSaveRefresh(filePath))
+    if(m_documents.deferSaveRefresh(filePath))
         return;
-    std::shared_ptr<Image> img = m_drafts.editedImageAt(filePath);
+    std::shared_ptr<Image> img = m_documents.editedImageAt(filePath);
     if(!img)
         img = m_cache.get(filePath);
     if(!img) {
@@ -322,21 +235,13 @@ bool DirectoryModel::isLoaded(int index) const {
 }
 
 bool DirectoryModel::isLoaded(const QString &filePath) const {
-    return m_cache.contains(filePath) || m_drafts.hasEdit(filePath);
+    return m_cache.contains(filePath) || m_documents.hasEdit(filePath);
 }
 
 std::shared_ptr<Image> DirectoryModel::cachedImage(const QString &filePath) const {
-    if(auto edited = m_drafts.editedImageAt(filePath))
+    if(auto edited = m_documents.editedImageAt(filePath))
         return edited;
     return m_cache.get(filePath);
-}
-
-bool DirectoryModel::hasEdit(const QString &filePath) const {
-    return m_drafts.hasEdit(filePath);
-}
-
-DirectoryModel::EntryRef DirectoryModel::entryRefAt(const QString &path) const {
-    return {m_directoryEpoch, m_dirManager.fileEntryAt(m_dirManager.indexOfFile(path)).id};
 }
 
 DocumentInput::MirrorSnapshot DirectoryModel::mirrorAt(const QString &path) const {
@@ -347,64 +252,8 @@ DocumentInput::MirrorSnapshot DirectoryModel::mirrorAt(const QString &path) cons
     return snapshot;
 }
 
-void DirectoryModel::requestFullPixels(const QString &path, QObject *receiver, PixelCompletion completion) {
-    m_editCoordinator.requestFullPixels(path, receiver, std::move(completion));
-}
-
-bool DirectoryModel::pixelsBusy() const {
-    return m_fullPixels.pixelsBusy();
-}
-
-bool DirectoryModel::editImage(const QString &filePath, const EditTransform &transform) {
-    return m_editCoordinator.editImage(filePath, transform);
-}
-
-void DirectoryModel::afterEdits(const QString &filePath, std::function<void()> command) {
-    m_editCoordinator.afterEdits(filePath, std::move(command));
-}
-
-bool DirectoryModel::editPending(const QString &filePath) const {
-    return m_editCoordinator.editPending(filePath);
-}
-
-bool DirectoryModel::editBusy() const {
-    return m_editCoordinator.editBusy();
-}
-
-bool DirectoryModel::savePending(const QString &filePath) const {
-    return m_editCoordinator.savePending(filePath);
-}
-
-bool DirectoryModel::saveBusy() const {
-    return m_editCoordinator.saveBusy();
-}
-
-void DirectoryModel::discardEdit(const QString &filePath) {
-    const auto id = m_drafts.editAt(filePath);
-    if(!id.isNull()) {
-        m_drafts.finish(id);
-        unload(filePath);
-        m_scaledCache.remove(filePath);
-        emit imageUpdated(filePath);
-    }
-}
-
-QList<RecoverableEdit> DirectoryModel::recoverableEdits() const {
-    return m_drafts.recoverableEdits();
-}
-
-void DirectoryModel::exportTemporaryPng(std::shared_ptr<const QImage> pixels, const QString &directory, int quality,
-                                        QObject *receiver, ExportCompletion completion) {
-    m_exports.exportTemporaryPng(std::move(pixels), directory, quality, receiver, std::move(completion));
-}
-
-void DirectoryModel::exportRecoveredEdit(const QUuid &id, const QString &destPath, QObject *receiver,
-                                         std::function<void(bool)> completion) {
-    m_exports.exportRecoveredEdit(id, destPath, receiver, std::move(completion));
-}
-
 void DirectoryModel::load(const QString &filePath, bool asyncHint) {
-    if(auto edited = m_drafts.editedImageAt(filePath)) {
+    if(auto edited = m_documents.editedImageAt(filePath)) {
         emit imageReady(edited, filePath, false);
         return;
     }
@@ -425,9 +274,9 @@ void DirectoryModel::load(const QString &filePath, bool asyncHint) {
 }
 
 void DirectoryModel::reload(const QString &filePath) {
-    if(m_editCoordinator.deferSaveRefresh(filePath))
-        return; // the save's own full-quality redisplay will follow
-    if(auto edited = m_drafts.editedImageAt(filePath)) {
+    if(m_documents.deferSaveRefresh(filePath))
+        return; // DocumentOperations owns the save barrier; its request goes through this model's loader.
+    if(auto edited = m_documents.editedImageAt(filePath)) {
         emit imageReady(edited, filePath, false);
         return;
     }
@@ -435,14 +284,17 @@ void DirectoryModel::reload(const QString &filePath) {
         startReload(filePath);
 }
 
-void DirectoryModel::startReload(const QString &path) {
-    if(redisplayHeld(path))
+void DirectoryModel::startReload(const QString &path, std::function<void()> completion) {
+    if(!completion && redisplayHeld(path))
         return;
-    const quint64 entryId = m_dirManager.fileEntryAt(m_dirManager.indexOfFile(path)).id;
-    if(entryId == 0)
+    const auto entry = mirrorAt(path).entry;
+    if(entry.entryId == 0 && !completion)
         return;
     const quint64 ticket = ++m_nextReloadTicket;
-    m_reloads.insert(path, {ticket, entryId});
+    auto completions = m_reloads.value(path).completions;
+    if(completion)
+        completions.append(std::move(completion));
+    m_reloads.insert(path, {ticket, entry, std::move(completions)});
     unload(path);
     m_scaledCache.remove(path);
     reloadImage(ticket, path);
@@ -453,17 +305,14 @@ void DirectoryModel::reloadImage(quint64 ticket, const QString &path) {
         auto it = m_reloads.constFind(path);
         if(it == m_reloads.cend() || it->ticket != ticket)
             return;
-        if(m_dirManager.fileEntryAt(m_dirManager.indexOfFile(path)).id != it->entryId ||
-           m_editCoordinator.saveRefreshPending(path)) {
-            m_reloads.remove(path);
-            return;
-        }
         QPointer<DirectoryModel> self(this);
         bool published = true;
-        if(auto edited = m_drafts.editedImageAt(path))
-            emit imageReady(edited, path, false);
-        else
-            published = publishImage(image.value_or(nullptr), path, false);
+        if(it->entry.entryId != 0 && mirrorAt(path).entry == it->entry) {
+            if(auto edited = m_documents.editedImageAt(path))
+                emit imageReady(edited, path, false);
+            else
+                published = publishImage(image.value_or(nullptr), path, false);
+        }
         if(!self)
             return;
         if(!published) {
@@ -473,8 +322,15 @@ void DirectoryModel::reloadImage(quint64 ticket, const QString &path) {
         // Publishing can synchronously start other work. Retire only this
         // request, after the view has received its result (or failure).
         it = m_reloads.constFind(path);
-        if(it != m_reloads.cend() && it->ticket == ticket)
-            m_reloads.remove(path);
+        if(it == m_reloads.cend() || it->ticket != ticket)
+            return;
+        const auto completions = it->completions;
+        m_reloads.remove(path);
+        for(const auto &completion : completions) {
+            completion();
+            if(!self)
+                return;
+        }
     });
 }
 
@@ -495,7 +351,7 @@ void DirectoryModel::discardNamed(const QString &filePath) {
 }
 
 void DirectoryModel::loadPathImpl(const QString &filePath, bool forward, bool withPreload, bool allowUnlisted) {
-    if(auto edited = m_drafts.editedImageAt(filePath)) {
+    if(auto edited = m_documents.editedImageAt(filePath)) {
         emit imageReady(edited, filePath, false);
         return;
     }

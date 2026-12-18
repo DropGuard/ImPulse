@@ -59,13 +59,18 @@ struct MirrorSnapshot {
     std::optional<MirrorMetadata> metadata;
 };
 
+// Identity of one observed draft state, including the absence of a draft.
+// DocumentDrafts replaces it on every mutation, so edit/discard cannot restore
+// the validity of an older request even when both observations have no draft.
+struct DraftVersion final {};
+
 struct DraftSnapshot {
-    quint64 revision = 0;
+    std::shared_ptr<const DraftVersion> version;
     QUuid id;
     std::shared_ptr<ImageStatic> image;
     std::shared_ptr<const QImage> pixels;
     bool operator==(const DraftSnapshot &other) const {
-        return revision == other.revision && id == other.id && image == other.image && pixels == other.pixels;
+        return version == other.version && id == other.id && image == other.image && pixels == other.pixels;
     }
 };
 
@@ -74,11 +79,11 @@ struct InputVersion {
     QString path;
     quint64 contentRevision = 0;
     DiskStamp stamp;
-    DraftSnapshot draft;
 };
 
 // The receipt describes the observed encoded source, NOT every later draft's
-// pixels and NOT an atomic filesystem commit. input identifies the saved draft.
+// pixels and NOT an atomic filesystem commit. Input identifies the source row
+// and revision observed by this save.
 struct SaveOutput {
     InputVersion input;
     QString destination;
@@ -117,16 +122,14 @@ class SourceBinding {
     const DiskStamp &stamp() const;
     quint64 contentRevision() const;
     const std::optional<SaveJob::Receipt> &receipt() const;
-    InputVersion version(DraftSnapshot draft = {}) const;
     // Row lineage outlives one input version: a retired pixel snapshot does
     // not stop editing its still-live draft or reporting a save conflict.
     bool recognizes(EntryRef requested) const;
     bool accepts(EntryRef requested) const;
-    // A new successful source save creates a new version, never revives this
-    // one. Invalid outputs return no successor; an already-obsolete observed
-    // receipt produces a retired successor so it cannot become a fresh read.
-    std::optional<SourceBinding> savedSuccessor(const SaveOutput &output, ExecutionPhase phase,
-                                                const MirrorSnapshot &mirror, const DiskStamp &disk) const;
+    // Advances only the FIFO's binding after a save. A successful source save
+    // creates a new version; copies held by running requests stay unchanged.
+    // Other save outcomes only re-observe the current source.
+    void advanceAfterSave(const SaveOutput &output, const MirrorSnapshot &mirror, const DiskStamp &disk);
 
     // Capture ordinary input once. A saved source retains its receipt/stamp;
     // capture then only checks the latest observation, never silently rebinds.
@@ -148,19 +151,6 @@ class SourceBinding {
     quint64 m_contentRevision = 0;
     DiskStamp m_stamp;
     std::optional<SaveJob::Receipt> m_receipt;
-};
-
-// One short-lived per-file FIFO's lineage. The model owns it, including during
-// completion delivery/reentry. Steps consume the preceding output explicitly;
-// there is no process-global identity and no worker sees this mutable context.
-struct OperationContext {
-    OperationContext(EntryRef requested, QString sourcePath);
-    EntryRef origin;
-    QString path;
-    SourceBinding source;
-    std::optional<SaveOutput> output;
-
-    void applySave(SaveOutput saved, const MirrorSnapshot &mirror, const DiskStamp &disk);
 };
 
 } // namespace DocumentInput
