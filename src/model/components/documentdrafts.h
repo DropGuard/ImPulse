@@ -2,6 +2,7 @@
 
 #include <QByteArray>
 #include <QHash>
+#include <QList>
 #include <QObject>
 #include <QString>
 #include <QUuid>
@@ -40,6 +41,12 @@ class DocumentDrafts : public QObject {
     // Lands one edit result; false when the row or draft lineage moved on.
     bool land(const DocumentInput::EntryRef &expected, const QString &path, const std::shared_ptr<ImageStatic> &base,
               const QByteArray &digest, const std::shared_ptr<const QImage> &pixels, bool firstEdit);
+    enum class UndoResult {
+        Restored,
+        Original,
+        HistoryLimit
+    };
+    UndoResult undo(const QUuid &id);
     void finish(const QUuid &id);
     // Retires an exported draft unless it became live or a newer draft won.
     bool finishIfCurrent(const QUuid &id, const std::shared_ptr<const QImage> &exportedPixels);
@@ -59,6 +66,13 @@ class DocumentDrafts : public QObject {
     // Weak entries retain no historical versions. Snapshot capture prunes
     // expired entries, bounding the table by live snapshots plus the last capture.
     mutable QHash<QString, std::weak_ptr<const DocumentInput::DraftVersion>> m_versions;
-    QHash<QUuid, Draft> m_edits;
+    struct LiveDraft : Draft {
+        QList<std::shared_ptr<const QImage>> history;
+        qint64 historyBytes = 0;
+        bool truncated = false;
+        void rememberCurrent();
+        void detach();
+    };
+    QHash<QUuid, LiveDraft> m_edits;
     EditDraftStore m_store;
 };

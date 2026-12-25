@@ -45,6 +45,26 @@ bool DocumentOperations::hasEdit(const QString &path) const {
     return m_drafts.hasEdit(path);
 }
 
+void DocumentOperations::undoEdit(const QString &path) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
+    const auto requested = m_deps.mirrorAt(path).entry;
+    if(requested.entryId != 0)
+        enqueue(path, {requested, UndoStep{}});
+}
+
+void DocumentOperations::applyUndo(const QString &path, EntryRef requested) {
+    if(m_deps.mirrorAt(path).entry != requested)
+        return;
+    const auto id = m_drafts.editAt(path);
+    if(id.isNull())
+        return;
+    switch(m_drafts.undo(id)) {
+    case DocumentDrafts::UndoResult::Restored: emit imageUpdated(path); break;
+    case DocumentDrafts::UndoResult::Original: discardEdit(path); break;
+    case DocumentDrafts::UndoResult::HistoryLimit: emit undoLimitReached(path); break;
+    }
+}
+
 void DocumentOperations::discardEdit(const QString &path) {
     ThreadContract::requireOwner(this, Q_FUNC_INFO);
     const auto id = m_drafts.editAt(path);
@@ -102,12 +122,12 @@ void DocumentOperations::exportRecoveredEdit(const QUuid &id, const QString &des
     m_exports.exportRecoveredEdit(id, destPath, receiver, std::move(completion));
 }
 
-bool DocumentOperations::editImage(const QString &filePath, const EditTransform &transform) {
+bool DocumentOperations::editImage(const QString &filePath, EditTransform transform) {
     ThreadContract::requireOwner(this, Q_FUNC_INFO);
     const auto requested = m_deps.mirrorAt(filePath).entry;
     if(requested.entryId == 0)
         return false;
-    enqueue(filePath, {requested, EditKeystroke{transform}});
+    enqueue(filePath, {requested, EditKeystroke{std::move(transform)}});
     return true;
 }
 
@@ -208,14 +228,10 @@ void DocumentOperations::dispatch(const QString &path) {
         auto step = std::move(pipeline->queued.front());
         pipeline->queued.pop_front();
         if(auto *edit = std::get_if<EditKeystroke>(&step.action)) {
-            if(!startEdit(path, std::move(edit->transform), *pipeline, step.requested)) {
-                pipeline->queued.erase(std::remove_if(pipeline->queued.begin(), pipeline->queued.end(),
-                                                      [](const OperationStep &queued) {
-                                                          return std::holds_alternative<EditKeystroke>(queued.action);
-                                                      }),
-                                       pipeline->queued.end());
-                emit editFailed(path);
-            }
+            if(!startEdit(path, std::move(*edit), *pipeline, step.requested))
+                rejectEdit(path, *pipeline);
+        } else if(std::holds_alternative<UndoStep>(step.action)) {
+            applyUndo(path, step.requested);
         } else if(auto *continuation = std::get_if<Continuation>(&step.action)) {
             pipeline->inContinuation = true;
             if(continuation->command)
@@ -255,12 +271,20 @@ std::optional<DocumentInput::InputVersion> DocumentOperations::boundInput(const 
     return DocumentInput::InputVersion{mirror.entry, path, mirror.contentRevision, diskStampFor(path)};
 }
 
+void DocumentOperations::rejectEdit(const QString &path, Pipeline &pipeline) {
+    // A queued undo targets the failed transform, never an earlier edit.
+    // Independent commands (including saves and pixel reads) still get their turn.
+    std::erase_if(pipeline.queued, [](const OperationStep &step) {
+        return std::holds_alternative<EditKeystroke>(step.action) || std::holds_alternative<UndoStep>(step.action);
+    });
+    emit editFailed(path);
+}
+
 // Hands one keystroke to the pool. What it applies to: the draft when one
 // exists, else the full-resolution original when the cache holds one decoded
 // from the bytes the listing describes (a tier-1 frame is not the image), else
 // nothing - and the job decodes the original itself, off this thread.
-bool DocumentOperations::startEdit(const QString &path, EditTransform transform, Pipeline &pipeline,
-                                   EntryRef requested) {
+bool DocumentOperations::startEdit(const QString &path, EditKeystroke edit, Pipeline &pipeline, EntryRef requested) {
     const auto input = boundInput(path, pipeline.source, requested);
     if(!input)
         return false;
@@ -276,7 +300,7 @@ bool DocumentOperations::startEdit(const QString &path, EditTransform transform,
     }
     EditFlight flight{{++m_nextTicket}, *input, firstEdit};
     auto job = std::make_unique<EditJob>(flight.ticket.value, path, firstEdit, std::move(source), sourceStamp,
-                                         captureLoadPolicy(), std::move(transform));
+                                         captureLoadPolicy(), std::move(edit.transform));
     connect(job.get(), &EditJob::finished, this, &DocumentOperations::onEditFinished, Qt::QueuedConnection);
     pipeline.active = std::move(flight);
     m_pool.submit(PoolOwner::Editor, 2, std::move(job));
@@ -452,20 +476,10 @@ void DocumentOperations::onEditFinished(quint64 ticket, const QString &path, con
         pixels && base && m_drafts.land(flight.input.entry, path, base, digest, pixels, flight.firstEdit);
     if(landed)
         emit imageUpdated(path);
+    else
+        rejectEdit(path, *pipeline);
     if(!self)
         return;
-    if(!landed) {
-        // Later keystrokes targeted this failed result; commands (including
-        // saves and full-pixels requests) still get their turn.
-        pipeline->queued.erase(std::remove_if(pipeline->queued.begin(), pipeline->queued.end(),
-                                              [](const OperationStep &queued) {
-                                                  return std::holds_alternative<EditKeystroke>(queued.action);
-                                              }),
-                               pipeline->queued.end());
-        emit editFailed(path);
-        if(!self)
-            return;
-    }
     pipeline->dispatching = false;
     dispatch(path);
     if(!self)

@@ -752,6 +752,61 @@ TEST_F(TestEditSave, savesEditsAndDiscardQueuedDuringSaveStayInOrder) {
     EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
 }
 
+TEST_F(TestEditSave, queuedUndoRespectsFailedEditsAndTheSaveBoundary) {
+    const QString path = QDir(m_alpha).filePath("undo.png");
+    coretest::writeRectImage(path);
+    WorkerPool pool(1);
+    Core::Deps deps = headlessDeps();
+    deps.pool = &pool;
+    Core core(deps);
+    ASSERT_TRUE(core.loadPath(path));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    auto &docs = core.directoryModel()->documents();
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+    core.editing().flipH();
+    core.editing().rotateRight();
+    core.editing().undoEdit();
+    ASSERT_TRUE(docs.editImage(path, [](const auto &) {
+        return std::unique_ptr<const QImage>();
+    }));
+    core.editing().undoEdit();
+    hold.release();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(m_overlays.errorCalls, 1);
+    ASSERT_TRUE(docs.hasEdit(path));
+    const auto edited = core.directoryModel()->cachedImage(path)->getImage();
+    EXPECT_EQ(edited->size(), QSize(16, 8));
+    EXPECT_EQ(edited->pixelColor(0, 0), QColor(Qt::blue));
+    core.editing().saveCurrentFile();
+    core.editing().undoEdit();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_FALSE(docs.hasEdit(path));
+    EXPECT_EQ(QImage(path).pixelColor(0, 0), QColor(Qt::blue));
+}
+
+TEST_F(TestEditSave, undoStopsAtTruncatedHistoryWithoutDiscardingTheDraft) {
+    const QString path = QDir(m_alpha).filePath("history.png");
+    coretest::writeRectImage(path);
+    ASSERT_TRUE(core().loadPath(path));
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    auto &docs = core().directoryModel()->documents();
+    QSignalSpy limit(&docs, &DocumentOperations::undoLimitReached);
+    for(int i = 0; i < 35; ++i)
+        core().editing().flipH();
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    for(int i = 0; i < 33; ++i)
+        core().editing().undoEdit();
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    EXPECT_EQ(limit.count(), 1);
+    EXPECT_TRUE(docs.hasEdit(path));
+    EXPECT_EQ(core().directoryModel()->cachedImage(path)->getImage()->pixelColor(0, 0), QColor(Qt::blue));
+    core().editing().discardEdits();
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    EXPECT_FALSE(docs.hasEdit(path));
+    EXPECT_EQ(core().directoryModel()->cachedImage(path)->getImage()->pixelColor(0, 0), QColor(Qt::red));
+}
+
 TEST_F(TestEditSave, aFailedEditDropsOldKeystrokesButKeepsContinuationWorkBeforeSaveAndPixels) {
     const QString img = QDir(uniqueDir("failededitqueue")).filePath("rect.png");
     coretest::writeRectImage(img);

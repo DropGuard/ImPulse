@@ -298,6 +298,12 @@ void EditController::saveCurrentFileAs(const QString &destPath) {
     saveFile(path, destPath);
 }
 
+void EditController::undoEdit() {
+    const QString path = m_state.currentFilePath;
+    if(!path.isEmpty())
+        m_model->documents().undoEdit(path);
+}
+
 void EditController::discardEdits() {
     if(m_model->listing().isEmpty())
         return;

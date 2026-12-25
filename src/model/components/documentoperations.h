@@ -50,6 +50,7 @@ class DocumentOperations : public QObject {
     ~DocumentOperations() override;
 
     bool hasEdit(const QString &path) const;
+    void undoEdit(const QString &path);
     void discardEdit(const QString &path);
     QList<RecoverableEdit> recoverableEdits() const;
     bool pixelsBusy() const;
@@ -60,7 +61,7 @@ class DocumentOperations : public QObject {
     void exportRecoveredEdit(const QUuid &id, const QString &destPath, QObject *receiver,
                              std::function<void(bool)> completion);
 
-    bool editImage(const QString &filePath, const EditTransform &transform);
+    bool editImage(const QString &filePath, EditTransform transform);
     void afterEdits(const QString &filePath, std::function<void()> command);
     bool editPending(const QString &filePath) const;
     bool editBusy() const;
@@ -73,6 +74,7 @@ class DocumentOperations : public QObject {
 
   signals:
     void imageUpdated(const QString &filePath);
+    void undoLimitReached(const QString &path);
     void editFailed(const QString &filePath);
     void saveStateChanged();
     void draftWriteFailed();
@@ -93,6 +95,7 @@ class DocumentOperations : public QObject {
     struct EditKeystroke {
         EditTransform transform;
     };
+    struct UndoStep {};
     struct Continuation {
         std::function<void()> command;
     };
@@ -105,7 +108,7 @@ class DocumentOperations : public QObject {
     };
     struct OperationStep {
         EntryRef requested;
-        std::variant<EditKeystroke, Continuation, SaveStep, FullPixelsStep> action;
+        std::variant<EditKeystroke, UndoStep, Continuation, SaveStep, FullPixelsStep> action;
     };
     struct EditFlight {
         TaskTicket ticket;
@@ -151,7 +154,9 @@ class DocumentOperations : public QObject {
     void retirePipeline(const QString &path, const std::shared_ptr<Pipeline> &pipeline);
     std::optional<DocumentInput::InputVersion> boundInput(const QString &path, SourceBinding &source,
                                                           EntryRef requested) const;
-    bool startEdit(const QString &path, EditTransform transform, Pipeline &pipeline, EntryRef requested);
+    void rejectEdit(const QString &path, Pipeline &pipeline);
+    void applyUndo(const QString &path, EntryRef requested);
+    bool startEdit(const QString &path, EditKeystroke edit, Pipeline &pipeline, EntryRef requested);
     void startSave(const QString &path, const QString &destination, SaveCompletion completion, Pipeline &pipeline,
                    EntryRef requested);
     void onEditFinished(quint64 ticket, const QString &path, const std::shared_ptr<ImageStatic> &base,

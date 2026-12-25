@@ -59,6 +59,7 @@ class EditController : public QObject {
     void saveCurrentFileAs(const QString &destPath);
     void requestSavePath();
     void recoverEdits();
+    void undoEdit();
 
   private:
     void rotateByDegrees(int degrees);

@@ -361,6 +361,12 @@ IDs; save detects an observed source digest change and commits through
 `QSaveFile`. This is not an atomic compare-and-swap against another writer. See
 `DocumentOperations`, `EditDraftStore` and `SaveJob`.
 
+Undo runs in the same per-file queue as transforms and saves. Each live draft
+shares up to 32 intermediate pixel snapshots (256 MiB total per draft) in
+memory. Undo stops at the oldest retained state if history was truncated.
+Only the latest draft is persisted. Save, discard and detachment release the
+history.
+
 Document operations for a path are ordered, and each request is judged against
 the source version it captured. A successful save does not authorize unrelated
 or already-running work to adopt a newer source. Save completion waits for its
