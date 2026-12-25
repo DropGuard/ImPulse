@@ -276,7 +276,9 @@ endif()
 if(QIMGV_INCREMENTAL_ANALYSIS)
     add_custom_target(feedback
         COMMAND ${CMAKE_COMMAND} -E echo "LOCAL INCREMENTAL FEEDBACK: native dependency graph; no full gate verdict"
-        DEPENDS ${CPP_TEST_TARGETS} qimgv USES_TERMINAL VERBATIM)
+        DEPENDS qimgv USES_TERMINAL VERBATIM)
+    # coverage_suites builds the C++ test binaries in every preset without running them.
+    add_dependencies(feedback coverage_suites)
     if(TARGET player_mpv)
         add_dependencies(feedback player_mpv)
     endif()

@@ -36,6 +36,9 @@ in ignored `CMakeUserPresets.json` or command-line options.
 
 ## Editing discipline
 
+- **Before adding a test**, you must be able to explain what plausible failure
+  it would catch and why existing safeguards would miss it. See
+  [Tests and analysis](DEVELOPING.md#tests-and-analysis).
 - **State locks never span waits.** Scope guards so they are released before
   sleeping or waiting; holding a read lock can starve the writer. See the
   `wait_for` pattern in `engine/qimgv-engine/tests/watcher_live_tests.rs`.

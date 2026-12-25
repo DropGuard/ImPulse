@@ -356,8 +356,9 @@ for loading and publication.
 ## Tests and analysis
 
 The Linux and Windows gates run the full functional suite; ASan runs it with
-address and undefined-behavior instrumentation. During development, build and
-run the relevant suite or rerun an already-built case:
+address and undefined-behavior instrumentation. During development, use
+`check-<suite>` to build and run the relevant suite. Use `ctest` directly to
+rerun an already-built case.
 
 ```bash
 cmake --build build/linux --target check-crop_tests --parallel 4
@@ -388,14 +389,38 @@ check already guarantee the behavior. Configuration/cache isolation uses
 
 ### Static analysis and feedback frequency
 
-Use related tests and incremental compilation while editing; run `check-linux`
-(or `check-windows-clang64`) for the full functional suite before a PR. CI runs
-the `full` lint profile on the complete compilation database. The profile checks
-compiler warnings, Clazy, configured clang-tidy rules and Cppcheck; findings,
-tool failures, malformed output and incomplete coverage fail the gate. Compiler
-warnings cannot be baselined.
+For incremental Clazy and clang-tidy feedback while editing, run
 
-For a local analysis gate:
+```bash
+python3 scripts/checks.py feedback dev-linux
+```
+
+On Windows use `python3 scripts/checks.py feedback dev-windows-clang64`.
+Feedback builds the application, enabled player and C++ test binaries. It
+analyzes sources as Ninja recompiles them and runs no test cases.
+
+- After editing a **product or test `.cpp`**, run the affected `check-<suite>`
+  target in the same build tree to reuse the work (`build/dev-linux` on Linux).
+- For **shared headers**, feedback follows dependencies to consumers. Run the
+  suites that exercise the changed contract. Adding or removing a project
+  header can invalidate all native analysis commands.
+- For **analysis rules or scripts**, run the relevant `ANALYSIS_*` tests and use
+  `CHECK_INFRASTRUCTURE` for dependency or reporting changes. Native feedback
+  tracks configured rules and tools. Use the full gate below to verify changes
+  to whole-tree diagnostics, coverage or baselines.
+- For **toolchain or SDK changes**, reconfigure affected trees. Use `--fresh`
+  after replacing a compiler and rebuild from scratch if the external include
+  layout changes. Run the functional check and use the full gate to verify
+  analyzer compatibility.
+
+Before a PR, run `check-linux` or `check-windows-clang64` for the full functional
+suite. Local presets omit whole-tree `LINT` by default. Linux and Windows CI add
+the uncached `full` analysis gate over every compilation configuration. It runs
+Clazy, configured clang-tidy checks and Cppcheck. Baseline mismatches, tool
+failures, malformed output and incomplete coverage fail the gate. The build
+enforces compiler warnings as errors independently of the analysis baseline.
+
+To run the same analysis on a locally built tree, use
 
 ```bash
 python3 scripts/analysis_full.py build/linux
@@ -406,21 +431,11 @@ Missing or incompatible Clazy clang-tidy modules use the complete standalone
 Clazy and clang-tidy passes. On MSYS2 CLANG64, the installed Clazy module may
 load without registering checks; this fallback is the supported Windows path.
 The combined mode checks the installed level 0/1 Clazy check set before use.
-An explicitly requested invalid module is an error. Gate mode scans the
-complete source database in either mode. For non-ASCII Windows paths, the lint
+Set `QIMGV_CLAZY_TIDY_PLUGIN` when a specific module is needed. An explicitly
+requested invalid module is an error. For non-ASCII Windows paths, the lint
 driver passes Clazy arguments through a UTF-8 response file and runs an isolated
 Cppcheck copy with a UTF-8 active-code-page manifest. This requires the MSYS2
 `bin/../share/cppcheck` configuration layout; installed tools remain untouched.
-
-The development presets provide native incremental feedback:
-
-```bash
-python3 scripts/checks.py feedback dev-linux
-```
-
-Use `python3 scripts/checks.py feedback dev-windows-clang64` on Windows. CMake reruns analysis for rebuilt sources
-and for consumers of changed headers. Set `QIMGV_CLAZY_TIDY_PLUGIN` when a
-specific module is needed. Local feedback does not replace the full gate.
 
 For a selected source and all its configurations, use the explicit local mode:
 
@@ -432,7 +447,6 @@ python3 scripts/lint.py build/linux --profile full --show-sites --files src/mode
 `--gate` or each other. `--changed` selects compilation-database sources changed
 since `origin/rustcore`; header-only changes are rejected. Cppcheck may replay
 its native cache for non-gate runs; gate runs always use current locations.
-`ANALYSIS_*` tests cover the analysis tooling; `LINT` is the whole-tree gate.
 
 The pinned spdlog/fmt sources are external analysis scope. Cppcheck uses their
 active header configuration, with one exact-site workaround for its 2.19 false
@@ -446,10 +460,8 @@ cmake --preset linux -DLINT_TESTS=ON
 ctest --test-dir build/linux -R '^LINT$' -V
 ```
 
-`analysis-full` is the equivalent build target (it first builds application and
-test prerequisites). CTest `LINT` and both CI platforms use the same fixed
-`analysis_full.py` entry: full rules, every compilation configuration, no source
-selection and no analysis result cache. `LINT_TESTS=ON` rejects a review profile.
+The `analysis-full` build target and CTest `LINT` use the same fixed
+`analysis_full.py` entry. `LINT_TESTS=ON` rejects a review profile.
 CI requirements for merging still need GitHub required checks/rulesets; repository
 contracts do not configure remote branch protection.
 
@@ -464,15 +476,11 @@ functional checks use `check-<preset>.json`. Counts for feedback describe invoke
 native edges, including a valid no-op build, and never certify whole-tree coverage.
 Running/failed/interrupted reports replace old success; a hard kill can leave
 `running`, which is incomplete. No process-tree peak memory is claimed.
-Native dependency feedback covers C++ consumers and configured policy/tool changes;
-it does not certify Rust/FFI contracts. Changes to the owned header inventory
-conservatively invalidate all native analysis commands. External SDK/include
-search changes require reconfiguration (and a clean rebuild if the external
-dependency layout changed); timestamps alone cannot detect restored old mtimes. Run the functional check for those changes.
+Use the functional check for Rust/FFI contracts. Ninja relies on timestamps, so
+touch and rebuild sources restored with old modification times.
 
 Keep the process alive until CTest exits and inspect `Testing/Temporary/LastTest.log`
-when diagnosing a failure. A local `--files` run is feedback only; the full gate
-scans every compilation entry.
+when diagnosing a failure.
 
 ### Local contract diagnostics
 

@@ -171,8 +171,8 @@ endforeach()
 # evidence — three encounters in one session were the prompt — so "run the
 # tests" is a build-system target whose dependencies the build system itself
 # guarantees. No wrapper script can say that from outside the graph.
-#   cmake --build build --target check              # everything ctest knows
-#   cmake --build build --target check-crop_tests   # one suite, incremental
+#   cmake --build --preset check-linux                     # everything ctest knows
+#   cmake --build build/linux --target check-crop_tests    # one suite, incremental
 # The cp/mv mtime trap keeps its documented ritual: no target can see a lie
 # the file system tells the build system.
 
