@@ -324,7 +324,6 @@ else:
     failures.append('R8 cannot run: settings_table.h is missing')
 RAW_BYPASS = re.compile(r'(?:settingsConf|stateConf|themeConf)->(?:value|setValue)\(\s*"([^"]+)"')
 MAPPING_EXEMPT = {
-    'mpvBinary',      # resolves to a fallback binary by file existence
     'panelPosition',  # maps a string to an enum member, else-branch is the default
 }
 settings_path = os.path.join(SRC, 'base/settings.cpp')

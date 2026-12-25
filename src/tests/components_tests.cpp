@@ -154,6 +154,8 @@ TEST_F(TestComponents, paletteBackedSchemesMapTheQtRoles) {
     for(const ColorSchemes id : {COLORS_SYSTEM, COLORS_CUSTOMIZED}) {
         const auto scheme = ThemeStore::colorScheme(id);
         EXPECT_EQ(scheme.tid, static_cast<int>(id));
+        for(const auto &role : kThemeColors)
+            EXPECT_TRUE((scheme.*role.scheme).isValid()) << role.key;
         EXPECT_EQ(scheme.folderview_topbar, palette.window().color());
         EXPECT_EQ(scheme.widget, palette.window().color());
         EXPECT_EQ(scheme.widget_border, palette.window().color());

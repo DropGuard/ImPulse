@@ -302,7 +302,7 @@ void Settings::setQuickCopyDirectory(const QString &dir) {
 }
 //------------------------------------------------------------------------------
 QString Settings::mpvBinary() {
-    QString mpvPath = uiThreadOnly(m_settingsConf, __func__)->value("mpvBinary", "").toString();
+    QString mpvPath = load<QString>(K_MpvBinary);
     if(!QFile::exists(mpvPath)) {
 #ifdef _WIN32
         mpvPath = QCoreApplication::applicationDirPath() + "/mpv.exe";
@@ -319,7 +319,7 @@ QString Settings::mpvBinary() {
 }
 
 void Settings::setMpvBinary(const QString &path) {
-    if(QFile::exists(path)) {
+    if(path.isEmpty() || QFileInfo(path).isFile()) {
         store(K_MpvBinary, path);
     }
 }
@@ -964,7 +964,8 @@ QString Settings::defaultZoomLevels() {
     return QString("0.05,0.1,0.125,0.166,0.25,0.333,0.5,0.66,1,1.5,2,3,4,5,6,7,8");
 }
 QString Settings::zoomLevels() {
-    return uiThreadOnly(m_settingsConf, __func__)->value("fixedZoomLevels", defaultZoomLevels()).toString();
+    const auto levels = uiThreadOnly(m_settingsConf, __func__)->value("fixedZoomLevels").toString().trimmed();
+    return levels.isEmpty() ? defaultZoomLevels() : levels;
 }
 
 void Settings::setZoomLevels(const QString &levels) {

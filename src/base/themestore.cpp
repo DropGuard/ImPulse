@@ -17,6 +17,10 @@ ColorScheme ThemeStore::colorScheme(ColorSchemes name) {
     switch(name) {
     case COLORS_SYSTEM:
     case COLORS_CUSTOMIZED:
+        base.background = p.base().color();
+        base.background_fullscreen = p.base().color();
+        base.overlay = p.window().color();
+        base.overlay_text = p.windowText().color();
         base.folderview_topbar = p.window().color();
         base.widget = p.window().color();
         base.widget_border = p.window().color();
