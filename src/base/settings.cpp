@@ -775,14 +775,6 @@ void Settings::setFirstRun(bool mode) {
     store(K_FirstRun, mode);
 }
 //------------------------------------------------------------------------------
-bool Settings::showSaveOverlay() {
-    return load<bool>(K_ShowSaveOverlay);
-}
-
-void Settings::setShowSaveOverlay(bool mode) {
-    store(K_ShowSaveOverlay, mode);
-}
-//------------------------------------------------------------------------------
 bool Settings::confirmTrash() {
     return load<bool>(K_ConfirmTrash);
 }
@@ -831,14 +823,6 @@ void Settings::setFocusPointIn1to1Mode(ImageFocusPoint mode) {
 
 ImageFocusPoint Settings::focusPointIn1to1Mode() {
     return static_cast<ImageFocusPoint>(load<int>(K_FocusPointIn1to1Mode));
-}
-
-void Settings::setDefaultCropAction(DefaultCropAction mode) {
-    store(K_DefaultCropAction, static_cast<qlonglong>(mode));
-}
-
-DefaultCropAction Settings::defaultCropAction() {
-    return static_cast<DefaultCropAction>(load<int>(K_DefaultCropAction));
 }
 
 ImageScrolling Settings::imageScrolling() {

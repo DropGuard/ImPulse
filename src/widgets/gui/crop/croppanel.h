@@ -11,7 +11,6 @@
 #include "gui/customwidgets/iconwidget.h"
 #include "gui/customwidgets/spinboxinputfix.h"
 #include "gui/crop/cropoverlay.h"
-#include <QTimer>
 #include <QDebug>
 
 namespace Ui {
@@ -32,28 +31,25 @@ class CropPanel : public SidePanelWidget {
 
   signals:
     void crop(QRect);
-    void cropAndSave(QRect);
     void cancel();
     void selectionChanged(QRect);
     void selectAll();
 
   protected:
+    bool event(QEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void paintEvent(QPaintEvent *) override;
     void keyPressEvent(QKeyEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
 
   private slots:
     void doCrop();
-    void doCropSave();
     void onSelectionChange();
     void onAspectRatioChange();   // the Custom fields, typed live
     void onAspectRatioSelected(); // via ComboBox
-    void setFocusCropBtn();
-    void setFocusCropSaveBtn();
 
   private:
     Ui::CropPanel *m_ui;
-    QRect m_cropRect;
     CropOverlay *m_overlay;
     QSize m_realSize;
 };

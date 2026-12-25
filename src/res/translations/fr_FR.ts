@@ -220,11 +220,6 @@
         <translation>Recadrer</translation>
     </message>
     <message>
-        <location filename="../../gui/panels/croppanel/croppanel.ui" line="512"/>
-        <source>Crop &amp;&amp; Save</source>
-        <translation>Recadrer &amp;&amp; Enregistrer</translation>
-    </message>
-    <message>
         <location filename="../../gui/panels/croppanel/croppanel.ui" line="527"/>
         <source>Cancel</source>
         <translation>Annuler</translation>
@@ -1767,11 +1762,6 @@
         <location filename="../../gui/dialogs/settingsdialog.ui" line="4354"/>
         <source>Dynamically unload items to save memory</source>
         <translation>« Décharger » dynamiquement les éléments pour économiser de la mémoire</translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/settingsdialog.ui" line="4368"/>
-        <source>Show save overlay when editing images</source>
-        <translation>Afficher la fenêtre d&apos;enregistrement lors de l&apos;édition d&apos;images</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="4383"/>

@@ -27,9 +27,20 @@ Use X for crop, R for resize, Ctrl+R/Ctrl+L for rotation, and H/V for horizontal
 or vertical flip. These operations apply to editable still images. Unsaved edits
 are kept as drafts; browsing away does not write over the source image.
 
-Ctrl+S explicitly saves, and Ctrl+Shift+S opens Save As. Ctrl+Z **discards the
-current edits**; it is not a step-by-step undo command. Ctrl+Alt+R opens recovery
-for retained drafts. Keep application cache/draft data if you need those drafts.
+Press X and drag on the canvas to select a crop. Tab moves to the width field.
+Esc cancels just the selection and closes Crop, including from a number field.
+On the canvas, X also cancels. Enter or **Crop** applies a valid selection in
+memory and closes Crop. Review the result before saving.
+
+Ctrl+Z undoes one applied edit at a time. In **Unsaved edits**, Ctrl+S saves,
+Ctrl+Shift+S opens **Save As**, and Esc discards all unsaved changes. These
+shortcuts are fixed while the prompt is active. Enter leaves the prompt open.
+Finish or cancel Crop or Resize to return to the prompt. Cancelling Save As
+keeps the draft available to undo. A successful save clears the undo history.
+
+If the app closes unexpectedly, look for the last draft PNG in the
+`edit-drafts` folder under ImPulse's local application data directory.
+Copy it to a separate location before editing it.
 
 If another program changes the source, ImPulse checks the observed content
 before replacing it and reports a conflict. The check cannot prevent another
@@ -62,7 +73,6 @@ same key can serve different purposes in document and folder views.
 | Global | Del / Shift+Del | Trash / permanently delete |
 | Global | Ctrl+C / Ctrl+Shift+C | Copy file references / copy paths |
 | Global | Ctrl+D | Show in file manager |
-| Global | Ctrl+Alt+R | Recover drafts |
 | Document | Left / Right, PgUp / PgDown | Previous / next image |
 | Document | Shift+Left / Shift+Right | Previous / next folder |
 | Document | Home / End | First / last image |
@@ -74,8 +84,8 @@ same key can serve different purposes in document and folder views.
 | Document | X / R | Crop / resize |
 | Document | Ctrl+R / Ctrl+L | Rotate right / left |
 | Document | H / V | Flip horizontally / vertically |
-| Document | Ctrl+S / Ctrl+Shift+S | Save / Save As |
-| Document | Ctrl+Z | Discard current edits |
+| Unsaved edits | Ctrl+S / Ctrl+Shift+S | Save / Save As |
+| Document | Ctrl+Z | Undo the last edit |
 | Document | Ctrl+P | Print |
 | Document | Ctrl+V | Paste image |
 | Document | C / M | Copy / move to folder |

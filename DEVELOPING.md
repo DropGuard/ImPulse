@@ -356,7 +356,7 @@ headers and `LAYER_COMPILE` rejects Settings, load-policy capture and Widgets
 headers there. Qt Gui remains necessary for `QImage`. See `src/CMakeLists.txt`
 and `src/tests/layer_roots.py` / `layer_compile.py`.
 
-**Edits persist as drafts until explicitly saved.** Drafts bind to engine row
+**Edits persist as drafts until saved or discarded.** Drafts bind to engine row
 IDs; save detects an observed source digest change and commits through
 `QSaveFile`. This is not an atomic compare-and-swap against another writer. See
 `DocumentOperations`, `EditDraftStore` and `SaveJob`.
@@ -365,7 +365,9 @@ Undo runs in the same per-file queue as transforms and saves. Each live draft
 shares up to 32 intermediate pixel snapshots (256 MiB total per draft) in
 memory. Undo stops at the oldest retained state if history was truncated.
 Only the latest draft is persisted. Save, discard and detachment release the
-history.
+history. Crop applies a selection in memory. Only the active unsaved edits
+prompt offers Save, Save As and Discard. Its fixed shortcuts stay local to
+that prompt, including when the user has rebound those keys for browsing.
 
 Document operations for a path are ordered, and each request is judged against
 the source version it captured. A successful save does not authorize unrelated

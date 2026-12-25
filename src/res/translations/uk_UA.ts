@@ -220,11 +220,6 @@
         <translation>Обрізати</translation>
     </message>
     <message>
-        <location filename="../../gui/panels/croppanel/croppanel.ui" line="512"/>
-        <source>Crop &amp;&amp; Save</source>
-        <translation>Обрізати &amp;&amp; зберегти</translation>
-    </message>
-    <message>
         <location filename="../../gui/panels/croppanel/croppanel.ui" line="527"/>
         <source>Cancel</source>
         <translation>Відмінити</translation>
@@ -1746,11 +1741,6 @@
         <location filename="../../gui/dialogs/settingsdialog.ui" line="4323"/>
         <source>Dynamically unload items to save memory</source>
         <translation>Динамічно вивантажувати елементи з пам&apos;яті</translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/settingsdialog.ui" line="4337"/>
-        <source>Show save overlay when editing images</source>
-        <translation>Показати оверлей збереження при редагуванні зображень</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="4313"/>

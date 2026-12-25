@@ -162,7 +162,7 @@ class ActionManager : public QObject {
     // consume it on delivery. Keys by sequence: an override event carries the
     // logical key only (nativeScanCode is 0 by construction), and a delivered
     // event answers through the same projected tables the map matched against.
-    bool keyNamesSubjectChangingAction(const QKeyEvent *overrideEvent) const;
+    bool panelOwnsKey(const QKeyEvent *event) const;
     // The scope an unbound action is offered in — the editor's section
     // placement, which is a property of the action (actions_table.h's home
     // field), not of the editor that renders it.

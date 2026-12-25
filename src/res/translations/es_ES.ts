@@ -220,11 +220,6 @@
         <translation>Recortar</translation>
     </message>
     <message>
-        <location filename="../../gui/panels/croppanel/croppanel.ui" line="512"/>
-        <source>Crop &amp;&amp; Save</source>
-        <translation>Recortar y grabar</translation>
-    </message>
-    <message>
         <location filename="../../gui/panels/croppanel/croppanel.ui" line="527"/>
         <source>Cancel</source>
         <translation>Cancelar</translation>
@@ -1767,11 +1762,6 @@
         <location filename="../../gui/dialogs/settingsdialog.ui" line="4354"/>
         <source>Dynamically unload items to save memory</source>
         <translation>Descargue elementos dinámicamente para ahorrar memoria</translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/settingsdialog.ui" line="4368"/>
-        <source>Show save overlay when editing images</source>
-        <translation>Mostrar superposición de guardado al editar imágenes</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="4383"/>

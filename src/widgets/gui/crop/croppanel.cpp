@@ -2,7 +2,6 @@
 #include "ui_croppanel.h"
 
 #include "components/actionmanager/actionmanager.h"
-#include "gui/overlays/cropanswer.h"
 
 CropPanel::CropPanel(CropOverlay *_overlay, QWidget *parent)
     : SidePanelWidget(parent), m_ui(new Ui::CropPanel), m_overlay(_overlay) {
@@ -18,17 +17,12 @@ CropPanel::CropPanel(CropOverlay *_overlay, QWidget *parent)
 
     hide();
 
-    if(settings->defaultCropAction() == ACTION_CROP)
-        setFocusCropBtn();
-    else
-        setFocusCropSaveBtn();
-
-    connect(m_ui->cropButton, &PushButtonFocusInd::rightPressed, this, &CropPanel::setFocusCropBtn);
-    connect(m_ui->cropSaveButton, &PushButtonFocusInd::rightPressed, this, &CropPanel::setFocusCropSaveBtn);
+    const auto editors = findChildren<QAbstractSpinBox *>();
+    for(auto *editor : editors)
+        editor->installEventFilter(this);
 
     connect(m_ui->cancelButton, &QPushButton::clicked, this, &CropPanel::cancel);
-    connect(m_ui->cropButton, &PushButtonFocusInd::clicked, this, &CropPanel::doCrop);
-    connect(m_ui->cropSaveButton, &PushButtonFocusInd::clicked, this, &CropPanel::doCropSave);
+    connect(m_ui->cropButton, &QPushButton::clicked, this, &CropPanel::doCrop);
     connect(m_ui->width, &QSpinBox::valueChanged, this, &CropPanel::onSelectionChange);
     connect(m_ui->height, &QSpinBox::valueChanged, this, &CropPanel::onSelectionChange);
     connect(m_ui->posX, &QSpinBox::valueChanged, this, &CropPanel::onSelectionChange);
@@ -38,18 +32,15 @@ CropPanel::CropPanel(CropOverlay *_overlay, QWidget *parent)
     connect(m_ui->ARcomboBox, qOverload<int>(&QComboBox::currentIndexChanged), this, &CropPanel::onAspectRatioSelected);
 
     connect(m_overlay, &CropOverlay::selectionChanged, this, &CropPanel::onSelectionOutsideChange);
+    connect(m_overlay, &CropOverlay::focusSelectionRequested, this, [this] {
+        m_ui->width->setFocus(Qt::TabFocusReason);
+    });
     connect(this, &CropPanel::selectionChanged, m_overlay, &CropOverlay::onSelectionOutsideChange);
     connect(m_overlay, &CropOverlay::escPressed, this, &CropPanel::cancel);
-    // the keyboard's Apply is always the in-memory crop — the keyboard never
-    // writes the disk; Crop && Save stays a button-only convenience
     connect(m_overlay, &CropOverlay::cropApply, this, &CropPanel::doCrop);
     connect(this, &CropPanel::selectAll, m_overlay, &CropOverlay::selectAll);
 
-    // the answers' keys on their faces — the .ui text stays the base. The
-    // save chord commits the pending crop before writing, so Crop && Save
-    // and Ctrl+S are the same action whenever a selection stands.
     m_ui->cropButton->setText(m_ui->cropButton->text() + QStringLiteral("  [Enter]"));
-    m_ui->cropSaveButton->setText(m_ui->cropSaveButton->text() + QStringLiteral("  [Ctrl+S]"));
     m_ui->cancelButton->setText(m_ui->cancelButton->text() + QStringLiteral("  [Esc]"));
 }
 
@@ -69,19 +60,17 @@ void CropPanel::setImageRealSize(QSize sz) {
 }
 
 void CropPanel::doCrop() {
-    QRect target(m_ui->posX->value(), m_ui->posY->value(), m_ui->width->value(), m_ui->height->value());
-    if(target.width() > 0 && target.height() > 0 && target.size() != m_realSize)
+    // Keyboard tracking is off. Commit the editor before reading the bounds
+    // so the overlay can apply a new ratio or clamp the position first.
+    if(auto *editor = qobject_cast<QAbstractSpinBox *>(focusWidget()); editor && editor->hasFocus()) {
+        if(!editor->hasAcceptableInput())
+            return;
+        editor->interpretText();
+    }
+    const QRect target(m_ui->posX->value(), m_ui->posY->value(), m_ui->width->value(), m_ui->height->value());
+    const QRect image(QPoint(), m_realSize);
+    if(target.isValid() && image.contains(target) && target != image)
         emit crop(target);
-    else
-        emit cancel();
-}
-
-void CropPanel::doCropSave() {
-    QRect target(m_ui->posX->value(), m_ui->posY->value(), m_ui->width->value(), m_ui->height->value());
-    if(target.width() > 0 && target.height() > 0 && target.size() != m_realSize)
-        emit cropAndSave(target);
-    else
-        emit cancel();
 }
 
 // on user input
@@ -152,18 +141,6 @@ void CropPanel::onAspectRatioSelected() {
         m_overlay->setAspectRatio(newAR);
 }
 
-void CropPanel::setFocusCropBtn() {
-    settings->setDefaultCropAction(ACTION_CROP);
-    m_ui->cropSaveButton->setHighlighted(false);
-    m_ui->cropButton->setHighlighted(true);
-}
-
-void CropPanel::setFocusCropSaveBtn() {
-    settings->setDefaultCropAction(ACTION_CROP_SAVE);
-    m_ui->cropSaveButton->setHighlighted(true);
-    m_ui->cropButton->setHighlighted(false);
-}
-
 // update input box values
 void CropPanel::onSelectionOutsideChange(QRect rect) {
     m_ui->width->blockSignals(true);
@@ -191,29 +168,38 @@ void CropPanel::paintEvent(QPaintEvent *) {
 
 void CropPanel::show() {
     QWidget::show();
-    // stackoverflow sorcery
-    QTimer::singleShot(0, m_ui->width, SLOT(setFocus()));
+}
+
+// Spin boxes normally consume Return and correct invalid text. Let the
+// same apply path as the Crop button validate it before that happens.
+bool CropPanel::eventFilter(QObject *watched, QEvent *event) {
+    if(event->type() == QEvent::KeyPress && dialogKey(static_cast<QKeyEvent *>(event)) != DialogKey::Other) {
+        keyPressEvent(static_cast<QKeyEvent *>(event));
+        return true;
+    }
+    return SidePanelWidget::eventFilter(watched, event);
+}
+
+bool CropPanel::event(QEvent *event) {
+    if(event->type() == QEvent::ShortcutOverride && actionManager->panelOwnsKey(static_cast<QKeyEvent *>(event))) {
+        event->accept();
+        return true;
+    }
+    return SidePanelWidget::event(event);
 }
 
 void CropPanel::keyPressEvent(QKeyEvent *event) {
     event->accept();
-    if(const std::optional<CropAnswer> answer = cropAnswerForKey(event)) {
-        if(*answer == CropAnswer::Apply) {
+    const auto answer = dialogKey(event);
+    if(answer != DialogKey::Other) {
+        if(answer == DialogKey::Confirm)
             doCrop();
-            return;
-        }
-        emit cancel();
+        else if(answer == DialogKey::Cancel)
+            emit cancel();
         return;
     }
-    if(event->matches(QKeySequence::SelectAll)) {
+    if(event->matches(QKeySequence::SelectAll))
         emit selectAll();
-    } else if(actionManager->keyNamesSubjectChangingAction(event)) {
-        // same rule as the overlay: the walk would move the image out from
-        // under the frame being edited. Consumed.
-    }
-    // keys the surface does not own were already fired by QShortcutMap before
-    // delivery (zoom fine-tuning is the point of Framing) — the funnel has no
-    // keyboard jurisdiction here
 }
 
 void CropPanel::wheelEvent(QWheelEvent *event) {

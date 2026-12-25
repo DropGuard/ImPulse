@@ -249,10 +249,19 @@ void Core::connectComponents() {
 
     connect(m_model->scaler.get(), &Scaler::scalingFinished, this, &Core::onScalingFinished);
     connect(&m_model->documents(), &DocumentOperations::draftWriteFailed, this, [this] {
-        m_overlays->showError(tr("Could not update edit recovery on disk."));
+        m_overlays->showError(tr("Could not update the draft on disk."));
+    });
+    connect(&m_model->documents(), &DocumentOperations::undoLimitReached, this, [this](const QString &path) {
+        if(path != m_state.currentFilePath)
+            return;
+        const QPointer<Core> guard(this);
+        const auto stamp = m_nav->presentationStamp();
+        m_overlays->showMessage(tr("No earlier edits are available. Save or discard the remaining changes."));
+        if(guard && m_nav->isPresentationCurrent(stamp) && m_model->documents().hasEdit(path))
+            m_overlays->showSaveOverlay();
     });
     connect(&m_model->documents(), &DocumentOperations::draftDetached, this, [this] {
-        m_overlays->showMessage(tr("The original is no longer available. Your edit is in Recover edits."));
+        m_overlays->showMessage(tr("The original is no longer available. Your edit was kept as a draft."));
     });
 
     if(m_mw)
@@ -276,13 +285,23 @@ void Core::setOverlayHost(IOverlayHost *host) {
 }
 
 void Core::connectOverlayRequests() {
+    // Only the current document's applied draft can answer the prompt.
+    const auto answer = [this](auto command) {
+        return [this, command] {
+            const QString &path = m_state.currentFilePath.value();
+            const auto &docs = m_model->documents();
+            if(m_state.viewMode.value() == MODE_DOCUMENT && docs.hasEdit(path) && !docs.editPending(path) &&
+               !(m_crop && m_crop->isActive()))
+                (m_editing->*command)();
+        };
+    };
     m_overlayConnections = {
         connect(m_overlays, &IOverlayHost::copyRequested, m_fileOps, &FileOpsController::copyCurrentFile),
         connect(m_overlays, &IOverlayHost::moveRequested, m_fileOps, &FileOpsController::moveCurrentFile),
-        connect(m_overlays, &IOverlayHost::saveAsClicked, m_editing, &EditController::requestSavePath),
-        connect(m_overlays, &IOverlayHost::saveRequested, m_editing, &EditController::saveCurrentFile),
+        connect(m_overlays, &IOverlayHost::saveAsClicked, this, answer(&EditController::requestSavePath)),
+        connect(m_overlays, &IOverlayHost::saveRequested, this, answer(&EditController::saveCurrentFile)),
         connect(m_overlays, &IOverlayHost::renameRequested, m_fileOps, &FileOpsController::renameCurrentSelection),
-        connect(m_overlays, &IOverlayHost::discardEditsRequested, m_editing, &EditController::discardEdits),
+        connect(m_overlays, &IOverlayHost::discardEditsRequested, this, answer(&EditController::discardEdits)),
     };
 }
 
@@ -302,7 +321,6 @@ void Core::connectWindowComponents() {
     m_folderViewPresenter.setView(m_mw->getFolderView());
     connect(m_mw->dialogs(), &DialogHost::opened, m_nav, &NavigationController::loadPath);
     connect(m_mw->crop(), &CropController::cropRequested, m_editing, &EditController::crop);
-    connect(m_mw->crop(), &CropController::cropAndSaveRequested, m_editing, &EditController::cropAndSave);
     connect(m_mw->dialogs(), &DialogHost::resizeRequested, m_editing, &EditController::resize);
 }
 
@@ -324,9 +342,6 @@ void Core::initActions() {
     actionManager->connectAction("crop", m_editing, &EditController::toggleCropPanel);
     actionManager->connectAction("setWallpaper", this, &Core::setWallpaper);
     actionManager->connectAction("open", m_fileOps, &FileOpsController::showOpenDialog);
-    actionManager->connectAction("recoverEdits", m_editing, &EditController::recoverEdits);
-    actionManager->connectAction("save", m_editing, &EditController::saveCurrentFile);
-    actionManager->connectAction("saveAs", m_editing, &EditController::requestSavePath);
     actionManager->connectAction("exit", this, &Core::close);
     actionManager->connectAction("removeFile", m_fileOps, &FileOpsController::removePermanent);
     actionManager->connectAction("moveToTrash", m_fileOps, &FileOpsController::moveToTrash);
@@ -360,7 +375,7 @@ void Core::initActions() {
     actionManager->connectAction("showInDirectory", m_fileOps, &FileOpsController::showInDirectory);
     actionManager->connectAction("toggleSlideshow", m_nav, &NavigationController::toggleSlideshow);
     actionManager->connectAction("goUp", m_nav, &NavigationController::loadParentDir);
-    actionManager->connectAction("discardEdits", m_editing, &EditController::discardEdits);
+    actionManager->connectAction("undoEdit", m_editing, &EditController::undoEdit);
     actionManager->connectAction("nextDirectory", m_nav, &NavigationController::nextDirectory);
     actionManager->connectAction("prevDirectory", m_nav, qOverload<>(&NavigationController::prevDirectory));
     actionManager->connectAction("print", this, &Core::print);

@@ -85,6 +85,18 @@
 <context>
     <name>Core</name>
     <message>
+        <source>Could not update the draft on disk.</source>
+        <translation>无法更新磁盘上的草稿。</translation>
+    </message>
+    <message>
+        <source>The original is no longer available. Your edit was kept as a draft.</source>
+        <translation>原图已不可用，编辑内容已保留为草稿。</translation>
+    </message>
+    <message>
+        <source>No earlier edits are available. Save or discard the remaining changes.</source>
+        <translation>已无法继续撤销。请保存或放弃剩余更改。</translation>
+    </message>
+    <message>
         <location filename="../../core.cpp" line="255"/>
         <source>Updated: </source>
         <translation>更新到: </translation>
@@ -222,11 +234,6 @@
         <location filename="../../gui/panels/croppanel/croppanel.ui" line="499"/>
         <source>Crop</source>
         <translation>裁剪</translation>
-    </message>
-    <message>
-        <location filename="../../gui/panels/croppanel/croppanel.ui" line="512"/>
-        <source>Crop &amp;&amp; Save</source>
-        <translation>裁剪并保存</translation>
     </message>
     <message>
         <location filename="../../gui/panels/croppanel/croppanel.ui" line="527"/>
@@ -1739,11 +1746,6 @@ hr { height: 1px; border-width: 0; }
         <location filename="../../gui/dialogs/settingsdialog.ui" line="4313"/>
         <source>Unload off-screen thumbnails</source>
         <translation>卸载屏幕外的缩略图</translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/settingsdialog.ui" line="4337"/>
-        <source>Show save overlay when editing images</source>
-        <translation>在编辑图像时显示保存覆盖</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="4306"/>

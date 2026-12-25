@@ -35,6 +35,7 @@
 #include <functional>
 #include <utility>
 #include <QApplication>
+#include <QDoubleSpinBox>
 #include <QWheelEvent>
 
 #include <cerrno>
@@ -73,7 +74,7 @@
 #include "gui/crop/croppanel.h"
 #include <QSpinBox>
 #include <QDoubleSpinBox>
-#include <QPushButton>
+#include <QComboBox>
 #include "gui/overlays/clickzoneoverlay.h"
 #include "gui/overlays/zoomindicatoroverlay.h"
 #include "gui/panels/mainpanel/mainpanel.h"
@@ -227,103 +228,68 @@ TEST_F(TestCoreNav, everyRegisteredActionIsConnectedByCore) {
     }
 }
 
-TEST_F(TestCoreNav, cropSurfaceHintsItsKeys) {
-    writeImage(QDir(m_base).filePath("cropkeys.png"));
+TEST_F(TestCoreNav, cropWithDraftBlocksSavingUntilTheNextRatioIsApplied) {
+    const QString path = QDir(m_alpha).filePath("a.png");
     Core core;
-    EXPECT_TRUE(core.loadPath(QDir(m_base).filePath("cropkeys.png")));
-    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    ASSERT_TRUE(core.loadPath(path));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
 
-    core.mainWindow()->crop()->toggle();
-    EXPECT_TRUE(core.mainWindow()->crop()->isActive());
-    auto *panel = core.mainWindow()->findChild<CropPanel *>();
-    ASSERT_TRUE(panel);
+    auto *window = core.mainWindow();
+    window->crop()->toggle();
+    auto *panel = window->findChild<CropPanel *>();
+    auto *overlay = window->findChild<CropOverlay *>();
+    ASSERT_TRUE(panel && overlay);
+    auto *combo = panel->findChild<QComboBox *>("ARcomboBox");
+    auto *arInput = panel->findChild<QWidget *>("ARInputWidget");
+    ASSERT_TRUE(combo && arInput);
+    EXPECT_FALSE(arInput->isVisible());
+    combo->setCurrentText(CropPanel::tr("Custom"));
+    EXPECT_TRUE(arInput->isVisible());
+    combo->setCurrentText(CropPanel::tr("1:1"));
+    EXPECT_FALSE(arInput->isVisible());
+    combo->setCurrentText(CropPanel::tr("Free"));
 
-    EXPECT_TRUE(
-        panel->findChild<QPushButton *>(QStringLiteral("cropButton"))->text().contains(QLatin1String("[Enter]")))
-        << "the crop button carries no key hint";
-    EXPECT_TRUE(!panel->findChild<QPushButton *>(QStringLiteral("cropSaveButton"))
-                     ->text()
-                     .contains(QLatin1String("[Shift+Enter]")))
-        << "the disk-writing button still advertises a key";
-    EXPECT_TRUE(
-        panel->findChild<QPushButton *>(QStringLiteral("cancelButton"))->text().contains(QLatin1String("[Esc]")))
-        << "the cancel button carries no key hint";
-
-    auto *combo = panel->findChild<QComboBox *>(QStringLiteral("ARcomboBox"));
-    ASSERT_TRUE(combo);
-    EXPECT_EQ(combo->currentIndex(), 0); // Free: reset on image change
-    EXPECT_EQ(combo->count(), 7);        // Free | Custom | Current Image | This Screen | 1:1 | 4:3 | 16:9
-
-    // the hand-typed ratio's fields belong to Custom alone: hidden under
-    // every other preset, visible only while it is the chosen one — and
-    // they keep their own values instead of being seeded into confusion
-    auto *arInput = panel->findChild<QWidget *>(QStringLiteral("ARInputWidget"));
-    ASSERT_TRUE(arInput);
-    EXPECT_TRUE(!arInput->isVisible()) << "the custom-ratio fields leak into the Free preset";
-    combo->setCurrentIndex(1); // Custom
-    EXPECT_TRUE(arInput->isVisible()) << "choosing Custom did not reveal its fields";
-    combo->setCurrentIndex(4); // 1:1
-    EXPECT_TRUE(!arInput->isVisible()) << "the custom-ratio fields leak into a numeric preset";
-    combo->setCurrentIndex(0); // back to Free
-    EXPECT_EQ(combo->currentIndex(), 0);
-
-    auto *overlay = core.mainWindow()->findChild<CropOverlay *>();
-    ASSERT_TRUE(overlay);
-
-    // the keyboard's Apply is the in-memory crop and nothing else: the
-    // Enter lands on the tool signal, and no bare key reaches the
-    // disk-writing signal. (A REAL subset first: a whole-image selection
-    // is refused by design — cropping everything changes no pixels — so
-    // the boxes drive one row/column off.)
     auto *widthBox = panel->findChild<QSpinBox *>(QStringLiteral("width"));
     auto *heightBox = panel->findChild<QSpinBox *>(QStringLiteral("height"));
     ASSERT_TRUE(widthBox && heightBox);
-    EXPECT_TRUE(widthBox->maximum() > 1 && heightBox->maximum() > 1)
-        << "precondition broken: the fixture image is too small to crop";
-    const int originalWidth = widthBox->maximum();
-    const int originalHeight = heightBox->maximum();
-    widthBox->setValue(originalWidth - 1);
-    heightBox->setValue(originalHeight - 1);
-
-    QSignalSpy applied(panel, &CropPanel::crop);
-    QSignalSpy savedToDisk(panel, &CropPanel::cropAndSave);
-    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, coretest::scanCodeFor(QStringLiteral("Enter")),
-                    0u, 0u);
-    QApplication::sendEvent(overlay, &enter);
-    EXPECT_EQ(applied.count(), 1);     // the subset existed, and the answer fired
-    EXPECT_EQ(savedToDisk.count(), 0); // the bare key never writes
-
-    // Apply does not dismiss: the surface stays open and, once the
-    // applied crop settles into the viewer, the selection becomes the
-    // whole new image — re-cropping is dragging again, no key needed
-    EXPECT_TRUE(core.mainWindow()->crop()->isActive());
-    // the crop computes on the pool: the readout's bounds follow the image
-    // only once it lands (the value boxes were set by this test, so waiting
-    // on them proves nothing)
-    ASSERT_TRY_TRUE_TIMEOUT(widthBox->maximum() == originalWidth - 1 && heightBox->maximum() == originalHeight - 1,
-                            10000);
-    EXPECT_TRY_EQ_TIMEOUT(widthBox->value(), originalWidth - 1, 10000);
-    EXPECT_TRY_EQ_TIMEOUT(heightBox->value(), originalHeight - 1, 10000);
-    EXPECT_EQ(widthBox->maximum(), originalWidth - 1); // the readout tracks the new ground truth
-    EXPECT_EQ(heightBox->maximum(), originalHeight - 1);
-
-    // the save chord, pressed while a selection stands, commits the crop
-    // and writes — end to end, disk included, from the surface that
-    // never left
-    widthBox->setValue(widthBox->maximum() - 1);
-    heightBox->setValue(heightBox->maximum() - 1);
-
-    QSignalSpy applied2(panel, &CropPanel::crop);
-    QKeyEvent ctrlS(QEvent::KeyPress, Qt::Key_S, Qt::ControlModifier, coretest::scanCodeFor(QStringLiteral("S")), 0u,
-                    0u);
-    QApplication::sendEvent(overlay, &ctrlS);
-    EXPECT_EQ(applied2.count(), 1); // the chord commits the pending crop...
-    // Wait for the save before opening the replacement target on Windows.
+    const auto original = readTestFile(path);
+    overlay->selectAll();
+    widthBox->setValue(7);
+    heightBox->setValue(6);
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Return));
+    ASSERT_FALSE(window->crop()->isActive());
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
-    EXPECT_EQ(QImage(QDir(m_base).filePath("cropkeys.png")).size(),
-              QSize(originalWidth - 2, originalHeight - 2)); // ...and writes it
-    EXPECT_TRUE(core.mainWindow()->crop()->isActive())
-        << "the write went through the global save action, which does not own the surface — Esc is the only exit";
+    EXPECT_EQ(readTestFile(path), original);
+    ASSERT_TRUE(core.directoryModel()->cachedImage(path));
+    EXPECT_EQ(core.directoryModel()->cachedImage(path)->size(), QSize(7, 6));
+
+    window->crop()->toggle();
+    ASSERT_TRUE(window->crop()->isActive());
+    overlay->selectAll();
+    ASSERT_EQ(widthBox->value(), 7);
+    ASSERT_EQ(heightBox->value(), 6);
+    auto *prompt = window->findChild<SaveConfirmOverlay *>();
+    ASSERT_TRUE(prompt && !prompt->isEnabled());
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_S, Qt::ControlModifier));
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier));
+    ASSERT_TRUE(window->crop()->isActive());
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(readTestFile(path), original);
+    combo->setCurrentText(CropPanel::tr("Custom"));
+    auto *ratio = panel->findChild<QDoubleSpinBox *>("ARY");
+    ASSERT_TRUE(ratio);
+    ratio->setFocus();
+    ratio->selectAll();
+    QTest::keyClick(ratio, Qt::Key_2);
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Return));
+    ASSERT_FALSE(window->crop()->isActive());
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(core.directoryModel()->cachedImage(path)->size(), QSize(3, 6));
+    EXPECT_EQ(readTestFile(path), original);
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_S, Qt::ControlModifier));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(QImage(path).size(), QSize(3, 6));
+    EXPECT_FALSE(core.directoryModel()->documents().hasEdit(path));
 }
 
 // free zoom works mechanically on images that fit the viewport (small

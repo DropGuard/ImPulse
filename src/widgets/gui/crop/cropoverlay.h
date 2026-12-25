@@ -39,8 +39,8 @@ class CropOverlay : public FloatingWidget {
 
   signals:
     void selectionChanged(QRect);
+    void focusSelectionRequested();
     void escPressed();
-    // the keyboard's Apply: always the in-memory crop, never the save
     void cropApply();
 
   protected:
@@ -50,6 +50,7 @@ class CropOverlay : public FloatingWidget {
     void mouseReleaseEvent(QMouseEvent *event) override;
 
     bool event(QEvent *event) override;
+    bool focusNextPrevChild(bool next) override;
     void keyPressEvent(QKeyEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
 

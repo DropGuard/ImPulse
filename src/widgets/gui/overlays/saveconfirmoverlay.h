@@ -29,6 +29,6 @@ class SaveConfirmOverlay : public OverlayWidget {
     void readSettings();
 
   private:
+    QPushButton *answerButton(const QKeyEvent *event) const;
     Ui::SaveConfirmOverlay *m_ui;
-    bool m_saving = false;
 };

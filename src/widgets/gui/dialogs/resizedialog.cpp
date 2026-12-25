@@ -1,5 +1,6 @@
 #include "resizedialog.h"
 #include "ui_resizedialog.h"
+#include "shortcutbuilder.h"
 
 ResizeDialog::ResizeDialog(QSize initialSize, QWidget *parent)
     : QDialog(parent), m_ui(new Ui::ResizeDialog), m_lastEdited(0) {
@@ -164,13 +165,13 @@ void ResizeDialog::percentChanged(double newPercent) {
 }
 
 void ResizeDialog::keyPressEvent(QKeyEvent *event) {
-    if((event->key() == Qt::Key_Enter || event->key() == Qt::Key_Return)) {
+    const auto answer = dialogKey(event);
+    if(answer == DialogKey::Confirm)
         sizeSelect();
-    } else if(event->key() == Qt::Key_Escape) {
+    else if(answer == DialogKey::Cancel)
         reject();
-    } else {
+    else if(answer == DialogKey::Other)
         event->ignore();
-    }
 }
 
 void ResizeDialog::reset() {

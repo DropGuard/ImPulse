@@ -51,26 +51,9 @@ class TestEditSave : public ::testing::Test, protected HeadlessCore {
     }
 };
 
-// The no-extra-arguments instantiation of Core::edit_template is the one
-// flipH and flipV use, and gcov showed it had never been entered: the two
-// flips were the only image operations with no test at all. What is pinned
-// here is the `save` flag's contract, because that flag decides whether the
-// user's file gets written: from the folder view an edit saves immediately,
-// so it has to ask first; in document mode the edit stays in memory, asks
-// nothing and must leave the file untouched. The fixture is 16x8 with the
-// right half blue, so a horizontal flip is visible in pixels while the
-// size stays the same.
-// The edit contract is memory-only in every view. The folder view's
-// flush-immediately mode retired with the view-scoped keymap: a thumbnail
-// cannot show a transform's result, so writing behind an invisible
-// confirmation was a silent rewrite. Ctrl+S is the only path to the disk,
-// and this pin is the memory half — the pixels change, the disk does not.
 namespace coretest {
 
-// A scripted crop surface: the ICropSurface implementation without the
-// widget tree. The intent legs are real signals.
-class FakeCropSurface : public QObject, public ICropSurface {
-    Q_OBJECT
+class FakeCropSurface : public ICropSurface {
   public:
     int toggleCalls = 0;
     bool active = false;
@@ -81,9 +64,6 @@ class FakeCropSurface : public QObject, public ICropSurface {
     bool isActive() const override {
         return active;
     }
-  signals:
-    void cropRequested(QRect rect) override;
-    void cropAndSaveRequested(QRect rect) override;
 };
 
 } // namespace coretest
@@ -302,13 +282,7 @@ TEST_F(TestEditSave, saveAsOnAnUneditedAnimationCopiesTheFileByteForByte) {
     EXPECT_EQ(orig.readAll(), gif);
 }
 
-// requestSavePath and recoverEdits open a save dialog and a draft picker, and
-// the dialog host a headless Core owns has no window and no document widget
-// to hang them on. Both commands belong to a windowed Core only. The guard
-// used to read the window pointer; the edit controller cannot see the window,
-// so Core tells it at construction. This pins that a headless Core still
-// opens neither.
-TEST_F(TestEditSave, aHeadlessCoreOpensNeitherTheSaveDialogNorTheRecoveryPicker) {
+TEST_F(TestEditSave, aHeadlessCoreDoesNotOpenTheSaveDialog) {
     const QString img = QDir(m_alpha).filePath("a.png");
     writeImage(img);
     EXPECT_TRUE(core().loadPath(img));
@@ -317,12 +291,8 @@ TEST_F(TestEditSave, aHeadlessCoreOpensNeitherTheSaveDialogNorTheRecoveryPicker)
             return core().isSettled();
         },
         10000));
-    const int messages = m_overlays.messageCalls;
     const int errors = m_overlays.errorCalls;
     const int successes = m_overlays.successCalls;
-
-    core().editing().recoverEdits();
-    EXPECT_EQ(m_overlays.messageCalls, messages) << "a headless recover went on to its picker";
 
     core().editing().requestSavePath();
     EXPECT_EQ(m_overlays.errorCalls, errors) << "a headless save-as went on to its dialog";
@@ -594,14 +564,13 @@ TEST_F(TestEditSave, aRewriteBeforeTheEditRunsIsWhatTheEditApplies) {
 }
 
 // A held pool makes this a scheduling contract, not a large-image timing test.
-// An unedited save must hold navigation too, even with the edit prompt off.
+// An unedited save must hold navigation too, even without a prompt.
 TEST_F(TestEditSave, aSaveInFlightKeepsTheUiResponsiveAndDeniesNavigation) {
     const QString dir = uniqueDir("saveflight");
     const QString a = QDir(dir).filePath("a.png");
     const QString b = QDir(dir).filePath("b.png");
     coretest::writeRectImage(a);
     coretest::writeRectImage(b);
-    settings->setShowSaveOverlay(false);
 
     WorkerPool pool(1);
     Core::Deps deps = headlessDeps();
@@ -1340,5 +1309,3 @@ TEST_F(TestEditSave, exportingADetachedSnapshotPreservesANewerLiveEditOfTheSameP
     EXPECT_EQ(store.read(persisted.front().id).pixelColor(0, 0), QColor(Qt::green));
     EXPECT_FALSE(QFileInfo::exists(store.pathOf(oldId)));
 }
-
-#include "edit_save_tests.moc"

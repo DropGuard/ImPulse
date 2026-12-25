@@ -375,11 +375,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../gui/panels/croppanel/croppanel.ui" line="512"/>
-        <source>Crop &amp;&amp; Save</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <location filename="../../gui/panels/croppanel/croppanel.ui" line="527"/>
         <source>Cancel</source>
         <translation type="unfinished"></translation>
@@ -1805,11 +1800,6 @@
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="4354"/>
         <source>Dynamically unload items to save memory</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/settingsdialog.ui" line="4368"/>
-        <source>Show save overlay when editing images</source>
         <translation type="unfinished"></translation>
     </message>
     <message>

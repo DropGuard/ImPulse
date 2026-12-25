@@ -1,7 +1,6 @@
 #include "cropoverlay.h"
 
 #include "components/actionmanager/actionmanager.h"
-#include "gui/overlays/cropanswer.h"
 #include "gui/viewers/viewerwidget.h"
 
 // TODO: this is pretty old. Clean up
@@ -555,69 +554,37 @@ void CropOverlay::onSelectionOutsideChange(QRect selection) {
 }
 
 //------------------------------------------------------------------------------
-// The save chord is dual-purpose here: with a pending selection it commits
-// the crop and then saves, in that order — an order only this surface can
-// guarantee, so with a selection the chord is vetoed out of QShortcutMap and
-// sequenced by keyPressEvent below. Without a selection the chord rides the
-// map like everywhere else. The walk keys stay vetoed for the same reason
-// they are vetoed at every floating surface.
 bool CropOverlay::event(QEvent *event) {
     if(event->type() == QEvent::ShortcutOverride) {
-        auto *ke = static_cast<QKeyEvent *>(event);
-        const QKeySequence pressed(Qt::Key(ke->key()) | ke->modifiers());
-        bool saveChord = false;
-        for(const QString &token : actionManager->shortcutsForAction(QStringLiteral("save"))) {
-            // the projection's own token->sequence expansion: "Enter" claims
-            // both Returns. (const copy, so clazy's range-loop-detach stays
-            // quiet on the actionManager call's return value.)
-            const QList<QKeySequence> seqs = ActionManager::sequencesForToken(token);
-            for(const QKeySequence &seq : seqs)
-                saveChord |= pressed == seq;
-        }
-        if(actionManager->keyNamesSubjectChangingAction(ke) || (saveChord && hasSelection()))
+        auto *key = static_cast<QKeyEvent *>(event);
+        if(actionManager->panelOwnsKey(key)) {
             event->accept();
+            return true;
+        }
     }
     return FloatingWidget::event(event);
 }
 
+bool CropOverlay::focusNextPrevChild(bool next) {
+    // The viewer disables Tab traversal. Let an unbound Tab enter the
+    // side panel, where the form's tab order takes over.
+    if(!next)
+        return false;
+    emit focusSelectionRequested();
+    return true;
+}
+
 void CropOverlay::keyPressEvent(QKeyEvent *event) {
     event->accept();
-    // the save chords imply committing the pending crop: "save" while a
-    // selection stands means save it WITH the crop. The chord first applies
-    // the in-memory crop and then falls through below, so the global table
-    // still does the writing — the disk belongs to Ctrl+S / Ctrl+Shift+S,
-    // the tool just answers them.
-    if(hasSelection() && event->key() == Qt::Key_S && (event->modifiers() & Qt::ControlModifier)) {
-        emit cropApply();
-        // the chord's second half is deliberate sequencing, not a fall-through:
-        // the veto kept it out of QShortcutMap, so the writing happens here —
-        // processEvent resolves save or saveAs, whichever the user bound
-        actionManager->processEvent(event);
-        return;
-    }
-    if(const std::optional<CropAnswer> answer = cropAnswerForKey(event)) {
-        // Enter is the crop's own key, with or without a selection: with
-        // nothing selected there is nothing to apply, and the key is consumed
-        // — it must not resolve as folder view (its global binding) or trip
-        // the pending-work lock. Owned keys do not pass through.
-        if(*answer == CropAnswer::Apply && !hasSelection())
-            return;
-        if(*answer == CropAnswer::Apply) {
-            emit cropApply(); // the in-memory crop only; the save is Ctrl+S's job
-            return;
-        }
+    const auto answer = dialogKey(event);
+    if(answer == DialogKey::Cancel) {
         clearSelection();
         emit escPressed();
-        return;
-    }
-    if(event->matches(QKeySequence::SelectAll)) {
+    } else if(answer == DialogKey::Confirm && hasSelection()) {
+        emit cropApply();
+    } else if(event->matches(QKeySequence::SelectAll)) {
         selectAll();
-    } else if(actionManager->keyNamesSubjectChangingAction(event)) {
-        // a different image clears the selection (onImageChanged), so yielding
-        // the walk here would discard the crop the user is framing. Consumed.
     }
-    // everything else was either fired by QShortcutMap before delivery or is
-    // consumed above — the manual funnel has no keyboard jurisdiction here
 }
 
 //------------------------------------------------------------------------------

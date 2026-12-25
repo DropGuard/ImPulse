@@ -164,34 +164,24 @@ bool CopyOverlay::event(QEvent *event) {
         auto *ke = static_cast<QKeyEvent *>(event);
         const bool digit = ke->key() >= Qt::Key_1 && ke->key() <= Qt::Key_9 &&
                            (ke->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier;
-        if(actionManager->keyNamesSubjectChangingAction(ke) || digit)
+        if(actionManager->panelOwnsKey(ke) || digit) {
             event->accept();
+            return true;
+        }
     }
     return OverlayWidget::event(event);
 }
 
 void CopyOverlay::keyPressEvent(QKeyEvent *event) {
     event->accept();
-    // the surface owns Esc: dismiss without copying — never forward it to the
-    // action system, where "Esc" maps to closeFullScreenOrExit (app exit)
-    if(event->key() == Qt::Key_Escape) {
+    const auto answer = dialogKey(event);
+    if(answer == DialogKey::Cancel)
         hide();
+    if(answer != DialogKey::Other)
         return;
-    }
-    // a bare Enter is no answer here — the digits are the answers, and
-    // yielding Enter would toggle the folder view behind the menu
-    if(event->key() == Qt::Key_Enter || event->key() == Qt::Key_Return)
-        return;
-    QString key = actionManager->keyForNativeScancode(event->nativeScanCode());
-    if(m_shortcuts.contains(key)) {
+    const QString key = actionManager->keyForNativeScancode(event->nativeScanCode());
+    if(m_shortcuts.contains(key))
         requestFileOperation(m_pathWidgets.at(m_shortcuts[key])->directory());
-        return;
-    }
-    // the menu names a target for a specific file: walking to another image
-    // while it is open would leave the user unable to say which file they are
-    // copying. Those keys are consumed, not yielded; zoom/fullscreen still are.
-    if(actionManager->keyNamesSubjectChangingAction(event))
-        return; // the walk was vetoed back here — consumed, same as the answer keys
 }
 
 // Clicking outside the menu is the same answer as Esc: dismiss without

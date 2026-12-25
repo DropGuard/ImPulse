@@ -21,8 +21,6 @@ class DialogHost : public QObject {
 
     void showOpenDialog(const QString &path);
     QString getSaveFileName(const QString &filePath);
-    int chooseEditDraft(const QStringList &labels);
-    QString getRecoveryFileName(const QString &suggested);
     void showResizeDialog(QSize initialSize);
     void showSettings();
     void showScriptSettings();

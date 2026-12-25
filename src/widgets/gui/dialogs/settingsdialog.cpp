@@ -66,7 +66,6 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent), m_ui(new Ui::
         {m_ui->showInfoBarWindowed, &Settings::infoBarWindowed, &Settings::setInfoBarWindowed},
         {m_ui->showExtendedInfoTitle, &Settings::windowTitleExtendedInfo, &Settings::setWindowTitleExtendedInfo},
         {m_ui->cursorAutohideCheckBox, &Settings::cursorAutohide, &Settings::setCursorAutohide},
-        {m_ui->saveOverlayCheckBox, &Settings::showSaveOverlay, &Settings::setShowSaveOverlay},
         {m_ui->unloadThumbsCheckBox, &Settings::unloadThumbs, &Settings::setUnloadThumbs},
         {m_ui->animatedJxlCheckBox, &Settings::jxlAnimation, &Settings::setJxlAnimation},
         {m_ui->autoResizeWindowCheckBox, &Settings::autoResizeWindow, &Settings::setAutoResizeWindow},
@@ -306,7 +305,6 @@ void SettingsDialog::readSettings() {
         m_ui->focus1to1Cursor->setChecked(true);
     m_ui->slideshowIntervalSpinBox->setValue(settings->slideshowInterval());
     m_ui->imageScrollingComboBox->setCurrentIndex(settings->imageScrolling());
-    m_ui->saveOverlayCheckBox->setChecked(settings->showSaveOverlay());
     m_ui->unloadThumbsCheckBox->setChecked(settings->unloadThumbs());
     if(settings->thumbPanelStyle() == TH_PANEL_SIMPLE)
         m_ui->thumbStyleSimple->setChecked(true);
@@ -455,7 +453,6 @@ void SettingsDialog::saveSettings() {
     settings->setQuickCopyDirectory(m_ui->quickCopyLineEdit->text());
     settings->setScalingFilter(static_cast<ScalingFilter>(m_ui->scalingQualityComboBox->currentData().toInt()));
     settings->setImageScrolling(static_cast<ImageScrolling>(m_ui->imageScrollingComboBox->currentIndex()));
-    settings->setShowSaveOverlay(m_ui->saveOverlayCheckBox->isChecked());
     settings->setUnloadThumbs(m_ui->unloadThumbsCheckBox->isChecked());
     if(m_ui->thumbStyleSimple->isChecked())
         settings->setThumbPanelStyle(TH_PANEL_SIMPLE);

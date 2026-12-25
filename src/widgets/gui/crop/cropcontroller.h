@@ -33,20 +33,8 @@ class CropController : public QObject, public ICropSurface {
     void setupCropPanel();
 
   signals:
-    // the ICropSurface intent legs, realized as signals (the interface
-    // declares them as plain methods; this is the override that makes the
-    // realization). Both rects are in IMAGE pixel coordinates — the frame the
-    // editor applies ImageLib::cropped against; the surface owns the
-    // scene/device conversions and hands the editor pure geometry.
-    void cropRequested(QRect rect) override;
-    void cropAndSaveRequested(QRect rect) override;
-
-  private slots:
-    // arms cropJustApplied, then relays: the panel-data nudge that follows
-    // the edit settling answers it by making the selection the whole new
-    // image — the surface never closes on Apply, so re-cropping is dragging
-    // again and Esc keeps meaning exactly one thing: leave.
-    void onPanelCrop(QRect rect);
+    void cropRequested(QRect rect);
+    void activeChanged(bool active);
 
   private:
     MW *m_window;
@@ -58,6 +46,5 @@ class CropController : public QObject, public ICropSurface {
     DocumentWidget *m_docWidget;
     CropPanel *m_cropPanel = nullptr;
     CropOverlay *m_cropOverlay = nullptr;
-    ActiveSidePanel m_activeSidePanel;
-    bool m_cropJustApplied = false;
+    bool m_active = false;
 };

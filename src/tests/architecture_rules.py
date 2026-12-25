@@ -347,7 +347,7 @@ ALLOWED_KEY_DOORS = {
     'widgets/gui/folderview/treeviewcustom.cpp',     # widget-standard tree navigation
     'widgets/gui/folderview/fvoptionspopup.cpp',     # Esc-only popup
     'widgets/gui/crop/croppanel.cpp',    # modal editing surface: crop workflow keys
-    'widgets/gui/crop/cropoverlay.cpp',          # crop workflow keys; save chords commit the pending crop
+    'widgets/gui/crop/cropoverlay.cpp',          # crop workflow keys
     'widgets/gui/overlays/renameoverlay.cpp',        # modal input with a curated passthrough
     'widgets/gui/overlays/copyoverlay.cpp',          # modal surface with its own per-destination hotkeys
     'widgets/gui/overlays/saveconfirmoverlay.cpp',   # modal prompt: its three answers + Esc, rest to the action system
@@ -368,7 +368,8 @@ for path, rel in sources():
 ALLOWED_OVERRIDE_DOORS = {
     'widgets/gui/overlays/saveconfirmoverlay.cpp',   # the walk/view/exit keys are the prompt's to consume
     'widgets/gui/overlays/copyoverlay.cpp',          # digits 1-9 are its per-destination hotkeys
-    'widgets/gui/crop/cropoverlay.cpp',              # the save chord commits the pending crop first
+    'widgets/gui/crop/cropoverlay.cpp',              # protect the selection from navigation and exit
+    'widgets/gui/crop/croppanel.cpp',                # Enter/Esc belong to crop even with focus in the side panel
     'widgets/gui/customwidgets/spinboxinputfix.cpp', # the spin box owns its editing keys (arrows included)
     'widgets/gui/contextmenu.cpp',                   # popup: owns its keyboard outright
     'widgets/gui/folderview/fvoptionspopup.cpp',     # popup: owns its keyboard outright

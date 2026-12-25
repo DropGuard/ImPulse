@@ -123,7 +123,7 @@ TEST_F(TestShortcutRegistry, documentEditRequirementsGuardEveryEntry) {
     actionManager->setDocumentEditGuard(&context, [&] {
         return allowed;
     });
-    for(const char *name : {"resize", "rotateRight", "rotateLeft", "crop", "flipH", "flipV"}) {
+    for(const char *name : {"resize", "rotateRight", "rotateLeft", "crop", "flipH", "flipV", "undoEdit"}) {
         SCOPED_TRACE(name);
         QObject receiver;
         int delivered = 0;
@@ -182,22 +182,16 @@ TEST_F(TestShortcutRegistry, documentEditGuardNeverCallsADestroyedOwner) {
     EXPECT_EQ(refused.count(), 2);
 }
 
-// Save/discard/print act on a selection as well, and recovery is global.
-// Their availability must not accidentally follow the edit verbs' category
-// or their default shortcut scope.
-TEST_F(TestShortcutRegistry, selectionAndRecoveryActionsNeedNoDocumentEditPermission) {
+TEST_F(TestShortcutRegistry, printingNeedsNoDocumentEditPermission) {
     actionManager->setDocumentEditGuard(nullptr, {});
-    for(const char *name : {"save", "saveAs", "discardEdits", "print", "recoverEdits"}) {
-        SCOPED_TRACE(name);
-        QObject receiver;
-        int delivered = 0;
-        actionManager->connectAction(QString::fromLatin1(name), &receiver, [&] {
-            ++delivered;
-        });
-        EXPECT_TRUE(actionManager->invokeAction(QString::fromLatin1(name)));
-        actionManager->action(QString::fromLatin1(name))->trigger();
-        EXPECT_EQ(delivered, 2);
-    }
+    QObject receiver;
+    int delivered = 0;
+    actionManager->connectAction("print", &receiver, [&] {
+        ++delivered;
+    });
+    EXPECT_TRUE(actionManager->invokeAction("print"));
+    actionManager->action("print")->trigger();
+    EXPECT_EQ(delivered, 2);
 }
 
 // The projection: every keyboard token in the global table must appear on
@@ -391,7 +385,7 @@ TEST_F(TestShortcutRegistry, globalClaimsRideTheSameWalkAndTheQuestionCannotWrit
 }
 
 // The context menu prints a binding hint per item, and it reads the
-// action through shortcutForAction. When 7b20e6e6 moved save/crop/the
+// action through shortcutForAction. When 7b20e6e6 moved crop/the
 // edit verbs/setWallpaper into the document table, this reader kept
 // reading only the global one — every document-view menu item that had
 // a chord lost its hint, silently, because nothing asserted the hint.
@@ -399,8 +393,8 @@ TEST_F(TestShortcutRegistry, globalClaimsRideTheSameWalkAndTheQuestionCannotWrit
 // the right answer for it.
 TEST_F(TestShortcutRegistry, contextMenuHintsReadTheDocumentTable) {
     // commands the view split moved out of the global table
-    for(const QString &action : {QStringLiteral("save"), QStringLiteral("crop"), QStringLiteral("setWallpaper"),
-                                 QStringLiteral("rotateLeft"), QStringLiteral("fitWindow")}) {
+    for(const QString &action : {QStringLiteral("crop"), QStringLiteral("setWallpaper"), QStringLiteral("rotateLeft"),
+                                 QStringLiteral("fitWindow")}) {
         EXPECT_TRUE(!actionManager->tableForPublic(Scope::Global).values().contains(action))
             << qPrintable(QStringLiteral("expected no global binding for ") + action +
                           " — this action is documented as document-scope only");
@@ -409,7 +403,6 @@ TEST_F(TestShortcutRegistry, contextMenuHintsReadTheDocumentTable) {
     }
     // and the answer is the document table's own token, not a stale one
     EXPECT_EQ(actionManager->shortcutForAction(QStringLiteral("setWallpaper")), QStringLiteral("W"));
-    EXPECT_EQ(actionManager->shortcutForAction(QStringLiteral("save")), QStringLiteral("Ctrl+S"));
     // a global-table action still answers from there
     EXPECT_EQ(actionManager->shortcutForAction(QStringLiteral("openSettings")), QStringLiteral("P"));
 }
@@ -491,7 +484,7 @@ TEST_F(TestShortcutRegistry, protectedActionsAskBeforeRebinding) {
     for(const char *name : {"moveToTrash", "removeFile", "exit", "closeFullScreenOrExit"})
         EXPECT_EQ(ActionTable::policyFor(QString::fromLatin1(name)), ActionDesc::Policy::System);
     // everything else is free
-    for(const char *name : {"nextImage", "zoomIn", "fitWindow", "save", "quickCopy"})
+    for(const char *name : {"nextImage", "zoomIn", "fitWindow", "undoEdit", "quickCopy"})
         EXPECT_EQ(ActionTable::policyFor(QString::fromLatin1(name)), ActionDesc::Policy::User);
     // an unknown name (a script, a stale row) is not protected
     EXPECT_EQ(ActionTable::policyFor(QStringLiteral("s:myscript")), ActionDesc::Policy::User);

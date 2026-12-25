@@ -208,10 +208,6 @@ TEST_F(TestSettingsTable, outOfRangeSettingsResolveThroughTheirAccessors) {
          [] {
              return double(settings->scalingFilter());
          }},
-        {&K_DefaultCropAction,
-         [] {
-             return double(settings->defaultCropAction());
-         }},
         {&K_DefaultViewMode,
          [] {
              return double(settings->defaultViewMode());

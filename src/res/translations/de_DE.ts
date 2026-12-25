@@ -220,12 +220,6 @@
         <translation>Zuschneiden</translation>
     </message>
     <message>
-        <location filename="../../gui/panels/croppanel/croppanel.ui" line="512"/>
-        <source>Crop &amp;&amp; Save</source>
-        <translatorcomment>given how large the German words are, saving two chars by not using &quot;und&quot; seemed weird</translatorcomment>
-        <translation>Zuschneiden und Speichern</translation>
-    </message>
-    <message>
         <location filename="../../gui/panels/croppanel/croppanel.ui" line="527"/>
         <source>Cancel</source>
         <translation>Abbruch</translation>
@@ -1774,11 +1768,6 @@
         <location filename="../../gui/dialogs/settingsdialog.ui" line="4354"/>
         <source>Dynamically unload items to save memory</source>
         <translation>Entlade Elemente dynamisch um RAM zu sparen</translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/settingsdialog.ui" line="4368"/>
-        <source>Show save overlay when editing images</source>
-        <translation>Zeige Speicheroverlay beim Bearbeiten</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="4383"/>

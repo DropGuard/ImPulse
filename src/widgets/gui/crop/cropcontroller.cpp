@@ -11,7 +11,7 @@
 CropController::CropController(MW *windowArg, const State *stateArg, ViewerWidget *viewerArg, SidePanel *sidePanelArg,
                                DocumentWidget *docWidgetArg)
     : QObject(windowArg), m_window(windowArg), m_state(stateArg), m_viewer(viewerArg), m_sidePanel(sidePanelArg),
-      m_docWidget(docWidgetArg), m_activeSidePanel(SIDEPANEL_NONE) {
+      m_docWidget(docWidgetArg) {
 }
 
 void CropController::setupCropPanel() {
@@ -20,17 +20,8 @@ void CropController::setupCropPanel() {
     m_cropOverlay = new CropOverlay(m_viewer);
     m_cropPanel = new CropPanel(m_cropOverlay, m_window);
     connect(m_cropPanel, &CropPanel::cancel, this, &CropController::hideCropPanel);
-    // Apply does NOT close the surface: the applied crop settles into the
-    // viewer, the selection becomes the whole new image, and the user is
-    // still inside — re-cropping is dragging again. Esc is the only exit.
-    connect(m_cropPanel, &CropPanel::crop, this, &CropController::onPanelCrop);
-    connect(m_cropPanel, &CropPanel::cropAndSave, this, &CropController::hideCropPanel);
-    connect(m_cropPanel, &CropPanel::cropAndSave, this, &CropController::cropAndSaveRequested);
-}
-
-void CropController::onPanelCrop(QRect rect) {
-    m_cropJustApplied = true;
-    emit cropRequested(rect);
+    connect(m_cropPanel, &CropPanel::crop, this, &CropController::hideCropPanel);
+    connect(m_cropPanel, &CropPanel::crop, this, &CropController::cropRequested);
 }
 
 void CropController::showCropPanel() {
@@ -43,16 +34,17 @@ void CropController::showCropPanel() {
     if(!m_cropPanel)
         setupCropPanel();
 
-    if(m_activeSidePanel != SIDEPANEL_CROP) {
+    if(!isActive()) {
+        m_active = true;
+        emit activeChanged(true);
         m_docWidget->hideFloatingPanel();
         m_sidePanel->setWidget(m_cropPanel);
         m_sidePanel->show();
         m_cropOverlay->show();
-        // keyboard focus defines the input context: with the overlay focused,
-        // its own Esc/Enter keys work instead of falling through to the
-        // ActionManager (where Esc would exit fullscreen / quit)
+        // The overlay is inside the document shortcut scope. The side
+        // panel's editors take focus only on explicit input.
         m_cropOverlay->setFocus();
-        m_activeSidePanel = SIDEPANEL_CROP;
+
         // the user's zoom is the frame they picked — it stays. updateCropPanelData
         // pushes the viewer's geometry (scale, draw rect, real size) into the
         // overlay, and while cropping the zoom/scroll relays are physically
@@ -65,39 +57,37 @@ void CropController::showCropPanel() {
 }
 
 bool CropController::isActive() const {
-    return m_activeSidePanel == SIDEPANEL_CROP;
+    return m_active;
 }
 
 void CropController::toggle() {
-    if(m_activeSidePanel != SIDEPANEL_CROP)
+    if(!isActive())
         showCropPanel();
     else
         hideCropPanel();
 }
 
 void CropController::hideCropPanel() {
+    if(!isActive())
+        return;
+    const auto *focus = m_window->focusWidget();
+    const bool restoreViewer = focus == m_cropOverlay || m_cropPanel->isAncestorOf(focus);
+    // Hiding a focused editor can immediately transfer focus to the viewer.
+    // Restore the draft prompt before that transfer.
+    m_active = false;
+    emit activeChanged(false);
     m_sidePanel->hide();
-    if(m_activeSidePanel == SIDEPANEL_CROP) {
-        m_cropOverlay->hide();
-        m_viewer->setCanvasInputPolicy(CanvasInputPolicy::All);
-    }
-    m_activeSidePanel = SIDEPANEL_NONE;
+    m_cropOverlay->hide();
+    m_viewer->setCanvasInputPolicy(CanvasInputPolicy::All);
+    if(restoreViewer)
+        m_viewer->setFocus();
 }
 
 void CropController::updateCropPanelData() {
-    if(m_cropPanel && m_activeSidePanel == SIDEPANEL_CROP) {
+    if(isActive()) {
         // the overlay pulls its geometry from the viewer itself; the panel's
         // size readout is a label, so it still gets pushed
         m_cropPanel->setImageRealSize(m_viewer->sourceSize());
-        if(m_cropJustApplied) {
-            // the applied crop just settled into the viewer: the selection
-            // becomes the whole new image — visually clean (the tint is
-            // fully subtracted), and the next drag starts from "here is
-            // everything you have now"
-            m_cropJustApplied = false;
-            m_cropOverlay->selectAll();
-        } else {
-            m_cropOverlay->onImageChanged();
-        }
+        m_cropOverlay->onImageChanged();
     }
 }

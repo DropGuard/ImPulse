@@ -1,6 +1,7 @@
 #include "gui/overlayhost.h"
 
 #include "gui/mainwindow.h"
+#include "gui/crop/cropcontroller.h"
 #include "gui/overlays/controlsoverlay.h"
 #include "gui/overlays/copyoverlay.h"
 #include "gui/overlays/renameoverlay.h"
@@ -33,6 +34,8 @@ void OverlayHost::setupSaveOverlay() {
     // edit (Core shows it from isEdited()), and that state is already the
     // lock's condition. Registering it would answer the same question twice.
     m_saveOverlay = new SaveConfirmOverlay(m_viewer);
+    m_saveOverlay->setDisabled(m_container->crop()->isActive());
+    connect(m_container->crop(), &CropController::activeChanged, m_saveOverlay, &QWidget::setDisabled);
     connect(m_saveOverlay, &SaveConfirmOverlay::saveClicked, this, &OverlayHost::saveRequested);
     connect(m_saveOverlay, &SaveConfirmOverlay::saveAsClicked, this, &OverlayHost::saveAsClicked);
     connect(m_saveOverlay, &SaveConfirmOverlay::discardClicked, this, &OverlayHost::discardEditsRequested);
@@ -93,10 +96,8 @@ void OverlayHost::setSaving(bool saving) {
 }
 
 void OverlayHost::updateSaveOverlay() {
-    // Saving is a persistent state projection, independent of the optional
-    // edit prompt. Image refreshes can change the prompt requested for after
-    // completion, but cannot dismiss or reset the in-flight indication.
-    const bool visible = m_saving || (m_saveOverlayRequested && settings->showSaveOverlay());
+    // An image refresh cannot dismiss an in-flight save.
+    const bool visible = m_saving || m_saveOverlayRequested;
     if(!m_saveOverlay && !visible)
         return;
     if(!m_saveOverlay)
@@ -104,7 +105,8 @@ void OverlayHost::updateSaveOverlay() {
     m_saveOverlay->setSaving(m_saving);
     if(visible) {
         m_saveOverlay->show();
-        m_saveOverlay->setFocus();
+        if(!m_container->crop()->isActive())
+            m_saveOverlay->setFocus();
     } else {
         m_saveOverlay->hide();
     }

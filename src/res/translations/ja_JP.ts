@@ -230,11 +230,6 @@
         <translation>切り抜き</translation>
     </message>
     <message>
-        <location filename="../../gui/panels/croppanel/croppanel.ui" line="512"/>
-        <source>Crop &amp;&amp; Save</source>
-        <translation>切り抜きと保存</translation>
-    </message>
-    <message>
         <location filename="../../gui/panels/croppanel/croppanel.ui" line="527"/>
         <source>Cancel</source>
         <translation>キャンセル</translation>
@@ -1764,11 +1759,6 @@
         <location filename="../../gui/dialogs/settingsdialog.ui" line="4354"/>
         <source>Dynamically unload items to save memory</source>
         <translation>メモリを節約するために動的にアイテムをアンロードする</translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/settingsdialog.ui" line="4368"/>
-        <source>Show save overlay when editing images</source>
-        <translation>画像編集中に保存オーバーレイを表示</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="4383"/>

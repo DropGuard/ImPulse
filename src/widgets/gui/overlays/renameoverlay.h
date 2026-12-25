@@ -47,7 +47,5 @@ class RenameOverlay : public OverlayWidget, public IPendingSurface {
     Ui::RenameOverlay *m_ui;
     bool m_backdrop = false;
     QString m_origName;
-    QList<QString> m_keyFilter;
-    QList<QKeySequence> m_keyFilterSequences;
     void selectName();
 };

@@ -285,7 +285,6 @@ TEST_F(TestGuiWidgets, pendingRegistryHoldsOnlyTypedButUnsubmittedInput) {
 
     // the save prompt: visible, but NOT a pending surface — it reports an
     // edit the state leg already covers
-    settings->setShowSaveOverlay(true);
     overlays->showSaveOverlay();
     auto *saveOverlay = core.mainWindow()->findChild<SaveConfirmOverlay *>();
     ASSERT_TRUE(saveOverlay && saveOverlay->isVisible());

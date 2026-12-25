@@ -655,11 +655,9 @@ QString ActionManager::actionForToken(const QString &token) const {
     return m_shortcuts.value(token);
 }
 
-bool ActionManager::keyNamesSubjectChangingAction(const QKeyEvent *overrideEvent) const {
-    const QKeySequence seq(Qt::Key(overrideEvent->key()) | overrideEvent->modifiers());
-    if(seq.count() == 0)
-        return false;
-    return isSubjectChangingAction(actionForKeySequence(seq));
+bool ActionManager::panelOwnsKey(const QKeyEvent *event) const {
+    return dialogKey(event) != DialogKey::Other ||
+           isSubjectChangingAction(actionForKeySequence(QKeySequence(event->keyCombination())));
 }
 
 // The first token bound to this action in a table the surface can be showing

@@ -6,6 +6,17 @@
 #include <QDebug>
 #include "utils/inputmap.h"
 
+// Panels own both forms of Return and Escape, including modified chords.
+// Only the bare keys confirm or cancel. Qt marks keypad Enter as modified.
+enum class DialogKey {
+    Other,
+    Confirm,
+    Cancel,
+    Modified
+};
+DialogKey dialogKey(const QKeyEvent *event);
+QKeyCombination normalizedKey(QKeyCombination key);
+
 class ShortcutBuilder {
   public:
     static QString fromEvent(QInputEvent *event);

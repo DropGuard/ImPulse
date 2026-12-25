@@ -2,7 +2,7 @@
 
 // Core's editing, as an object: the in-memory transforms (rotate, flip,
 // resize, crop), the crop panel toggle, the save contract that commits an
-// edit, discard, and edit recovery. See the .cpp header for what it owns and
+// edit, undo and discard. See the .cpp header for what it owns and
 // what it only borrows.
 
 #include <QObject>
@@ -32,8 +32,7 @@ class EditController : public QObject {
     // Every seam is borrowed; crop is optional (null headless without a crop
     // fake). overlays is replaceable after construction (Core::setOverlayHost),
     // so it has a setter Core forwards to. `windowed` says whether Core built
-    // a window: the save-as dialog and the recovery picker exist only there,
-    // and the dialog host a headless Core owns has nothing to parent them to.
+    // a window: only a window can parent the save-as dialog.
     // It is fixed for Core's lifetime, so it is a value, not a query.
     EditController(const State &state, const SelectionQuery &selection, NavigationController &nav,
                    INavigationHost *host, DialogHost *dialogs, IOverlayHost *overlays, ICropSurface *crop,
@@ -51,29 +50,23 @@ class EditController : public QObject {
     void flipV();
     void resize(QSize size);
     void crop(QRect rect);
-    void cropAndSave(QRect rect);
     void toggleCropPanel();
     void showResizeDialog();
     void discardEdits();
     void saveCurrentFile();
     void saveCurrentFileAs(const QString &destPath);
     void requestSavePath();
-    void recoverEdits();
     void undoEdit();
 
   private:
     void rotateByDegrees(int degrees);
-    // runs `command` once the file's queued edits have landed
-    void afterEdits(const QString &path, std::function<void()> command);
-    void askSavePath(const QString &path);
+    std::function<void()> guardCommand(const QString &path, std::function<void()> command);
     void onEditFailed();
-    void saveFile(const QString &filePath, const QString &newPath, bool showSuccess = true);
+    void saveFile(const QString &filePath, const QString &newPath);
     void finishSave(const QPointer<EditController> &self, NavigationController::PresentationStamp stamp,
-                    QString selection, const QString &filePath, const QString &newPath, bool showSuccess,
+                    QString selection, const QString &filePath, const QString &newPath,
                     DocumentOperations::SaveResult result);
-    template <typename... Args>
-    void edit_template(const std::function<std::unique_ptr<const QImage>(std::shared_ptr<const QImage>, Args...)> &func,
-                       Args &&...as);
+    void applyEdit(DocumentOperations::EditTransform transform);
 
     const State &m_state;
     const SelectionQuery &m_selection;

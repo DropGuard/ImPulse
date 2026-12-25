@@ -2,7 +2,7 @@
 
 A Qt6 image viewer for Linux and Windows, modernizing
 [qimgv](https://github.com/easymodo/qimgv) with a Rust directory engine,
-asynchronous image loading and recoverable edit drafts.
+asynchronous image loading and step-by-step undo.
 GPL-3.0 · v0.1.0
 
 ![ImPulse document view](docs/images/document.png)
@@ -12,15 +12,15 @@ GPL-3.0 · v0.1.0
 - Browse images with the keyboard, thumbnail strip or folder grid; use the
   directory tree to move between folders.
 - Fit, zoom, crop, resize, rotate and flip still images. Edits remain drafts
-  until you explicitly save; retained drafts can be recovered.
+  until you save or discard them. Ctrl+Z undoes one edit at a time.
 - View animations and, with the optional mpv player, videos. Available image
   formats depend on the plugins included in your installation.
 - Customize shortcuts by view and run external scripts.
 
 Open a file or folder, then use Left/Right to browse. Enter opens the folder
 view; Enter on a selected thumbnail returns to the image. F11 toggles fullscreen,
-P opens Preferences, and Ctrl+S saves edits. See the
-[usage guide and keyboard reference](docs/USAGE.md) for editing, recovery,
+P opens Preferences, and Ctrl+S saves from **Unsaved edits**. See the
+[usage guide and keyboard reference](docs/USAGE.md) for editing, drafts,
 file operations and format details.
 
 ![ImPulse folder view](docs/images/folder.png)

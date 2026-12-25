@@ -435,9 +435,12 @@ TEST_F(TestShortcutDelivery, inspectArmingHandsTheKeyOverWithoutRebuilding) {
 // The hand-over is per TOKEN, not per set: arming inspect must take ONLY
 // the keys inspect claims, leaving every other document key live. A
 // set-wide "disable document while armed" would pass a Left-only test and
-// still break Ctrl+S, Space, and the rest — so this drives a key inspect
+// still break Space and the rest — so this drives a key inspect
 // does not touch.
 TEST_F(TestShortcutDelivery, inspectArmingKeepsUnclaimedDocumentKeysLive) {
+    const QString first = QDir(m_alpha).filePath("a.png");
+    const QString second = QDir(m_alpha).filePath("b.png");
+    writeImage(second);
     Core core;
     EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
     EXPECT_TRUE(QTest::qWaitFor(
@@ -451,9 +454,8 @@ TEST_F(TestShortcutDelivery, inspectArmingKeepsUnclaimedDocumentKeysLive) {
     mw->activateWindow();
     EXPECT_TRUE(QTest::qWaitForWindowActive(mw));
 
-    QSignalSpy save(actionManager->action("save"), &QAction::triggered);
     QSignalSpy fullscreen(actionManager->action("toggleFullscreen"), &QAction::triggered);
-    EXPECT_TRUE(save.isValid() && fullscreen.isValid());
+    EXPECT_TRUE(fullscreen.isValid());
 
     mw->fitOriginal();
     EXPECT_TRUE(QTest::qWaitFor(
@@ -469,14 +471,13 @@ TEST_F(TestShortcutDelivery, inspectArmingKeepsUnclaimedDocumentKeysLive) {
         },
         5000));
 
-    // Ctrl+S and F are not inspect claims: they stay live while armed
-    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_S, Qt::ControlModifier));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return save.count() == 1;
-        },
-        5000));
-    EXPECT_EQ(save.count(), 1);
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_PageDown));
+    ASSERT_TRY_TRUE_TIMEOUT(core.currentFilePath() == second && core.isSettled(), 10000);
+    // Rebuild the keymap without leaving original size.
+    actionManager->insertShortcut(Scope::Document, "F7", "prevImage");
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F7));
+    ASSERT_TRY_TRUE_TIMEOUT(core.currentFilePath() == first && core.isSettled(), 10000);
+
     ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F));
     EXPECT_TRUE(QTest::qWaitFor(
         [&] {

@@ -1,4 +1,21 @@
 #include "shortcutbuilder.h"
+#include <QKeySequence>
+
+QKeyCombination normalizedKey(QKeyCombination key) {
+    const auto logical = key.key() == Qt::Key_Return ? Qt::Key_Enter : key.key();
+    if(logical == Qt::Key_Enter || logical == Qt::Key_Escape)
+        return QKeyCombination{key.keyboardModifiers() & ~Qt::KeypadModifier, logical};
+    return key;
+}
+
+DialogKey dialogKey(const QKeyEvent *event) {
+    const auto key = normalizedKey(event->keyCombination());
+    if(key.key() != Qt::Key_Enter && key.key() != Qt::Key_Escape)
+        return DialogKey::Other;
+    if(key.keyboardModifiers() != Qt::NoModifier)
+        return DialogKey::Modified;
+    return key.key() == Qt::Key_Enter ? DialogKey::Confirm : DialogKey::Cancel;
+}
 
 QString ShortcutBuilder::fromEvent(QInputEvent *event) {
     QKeyEvent *keyEvent = dynamic_cast<QKeyEvent *>(event);
@@ -63,6 +80,8 @@ QString ShortcutBuilder::processMouseEvent(QMouseEvent *event) {
 QString ShortcutBuilder::processKeyEvent(QKeyEvent *event) {
     if(event->type() != QEvent::KeyPress || isModifier(Qt::Key(event->key())))
         return "";
+    if(dialogKey(event) != DialogKey::Other)
+        return QKeySequence(normalizedKey(event->keyCombination())).toString(QKeySequence::PortableText);
 #if defined(__linux__) || defined(__FreeBSD__) || defined(_WIN32)
     return fromEventNativeScanCode(event);
 #else
@@ -133,12 +152,6 @@ QString ShortcutBuilder::fromEventText(QKeyEvent *event) {
     if(!sequence.isEmpty()) {
         // remove "Key_" at the beginning
         sequence.remove(0, 4);
-        // rename some keys to match the ones from inputmap
-        // just a bandaid
-        if(sequence == "Return")
-            sequence = "Enter";
-        else if(sequence == "Escape")
-            sequence = "Esc";
     } else {
         // got an unknown key (usually something from non-eng layout)
         // use it's text value instead

@@ -149,7 +149,6 @@ inline constexpr SettingDesc K_InfoBarWindowed = Bool("infoBarWindowed", false);
 inline constexpr SettingDesc K_WindowTitleExtendedInfo = Bool("windowTitleExtendedInfo", true);
 inline constexpr SettingDesc K_CursorAutohide = Bool("cursorAutohiding", true);
 inline constexpr SettingDesc K_FirstRun = Bool("firstRun", true);
-inline constexpr SettingDesc K_ShowSaveOverlay = Bool("showSaveOverlay", true);
 inline constexpr SettingDesc K_ConfirmTrash = Bool("confirmTrash", true);
 inline constexpr SettingDesc K_UnloadThumbs = Bool("unloadThumbs", true);
 inline constexpr SettingDesc K_JxlAnimation = Bool("jxlAnimation", false);
@@ -164,7 +163,6 @@ inline constexpr SettingDesc K_PanelCenterSelection = Bool("panelCenterSelection
 inline constexpr SettingDesc K_FolderViewIconSize = Int("folderViewIconSize", 120);
 inline constexpr SettingDesc K_DefaultFitMode = IntReset("defaultFitMode", 0, 0, 3);
 inline constexpr SettingDesc K_FocusPointIn1to1Mode = IntReset("focusPointIn1to1Mode", 1, 0, 2);
-inline constexpr SettingDesc K_DefaultCropAction = IntReset("defaultCropAction", 0, 0, 1);
 inline constexpr SettingDesc K_DefaultViewMode = IntReset("defaultViewMode", 0, 0, 1);
 inline constexpr SettingDesc K_SortingMode = IntReset("sortingMode", 0, 0, 5);
 inline constexpr SettingDesc K_FolderEndAction = IntReset("folderEndAction", 0, 0, 2);
@@ -217,7 +215,6 @@ inline constexpr const SettingDesc *kAllSettings[] = {
     &K_WindowTitleExtendedInfo,
     &K_CursorAutohide,
     &K_FirstRun,
-    &K_ShowSaveOverlay,
     &K_ConfirmTrash,
     &K_UnloadThumbs,
     &K_JxlAnimation,
@@ -254,7 +251,6 @@ inline constexpr const SettingDesc *kAllSettings[] = {
     &K_FolderViewIconSize,
     &K_DefaultFitMode,
     &K_FocusPointIn1to1Mode,
-    &K_DefaultCropAction,
     &K_DefaultViewMode,
     &K_QuickCopyDirectory,
 };

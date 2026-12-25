@@ -2,6 +2,8 @@
 #include <utility>
 #include <QSignalSpy>
 #include <QApplication>
+#include <QFileDialog>
+#include <QTimer>
 
 #include "core_test_helpers.h"
 #include "testhelpers.h"
@@ -16,6 +18,7 @@
 #include "gui/crop/cropcontroller.h"
 #include "gui/crop/cropoverlay.h"
 #include "gui/crop/croppanel.h"
+#include "gui/overlays/saveconfirmoverlay.h"
 class TestCrop : public ::testing::Test {
   protected:
     IsolatedHome m_home;
@@ -24,6 +27,17 @@ class TestCrop : public ::testing::Test {
 
     void writeImage(const QString &path) {
         EXPECT_TRUE(makeImageFile(path, QSize(8, 8)));
+    }
+    static void openKeyboardDocument(Core &core, const QString &path) {
+        ASSERT_TRUE(core.loadPath(path));
+        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+        auto *window = core.mainWindow();
+        window->show();
+        ASSERT_TRUE(QTest::qWaitForWindowExposed(window));
+        window->activateWindow();
+        ASSERT_TRUE(QTest::qWaitForWindowActive(window));
+        window->viewer()->setFocus();
+        ASSERT_TRUE(window->viewer()->hasFocus());
     }
     QString uniqueDir(const QString &tag) {
         const QString dir = QDir(m_base).filePath(tag + QStringLiteral("-%1").arg(QCoreApplication::applicationPid()));
@@ -63,6 +77,229 @@ inline void pressGridKey(TestableFolderGridView &grid, const QString &keyName, Q
 }
 
 } // namespace coretest
+
+TEST_F(TestCrop, cropShortcutTogglesAfterQueuedEventsAndReturnsToDocumentKeys) {
+    const QString first = QDir(m_alpha).filePath("a.png");
+    const QString second = QDir(m_alpha).filePath("b.png");
+    writeImage(first);
+    writeImage(second);
+    Core core;
+    ASSERT_NO_FATAL_FAILURE(openKeyboardDocument(core, first));
+    auto *window = core.mainWindow();
+
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_X));
+    coretest::drainEvents(); // include queued focus changes from showing the side panel
+    ASSERT_TRUE(window->crop()->isActive());
+    auto *overlay = window->findChild<CropOverlay *>();
+    ASSERT_NE(overlay, nullptr);
+    EXPECT_TRUE(overlay->hasFocus());
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_X));
+    coretest::drainEvents();
+    ASSERT_FALSE(window->crop()->isActive());
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Right));
+    ASSERT_TRY_TRUE_TIMEOUT(core.currentFilePath() == second && core.isSettled(), 10000);
+
+    actionManager->removeAllShortcuts(Scope::Document, "crop");
+    actionManager->insertShortcut(Scope::Document, "7", "crop");
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_7));
+    ASSERT_TRUE(window->crop()->isActive());
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_X));
+    EXPECT_TRUE(window->crop()->isActive());
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_7));
+    EXPECT_FALSE(window->crop()->isActive());
+}
+
+TEST_F(TestCrop, explicitSelectionEditorsKeepTheirKeysUntilCropCloses) {
+    const QString path = QDir(m_alpha).filePath("selection.png");
+    writeImage(path);
+    Core core;
+    ASSERT_NO_FATAL_FAILURE(openKeyboardDocument(core, path));
+    auto *window = core.mainWindow();
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_X));
+    auto *panel = window->findChild<CropPanel *>();
+    ASSERT_NE(panel, nullptr);
+    auto *width = panel->findChild<QSpinBox *>("width");
+    auto *height = panel->findChild<QSpinBox *>("height");
+    auto *cancel = panel->findChild<QPushButton *>("cancelButton");
+    ASSERT_TRUE(width && height && cancel);
+    actionManager->insertShortcut(Scope::Document, "F", "scrollRight");
+    QSignalSpy fullscreen(actionManager->action("toggleFullscreen"), &QAction::triggered);
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Tab));
+    ASSERT_TRUE(width->hasFocus());
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_F));
+    EXPECT_TRUE(fullscreen.isEmpty()); // entering a field cannot resurrect the overridden parent key
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_X));
+    EXPECT_TRUE(window->crop()->isActive());
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Tab));
+    ASSERT_TRUE(height->hasFocus());
+    // SpinBoxInputFix needs a native scan code to pass a digit to QSpinBox.
+    height->selectAll();
+    QKeyEvent digit(QEvent::KeyPress, Qt::Key_3, Qt::NoModifier, coretest::scanCodeFor("3"), 0u, 0u, "3");
+    QApplication::sendEvent(height, &digit);
+    QTest::mouseClick(width, Qt::LeftButton);
+    ASSERT_TRUE(width->hasFocus());
+    EXPECT_EQ(height->value(), 3);
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_X));
+    EXPECT_TRUE(window->crop()->isActive());
+    QTest::mouseClick(cancel, Qt::LeftButton);
+    ASSERT_FALSE(window->crop()->isActive());
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_X));
+    EXPECT_TRUE(window->crop()->isActive());
+}
+
+TEST_F(TestCrop, escapeFromFieldCancelsOnlySelectionAndUndoStepsBackThroughEdits) {
+    const QString path = QDir(m_alpha).filePath("undo.png");
+    coretest::writeRectImage(path);
+    QImage original(path);
+    original.setPixelColor(1, 1, Qt::green);
+    ASSERT_TRUE(original.save(path));
+    const auto before = readTestFile(path);
+    Core core;
+    ASSERT_NO_FATAL_FAILURE(openKeyboardDocument(core, path));
+    auto *window = core.mainWindow();
+    const auto pixels = [&] {
+        return *core.directoryModel()->cachedImage(path)->getImage();
+    };
+    const auto source = pixels();
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_R, Qt::ControlModifier));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    const auto rotated = pixels();
+    ASSERT_EQ(rotated.size(), source.size().transposed());
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_X));
+    auto *overlay = window->findChild<CropOverlay *>();
+    auto *panel = window->findChild<CropPanel *>();
+    ASSERT_TRUE(overlay && panel);
+    auto *width = panel->findChild<QSpinBox *>("width");
+    ASSERT_TRUE(width);
+    overlay->selectAll();
+    width->setValue(4);
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Tab));
+    ASSERT_TRUE(width->hasFocus());
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Escape));
+    ASSERT_FALSE(window->crop()->isActive());
+    ASSERT_TRUE(window->isVisible());
+    ASSERT_EQ(pixels(), rotated);
+    auto *prompt = window->findChild<SaveConfirmOverlay *>();
+    ASSERT_TRUE(prompt && prompt->hasFocus());
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Escape));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    ASSERT_TRUE(window->isVisible());
+    ASSERT_FALSE(core.directoryModel()->documents().hasEdit(path));
+    ASSERT_EQ(pixels(), source);
+    ASSERT_EQ(readTestFile(path), before);
+
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_R, Qt::ControlModifier));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_H));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    const auto flipped = pixels();
+    ASSERT_NE(flipped, rotated);
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_X));
+    ASSERT_TRUE(window->crop()->isActive());
+    EXPECT_EQ(width->value(), 0);
+    overlay->selectAll();
+    width->setValue(5);
+    for(auto mod : {Qt::ControlModifier, Qt::AltModifier, Qt::ShiftModifier, Qt::MetaModifier}) {
+        ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Escape, mod));
+        ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Return, mod));
+        ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Enter, mod | Qt::KeypadModifier));
+        ASSERT_TRUE(window->crop()->isActive());
+    }
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Enter, Qt::KeypadModifier));
+    ASSERT_FALSE(window->crop()->isActive());
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    ASSERT_EQ(pixels().width(), 5);
+    for(const auto &expected : {flipped, rotated, source}) {
+        ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Z, Qt::ControlModifier));
+        ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+        EXPECT_EQ(pixels(), expected);
+        EXPECT_EQ(core.directoryModel()->documents().hasEdit(path), expected != source);
+    }
+    EXPECT_EQ(readTestFile(path), before);
+}
+
+TEST_F(TestCrop, enterCommitsTypedWidthBeforeThePromptCanSave) {
+    const QString path = QDir(m_alpha).filePath("save.png");
+    coretest::writeRectImage(path);
+    const auto before = readTestFile(path);
+    Core core;
+    ASSERT_NO_FATAL_FAILURE(openKeyboardDocument(core, path));
+    auto *window = core.mainWindow();
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_X));
+    auto *panel = window->findChild<CropPanel *>();
+    ASSERT_TRUE(panel);
+    window->findChild<CropOverlay *>()->selectAll();
+    auto *width = panel->findChild<QSpinBox *>("width");
+    width->setValue(9);
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Tab));
+    ASSERT_TRUE(width->hasFocus());
+    width->clear();
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Return));
+    ASSERT_TRUE(window->crop()->isActive());
+    QKeyEvent digit(QEvent::KeyPress, Qt::Key_6, Qt::NoModifier, coretest::scanCodeFor("6"), 0u, 0u, "6");
+    QApplication::sendEvent(width, &digit);
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_S, Qt::ControlModifier));
+    ASSERT_TRUE(window->crop()->isActive());
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Return));
+    ASSERT_FALSE(window->crop()->isActive());
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    ASSERT_EQ(core.directoryModel()->cachedImage(path)->size(), QSize(6, 8));
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Enter, Qt::KeypadModifier));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    ASSERT_EQ(window->currentViewMode(), MODE_DOCUMENT);
+    ASSERT_EQ(readTestFile(path), before);
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_S, Qt::ControlModifier));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(QImage(path).size(), QSize(6, 8));
+    EXPECT_FALSE(core.directoryModel()->documents().hasEdit(path));
+}
+
+TEST_F(TestCrop, cropButtonAppliesTypedPositionBeforeSaveAsCanOpen) {
+    const QString path = QDir(m_alpha).filePath("save-as.png");
+    coretest::writeRectImage(path);
+    const auto before = readTestFile(path);
+    Core core;
+    ASSERT_NO_FATAL_FAILURE(openKeyboardDocument(core, path));
+    auto *window = core.mainWindow();
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_X));
+    window->findChild<CropOverlay *>()->selectAll();
+    auto *panel = window->findChild<CropPanel *>();
+    panel->findChild<QSpinBox *>("width")->setValue(6);
+    auto *left = panel->findChild<QSpinBox *>("posX");
+    left->setFocus();
+    left->selectAll();
+    QKeyEvent digit(QEvent::KeyPress, Qt::Key_9, Qt::NoModifier, coretest::scanCodeFor("9"), 0u, 0u, "9");
+    QApplication::sendEvent(left, &digit);
+    bool sawDialog = false;
+    QTimer cancel;
+    QObject::connect(&cancel, &QTimer::timeout, window, [&] {
+        if(auto *dialog = window->findChild<QFileDialog *>()) {
+            sawDialog = true;
+            dialog->reject();
+        }
+    });
+    cancel.start(10);
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier));
+    ASSERT_TRUE(window->crop()->isActive());
+    ASSERT_FALSE(sawDialog);
+    QTest::mouseClick(panel->findChild<QPushButton *>("cropButton"), Qt::LeftButton);
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    ASSERT_FALSE(window->crop()->isActive());
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier));
+    ASSERT_TRY_TRUE_TIMEOUT(sawDialog && core.isSettled(), 10000);
+    EXPECT_EQ(core.directoryModel()->cachedImage(path)->size(), QSize(6, 8));
+    EXPECT_EQ(core.directoryModel()->cachedImage(path)->getImage()->pixelColor(0, 0), QColor(Qt::blue));
+    EXPECT_EQ(readTestFile(path), before);
+    core.editing().undoEdit();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_FALSE(core.directoryModel()->documents().hasEdit(path));
+    window->activateWindow();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(window));
+    sawDialog = false;
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier));
+    EXPECT_FALSE(sawDialog);
+    EXPECT_EQ(readTestFile(path), before);
+}
 
 // X on a framed view — mode 3, free-zoomed to 1.44x, panned, in a
 // visible 1600x900 window — must preserve everything the user framed:
@@ -178,8 +415,7 @@ TEST_F(TestCrop, cropAllowsZoomFineTuning) {
     // this fork's directory holds only the files this test created, and
     // a cross-test file assumption is exactly what the isolation
     // forbids — prevImage in a one-file directory legitimately no-ops.
-    // The arrows' navigation is pinned in
-    // fitOriginalPersistsAndArrowsStayInInspectMode.)
+    // TestShortcutDelivery covers navigation across fit modes.)
     core.mainWindow()->crop()->toggle();
     EXPECT_TRUE(!core.mainWindow()->crop()->isActive());
     viewer->fitWindow();
@@ -252,12 +488,10 @@ struct CropPanelScene {
 };
 
 enum class CropPanelInput {
-    SelectAll,
     Cancel,
     Width,
     Position,
     Crop,
-    CropAndSave,
     Escape,
     Apply
 };
@@ -275,15 +509,12 @@ TEST_P(CropPanelConnections, DeliversOnlyTheRequestedAction) {
     auto &overlay = *scene.overlay;
     auto *cancelBtn = panel.findChild<QPushButton *>("cancelButton");
     auto *cropBtn = panel.findChild<QPushButton *>("cropButton");
-    auto *cropSaveBtn = panel.findChild<QPushButton *>("cropSaveButton");
     auto *posX = panel.findChild<QSpinBox *>("posX");
-    auto *posY = panel.findChild<QSpinBox *>("posY");
     auto *width = panel.findChild<QSpinBox *>("width");
     auto *height = panel.findChild<QSpinBox *>("height");
-    ASSERT_TRUE(cancelBtn && cropBtn && cropSaveBtn && posX && posY && width && height);
+    ASSERT_TRUE(cancelBtn && cropBtn && posX && width && height);
     QSignalSpy cancel(&panel, &CropPanel::cancel);
     QSignalSpy crop(&panel, &CropPanel::crop);
-    QSignalSpy cropSave(&panel, &CropPanel::cropAndSave);
     QSignalSpy selection(&panel, &CropPanel::selectionChanged);
     QSignalSpy overlaySelection(&overlay, &CropOverlay::selectionChanged);
 
@@ -292,16 +523,11 @@ TEST_P(CropPanelConnections, DeliversOnlyTheRequestedAction) {
     ASSERT_EQ(overlaySelection.count(), 1);
     ASSERT_EQ(width->value(), 100);
     ASSERT_EQ(height->value(), 100);
-    const auto input = GetParam().input;
-    if(input != CropPanelInput::SelectAll) {
-        width->setValue(50);
-        ASSERT_GT(width->value(), 0);
-        ASSERT_LT(width->value(), 100);
-    }
+    ASSERT_TRUE(cancel.isEmpty() && crop.isEmpty());
+    width->setValue(50);
     selection.clear();
-    const QRect target(posX->value(), posY->value(), width->value(), height->value());
+    const auto input = GetParam().input;
     switch(input) {
-    case CropPanelInput::SelectAll: break;
     case CropPanelInput::Cancel: cancelBtn->click(); break;
     case CropPanelInput::Width:
         width->setValue(40);
@@ -312,33 +538,22 @@ TEST_P(CropPanelConnections, DeliversOnlyTheRequestedAction) {
         EXPECT_EQ(selection.count(), 1);
         break;
     case CropPanelInput::Crop: cropBtn->click(); break;
-    case CropPanelInput::CropAndSave: cropSaveBtn->click(); break;
     case CropPanelInput::Escape: emit overlay.escPressed(); break;
     case CropPanelInput::Apply: emit overlay.cropApply(); break;
     }
     const bool cancels = input == CropPanelInput::Cancel || input == CropPanelInput::Escape;
     const bool crops = input == CropPanelInput::Crop || input == CropPanelInput::Apply;
-    const bool saves = input == CropPanelInput::CropAndSave;
     EXPECT_EQ(cancel.count(), cancels ? 1 : 0);
     ASSERT_EQ(crop.count(), crops ? 1 : 0);
-    ASSERT_EQ(cropSave.count(), saves ? 1 : 0);
-    if(crops) {
-        ASSERT_EQ(crop.at(0).size(), 1);
-        EXPECT_EQ(crop.at(0).at(0).toRect(), target);
-    }
-    if(saves) {
-        ASSERT_EQ(cropSave.at(0).size(), 1);
-        EXPECT_EQ(cropSave.at(0).at(0).toRect(), target);
-    }
+    if(crops)
+        EXPECT_EQ(crop.first().first().toRect(), QRect(0, 0, 50, 100));
 }
 
 INSTANTIATE_TEST_SUITE_P(Inputs, CropPanelConnections,
-                         ::testing::Values(CropPanelCase{"SelectAll", CropPanelInput::SelectAll},
-                                           CropPanelCase{"CancelButton", CropPanelInput::Cancel},
+                         ::testing::Values(CropPanelCase{"CancelButton", CropPanelInput::Cancel},
                                            CropPanelCase{"WidthBox", CropPanelInput::Width},
                                            CropPanelCase{"PositionBox", CropPanelInput::Position},
                                            CropPanelCase{"CropButton", CropPanelInput::Crop},
-                                           CropPanelCase{"CropAndSaveButton", CropPanelInput::CropAndSave},
                                            CropPanelCase{"Escape", CropPanelInput::Escape},
                                            CropPanelCase{"Apply", CropPanelInput::Apply}),
                          [](const ::testing::TestParamInfo<CropPanelCase> &caseInfo) {
@@ -443,27 +658,6 @@ INSTANTIATE_TEST_SUITE_P(
     [](const ::testing::TestParamInfo<ArScenario> &scenarioInfo) {
         return scenarioInfo.param.what;
     });
-
-TEST_F(TestCrop, cropAndSaveWritesTheCroppedFile) {
-    Core core;
-    coretest::FakeInteractions fake;
-    core.setUserInteractions(&fake);
-    const QString img = QDir(m_alpha).filePath("rect.png");
-    coretest::writeRectImage(img);
-    EXPECT_TRUE(core.loadPath(img));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.isSettled();
-        },
-        10000));
-
-    core.editing().cropAndSave(QRect(0, 0, 8, 8));
-
-    // Opening the target before the save finishes can block replacement on Windows.
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
-    EXPECT_EQ(QImage(img).size(), QSize(8, 8));
-    EXPECT_EQ(fake.confirmCalls, 0); // cropAndSave bypasses the confirmation
-}
 
 // ---- FolderGridView's navigation cluster: the selection math (columns,
 // shifted columns on irregular last rows, page jumps) and the zoom clamps,
