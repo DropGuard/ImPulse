@@ -117,6 +117,44 @@ class TestSlideshow : public ::testing::Test {
     }
 };
 
+TEST_F(TestSlideshow, spacePausesAnimationButTogglesFitOnStillImages) {
+    const auto animation = QDir(m_base).filePath("a.gif");
+    const auto still = QDir(m_base).filePath("b.png");
+    writeTestFile(animation, twoFrameGif());
+    writeImage(still);
+    Core c;
+    ASSERT_TRUE(c.loadPath(animation));
+    ASSERT_TRUE(waitSettled(c));
+    auto *window = c.mainWindow();
+    window->show();
+    ASSERT_TRUE(QTest::qWaitForWindowExposed(window));
+    window->activateWindow();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(window));
+    auto *viewer = window->viewer();
+    viewer->setFocus();
+    auto *canvas = viewer->findChild<ImageViewerV2 *>();
+    ASSERT_TRUE(canvas && canvas->hasAnimation());
+    const auto fit = viewer->fitMode();
+    QSignalSpy paused(canvas, &ImageViewerV2::animationPaused);
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Space));
+    ASSERT_EQ(paused.size(), 1);
+    EXPECT_TRUE(paused.last().at(0).toBool());
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Space));
+    ASSERT_EQ(paused.size(), 2);
+    EXPECT_FALSE(paused.last().at(0).toBool());
+    EXPECT_EQ(viewer->fitMode(), fit);
+
+    ASSERT_TRUE(c.loadPath(still));
+    ASSERT_TRUE(waitSettled(c));
+    ASSERT_FALSE(canvas->hasAnimation());
+    window->fitWindow();
+    viewer->setFocus();
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Space));
+    EXPECT_EQ(viewer->fitMode(), FIT_ORIGINAL);
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Space));
+    EXPECT_EQ(viewer->fitMode(), FIT_WINDOW);
+}
+
 TEST_F(TestSlideshow, slideshowLifecycleRequestsLoopPlaybackOffThenOn) {
     const QStringList files = slideshowFiles("show1");
     EXPECT_TRUE(core().loadPath(files.at(0)));

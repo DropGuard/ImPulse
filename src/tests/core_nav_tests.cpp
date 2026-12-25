@@ -317,7 +317,7 @@ TEST_F(TestCoreNav, zoomInWorksAndFitSwitchCollapsesFreeZoom) {
     viewer->zoomIn();
     EXPECT_TRUE(qFuzzyCompare(viewer->currentScale(), 1.44f));
 
-    core.mainWindow()->switchFitMode();
+    viewer->playPauseOrFit();
     EXPECT_TRY_EQ_TIMEOUT(viewer->fitMode(), FIT_WINDOW, 5000);
     EXPECT_TRUE(qFuzzyCompare(viewer->currentScale(), 1.0f));
 }
@@ -1167,7 +1167,7 @@ TEST_F(TestCoreNav, leavingTheFolderViewOpensTheCurrentRowNotTheFirstSelected) {
         << "precondition broken: the folder view holds no two-file selection";
     ASSERT_EQ(core.selection().selectedPath(), QDir(dir).filePath("c.png"));
 
-    EXPECT_TRUE(actionManager->invokeAction(QStringLiteral("documentView")));
+    EXPECT_TRUE(actionManager->invokeAction(QStringLiteral("toggleFolderView")));
     EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), QDir(dir).filePath("c.png"), 10000);
 }
 

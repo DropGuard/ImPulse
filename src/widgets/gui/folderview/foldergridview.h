@@ -51,9 +51,6 @@ class FolderGridView : public ThumbnailListView {
     void dragMoveEvent(QDragMoveEvent *event) override;
     void dragLeaveEvent(QDragLeaveEvent *event) override;
     void dropEvent(QDropEvent *event) override;
-    // the grid scope is armed exactly while the grid holds keyboard focus
-    void focusInEvent(QFocusEvent *event) override;
-    void focusOutEvent(QFocusEvent *event) override;
     // Tab is a shortcut here, not focus traversal
     bool focusNextPrevChild(bool next) override;
 

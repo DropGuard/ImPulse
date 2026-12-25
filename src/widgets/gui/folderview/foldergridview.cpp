@@ -6,7 +6,6 @@
 #include <QScrollBar>
 #include <algorithm>
 
-#include "components/actionmanager/actionmanager.h"
 #include "settings.h"
 #include "utils/directorytrace.h"
 
@@ -202,16 +201,6 @@ void FolderGridView::dropEvent(QDropEvent *event) {
     const QModelIndex index = indexAt(event->position().toPoint());
     setDragHover(-1);
     emit droppedInto(event->mimeData(), event->source(), index.isValid() ? index.row() : -1);
-}
-
-void FolderGridView::focusInEvent(QFocusEvent *event) {
-    actionManager->setGridActive(true);
-    ThumbnailListView::focusInEvent(event);
-}
-
-void FolderGridView::focusOutEvent(QFocusEvent *event) {
-    actionManager->setGridActive(false);
-    ThumbnailListView::focusOutEvent(event);
 }
 
 bool FolderGridView::focusNextPrevChild(bool next) {

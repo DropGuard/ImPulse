@@ -343,9 +343,9 @@ TEST_F(TestSettingsTable, shortcutRoundTripEscapesTrailingEquals) {
     QMap<QString, QString> shortcuts;
     shortcuts.insert("ctrl+x", "25");
     shortcuts.insert("ctrl+=", "26"); // the "=" key needs the escape
-    settings->saveShortcuts(shortcuts);
+    settings->saveShortcuts(shortcuts, QStringLiteral("all"));
     QMap<QString, QString> back;
-    settings->readShortcuts(back);
+    settings->readShortcuts(back, QStringLiteral("all"));
     EXPECT_EQ(back.value("ctrl+x"), QStringLiteral("25"));
     EXPECT_EQ(back.value("ctrl+="), QStringLiteral("26"));
 }
@@ -357,59 +357,40 @@ TEST_F(TestSettingsTable, scopedShortcutTablesRoundTripIndependently) {
     QMap<QString, QString> grid;
     grid.insert("Right", "gridSelectNext");
     grid.insert("ctrl+=", "gridSelectAll"); // the escape, scoped
-    settings->saveShortcuts(grid, QStringLiteral("gridShortcuts"));
+    settings->saveShortcuts(grid, QStringLiteral("grid"));
 
     QMap<QString, QString> inspect;
     inspect.insert("Left", "scrollLeft");
-    settings->saveShortcuts(inspect, QStringLiteral("inspectShortcuts"));
+    settings->saveShortcuts(inspect, QStringLiteral("inspect"));
 
     QMap<QString, QString> back;
-    settings->readShortcuts(back, QStringLiteral("gridShortcuts"));
+    settings->readShortcuts(back, QStringLiteral("grid"));
     EXPECT_EQ(back.size(), 2);
     EXPECT_EQ(back.value("Right"), QStringLiteral("gridSelectNext"));
     EXPECT_EQ(back.value("ctrl+="), QStringLiteral("gridSelectAll"));
 
     QMap<QString, QString> backInspect;
-    settings->readShortcuts(backInspect, QStringLiteral("inspectShortcuts"));
+    settings->readShortcuts(backInspect, QStringLiteral("inspect"));
     EXPECT_EQ(backInspect.size(), 1);
     EXPECT_EQ(backInspect.value("Left"), QStringLiteral("scrollLeft"));
 
     // the global key never heard about any of it
     QMap<QString, QString> global;
-    settings->readShortcuts(global);
+    settings->readShortcuts(global, QStringLiteral("all"));
     EXPECT_TRUE(global.isEmpty());
 }
 
-// The tombstone is scoped to the ACTION, not the token: an action may hold
-// several keys, and only a table that no longer holds it at all earns the
-// marker. An action still bound elsewhere keeps its live rows and is not
-// tombstoned — otherwise a partial removal would be read back as a total
-// one, and the surviving binding would vanish on the next launch.
-TEST_F(TestSettingsTable, tombstonesArePerActionAndOnlyWhenAbsent) {
+TEST_F(TestSettingsTable, removingOneDefaultPreservesItsSiblingsAndUnrelatedNewDefaults) {
     FreshSettings fresh;
-    QMap<QString, QString> defaults;
-    defaults.insert("F", "toggleFullscreen");
-    defaults.insert("F11", "toggleFullscreen");
-
-    // still holds toggleFullscreen under F11 only. The codec's map is
-    // <key, action>, and the defaults seed F before F11 — same action
-    // under two tokens, then the F row is removed by writing the table
-    // without it. What must NOT happen is a tombstone: the action is
-    // still bound, so reloading keeps it (under whichever key the map
-    // hands .key() first; the ASSERTION is that neither token was
-    // tombstoned away).
-    QMap<QString, QString> table;
-    table.insert("F11", "toggleFullscreen");
-    settings->saveShortcutsWithTombstones(table, defaults);
-
-    QMap<QString, QString> reloaded = defaults;
-    settings->readShortcuts(reloaded);
-    EXPECT_EQ(reloaded.value("F11"), QStringLiteral("toggleFullscreen"));
-    EXPECT_TRUE(!reloaded.key("toggleFullscreen").isEmpty()) << "a surviving binding was tombstoned away";
-    // and no tombstone was written for it: the codec marks an action only
-    // when the table no longer holds it, and this one is still there
-    EXPECT_TRUE(!reloaded.contains("F") || reloaded.value("F") == QLatin1String("toggleFullscreen"))
-        << "the still-bound action was tombstoned";
+    const QMap<QString, QString> defaults{{"F", "toggleFullscreen"}, {"F11", "toggleFullscreen"}, {"Ctrl+=", "zoomIn"}};
+    const QMap<QString, QString> table{{"F11", "toggleFullscreen"}};
+    settings->saveShortcuts(table, QStringLiteral("all"), defaults);
+    auto reloaded = defaults;
+    settings->readShortcuts(reloaded, QStringLiteral("all"));
+    EXPECT_EQ(reloaded, table);
+    reloaded = {{"F", "newAction"}};
+    settings->readShortcuts(reloaded, QStringLiteral("all"));
+    EXPECT_EQ(reloaded.value("F"), QStringLiteral("newAction"));
 }
 
 TEST_F(TestSettingsTable, freshSettingsGuardIsolatesConfigState) {
@@ -430,7 +411,7 @@ TEST_F(TestSettingsTable, freshSettingsGuardIsolatesConfigState) {
 // Qt6 killed the @Variant channel for custom types in QSettings: the old
 // Script storage wrote empty shells and read nothing back, silently
 // destroying scripts on every settings save. Scripts now persist as JSON
-// in the same value slot, with a fallback to the pre-@Variant plain keys.
+// in the same value slot.
 TEST_F(TestSettingsTable, scriptsRoundTripAsJsonNotMetatypeShells) {
     FreshSettings fresh;
     QMap<QString, Script> in;
@@ -453,7 +434,7 @@ TEST_F(TestSettingsTable, scriptsRoundTripAsJsonNotMetatypeShells) {
     EXPECT_FALSE(raw.toString().contains(QStringLiteral("blocking"))) << "the retired option is still written";
 }
 
-TEST_F(TestSettingsTable, scriptsFallBackToPreJsonPlainKeys) {
+TEST_F(TestSettingsTable, scriptsIgnoreObsoletePlainKeys) {
     FreshSettings fresh;
     QSettings conf = confStoreHandle(QCoreApplication::applicationName());
     conf.beginGroup("Scripts");
@@ -467,8 +448,7 @@ TEST_F(TestSettingsTable, scriptsFallBackToPreJsonPlainKeys) {
     conf.sync();
     QMap<QString, Script> out;
     settings->readScripts(out);
-    EXPECT_EQ(out.size(), 1);
-    EXPECT_EQ(out.value("Favorite").command, QStringLiteral("/usr/local/bin/fav %file%"));
+    EXPECT_TRUE(out.isEmpty());
 }
 
 TEST_F(TestSettingsTable, resolveCacheDirHonorsExplicitCacheDirKey) {

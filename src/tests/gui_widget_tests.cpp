@@ -32,6 +32,7 @@
 #include <QTemporaryDir>
 #include <QTimeLine>
 #include <QScrollBar>
+#include <QStandardPaths>
 #include <QSet>
 #include <QWheelEvent>
 #include <QFileSystemModel>
@@ -785,6 +786,93 @@ TEST_F(TestGuiWidgets, dialogCheckboxBindingsAreSymmetric) {
     // exists for it, and the behavior pin lives in
     // removePermanentDeletesAfterScriptedConfirmation
     EXPECT_TRUE(dlg.findChild<QCheckBox *>("confirmDeleteCheckBox") == nullptr);
+}
+
+TEST_F(TestGuiWidgets, themeSelectionReflectsActualColorsAndWaitsForApply) {
+    FreshSettings fresh;
+    settings->loadTheme();
+    const auto original = settings->colorScheme();
+    SettingsDialog dialog;
+    auto *theme = dialog.findChild<QComboBox *>("themeSelectorComboBox");
+    auto *system = dialog.findChild<QCheckBox *>("useSystemColorsCheckBox");
+    ASSERT_TRUE(theme && system);
+    EXPECT_EQ(theme->currentData().toInt(), COLORS_DARK);
+    const auto light = theme->findData(COLORS_LIGHT);
+    ASSERT_GE(light, 0);
+    theme->setCurrentIndex(light);
+    emit theme->activated(light);
+    system->setChecked(true);
+    EXPECT_TRUE(theme->isHidden());
+    system->setChecked(false);
+    EXPECT_EQ(theme->currentData().toInt(), COLORS_LIGHT);
+    EXPECT_EQ(settings->colorScheme().tid, original.tid);
+    EXPECT_EQ(settings->colorScheme().widget, original.widget);
+    dialog.saveSettings();
+    EXPECT_EQ(settings->colorScheme().widget, ThemeStore::colorScheme(COLORS_LIGHT).widget);
+
+    auto custom = settings->colorScheme();
+    custom.accent = Qt::magenta; // legacy settings may still carry a preset ID
+    settings->setColorScheme(custom);
+    dialog.readSettings();
+    EXPECT_EQ(theme->currentIndex(), -1);
+    EXPECT_FALSE(theme->placeholderText().isEmpty());
+    dialog.saveSettings();
+    EXPECT_EQ(settings->colorScheme().tid, COLORS_CUSTOMIZED);
+    EXPECT_EQ(settings->colorScheme().accent, QColor(Qt::magenta));
+}
+
+TEST_F(TestGuiWidgets, optionalPathsRemainIndependentAndClearingMpvRestoresDiscovery) {
+    FreshSettings fresh;
+    const auto automatic = settings->mpvBinary();
+    SettingsDialog dialog;
+    auto *mpv = dialog.findChild<QLineEdit *>("mpvLineEdit");
+    auto *copy = dialog.findChild<QLineEdit *>("quickCopyLineEdit");
+    ASSERT_TRUE(mpv && copy);
+    EXPECT_TRUE(mpv->text().isEmpty() && copy->text().isEmpty());
+    const auto pictures = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    EXPECT_EQ(settings->quickCopyDirectory(), pictures);
+    EXPECT_FALSE(mpv->placeholderText().isEmpty());
+    EXPECT_FALSE(copy->placeholderText().isEmpty());
+    const auto folder = uniqueDir("quick-copy");
+    const auto binary = QDir(folder).filePath(QStringLiteral("mpv"));
+    QFile executable(binary);
+    ASSERT_TRUE(executable.open(QIODevice::WriteOnly));
+    executable.close();
+    mpv->setText(binary);
+    copy->setText(folder);
+    dialog.saveSettings();
+    EXPECT_EQ(settings->mpvBinary(), binary);
+    mpv->clear();
+    dialog.saveSettings();
+    dialog.readSettings();
+    EXPECT_TRUE(mpv->text().isEmpty());
+    EXPECT_EQ(settings->mpvBinary(), automatic);
+    EXPECT_EQ(copy->text(), folder);
+    EXPECT_EQ(settings->quickCopyDirectory(), folder);
+    copy->clear();
+    dialog.saveSettings();
+    EXPECT_EQ(settings->quickCopyDirectory(), pictures);
+}
+
+TEST_F(TestGuiWidgets, hidingOptionalSettingsPreservesTheirValuesAndEmptyZoomLevelsUseDefaults) {
+    FreshSettings fresh;
+    SettingsDialog dialog;
+    auto *fixed = dialog.findChild<QCheckBox *>("useFixedZoomLevelsCheckBox");
+    auto *levels = dialog.findChild<QLineEdit *>("zoomLevels");
+    ASSERT_TRUE(fixed && levels);
+    EXPECT_FALSE(levels->isVisibleTo(dialog.findChild<QWidget *>("View")));
+    fixed->setChecked(true);
+    EXPECT_TRUE(levels->isVisibleTo(dialog.findChild<QWidget *>("View")));
+    levels->setText(QStringLiteral("0.5,1,2"));
+    fixed->setChecked(false);
+    dialog.saveSettings();
+    dialog.readSettings();
+    fixed->setChecked(true);
+    EXPECT_EQ(levels->text(), QStringLiteral("0.5,1,2"));
+    levels->clear();
+    dialog.saveSettings();
+    dialog.readSettings();
+    EXPECT_EQ(levels->text(), settings->defaultZoomLevels());
 }
 
 TEST_F(TestGuiWidgets, scalingFilterDefaultsToSharpeningAndPreservesSavedIds) {

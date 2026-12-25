@@ -4,6 +4,8 @@
 #include "shortcutprojection.h"
 
 #include <functional>
+#include <utility>
+#include <QApplication>
 #include <QWidget>
 
 ActionManager *actionManager = nullptr;
@@ -12,6 +14,7 @@ ActionManager::ActionManager(QObject *parent)
     : QObject(parent), m_projection(std::make_unique<ShortcutProjection>(this, [this](const QString &action) {
           invokeAction(action);
       })) {
+    connect(qApp, &QApplication::focusChanged, this, &ActionManager::refreshGlobalShortcuts);
 }
 //------------------------------------------------------------------------------
 ActionManager::~ActionManager() = default;
@@ -19,16 +22,9 @@ ActionManager::~ActionManager() = default;
 ActionManager *ActionManager::getInstance() {
     if(!actionManager) {
         actionManager = new ActionManager();
-        // the registry first: initShortcuts' config read validates every
-        // stored entry against it, so it must exist before the first
-        // validateAction — the ordering main.cpp used to buy by
-        // constructing appActions ahead of this singleton
         actionManager->initActions();
-        // the two initializers are instance members now: they fill this
-        // object's own maps instead of reaching for the global that names it
         actionManager->initDefaults();
-        actionManager->initShortcuts();
-        actionManager->applyKeyboardProjection();
+        actionManager->reloadShortcuts();
     }
     return actionManager;
 }
@@ -65,7 +61,7 @@ void ActionManager::setDocumentEditGuard(QObject *context, std::function<bool()>
 }
 
 bool ActionManager::allowAction(const RegisteredAction *a) {
-    if(a->m_requirement == ActionRequirement::Unrestricted)
+    if(a->m_requirement != ActionRequirement::DocumentEdit)
         return true;
     if(m_documentEditContext && m_documentEditAllowed && m_documentEditAllowed())
         return true;
@@ -73,10 +69,7 @@ bool ActionManager::allowAction(const RegisteredAction *a) {
     return false;
 }
 //------------------------------------------------------------------------------
-// The keyboard projection. attachWindowSurface/attachGridSurface/setGridActive
-// and every table mutation funnel through applyKeyboardProjection: the tables
-// are re-read and the Qt-side claims (QAction shortcut lists, grid QShortcuts)
-// are rebuilt to match.
+// Rebuild the Qt claim sets when a surface or the stored bindings change.
 void ActionManager::attachWindowSurface(QWidget *surface) {
     // a QAction's shortcuts are inert until the action is added to a widget
     // (pinned in dispatch_probe_tests) — the window is that widget
@@ -111,6 +104,7 @@ void ActionManager::attachWindowSurface(QWidget *surface) {
         if(m_windowSurface != dead)
             return; // a newer surface already replaced this one
         m_windowSurface = nullptr;
+        m_projection->forgetWindow();
         applyKeyboardProjection();
     });
     applyKeyboardProjection();
@@ -129,7 +123,6 @@ void ActionManager::attachGridSurface(QWidget *surface) {
                 return; // a newer surface already replaced this one
             m_gridSurface = nullptr;
             m_projection->forgetGrid();
-            m_gridActive = false;
             applyKeyboardProjection();
         });
     }
@@ -152,202 +145,158 @@ void ActionManager::attachDocumentSurface(QWidget *surface) {
     applyKeyboardProjection();
 }
 
-void ActionManager::setGridActive(bool active) {
-    if(m_gridActive == active)
-        return;
-    m_gridActive = active;
-    // No projection rebuild. gridActive is consumed by the RESOLVER
-    // (actionForKeySequence), not by any projection function: the grid's
-    // QShortcuts are gated by Qt's own WidgetWithChildrenShortcut context on
-    // the focused subtree, and the global projection has carried no grid
-    // token since the view split made the tables disjoint. Rebuilding here
-    // was the de-claim era's leftover — it deleted and recreated every
-    // QShortcut on a focus change that changed nothing.
+bool ActionManager::gridHasFocus() const {
+    const auto *focus = QApplication::focusWidget();
+    return m_gridSurface && focus && (focus == m_gridSurface || m_gridSurface->isAncestorOf(focus));
 }
 //------------------------------------------------------------------------------
-// The one write path. See the declaration comment: a writer hands commit()
-// a lambda that edits the table it was given, and commit() owns the
-// follow-ups. Enforcing disjointness lives HERE, not at each call site, so
-// a scope edit that collides with the global table is caught whether it came
-// from the editor, a config load, or a test.
-// one erase-all-by-action, shared by the four removeAll*Shortcuts(action)
-// doors — the loop shape lived four times, which is how one would eventually
-// disagree with the others
-void ActionManager::eraseAction(QMap<QString, QString> &table, const QString &actionName) {
-    for(auto i = table.begin(); i != table.end();) {
-        if(i.value() == actionName)
-            i = table.erase(i);
-        else
-            ++i;
-    }
-}
-
-QMap<QString, QString> &ActionManager::tableFor(Scope scope) {
-    switch(scope) {
-    case Scope::Global: return m_shortcuts;
-    case Scope::Document: return m_docShortcuts;
-    case Scope::Grid: return m_gridShortcuts;
-    case Scope::Inspect: return m_inspectShortcuts;
-    }
-    return m_shortcuts; // unreachable: the switch is exhaustive
-}
-
-const QMap<QString, QString> &ActionManager::tableFor(Scope scope) const {
-    switch(scope) {
-    case Scope::Global: return m_shortcuts;
-    case Scope::Document: return m_docShortcuts;
-    case Scope::Grid: return m_gridShortcuts;
-    case Scope::Inspect: return m_inspectShortcuts;
-    }
-    return m_shortcuts;
-}
-
-QMap<QString, QString> &ActionManager::defaultsFor(Scope scope) {
-    switch(scope) {
-    case Scope::Global: return m_defaults;
-    case Scope::Document: return m_docDefaults;
-    case Scope::Grid: return m_gridDefaults;
-    case Scope::Inspect: return m_inspectDefaults;
-    }
-    return m_defaults;
-}
-
-const QMap<QString, QString> &ActionManager::defaultsFor(Scope scope) const {
-    switch(scope) {
-    case Scope::Global: return m_defaults;
-    case Scope::Document: return m_docDefaults;
-    case Scope::Grid: return m_gridDefaults;
-    case Scope::Inspect: return m_inspectDefaults;
-    }
-    return m_defaults;
+void ActionManager::eraseAction(Keymap::Table &table, const QString &actionName) {
+    table.removeIf([&](auto it) {
+        return it.value() == actionName;
+    });
 }
 
 void ActionManager::commit(Scope scope, const TableMutator &mutate) {
-    // the mutable table reference never leaves this function: it is created,
-    // handed to the mutator, and gone. There is no accessor returning a
-    // writable table, so a writer cannot edit a table and skip the law or
-    // the projection rebuild — that combination is unwritable, not just
-    // discouraged.
-    // one table mapping for the whole class: this switch used to be the only
-    // one, so a second consumer (the editor's save path) grew its own copy
-    // of the same four names and could disagree with it.
-    mutate(tableFor(scope));
-    // the law applies to every commit: a global edit can introduce a token a
-    // scope owns, and a scope edit can introduce a token the global table
-    // still holds — either direction is the same ambiguity
-    enforceDisjointness();
+    auto next = m_keymap;
+    mutate(next[scope]);
+    applyKeymap(std::move(next));
+}
+
+// Canonicalize before storing or comparing. Qt accepts alternate modifier
+// orders and key names, and Return and keypad Enter share one binding.
+QString Keymap::canonicalToken(const QString &token) {
+    if(isPointerToken(token)) {
+        auto parts = token.split(QLatin1Char('+'));
+        const auto button = parts.takeLast();
+        for(const auto &part : std::as_const(parts)) {
+            if(!inputMap->modifiers().contains(part))
+                return {};
+        }
+        parts.removeDuplicates();
+        parts.sort(); // same order as ShortcutBuilder::modifierKeys
+        parts.append(button);
+        return parts.join(QLatin1Char('+'));
+    }
+    const auto seq = QKeySequence::fromString(token);
+    if(seq.isEmpty() || seq[0].key() == Qt::Key_unknown)
+        return {};
+    if(seq.count() == 1)
+        return QKeySequence(normalizedKey(seq[0])).toString(QKeySequence::PortableText);
+    return seq.toString(QKeySequence::PortableText);
+}
+
+bool Keymap::isReserved(Scope scope, const QString &token) {
+    if(token.isEmpty() || isPointerToken(token))
+        return false;
+    const auto seq = QKeySequence::fromString(token);
+    for(int i = 0; i < seq.count(); ++i) {
+        const auto key = normalizedKey(seq[i]);
+        if(key.keyboardModifiers() & ~Qt::KeypadModifier)
+            continue;
+        const auto bare = QKeySequence(key.key()).toString(QKeySequence::PortableText);
+        for(const auto &binding : ActionTable::kFixedBindings) {
+            if(bare == QLatin1String(binding.token) &&
+               (scope == Scope::Global || binding.scope == Scope::Global || binding.scope == scope ||
+                (scope == Scope::Inspect && binding.scope == Scope::Document)))
+                return true;
+        }
+    }
+    return false;
+}
+
+Keymap::Table Keymap::local(Scope scope) const {
+    auto result = (*this)[scope];
+    for(const auto &binding : ActionTable::kFixedBindings) {
+        if(binding.scope == scope)
+            result.insert(QString::fromLatin1(binding.token), QString::fromLatin1(binding.action));
+    }
+    return result;
+}
+
+Keymap::Table Keymap::globalsFor(bool folder) const {
+    auto result = local(Scope::Global);
+    if(folder) {
+        result.removeIf([](auto it) {
+            const auto *row = ActionTable::descFor(it.value());
+            return row && row->requirement != ActionRequirement::Unrestricted;
+        });
+    }
+    return result;
+}
+
+Keymap::Table Keymap::effective(Scope scope) const {
+    auto result = globalsFor(scope == Scope::Grid);
+    if(scope == Scope::Inspect)
+        result.insert(local(Scope::Document));
+    if(scope != Scope::Global)
+        result.insert(local(scope));
+    return result;
+}
+
+QList<ShortcutBinding> Keymap::bindingsFor(const QString &action) const {
+    QList<ShortcutBinding> result;
+    for(auto scope : kAllScopes) {
+        const auto &table = (*this)[scope];
+        for(auto it = table.cbegin(); it != table.cend(); ++it) {
+            if(it.value() == action)
+                result.append({scope, it.key()});
+        }
+    }
+    return result;
+}
+
+Scope Keymap::preferredScope(const QString &action, const QString &token) {
+    // Restore a shipped binding in its original place (e.g. Menu and RMB).
+    for(const auto &binding : ActionTable::kDefaultBindings) {
+        if(action == QLatin1String(binding.action) && token == QLatin1String(binding.token))
+            return binding.scope;
+    }
+    if(const auto *row = ActionTable::descFor(action))
+        return row->home;
+    return Scope::Global; // external commands use the current image or folder selection
+}
+
+bool Keymap::canAssign(Scope scope, const QString &token, const QString &action) {
+    if(canonicalToken(token).isEmpty() || isReserved(scope, token))
+        return false;
+    if(scope == Scope::Grid && isPointerToken(token))
+        return false; // the grid owns its mouse, wheel and drag interactions
+    if(const auto *row = ActionTable::descFor(action))
+        return row->bindableIn(scope);
+    return action.startsWith(QLatin1String("s:")) && action.size() > 2;
+}
+
+bool ActionManager::canBind(Scope scope, const QString &token, const QString &action) {
+    return Keymap::canAssign(scope, token, action) && validateAction(action) != ACTION_INVALID;
+}
+
+void ActionManager::applyKeymap(Keymap bindings) {
+    for(Scope scope : kAllScopes) {
+        auto &table = bindings[scope];
+        const auto entries = std::exchange(table, {});
+        for(auto it = entries.cbegin(); it != entries.cend(); ++it) {
+            if(canBind(scope, it.key(), it.value()))
+                table.insert(Keymap::canonicalToken(it.key()), it.value());
+        }
+    }
+    if(m_keymap == bindings)
+        return;
+    m_keymap = std::move(bindings);
     applyKeyboardProjection();
 }
+
 QList<QKeySequence> ActionManager::sequencesForToken(const QString &token) {
-    if(token == QStringLiteral("Enter"))
-        return {QKeySequence(QStringLiteral("Return")), QKeySequence(QStringLiteral("Enter"))};
-    QKeySequence seq = QKeySequence::fromString(token);
-    if(seq.count() == 0)
-        return {}; // not a Qt name: the vocabulary sweep
-                   // (everyInputMapNameIsQtParseable) keeps this branch empty
+    const auto seq = QKeySequence::fromString(token);
+    if(seq.isEmpty())
+        return {};
+    if(seq.count() == 1) {
+        const auto key = normalizedKey(seq[0]);
+        if(key.key() == Qt::Key_Enter)
+            return {QKeySequence(key.keyboardModifiers() | Qt::Key_Return), QKeySequence(key)};
+        if(key.key() == Qt::Key_Escape)
+            return {QKeySequence(key)};
+    }
     return {seq};
-}
-
-//------------------------------------------------------------------------------
-// The one-key-one-surface law on the live tables: a token a scope table owns
-// is removed from the global table. The global table's claims are always
-// live, so a shared token is ambiguous in that scope with neither claim
-// firing. Pointer tokens are exempt (they never ride QShortcutMap).
-bool ActionManager::enforceDisjointness() {
-    bool removed = false;
-    for(auto i = m_shortcuts.begin(); i != m_shortcuts.end();) {
-        bool claimed = false;
-        // Pointer tokens stay exempt HERE, and the reason is not "they are
-        // not part of the family" (scopesClaiming answers for them now): the
-        // global table is not projected onto QShortcutMap for any token, but
-        // for KEYBOARD tokens it is the ApplicationShortcut set, live in every
-        // scope — a scope claim beside it means two live claims and neither
-        // fires. A pointer token reaches the funnel only after the inspect and
-        // document checks (actionForToken), so a global entry beside a scope
-        // claim is an ORDERED fallback, not an ambiguity: it fires in the
-        // folder view, where documentActive is false and the scope key is not
-        // live either. Erasing it would delete a working binding.
-        if(!isPointerToken(i.key()))
-            claimed = !scopesClaiming(i.key()).isEmpty();
-        if(claimed) {
-            i = m_shortcuts.erase(i);
-            removed = true;
-        } else {
-            ++i;
-        }
-    }
-    return removed;
-}
-//------------------------------------------------------------------------------
-// The read side of the disjointness law: which scope tables claim this token,
-// by expanded sequence ("Enter" claims both Return and keypad Enter). ONE
-// implementation — the conflict checker, the editor warning, and
-// enforceDisjointness all ask here, so a fifth scope added later is visible
-// to all of them by construction.
-QStringList ActionManager::scopesClaiming(const QString &token) const {
-    QStringList claims;
-    if(token.isEmpty())
-        return claims;
-    // Pointer tokens are matched by EXACT TOKEN, never by expansion:
-    // QKeySequence::fromString answers an invalid sequence (count 1, empty
-    // string) for every one of them, so expanding would make WheelUp, RMB and
-    // XButton1 all compare equal to each other. They do have claims worth
-    // reporting — this used to return nothing for them, which is what made
-    // the editor's conflict warning silent about a wheel button the document
-    // view already owns.
-    const bool pointer = isPointerToken(token);
-    const QList<QKeySequence> seqs = pointer ? QList<QKeySequence>() : sequencesForToken(token);
-    // the scope-vs-global tables, read through the one mapping. Global is not
-    // here: enforceDisjointness calls this to ask what a scope holds, and a
-    // global answer would make every global token "claimed" and erase itself.
-    for(Scope scope : {Scope::Document, Scope::Grid, Scope::Inspect}) {
-        const QMap<QString, QString> &table = tableFor(scope);
-        bool found = false;
-        for(auto it = table.constBegin(); it != table.constEnd() && !found; ++it) {
-            if(pointer) {
-                found = it.key() == token;
-                continue;
-            }
-            // a pointer entry in a scope table has no sequence to compare
-            // against; skipping it is what keeps a wheel claim from matching
-            // every keyboard token through the shared invalid sequence
-            if(isPointerToken(it.key()))
-                continue;
-            const QList<QKeySequence> tokenSeqs = sequencesForToken(it.key());
-            for(const QKeySequence &seq : tokenSeqs) {
-                if(seqs.contains(seq)) {
-                    found = true;
-                    break;
-                }
-            }
-        }
-        if(found)
-            claims << scopeLabel(scope);
-    }
-    return claims;
-}
-
-// The public face of the same law, for the settings editor's conflict
-// warning: a key may legitimately live in several scopes, so the editor names
-// each table holding it. This is the ONE walk over the scope tables — the
-// hand-written three-table version it replaced had forgotten the document
-// table, which is how a document-scope collision showed no warning. The
-// global table is part of the answer, and first: the warning's question is
-// "who else holds this key?", and a global claim is the one that lives in
-// every scope. It used to be asked by a separate `actionForShortcut` call
-// that read only that table, answered with actionForShortcut's operator[]
-// (inserting a null row into the live map as a side effect of a question),
-// and had to be stitched on by the dialog as the string "(global)". One walk,
-// one label list — the same reason the scope half was consolidated.
-//------------------------------------------------------------------------------
-QString scopeLabel(Scope scope) {
-    switch(scope) {
-    case Scope::Global: return QStringLiteral("global");
-    case Scope::Document: return QStringLiteral("document");
-    case Scope::Grid: return QStringLiteral("folder view");
-    case Scope::Inspect: return QStringLiteral("inspect");
-    }
-    return QString();
 }
 
 QString scopeTag(Scope scope) {
@@ -360,85 +309,46 @@ QString scopeTag(Scope scope) {
     return QString();
 }
 
-bool scopeFromTag(const QString &tag, Scope &out) {
-    for(Scope scope : kAllScopes) {
-        if(scopeTag(scope) == tag) {
-            out = scope;
-            return true;
-        }
-    }
-    return false;
+void ActionManager::applyKeyboardProjection() {
+    m_projection->rebuildGrid(m_gridSurface, m_keymap.local(Scope::Grid));
+    m_projection->rebuildDocument(m_documentSurface, m_keymap.local(Scope::Document), m_keymap[Scope::Inspect],
+                                  m_inspectMode);
+    refreshGlobalShortcuts();
 }
 
-Scope ActionManager::homeScopeFor(const QString &action) const {
-    for(const ActionDesc &row : ActionTable::kActions)
-        if(action == QLatin1String(row.name))
-            return row.home;
-    return Scope::Document; // an unknown name is not an action; never reached
-}
-//------------------------------------------------------------------------------
-QStringList ActionManager::scopeClaimsForToken(const QString &token) const {
-    QStringList claims = scopesClaiming(token);
-    const QString globalAction = m_shortcuts.value(token);
-    if(!globalAction.isEmpty())
-        claims.prepend(globalAction + QStringLiteral(" (global)"));
-    return claims;
-}
-//------------------------------------------------------------------------------
-void ActionManager::applyKeyboardProjection() {
-    m_projection->rebuildGrid(m_gridSurface, m_gridShortcuts);
-    m_projection->rebuildDocument(m_documentSurface, m_docShortcuts, m_inspectShortcuts, m_inspectMode);
+// Qt sees two live shortcuts for one sequence as ambiguous. Withdraw only
+// the inherited claims shadowed by the current view. Keep them withdrawn
+// when focus moves from the canvas to its side panel (e.g. a remapped Del
+// must not revert to trash while the crop editor owns the keyboard).
+void ActionManager::refreshGlobalShortcuts() {
+    const bool grid = gridHasFocus();
+    auto globals = m_keymap.globalsFor(!m_documentActive || grid);
+    const bool document = m_documentActive && m_documentSurface && !grid;
+    globals.removeIf([&](auto it) {
+        return (grid && m_keymap[Scope::Grid].contains(it.key())) ||
+               (document && (m_keymap[Scope::Document].contains(it.key()) ||
+                             (m_inspectMode && m_keymap[Scope::Inspect].contains(it.key()))));
+    });
     QMap<QString, QAction *> actions;
     for(auto it = m_actions.constBegin(); it != m_actions.constEnd(); ++it)
         actions.insert(it.key(), it.value());
-    m_projection->reproject(m_shortcuts, actions);
-}
-//------------------------------------------------------------------------------
-void ActionManager::initDefaults() {
-    // The default keymaps, generated from the declarations: one triple per
-    // binding, into the table its scope names. The three facts that used to
-    // live in comments here survive as data and as the census test —
-    // toggleFullscreen's double-click is a GESTURE kept as a pointer token,
-    // the scopes are disjoint by construction (R12c reads the table now), and
-    // the modifier names are the platform's (pinned in shortcut_scope_tests).
-    for(const DefaultBinding &binding : ActionTable::kDefaultBindings)
-        defaultsFor(binding.scope).insert(QString::fromLatin1(binding.token), QString::fromLatin1(binding.action));
+    m_projection->reproject(m_windowSurface, globals, actions);
 }
 
 //------------------------------------------------------------------------------
-void ActionManager::initShortcuts() {
-    // defaults are the base layer, user entries overlay them: a config
-    // written before a default existed — or carrying only a few entries —
-    // still picks the new default up. The old all-or-nothing copy left any
-    // config holding at least one entry permanently pinned to its own era.
-    m_shortcuts = m_defaults;
-    m_gridShortcuts = m_gridDefaults;
-    readShortcuts();
-    readGridShortcuts();
-    readDocShortcuts();
-    readInspectShortcuts();
-    // a config saved by an older release carries the pre-split global table,
-    // Enter and Backspace included — the disjointness law has to survive
-    // config load, not just live in the defaults
-    enforceDisjointness();
+void ActionManager::initDefaults() {
+    for(const DefaultBinding &binding : ActionTable::kDefaultBindings)
+        m_defaults[binding.scope].insert(QString::fromLatin1(binding.token), QString::fromLatin1(binding.action));
 }
 
 //------------------------------------------------------------------------------
 void ActionManager::addShortcut(const QString &keys, const QString &action) {
-    ActionType type = validateAction(action);
-    if(type == ActionType::ACTION_INVALID)
-        return;
-    // the editor door: a token a scope table owns never enters here — commit()
-    // runs the disjointness law and the projection update, so this site cannot
-    // forget either
-    commit(Scope::Global, [&](QMap<QString, QString> &t) {
-        t.insert(keys, action);
-    });
+    insertShortcut(Scope::Global, keys, action);
 }
 //------------------------------------------------------------------------------
 void ActionManager::removeShortcut(const QString &keys) {
     commit(Scope::Global, [&](QMap<QString, QString> &t) {
-        t.remove(keys);
+        t.remove(Keymap::canonicalToken(keys));
     });
 }
 //------------------------------------------------------------------------------
@@ -451,7 +361,7 @@ QAction *ActionManager::action(const QString &name) const {
 }
 //------------------------------------------------------------------------------
 const QMap<QString, QString> &ActionManager::allShortcuts() {
-    return m_shortcuts;
+    return m_keymap[Scope::Global];
 }
 //------------------------------------------------------------------------------
 void ActionManager::removeAllShortcuts() {
@@ -477,59 +387,34 @@ QString ActionManager::keyForNativeScancode(quint32 scanCode) {
 }
 //------------------------------------------------------------------------------
 void ActionManager::resetDefaults() {
-    // every table through the same door: a table added to the family later
-    // cannot be silently forgotten here — a missing commit is a missing line
-    // this function's shape makes conspicuous, not a map assignment buried
-    // among three correct ones (which is exactly how docShortcuts was missed)
-    commit(Scope::Global, [&](QMap<QString, QString> &t) {
-        t = m_defaults;
-    });
-    commit(Scope::Document, [&](QMap<QString, QString> &t) {
-        t = m_docDefaults;
-    });
-    commit(Scope::Grid, [&](QMap<QString, QString> &t) {
-        t = m_gridDefaults;
-    });
-    commit(Scope::Inspect, [&](QMap<QString, QString> &t) {
-        t = m_inspectDefaults;
-    });
+    applyKeymap(m_defaults);
 }
 
 void ActionManager::setDocumentActive(bool active) {
     if(m_documentActive == active)
         return;
     m_documentActive = active;
-    // Same shape as setGridActive: only the resolver consumes this flag. The
-    // document QShortcuts live on DocumentWidget and are gated by its
-    // WidgetWithChildrenShortcut context; the projection does not read
-    // documentActive, so rebuilding on a mode change was all churn.
+    refreshGlobalShortcuts();
 }
 //------------------------------------------------------------------------------
 void ActionManager::setInspectMode(bool inspect) {
     if(m_inspectMode == inspect)
         return;
     m_inspectMode = inspect;
-    // no object is created or destroyed: the two claim sets are already built
-    // on the document surface, and arming is a hand-over of enabled bits per
-    // shared token. This was a full qDeleteAll-and-recreate per fit-mode
-    // change — the last remaining rebuild triggered by a state flip.
     m_projection->applyInspect(m_inspectMode);
+    refreshGlobalShortcuts();
 }
 //------------------------------------------------------------------------------
 //------------------------------------------------------------------------------
-// The editor's doors: a Scope VALUE, not a per-scope function name. Every one
-// of these delegates to the machinery the named spellings already use — the
-// point is that the editor (and any future reader) never carries a second
-// copy of the four-name vocabulary.
 const QMap<QString, QString> &ActionManager::tableForPublic(Scope scope) const {
-    return tableFor(scope);
+    return m_keymap[scope];
 }
 
 void ActionManager::insertShortcut(Scope scope, const QString &keys, const QString &action) {
-    if(validateAction(action) == ActionType::ACTION_INVALID)
+    if(!canBind(scope, keys, action))
         return;
     commit(scope, [&](QMap<QString, QString> &t) {
-        t.insert(keys, action);
+        t.insert(Keymap::canonicalToken(keys), action);
     });
 }
 
@@ -548,18 +433,9 @@ void ActionManager::removeAllShortcuts(Scope scope, const QString &actionName) {
 }
 
 void ActionManager::saveScope(Scope scope) {
-    settings->saveShortcutsWithTombstones(tableFor(scope), defaultsFor(scope), scopeTag(scope));
+    settings->saveShortcuts(m_keymap[scope], scopeTag(scope), m_defaults[scope]);
 }
 
-void ActionManager::saveShortcuts() {
-    // With tombstones, not the bare map: the codec writes a `-action` for every
-    // default this table no longer holds, and the matching read pass removes
-    // it again. Without this the editor's delete was a no-op across restarts —
-    // the defaults layer re-seeded the binding on the next launch (initShortcuts
-    // copies defaults first), so "unbind" was an operation the app offered and
-    // then quietly undid.
-    settings->saveShortcutsWithTombstones(m_shortcuts, m_defaults);
-}
 //------------------------------------------------------------------------------
 //------------------------------------------------------------------------------
 //------------------------------------------------------------------------------
@@ -576,83 +452,21 @@ bool isSubjectChangingAction(const QString &actionName) {
     return false;
 }
 //------------------------------------------------------------------------------
-// which action the sequence claims in the effective projection: the global
-// table minus the focused grid's claims, plus the armed inspect layer. The
-// same de-claim law reproject() applies to the Qt-side shortcut lists — the
-// veto predicates must answer against what the map will actually fire.
-// What a key means right now, across every live table. The order is the
-// surfaces' own resolution: a focused grid outranks everything (its keys are
-// de-claimed from the document set by focus alone, since the grid's QShortcuts
-// belong to the grid's subtree), then the document view's table — the armed
-// inspect variant already folded into it — then the global one.
-//
-// actionForToken is the token-shaped twin: same tables, same order, same
-// gates, only the predicate differs (exact token match instead of expanded-
-// sequence match). One walk, two spellings of the question — a second order
-// here would be a second answer to "what does this key do".
-QString ActionManager::firstActionForSequence(const QMap<QString, QString> &table, const QKeySequence &seq) const {
-    for(auto it = table.constBegin(); it != table.constEnd(); ++it) {
-        if(isPointerToken(it.key()))
-            continue;
-        if(sequencesForToken(it.key()).contains(seq))
-            return it.value();
-    }
-    return {};
-}
-
 QMap<QString, QString> ActionManager::documentShortcutView() const {
-    QMap<QString, QString> document = m_docShortcuts;
-    if(m_inspectMode) {
-        for(auto it = m_inspectShortcuts.constBegin(); it != m_inspectShortcuts.constEnd(); ++it)
-            if(!isPointerToken(it.key()))
-                document.insert(it.key(), it.value());
-    }
-    return document;
+    return m_keymap.effective(m_inspectMode ? Scope::Inspect : Scope::Document);
 }
 
-QString ActionManager::actionForKeySequence(const QKeySequence &seq) const {
-    // enforceDisjointness() guarantees the global table holds no token a scope
-    // table owns, so no de-claim pass is needed here — the global lookup below
-    // cannot shadow a live grid or document binding.
-    if(m_gridActive && m_gridSurface) {
-        const QString action = firstActionForSequence(m_gridShortcuts, seq);
-        if(!action.isEmpty())
-            return action;
-    }
-    // the document view's map answers only while its surface is on screen —
-    // the same condition that decides whether its QShortcuts are live, so the
-    // resolver and the dispatcher cannot disagree
-    if(m_documentActive) {
-        const QString action = firstActionForSequence(documentShortcutView(), seq);
-        if(!action.isEmpty())
-            return action;
-    }
-    return firstActionForSequence(m_shortcuts, seq);
+QString ActionManager::actionForKeySequence(const QKeySequence &sequence) const {
+    return actionForToken(sequence.toString(QKeySequence::PortableText));
 }
+
 QString ActionManager::actionForToken(const QString &token) const {
-    // pointer tokens skip the grid gate on purpose. The gate asks "which
-    // surface holds KEYBOARD focus" — a question a pointer event cannot be
-    // the answer to. In practice every surface consumes its own wheel first
-    // (the grid scrolls its list, or zooms thumbnails under Ctrl; the viewer
-    // scrolls or pages), so what reaches this funnel at all is a pointer
-    // event no surface wanted: it has no surface to rank, and its tables are
-    // inspect -> doc -> global.
-    if(!isPointerToken(token) && m_gridActive && m_gridSurface) {
-        auto it = m_gridShortcuts.constFind(token);
-        if(it != m_gridShortcuts.constEnd())
-            return it.value();
-    }
-    if(m_inspectMode) {
-        auto it = m_inspectShortcuts.constFind(token);
-        if(it != m_inspectShortcuts.constEnd())
-            return it.value();
-    }
-    if(m_documentActive) {
-        auto it = m_docShortcuts.constFind(token);
-        if(it != m_docShortcuts.constEnd())
-            return it.value();
-    }
-    return m_shortcuts.value(token);
+    const auto key = Keymap::canonicalToken(token);
+    if(gridHasFocus() && !isPointerToken(key))
+        return m_keymap.effective(Scope::Grid).value(key);
+    if(m_documentActive)
+        return documentShortcutView().value(key);
+    return m_keymap.globalsFor(true).value(key);
 }
 
 bool ActionManager::panelOwnsKey(const QKeyEvent *event) const {
@@ -660,49 +474,10 @@ bool ActionManager::panelOwnsKey(const QKeyEvent *event) const {
            isSubjectChangingAction(actionForKeySequence(QKeySequence(event->keyCombination())));
 }
 
-// The first token bound to this action in a table the surface can be showing
-// — used by the context menu to PRINT a hint, so it must answer with a key
-// the user can actually press. The document table comes first because most
-// of the menu's commands (save, crop, the edit verbs, setWallpaper) moved
-// there in the view split; reading only the global table left those items
-// with a blank hint (7b20e6e6 moved the bindings and this reader did not
-// follow). This menu belongs to ViewerWidget, so it is only ever shown with
-// the document scope live. The grid table is NOT read: the grid has its own
-// popup (FVOptionsPopup), and its bare navigation tokens would name keys
-// whose meaning at that surface is gridOpen/goUp, not this action.
 const QString ActionManager::shortcutForAction(const QString &action) {
-    const QString doc = m_docShortcuts.key(action, QString());
-    if(!doc.isEmpty())
-        return doc;
-    const QString inspect = m_inspectShortcuts.key(action, QString());
-    if(!inspect.isEmpty())
-        return inspect;
-    return m_shortcuts.key(action, "");
+    return documentShortcutView().key(action);
 }
 
-// The reverse query a floating surface uses to build its veto list: given an
-// action, which tokens does the map dispatch to it? Every caller treats the
-// result as a WHITELIST ("let these through" in the rename overlay, "claim
-// these back" in the crop overlay), so a longer answer can only make the
-// surface yield more, never swallow more. That is why the grid table's
-// absence is not a veto hole — but it is also why it must not be added
-// blindly: the callers feed these tokens straight to QKeySequence, and the
-// grid's bare navigation names would widen a whitelist with keys that mean
-// something else at that surface. Add it the day a grid binding becomes a
-// subject-changing action the overlays must arbitrate; the veto predicate
-// itself (isSubjectChangingAction) is where that decision lives.
-const QList<QString> ActionManager::shortcutsForAction(const QString &action) {
-    QList<QString> keys = m_shortcuts.keys(action);
-    for(auto it = m_docShortcuts.constBegin(); it != m_docShortcuts.constEnd(); ++it)
-        if(it.value() == action)
-            keys << it.key();
-    for(auto it = m_inspectShortcuts.constBegin(); it != m_inspectShortcuts.constEnd(); ++it)
-        if(it.value() == action && !keys.contains(it.key()))
-            keys << it.key();
-    return keys;
-}
-
-//------------------------------------------------------------------------------
 bool ActionManager::invokeAction(const QString &actionName) {
     ActionType type = validateAction(actionName);
     if(type == ActionType::ACTION_NORMAL) {
@@ -731,15 +506,6 @@ bool ActionManager::invokeActionForShortcut(const QString &shortcut) {
     return invokeAction(action);
 }
 //------------------------------------------------------------------------------
-void ActionManager::validateShortcuts(QMap<QString, QString> &map) {
-    for(auto i = map.begin(); i != map.end();) {
-        if(validateAction(i.value()) == ActionType::ACTION_INVALID)
-            i = map.erase(i);
-        else
-            ++i;
-    }
-}
-//------------------------------------------------------------------------------
 inline ActionType ActionManager::validateAction(const QString &actionName) {
     if(m_actions.contains(actionName))
         return ActionType::ACTION_NORMAL;
@@ -752,62 +518,17 @@ inline ActionType ActionManager::validateAction(const QString &actionName) {
     return ActionType::ACTION_INVALID;
 }
 //------------------------------------------------------------------------------
-// Tokens renamed when the keyboard vocabulary moved onto Qt's name table
-// (the vocabulary sweep pins that every InputMap name is Qt-parseable). Old
-// configs carrying the pre-rename spellings are folded forward here — without
-// this, a renamed binding would sit in the table, render in the editor, and
-// do nothing: the exact silent hole R12b closes on the action side.
-static void migrateLegacyTokenNames(QMap<QString, QString> &map) {
-    static const QHash<QString, QString> renames = {
-        {QStringLiteral("Wake Up"), QStringLiteral("WakeUp")},
-        {QStringLiteral("PgBack"), QStringLiteral("Back")},
-        {QStringLiteral("PgForward"), QStringLiteral("Forward")},
-    };
-    for(auto it = renames.constBegin(); it != renames.constEnd(); ++it) {
-        if(!map.contains(it.key()))
-            continue;
-        const QString action = map.take(it.key());
-        if(!map.contains(it.value()))
-            map.insert(it.value(), action);
+void ActionManager::reloadShortcuts() {
+    auto bindings = m_defaults;
+    for(Scope scope : kAllScopes) {
+        // Retired actions and missing scripts must not mask current defaults.
+        settings->readShortcuts(bindings[scope], scopeTag(scope), [this, scope](const auto &token, const auto &action) {
+            return canBind(scope, token, action);
+        });
     }
+    applyKeymap(std::move(bindings));
 }
 
-void ActionManager::readShortcuts() {
-    settings->readShortcuts(m_shortcuts);
-    migrateLegacyTokenNames(m_shortcuts);
-    validateShortcuts(m_shortcuts);
-}
-
-void ActionManager::readGridShortcuts() {
-    settings->readShortcuts(m_gridShortcuts, QStringLiteral("gridShortcuts"));
-    migrateLegacyTokenNames(m_gridShortcuts);
-    validateShortcuts(m_gridShortcuts);
-}
-
-// the inspect layer's user overrides: defaults first, config entries overlay
-// them — the same insert-if-present semantic the global table carries
-void ActionManager::readDocShortcuts() {
-    m_docShortcuts = m_docDefaults;
-    settings->readShortcuts(m_docShortcuts, QStringLiteral("docShortcuts"));
-    migrateLegacyTokenNames(m_docShortcuts);
-    validateShortcuts(m_docShortcuts);
-}
-
-void ActionManager::readInspectShortcuts() {
-    m_inspectShortcuts = m_inspectDefaults;
-    settings->readShortcuts(m_inspectShortcuts, QStringLiteral("inspectShortcuts"));
-    migrateLegacyTokenNames(m_inspectShortcuts);
-    validateShortcuts(m_inspectShortcuts);
-}
-
-//------------------------------------------------------------------------------
-//------------------------------------------------------------------------------
-//------------------------------------------------------------------------------
-//------------------------------------------------------------------------------
-//------------------------------------------------------------------------------
-// Removes all grid shortcuts for specified action. Slow (reverse map lookup).
-// Removes all inspect shortcuts for specified action. Slow (reverse map lookup).
-//------------------------------------------------------------------------------
 bool ActionManager::processEvent(QInputEvent *event) {
     return invokeActionForShortcut(ShortcutBuilder::fromEvent(event));
 }

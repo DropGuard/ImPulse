@@ -16,6 +16,7 @@
 #include <QFontMetrics>
 #include <QVersionNumber>
 #include <QThread>
+#include <functional>
 #include "utils/script.h"
 #include "themestore.h"
 #include "settings_table.h"
@@ -128,15 +129,10 @@ class Settings : public QObject {
     void setPanelPosition(PanelPosition);
     bool loopSlideshow();
     void setLoopSlideshow(bool mode);
-    void readShortcuts(QMap<QString, QString> &shortcuts, const QString &key = QStringLiteral("shortcuts"));
-    // The scrubber a default-unbinding rides (see ActionManager::save*): a
-    // `-action` tombstone belongs to the table that applied it and is read
-    // back by the table's own read pass, so the writer hands it over with
-    // the rows. `defaults` is that table's default layer — the tombstone is
-    // only written where it can actually suppress something.
-    void saveShortcutsWithTombstones(const QMap<QString, QString> &shortcuts, const QMap<QString, QString> &defaults,
-                                     const QString &key = QStringLiteral("shortcuts"));
-    void saveShortcuts(const QMap<QString, QString> &shortcuts, const QString &key = QStringLiteral("shortcuts"));
+    void readShortcuts(QMap<QString, QString> &shortcuts, const QString &key,
+                       const std::function<bool(const QString &, const QString &)> &accept = {});
+    void saveShortcuts(const QMap<QString, QString> &shortcuts, const QString &key,
+                       const QMap<QString, QString> &defaults = {});
     bool panelEnabled();
     void setPanelEnabled(bool mode);
     int lastDisplay();
@@ -248,7 +244,6 @@ class Settings : public QObject {
 
     const ColorScheme &colorScheme();
     void setColorScheme(ColorScheme scheme);
-    void setColorTid(int tid);
 
     bool videoPlayback();
     void setVideoPlayback(bool mode);

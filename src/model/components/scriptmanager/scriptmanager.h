@@ -23,11 +23,9 @@ class ScriptManager : public QObject {
     static void processArguments(QStringList &cmd, const QString &filePath);
     bool scriptExists(const QString &scriptName);
     void readScripts();
-    void saveScripts();
+    void applyScripts(const QMap<QString, Script> &commands);
     void removeScript(const QString &scriptName);
     const QMap<QString, Script> &allScripts();
-    QList<QString> scriptNames();
-    Script getScript(const QString &scriptName);
     void addScript(const QString &scriptName, const Script &script);
     static QStringList splitCommandLine(const QString &cmdLine);
 

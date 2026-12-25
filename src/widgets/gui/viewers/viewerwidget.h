@@ -27,6 +27,7 @@ class ViewerWidget : public FloatingWidgetContainer {
   public:
     // forwards to ImageViewerV2's fit-mode notifications
     QPropertyNotifier observeFitMode(std::function<void()> callback);
+    bool inspecting() const;
     explicit ViewerWidget(QWidget *parent = nullptr);
     ~ViewerWidget() override;
     QRect imageRect();
@@ -53,7 +54,6 @@ class ViewerWidget : public FloatingWidgetContainer {
     CurrentWidget currentWidgetType() const {
         return m_currentWidget;
     }
-    void toggleVideoPlayback();
 
   private:
     QVBoxLayout m_layout;
@@ -94,7 +94,6 @@ class ViewerWidget : public FloatingWidgetContainer {
     void scalingRequested(QSize, ScalingFilter);
     void draggedOut();
     void playbackFinished();
-    void showScriptSettings();
 
   public slots:
     bool showVideo(QString file);
@@ -107,7 +106,7 @@ class ViewerWidget : public FloatingWidgetContainer {
     void hideCursorTimed(bool restartTimer);
 
     // video control
-    void pauseResumePlayback();
+    void playPauseOrFit();
     void seek(int pos);
     void seekRelative(int pos);
     void seekBackward();
@@ -115,8 +114,6 @@ class ViewerWidget : public FloatingWidgetContainer {
     void frameStep();
     void frameStepBack();
     void toggleMute();
-    void volumeUp();
-    void volumeDown();
 
     // canvas commands: each carries the canvas-input policy guard. The
     // filter/grid/lock family is deliberately UNGATED — it kept working mid
@@ -125,8 +122,8 @@ class ViewerWidget : public FloatingWidgetContainer {
     void zoomOut();
     void zoomInCursor();
     void zoomOutCursor();
-    void scrollUp();
-    void scrollDown();
+    void scrollOrVolumeUp();
+    void scrollOrVolumeDown();
     void scrollLeft();
     void scrollRight();
     void fitWindow();

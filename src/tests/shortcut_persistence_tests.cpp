@@ -4,48 +4,19 @@
 // leaking into another.
 
 #include "gtest_qt.h"
-#include <utility>
-#include <QSignalSpy>
-#include <QApplication>
 
-#include "core_test_helpers.h"
+#include "stack_test_helpers.h"
 #include "testhelpers.h"
 #include "core.h"
 #include "settings.h"
-#include "sharedresources.h"
 #include "components/actionmanager/actionmanager.h"
-#include "components/directorymanager/enginebridge.h"
-#include "components/workerpool/workerpool.h"
 #include "components/scriptmanager/scriptmanager.h"
-#include "utils/inputmap.h"
 #include "gui/dialogs/settingsdialog.h"
-#include "actions_table.h"
-#include "gui/folderview/folderview.h"
-#include "gui/folderview/folderview.h"
-#include "gui/customwidgets/iconbutton.h"
+
 class TestShortcutPersistence : public ::testing::Test {
   protected:
     IsolatedHome m_home;
     coretest::AppSingletons m_singletons;
-    QString m_base, m_alpha;
-
-    void writeImage(const QString &path) {
-        EXPECT_TRUE(makeImageFile(path, QSize(8, 8)));
-    }
-    QString uniqueDir(const QString &tag) {
-        const QString dir = QDir(m_base).filePath(tag + QStringLiteral("-%1").arg(QCoreApplication::applicationPid()));
-        QDir().mkpath(dir);
-        return dir;
-    }
-
-    void SetUp() override {
-        ASSERT_TRUE(m_home.path() != nullptr);
-        m_base = QDir(m_home.path()).filePath("scopes");
-        m_alpha = QDir(m_base).filePath("alpha");
-        ASSERT_TRUE(QDir().mkpath(m_alpha));
-        writeImage(QDir(m_alpha).filePath("a.png"));
-        writeImage(QDir(m_alpha).filePath("a.png"));
-    }
 };
 
 // Core::onUpdate: the version-migration path, run from the constructor when
@@ -85,46 +56,115 @@ TEST_F(TestShortcutPersistence, versionMigrationRecordsTheVersionFromAnInherited
 // family in the view split and the reset left it behind, so the keymap
 // editor's reset button could not undo a document-scope rebinding
 TEST_F(TestShortcutPersistence, resetDefaultsRestoresEveryTable) {
-    const QMap<QString, QString> globalBefore = actionManager->tableForPublic(Scope::Global);
-    const QMap<QString, QString> docBefore = actionManager->tableForPublic(Scope::Document);
-    const QMap<QString, QString> gridBefore = actionManager->tableForPublic(Scope::Grid);
-    const QMap<QString, QString> inspectBefore = actionManager->tableForPublic(Scope::Inspect);
+    const auto before = actionManager->keymap();
 
     actionManager->addShortcut(QStringLiteral("F13"), QStringLiteral("exit"));
     actionManager->insertShortcut(Scope::Document, QStringLiteral("F14"), QStringLiteral("crop"));
-    actionManager->insertShortcut(Scope::Grid, QStringLiteral("F15"), QStringLiteral("gridOpen"));
+    actionManager->insertShortcut(Scope::Grid, QStringLiteral("F15"), QStringLiteral("gridSelectAll"));
     actionManager->insertShortcut(Scope::Inspect, QStringLiteral("F16"), QStringLiteral("scrollLeft"));
     actionManager->resetDefaults();
 
-    EXPECT_EQ(actionManager->tableForPublic(Scope::Global), globalBefore);
-    EXPECT_EQ(actionManager->tableForPublic(Scope::Document), docBefore);
-    EXPECT_EQ(actionManager->tableForPublic(Scope::Grid), gridBefore);
-    EXPECT_EQ(actionManager->tableForPublic(Scope::Inspect), inspectBefore);
+    EXPECT_EQ(actionManager->keymap(), before);
 }
 
-// After a user removes a default binding and saves, the NEXT process reads
-// the same tables — that is the whole test for a restart. In-process there
-// is no second ActionManager, so the two halves the restart consists of are
-// pinned separately and together here: the write path through the real
-// editor save, then a real config read into a defaults-seeded map (exactly
-// initShortcuts' order). Without the tombstone the default came back and
-// "unbind" was an operation the app offered and then undid.
-TEST_F(TestShortcutPersistence, aRemovedDefaultBindingDoesNotComeBackOnRestart) {
-    // a binding the defaults really carry, so the removal is visible
-    const QMap<QString, QString> defaults = actionManager->tableForPublic(Scope::Global);
-    EXPECT_TRUE(defaults.contains(QStringLiteral("F11")) || defaults.key(QStringLiteral("toggleFullscreen")).size())
-        << "the fixture assumes toggleFullscreen sits in the global defaults";
-
-    // what the editor does: drop the row, then save the table
-    actionManager->removeAllShortcuts(QStringLiteral("toggleFullscreen"));
-    actionManager->saveShortcuts();
-
-    // what the next launch does: defaults as the base layer, config overlay
-    QMap<QString, QString> asReloaded = defaults;
-    settings->readShortcuts(asReloaded);
-    EXPECT_TRUE(!asReloaded.key(QStringLiteral("toggleFullscreen")).size())
-        << "the removed binding came back from the default layer on reload";
-
-    // resetDefaults is the documented undo for removals and rebindings
+TEST_F(TestShortcutPersistence, editorSaveSurvivesStartupInEveryScope) {
+    FreshSettings fresh;
+    auto expected = actionManager->defaultKeymap();
+    expected[Scope::Global].remove(QStringLiteral("F11"));
+    expected[Scope::Document].remove(QStringLiteral("X"));
+    expected[Scope::Document].insert(QStringLiteral("F7"), QStringLiteral("crop"));
+    expected[Scope::Document].remove(QStringLiteral("L"));
+    expected[Scope::Document].insert(QStringLiteral("F8"), QStringLiteral("quickCopy"));
+    expected[Scope::Grid].insert(QStringLiteral("F7"), QStringLiteral("gridSelectAll"));
+    expected[Scope::Inspect].insert(QStringLiteral("F7"), QStringLiteral("scrollRight"));
+    actionManager->applyKeymap(expected);
+    SettingsDialog dialog;
+    dialog.saveSettings();
+    settings->sync();
     actionManager->resetDefaults();
+    actionManager->reloadShortcuts();
+    for(Scope scope : kAllScopes)
+        EXPECT_EQ(actionManager->tableForPublic(scope), expected[scope]);
+    actionManager->resetDefaults();
+}
+
+TEST_F(TestShortcutPersistence, previousScopeTablesKeepOverridesAndUnbindingsAcrossApply) {
+    FreshSettings fresh;
+    auto store = confStoreHandle(QCoreApplication::applicationName());
+    store.setValue("Controls/all", QStringList{"save=Shift+Del", "-removeFile", "-exit"});
+    store.setValue("Controls/document",
+                   QStringList{"discardEdits=Ctrl+Z", "toggleFitMode=Space", "scrollUp=Up", "scrollDown=Down",
+                               "folderView=Backspace", "crop=F7", "save=L", "saveAs=MiddleButton", "-print"});
+    store.setValue("Controls/grid", QStringList{"gridSelectAll=F8"});
+    store.setValue("Controls/inspect", QStringList{"scrollRight=F9"});
+    store.sync();
+    actionManager->reloadShortcuts();
+    const auto &doc = actionManager->tableForPublic(Scope::Document);
+    EXPECT_EQ(doc.value("Ctrl+Z"), "undoEdit");
+    EXPECT_EQ(doc.value("Space"), "playPauseOrFit");
+    EXPECT_EQ(doc.value("Up"), "scrollOrVolumeUp");
+    EXPECT_EQ(doc.value("Down"), "scrollOrVolumeDown");
+    EXPECT_EQ(doc.value("Backspace"), "toggleFolderView");
+    EXPECT_EQ(doc.value("F7"), "crop");
+    EXPECT_EQ(doc.value("L"), "quickCopy");
+    EXPECT_FALSE(doc.contains("MiddleButton"));
+    EXPECT_FALSE(actionManager->action("save"));
+    EXPECT_FALSE(actionManager->action("saveAs"));
+    EXPECT_FALSE(doc.contains("Ctrl+P"));
+    EXPECT_FALSE(actionManager->tableForPublic(Scope::Global).contains("Shift+Del"));
+    EXPECT_FALSE(actionManager->tableForPublic(Scope::Global).contains("Ctrl+Q"));
+    EXPECT_EQ(actionManager->tableForPublic(Scope::Grid).value("F8"), "gridSelectAll");
+    EXPECT_EQ(actionManager->tableForPublic(Scope::Inspect).value("F9"), "scrollRight");
+
+    const auto loaded = actionManager->keymap();
+    SettingsDialog dialog;
+    dialog.saveSettings();
+    settings->sync();
+    actionManager->resetDefaults();
+    actionManager->reloadShortcuts();
+    EXPECT_EQ(actionManager->keymap(), loaded);
+    actionManager->resetDefaults();
+}
+
+TEST_F(TestShortcutPersistence, resetClearsOnlyUserOverridesAndDoesNotImportOldSettings) {
+    FreshSettings fresh;
+    settings->saveShortcuts({{"F7", "crop"}}, QStringLiteral("docShortcuts"));
+    actionManager->removeAllShortcuts(Scope::Document, QStringLiteral("crop"));
+    actionManager->saveScope(Scope::Document);
+    actionManager->resetDefaults();
+    actionManager->reloadShortcuts();
+    EXPECT_TRUE(actionManager->tableForPublic(Scope::Document).key("crop").isEmpty());
+    actionManager->resetDefaults();
+    actionManager->saveScope(Scope::Document);
+    actionManager->reloadShortcuts();
+    EXPECT_EQ(actionManager->keymap(), actionManager->defaultKeymap());
+}
+
+TEST_F(TestShortcutPersistence, fixedKeysAndInternalActionsStayOutsideTheEditableMap) {
+    FreshSettings fresh;
+    scriptManager->addScript("Preview", Script("preview %file%"));
+    settings->saveShortcuts({{"Esc", "s:Preview"}, {"Enter", "exit"}, {"F7", "gridSelectNext"}}, "all");
+    settings->saveShortcuts({{"Return", "exit"},
+                             {"Num+Enter", "s:Preview"},
+                             {"F8", "gridOpen"},
+                             {"F9", "goUp"},
+                             {"F10", "gridSelectAll"},
+                             {"F11", "closeFullScreenOrExit"}},
+                            "document");
+    settings->saveShortcuts({{"Enter", "s:Preview"},
+                             {"Right", "exit"},
+                             {"F7", "gridPageUp"},
+                             {"F8", "crop"},
+                             {"F9", "toggleMute"},
+                             {"F10", "zoomIn"},
+                             {"WheelUp", "goUp"}},
+                            "grid");
+    settings->saveShortcuts({{"Esc", "exit"}, {"Return", "s:Preview"}, {"F9", "sortBySize"}}, "inspect");
+    actionManager->reloadShortcuts();
+    actionManager->insertShortcut(Scope::Grid, "F8", "gridOpen");
+    actionManager->insertShortcut(Scope::Document, "L", "gridSelectNext");
+    EXPECT_EQ(actionManager->keymap(), actionManager->defaultKeymap());
+    EXPECT_EQ(actionManager->actionForToken("Return"), "toggleFolderView");
+    EXPECT_EQ(actionManager->actionForToken("Esc"), "closeFullScreenOrExit");
+    scriptManager->removeScript("Preview");
 }

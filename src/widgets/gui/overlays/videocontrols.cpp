@@ -7,7 +7,7 @@ VideoControls::VideoControls(FloatingWidgetContainer *parent)
     this->setAttribute(Qt::WA_NoMousePropagation, true);
     hide();
     m_ui->pauseButton->setIconPath(":res/icons/common/buttons/videocontrols/play24.png");
-    m_ui->pauseButton->setAction("pauseVideo");
+    m_ui->pauseButton->setAction("playPauseOrFit");
     m_ui->prevFrameButton->setIconPath(":res/icons/common/buttons/videocontrols/skip-backwards24.png");
     m_ui->prevFrameButton->setAction("frameStepBack");
     m_ui->nextFrameButton->setIconPath(":res/icons/common/buttons/videocontrols/skip-forward24.png");

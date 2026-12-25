@@ -15,7 +15,7 @@ void KeySequenceEdit::setText(const QString &text) {
 }
 
 // The capture device: it must see every raw key, including the ones the
-// global table binds (F, Ctrl+S, ...). Claiming every ShortcutOverride
+// global table binds (F, Ctrl+O, ...). Claiming every ShortcutOverride
 // delivers them here instead of to QShortcutMap. StrongFocus, because the
 // style-derived default for a QPushButton can be NoFocus.
 bool KeySequenceEdit::event(QEvent *e) {
@@ -25,24 +25,30 @@ bool KeySequenceEdit::event(QEvent *e) {
 }
 
 void KeySequenceEdit::keyPressEvent(QKeyEvent *e) {
+    if(dialogKey(e) == DialogKey::Cancel) {
+        e->ignore(); // let QDialog cancel the edit
+        return;
+    }
     processEvent(e);
 }
 
 void KeySequenceEdit::mousePressEvent(QMouseEvent *e) {
+    m_doubleClick = false;
+    processEvent(e);
+}
+
+void KeySequenceEdit::mouseDoubleClickEvent(QMouseEvent *e) {
+    m_doubleClick = true;
     processEvent(e);
 }
 
 void KeySequenceEdit::mouseReleaseEvent(QMouseEvent *e) {
-    processEvent(e);
+    if(!m_doubleClick)
+        processEvent(e);
 }
 
 void KeySequenceEdit::wheelEvent(QWheelEvent *e) {
     processEvent(e);
-}
-
-// block native tab-switching so we can use it in shortcuts
-bool KeySequenceEdit::focusNextPrevChild(bool) {
-    return false;
 }
 
 void KeySequenceEdit::processEvent(QEvent *e) {

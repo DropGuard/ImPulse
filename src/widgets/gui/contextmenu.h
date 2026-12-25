@@ -2,7 +2,6 @@
 
 #include <QScreen>
 #include <QStyleOption>
-#include <QTimer>
 #include <QPainter>
 #include "components/actionmanager/actionmanager.h"
 #include "components/scriptmanager/scriptmanager.h"
@@ -30,7 +29,7 @@ class ContextMenu : public QWidget {
 
   private:
     Ui::ContextMenu *m_ui;
-    QTimer m_timer;
+    bool m_imageEntriesEnabled = true;
     int m_selectedIndex = -1;
 
     QList<ContextMenuItem *> visibleItems() const;
@@ -38,17 +37,11 @@ class ContextMenu : public QWidget {
     void activateSelected();
     void applySelection();
     void clearSelection();
-    void fillOpenWithMenu();
-
-  signals:
-    void showScriptSettings();
+    void refreshCommands();
 
   protected:
     void mousePressEvent(QMouseEvent *) override;
     void paintEvent(QPaintEvent *) override;
     bool event(QEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
-  private slots:
-    void switchToMainPage();
-    void switchToScriptsPage();
 };

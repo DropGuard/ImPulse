@@ -3,51 +3,66 @@
 
 #include "actions_table.h"
 #include <QStandardItemModel>
-#include <QMessageBox>
+#include <utility>
+#include "components/actionmanager/shortcutprojection.h"
+#include <QFileDialog>
 #include <QCoreApplication>
 
-ShortcutCreatorDialog::ShortcutCreatorDialog(QWidget *parent) : QDialog(parent), m_ui(new Ui::ShortcutCreatorDialog) {
+ShortcutCreatorDialog::ShortcutCreatorDialog(const Keymap &bindings, const QMap<QString, Script> &commands,
+                                             QWidget *parent, ShortcutBinding original)
+    : QDialog(parent), m_ui(new Ui::ShortcutCreatorDialog), m_bindings(bindings), m_original(std::move(original)),
+      m_commands(commands) {
     m_ui->setupUi(this);
-    setWindowTitle("Add shortcut");
-    m_scriptList = scriptManager->scriptNames();
-
-    // The chooser reads the action table: display names grouped by category,
-    // with the stable name in the item data (the visible text is translated
-    // and must never be parsed back). Reserved actions are not offered — the
-    // one policy that means "this action has no user-facing key" — while
-    // System actions ARE offered, with their policy readable on the item so
-    // the rebinding confirmation can name what is being rebound.
-    for(const ActionDesc &row : ActionTable::kActions) {
-        if(row.policy == ActionDesc::Policy::Reserved)
-            continue;
-        const QString category = tr(row.category);
-        if(m_actionList.isEmpty() || m_lastCategory != category) {
-            // a disabled header item makes the grouping visible without a
-            // second widget; it carries no action name, so it cannot be picked
-            m_ui->actionsComboBox->addItem(QStringLiteral("— ") + category + QStringLiteral(" —"));
-            auto *model = qobject_cast<QStandardItemModel *>(m_ui->actionsComboBox->model());
-            if(model) {
-                QStandardItem *header = model->item(m_ui->actionsComboBox->count() - 1);
-                header->setFlags(header->flags() & ~Qt::ItemIsEnabled);
-            }
-            m_lastCategory = category;
-        }
-        m_ui->actionsComboBox->addItem(tr(row.display));
-        const int idx = m_ui->actionsComboBox->count() - 1;
-        m_ui->actionsComboBox->setItemData(idx, QString::fromLatin1(row.name), Qt::UserRole);
-        m_ui->actionsComboBox->setItemData(idx, static_cast<int>(row.policy), Qt::UserRole + 1);
-        m_actionList << QString::fromLatin1(row.name);
+    setWindowTitle(tr("Add shortcut"));
+    // Categories recur throughout the registry. Collect them before adding
+    // their headings, so each appears once and names stay independent of IDs.
+    QMap<QString, QList<const ActionDesc *>> categories;
+    for(const auto &row : ActionTable::kActions) {
+        if(row.policy != ActionDesc::Policy::Reserved)
+            categories[tr(row.category)].append(&row);
     }
-    // land on the first real action, not on a header
-    for(int i = 0; i < m_ui->actionsComboBox->count(); ++i) {
-        if(!m_ui->actionsComboBox->itemData(i, Qt::UserRole).toString().isEmpty()) {
-            m_ui->actionsComboBox->setCurrentIndex(i);
-            break;
-        }
+    auto *actions = m_ui->actionsComboBox;
+    auto *model = qobject_cast<QStandardItemModel *>(actions->model());
+    for(auto it = categories.cbegin(); it != categories.cend(); ++it) {
+        actions->addItem(QStringLiteral("— %1 —").arg(it.key()));
+        if(model)
+            model->item(actions->count() - 1)->setFlags(Qt::NoItemFlags);
+        for(const auto *entry : it.value())
+            actions->addItem(QCoreApplication::translate("SettingsDialog", entry->display),
+                             QString::fromLatin1(entry->name));
     }
-
-    m_ui->scriptsComboBox->addItems(m_scriptList);
-    m_ui->scriptsComboBox->setCurrentIndex(0);
+    actions->setCurrentIndex(1);
+    connect(actions, &QComboBox::currentIndexChanged, this, &ShortcutCreatorDialog::onShortcutEdited);
+    auto *chooser = m_ui->commandsComboBox;
+    chooser->addItem(tr("New command"));
+    for(auto it = commands.cbegin(); it != commands.cend(); ++it)
+        chooser->addItem(it.key(), it.key());
+    chooser->setVisible(!commands.isEmpty());
+    connect(chooser, &QComboBox::currentIndexChanged, this, [this] {
+        const auto name = originalCommandName();
+        m_ui->commandName->setText(name);
+        m_ui->commandLine->setText(m_commands.value(name).command);
+        onShortcutEdited();
+    });
+    m_ui->commandFields->hide();
+    connect(m_ui->externalRadioButton, &QRadioButton::toggled, this, [this](bool external) {
+        m_ui->actionsComboBox->setVisible(!external);
+        m_ui->commandFields->setVisible(external);
+        onShortcutEdited();
+        adjustSize();
+    });
+    connect(m_ui->commandName, &QLineEdit::textChanged, this, &ShortcutCreatorDialog::onShortcutEdited);
+    connect(m_ui->commandLine, &QLineEdit::textChanged, this, &ShortcutCreatorDialog::onShortcutEdited);
+    connect(m_ui->browseCommand, &QPushButton::clicked, this, [this] {
+        const auto file = QFileDialog::getOpenFileName(this, tr("Select a program or script"));
+        if(!file.isEmpty()) {
+            m_ui->commandLine->setText(QStringLiteral("\"%1\" %file%").arg(QDir::toNativeSeparators(file)));
+            if(m_ui->commandName->text().isEmpty())
+                m_ui->commandName->setText(QFileInfo(file).completeBaseName());
+        }
+    });
+    setShortcut(m_original.token);
+    onShortcutEdited();
 }
 
 ShortcutCreatorDialog::~ShortcutCreatorDialog() {
@@ -60,67 +75,121 @@ QString ShortcutCreatorDialog::selectedAction() {
         const QString name = m_ui->actionsComboBox->currentData(Qt::UserRole).toString();
         return name; // empty on a category header, which save treats as "no action"
     }
-    return "s:" + m_ui->scriptsComboBox->currentText();
+    return QStringLiteral("s:") + m_ui->commandName->text().trimmed();
+}
+
+QString ShortcutCreatorDialog::originalCommandName() const {
+    return m_ui->commandsComboBox->currentData().toString();
+}
+
+QString ShortcutCreatorDialog::command() const {
+    return m_ui->commandLine->text().trimmed();
 }
 
 QString ShortcutCreatorDialog::selectedShortcut() {
     return m_ui->sequenceEdit->sequence();
 }
 
+ShortcutBinding ShortcutCreatorDialog::selectedBinding() {
+    const auto action = selectedAction();
+    const auto token = Keymap::canonicalToken(selectedShortcut());
+    auto scope = Keymap::preferredScope(action, token);
+    // Keep the original placement when editing an existing custom binding,
+    // including a command renamed in this dialog.
+    const bool sameCommand =
+        m_ui->externalRadioButton->isChecked() && m_originalAction == QStringLiteral("s:") + originalCommandName();
+    if(!m_original.token.isEmpty() && (action == m_originalAction || sameCommand)) {
+        // A custom placement survives an edit. For a shipped binding, choose
+        // the placement of the new input just as Add would.
+        if(m_original.scope != Keymap::preferredScope(m_originalAction, m_original.token))
+            scope = m_original.scope;
+    } else if(token == m_original.token && m_original.scope != Scope::Global &&
+              Keymap::canAssign(m_original.scope, token, action))
+        scope = m_original.scope;
+    return {scope, token};
+}
+
+QString ShortcutCreatorDialog::situation(Scope scope) {
+    switch(scope) {
+    case Scope::Document: return tr("Viewing an image");
+    case Scope::Grid: return tr("Browsing a folder");
+    case Scope::Inspect: return tr("Original size or free zoom");
+    case Scope::Global: return tr("Across views");
+    }
+    return {};
+}
+
 void ShortcutCreatorDialog::onShortcutEdited() {
-    // one key may legitimately live in several scopes — the warning names
-    // each table that already holds it, so "replace?" is an informed click.
-    // ONE call answers it: the walk is actionManager's, and its answer
-    // includes the global table (labelled "(global)") alongside the scoped
-    // ones. The dialog used to stitch that half on itself through a separate
-    // reader that saw only the global table, which is exactly how the
-    // three-table hand-written version forgot the document table once.
-    const QString sequence = m_ui->sequenceEdit->sequence();
-    const QStringList held = actionManager->scopeClaimsForToken(sequence);
-    if(!held.isEmpty())
-        m_ui->warningLabel->setText("This shortcut is used for: " + held.join(QStringLiteral(", ")) + ". Replace?");
-    else
-        m_ui->warningLabel->setText("");
+    const auto action = selectedAction();
+    const auto [scope, key] = selectedBinding();
+    const bool external = m_ui->externalRadioButton->isChecked();
+    const auto name = m_ui->commandName->text().trimmed();
+    const bool duplicate = external && name != originalCommandName() && m_commands.contains(name);
+    const bool validCommand = !name.isEmpty() && !duplicate && !ScriptManager::splitCommandLine(command()).isEmpty();
+    const bool menuOnly = external && selectedShortcut().isEmpty();
+    const bool allowed = Keymap::canAssign(scope, key, action);
+    m_ui->buttonBox->button(QDialogButtonBox::Ok)->setEnabled((menuOnly || allowed) && (!external || validCommand));
+    auto *warning = m_ui->warningLabel;
+    warning->clear();
+    if(duplicate)
+        warning->setText(tr("A command with this name already exists."));
+    else if(Keymap::isReserved(scope, key))
+        warning->setText(tr("This key is reserved for navigation or confirmation."));
+    else if(scope == Scope::Grid && isPointerToken(key))
+        warning->setText(tr("The folder grid handles mouse gestures itself. Choose a keyboard shortcut."));
+    else if(!allowed && !selectedShortcut().isEmpty())
+        warning->setText(tr("This input is unavailable for this action. Choose another shortcut."));
+    else if(allowed) {
+        const auto display = [](const QString &id) {
+            const auto *row = ActionTable::descFor(id);
+            return row ? QCoreApplication::translate("SettingsDialog", row->display) : id.mid(2);
+        };
+        QStringList messages;
+        auto next = m_bindings;
+        next[m_original.scope].remove(m_original.token);
+        next[scope].insert(key, action);
+        const auto previous = m_bindings[scope].value(key);
+        if(!previous.isEmpty() && previous != action)
+            messages << tr("Replaces %1").arg(display(previous));
+        const auto doubleClick = QStringLiteral("_DoubleClick");
+        QString related;
+        if(isPointerToken(key) && !key.endsWith(QLatin1String("WheelUp")) && !key.endsWith(QLatin1String("WheelDown")))
+            related = key.endsWith(doubleClick) ? key.chopped(doubleClick.size()) : key + doubleClick;
+        for(auto view : {Scope::Document, Scope::Inspect, Scope::Grid}) {
+            const auto before = m_bindings.effective(view).value(key);
+            const auto bindings = next.effective(view);
+            const auto after = bindings.value(key);
+            if(!related.isEmpty() && after == action && bindings.contains(related)) {
+                messages << tr("A double-click also sends the first click.");
+                related.clear();
+            }
+            if(before.isEmpty() || before == action || before == previous || after.isEmpty())
+                continue;
+            if(view == Scope::Inspect && before == m_bindings.effective(Scope::Document).value(key) &&
+               after == next.effective(Scope::Document).value(key))
+                continue;
+            messages << (after == action ? tr("%1: overrides %2").arg(situation(view), display(before))
+                                         : tr("%1: keeps %2").arg(situation(view), display(after)));
+        }
+        warning->setText(messages.join(QStringLiteral("  ·  ")));
+    }
 }
 
 void ShortcutCreatorDialog::setAction(const QString &action) {
+    m_originalAction = action;
     if(action.startsWith(QLatin1String("s:"))) {
-        m_ui->scriptsRadioButton->setChecked(true);
-        const int index = m_ui->scriptsComboBox->findText(action.mid(2));
-        if(index != -1)
-            m_ui->scriptsComboBox->setCurrentIndex(index);
+        m_ui->externalRadioButton->setChecked(true);
+        auto *chooser = m_ui->commandsComboBox;
+        chooser->setCurrentIndex(chooser->findData(action.mid(2)));
         return;
     }
-    // by the stable name in the item data — findText would search the display
-    // text, which a translated UI changes
-    for(int i = 0; i < m_ui->actionsComboBox->count(); ++i) {
-        if(m_ui->actionsComboBox->itemData(i, Qt::UserRole).toString() == action) {
-            m_ui->actionsComboBox->setCurrentIndex(i);
-            return;
-        }
-    }
+    m_ui->actionsComboBox->setCurrentIndex(m_ui->actionsComboBox->findData(action));
+    onShortcutEdited();
 }
 
 void ShortcutCreatorDialog::setShortcut(const QString &shortcut) {
-    m_ui->sequenceEdit->setText(shortcut);
-}
-
-// The confirmation a System action's rebinding needs. The dialog does not
-// want the policy itself: it asks the action table, which is the one place
-// the question "may this be rebound freely" is answered. Static and public so
-// the decision — not just the call site — is testable without a modal.
-bool ShortcutCreatorDialog::confirmRebinding(const QString &action, QWidget *parent) {
-    if(ActionTable::policyFor(action) != ActionDesc::Policy::System)
-        return true;
-    const ActionDesc *row = ActionTable::descFor(action);
-    const QString display = row ? QCoreApplication::translate("ShortcutCreatorDialog", row->display) : action;
-    return QMessageBox::question(parent,
-                                 QCoreApplication::translate("ShortcutCreatorDialog", "Rebind a protected action"),
-                                 QCoreApplication::translate(
-                                     "ShortcutCreatorDialog",
-                                     "\"%1\" is one of the actions the app protects by default: it deletes, exits, "
-                                     "or is the way out. Rebinding it moves that danger onto a key you choose, where a "
-                                     "mis-tap costs whatever that key used to do.\n\nRebind it anyway?")
-                                     .arg(display),
-                                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+    if(!shortcut.isEmpty()) {
+        m_ui->sequenceEdit->setText(shortcut);
+        onShortcutEdited();
+    }
 }

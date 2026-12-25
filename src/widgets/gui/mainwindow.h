@@ -38,11 +38,6 @@ class FileReplaceDialog;
 #include <KWindowEffects>
 #endif
 
-enum ActiveSidePanel {
-    SIDEPANEL_CROP,
-    SIDEPANEL_NONE
-};
-
 class MW : public FloatingWidgetContainer, public IUserInteractions, public ICoreView {
     Q_OBJECT
   public:
@@ -76,6 +71,7 @@ class MW : public FloatingWidgetContainer, public IUserInteractions, public ICor
 
   private:
     bool m_shownOnceFired = false;
+    bool m_ignoreRightRelease = false;
     // the parent tree owns every widget; these observe. See the rule comment
     // at mainpanel.cpp ("The pointer here only observes"), generalized here.
     ViewerWidget *m_viewerWidget = nullptr;
@@ -204,7 +200,6 @@ class MW : public FloatingWidgetContainer, public IUserInteractions, public ICor
     void fitWidth();
     void fitOriginal();
     void cycleFitMode();
-    void switchFitMode();
     void closeImage() override;
     void showContextMenu();
     void onSortingChanged(SortingMode) override;

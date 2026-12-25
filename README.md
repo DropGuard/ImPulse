@@ -15,11 +15,12 @@ GPL-3.0 · v0.1.0
   until you save or discard them. Ctrl+Z undoes one edit at a time.
 - View animations and, with the optional mpv player, videos. Available image
   formats depend on the plugins included in your installation.
-- Customize shortcuts by view and run external scripts.
+- Customize keyboard and mouse shortcuts by action and [run external commands](docs/USAGE.md#external-commands).
 
-Open a file or folder, then use Left/Right to browse. Enter opens the folder
-view; Enter on a selected thumbnail returns to the image. F11 toggles fullscreen,
-P opens Preferences, and Ctrl+S saves from **Unsaved edits**. See the
+Open a file or folder, then use Left/Right to browse. At original size or free
+zoom the arrows pan; use PgUp/PgDown or K/J to switch images at any zoom.
+Enter opens the folder view; Enter on a selected thumbnail returns to the image.
+F11 toggles fullscreen, P opens Preferences, and Ctrl+S saves from **Unsaved edits**. See the
 [usage guide and keyboard reference](docs/USAGE.md) for editing, drafts,
 file operations and format details.
 

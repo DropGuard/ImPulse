@@ -6,6 +6,7 @@ MenuItem::MenuItem(QWidget *parent) : QWidget(parent) {
 
     setAccessibleName("MenuItem");
     this->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    m_textLabel.setTextFormat(Qt::PlainText);
     m_textLabel.setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     m_shortcutLabel.setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     m_iconWidget.setMinimumSize(26, 26); // 5px padding from stylesheet
@@ -49,10 +50,6 @@ void MenuItem::setIconPath(const QString &path) {
     m_iconWidget.setIconPath(path);
 }
 
-void MenuItem::setPassthroughClicks(bool mode) {
-    m_passthroughClicks = mode;
-}
-
 void MenuItem::paintEvent(QPaintEvent *event) {
     Q_UNUSED(event)
     QStyleOption opt;
@@ -70,13 +67,9 @@ void MenuItem::onClick() {
 void MenuItem::mousePressEvent(QMouseEvent *event) {
     onPress();
     QWidget::mousePressEvent(event);
-    if(!m_passthroughClicks)
-        event->accept();
 }
 
 void MenuItem::mouseReleaseEvent(QMouseEvent *event) {
     onClick();
     QWidget::mouseReleaseEvent(event);
-    if(!m_passthroughClicks)
-        event->accept();
 }

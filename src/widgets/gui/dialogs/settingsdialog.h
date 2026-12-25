@@ -5,7 +5,6 @@
 #include <QColorDialog>
 #include <QTableWidget>
 #include <QTextBrowser>
-#include <QListWidget>
 #include <QStackedWidget>
 #include <QButtonGroup>
 #include <QApplication>
@@ -13,7 +12,6 @@
 #include <QMenu>
 #include "gui/customwidgets/colorselectorbutton.h"
 #include "gui/dialogs/shortcutcreatordialog.h"
-#include "gui/dialogs/scripteditordialog.h"
 #include "settings.h"
 #include "components/actionmanager/actionmanager.h"
 
@@ -28,52 +26,30 @@ class SettingsDialog : public QDialog {
   public:
     explicit SettingsDialog(QWidget *parent = nullptr);
     ~SettingsDialog() override;
-    void switchToPage(int number);
 
   public slots:
-    int exec() override;
-    // both directions of the binding table; public so tests can drive them
     void readSettings();
     void saveSettings();
-    // rebuilds every scope's table from the rendered rows; public on the
-    // same seam as readSettings — the save-split (which row lands in which
-    // scope's table) is exactly what the test has to see
     void saveShortcuts();
-    // The message the import would show, built without showing it. The test
-    // needs the text; QMessageBox::information blocks on a modal dialog that
-    // no headless run can dismiss. Public for that seam, not for callers.
 
   private:
-    void readColorScheme();
     void setColorScheme(ColorScheme colors);
     void saveColorScheme();
-    void readShortcuts();
-    void readScripts();
     Ui::SettingsDialog *m_ui;
 
-    void addShortcutToTable(const QString &action, const QString &shortcut, Scope scope);
-    // the stable registry name a row stands for (the cell shows a display name)
+    Keymap m_shortcuts;
+    QMap<QString, Script> m_commands;
+    bool m_showUnassigned = false;
+    void renderShortcuts(const QString &focusAction = {});
+    bool stageShortcuts(Keymap next);
+    void changeShortcut(int row, bool adding);
+    ShortcutBinding chooseShortcut(int row, bool removing = false);
+    void updateCommand(const QString &previous, const QString &name, const QString &command);
     QString rowAction(int row) const;
-    // display name for an action, translated; the raw name for scripts/unknowns
-    QString actionDisplayName(const QString &action) const;
-    void addSectionHeader(const QString &title);
-    // the section title for a scope (the editor's own prose, not the label the
-    // conflict warning uses)
-    QString sectionTitle(Scope scope) const;
-    void addUnboundActionRow(const QString &action, Scope scope);
-    void addUnboundRows(Scope scope);
-    // false for a section header (no tag) and for a tag this build does not
-    // name — both are "not a binding", never a silent drop
-    bool rowScope(int row, Scope &out) const;
-    Scope selectedScope() const;
-    void addScriptToList(const QString &name);
 
-    void setupSidebar();
-    void removeShortcutAt(int row);
     void adjustSizeToContents();
     QButtonGroup m_fitModeGrp, m_folderEndGrp, m_zoomIndGrp;
 
-  private:
     struct CheckBinding {
         QCheckBox *box;
         bool (Settings::*get)();
@@ -81,22 +57,8 @@ class SettingsDialog : public QDialog {
     };
     QVector<CheckBinding> m_checks;
 
-    struct ComboBinding {
-        QComboBox *box = nullptr;
-        const SettingDesc *desc = nullptr;
-        QStringList values; // combo index -> stored value
-        QString fallback;   // used when the stored value is not in the list
-    };
-    QVector<ComboBinding> m_combos;
-
   private slots:
     void saveSettingsAndClose();
-
-    void addScript();
-    void editScript();
-    void editScript(QListWidgetItem *item);
-    void editScript(const QString &name);
-    void removeScript();
 
     void addShortcut();
     void editShortcut();
@@ -104,14 +66,11 @@ class SettingsDialog : public QDialog {
     void removeShortcut();
     void resetShortcuts();
     void selectMpvPath();
-    // Explicit, never automatic: until 2026.11 this fork and upstream qimgv
-    // shared the "qimgv/qimgv" identity, so the directory may belong to an
-    // upstream installation. The user asks, the dialog reports what happened.
     void onBgOpacitySliderChanged(int value);
     void onExpandLimitSliderChanged(int value);
     void onZoomStepSliderChanged(int value);
     void onJPEGQualitySliderChanged(int value);
-    void resetToDesktopTheme();
+    void onPanelSizeChanged(int value);
     void onAutoResizeLimitSliderChanged(int value);
     void onMouseScrollingSpeedSliderChanged(int value);
 

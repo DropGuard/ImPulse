@@ -85,7 +85,10 @@ bool TreeViewCustom::event(QEvent *event) {
 
 void TreeViewCustom::keyPressEvent(QKeyEvent *event) {
     QModelIndex currentIndex = this->currentIndex();
-    if((event->key() == Qt::Key_Enter || event->key() == Qt::Key_Return) && currentIndex.isValid()) {
+    const auto answer = dialogKey(event);
+    if(answer == DialogKey::Modified)
+        return;
+    if(answer == DialogKey::Confirm && currentIndex.isValid()) {
         emit clicked(currentIndex);
     } else {
         QTreeView::keyPressEvent(event);

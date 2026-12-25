@@ -199,7 +199,3 @@ void Settings::setColorScheme(ColorScheme scheme) {
     m_colorScheme = scheme;
     loadStylesheet();
 }
-//------------------------------------------------------------------------------
-void Settings::setColorTid(int tid) {
-    m_colorScheme.tid = tid;
-}

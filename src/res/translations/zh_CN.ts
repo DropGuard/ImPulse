@@ -14,13 +14,13 @@
     </message>
     <message>
         <location filename="../../gui/contextmenu.cpp" line="59"/>
-        <source>Quick copy</source>
-        <translation>快速拷贝</translation>
+        <source>Copy to folder</source>
+        <translation>复制到文件夹</translation>
     </message>
     <message>
         <location filename="../../gui/contextmenu.cpp" line="63"/>
-        <source>Quick move</source>
-        <translation>快速移动</translation>
+        <source>Move to folder</source>
+        <translation>移动到文件夹</translation>
     </message>
     <message>
         <location filename="../../gui/contextmenu.cpp" line="67"/>
@@ -43,24 +43,9 @@
         <translation>设置</translation>
     </message>
     <message>
-        <location filename="../../gui/contextmenu.cpp" line="85"/>
-        <source>Open with...</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <location filename="../../gui/contextmenu.cpp" line="91"/>
         <source>Show in folder</source>
         <translation>在文件管理器中显示</translation>
-    </message>
-    <message>
-        <location filename="../../gui/contextmenu.cpp" line="99"/>
-        <source>Back</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../../gui/contextmenu.cpp" line="102"/>
-        <source>Configure menu</source>
-        <translation type="unfinished"></translation>
     </message>
     <message>
         <location filename="../../gui/contextmenu.ui" line="229"/>
@@ -960,41 +945,36 @@
     </message>
 </context>
 <context>
-    <name>SSideBar</name>
+    <name>SettingsSidebar</name>
     <message>
-        <location filename="../../gui/customwidgets/ssidebar.cpp" line="9"/>
+        <location filename="../../widgets/gui/customwidgets/settingsidebar.cpp" line="9"/>
         <source>General</source>
-        <translation type="unfinished">常规</translation>
+        <translation>常规</translation>
     </message>
     <message>
-        <location filename="../../gui/customwidgets/ssidebar.cpp" line="10"/>
+        <location filename="../../widgets/gui/customwidgets/settingsidebar.cpp" line="10"/>
         <source>View</source>
-        <translation type="unfinished"></translation>
+        <translation>查看</translation>
     </message>
     <message>
-        <location filename="../../gui/customwidgets/ssidebar.cpp" line="11"/>
+        <location filename="../../widgets/gui/customwidgets/settingsidebar.cpp" line="11"/>
         <source>Theme</source>
-        <translation type="unfinished"></translation>
+        <translation>主题</translation>
     </message>
     <message>
-        <location filename="../../gui/customwidgets/ssidebar.cpp" line="12"/>
+        <location filename="../../widgets/gui/customwidgets/settingsidebar.cpp" line="12"/>
         <source>Controls</source>
-        <translation type="unfinished">控制中心</translation>
+        <translation>操作与快捷键</translation>
     </message>
     <message>
-        <location filename="../../gui/customwidgets/ssidebar.cpp" line="13"/>
-        <source>Scripts</source>
-        <translation type="unfinished">脚本</translation>
-    </message>
-    <message>
-        <location filename="../../gui/customwidgets/ssidebar.cpp" line="14"/>
+        <location filename="../../widgets/gui/customwidgets/settingsidebar.cpp" line="14"/>
         <source>Advanced</source>
-        <translation type="unfinished">高级</translation>
+        <translation>高级</translation>
     </message>
     <message>
-        <location filename="../../gui/customwidgets/ssidebar.cpp" line="15"/>
+        <location filename="../../widgets/gui/customwidgets/settingsidebar.cpp" line="15"/>
         <source>About</source>
-        <translation type="unfinished">关于</translation>
+        <translation>关于</translation>
     </message>
 </context>
 <context>
@@ -1021,80 +1001,27 @@
     </message>
 </context>
 <context>
-    <name>ScriptEditorDialog</name>
-    <message>
-        <location filename="../../gui/dialogs/scripteditordialog.ui" line="48"/>
-        <source>Command:</source>
-        <translation>命令:</translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/scripteditordialog.ui" line="84"/>
-        <source>NOTE: make sure your .sh script has execute flag.</source>
-        <translation>注意: 确认你的 .sh 脚本具有可执行权限.</translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/scripteditordialog.ui" line="91"/>
-        <source>Name:</source>
-        <translation>名称:</translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/scripteditordialog.ui" line="148"/>
-        <source>Wait to finish</source>
-        <translation>等待完成</translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/scripteditordialog.ui" line="218"/>
-        <source>Create</source>
-        <translation>创建</translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/scripteditordialog.ui" line="225"/>
-        <source>Cancel</source>
-        <translation>取消</translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/scripteditordialog.cpp" line="11"/>
-        <source>Keywords:</source>
-        <translation>关键字:</translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/scripteditordialog.cpp" line="10"/>
-        <source>New application/script</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/scripteditordialog.cpp" line="22"/>
-        <source>Edit</source>
-        <translation type="unfinished">编辑</translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/scripteditordialog.cpp" line="46"/>
-        <source>Enter script name</source>
-        <translation>输入脚本名</translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/scripteditordialog.cpp" line="58"/>
-        <location filename="../../gui/dialogs/scripteditordialog.cpp" line="65"/>
-        <source>A script with this same name exists</source>
-        <translation>存在同名的脚本</translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/scripteditordialog.cpp" line="78"/>
-        <source>Select an executable/script</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/scripteditordialog.cpp" line="80"/>
-        <source>Select a script file</source>
-        <translation>选择一个脚本文件</translation>
-    </message>
-</context>
-<context>
     <name>SettingsDialog</name>
+    <message>
+        <source>Rebind a protected action</source>
+        <translation>重新绑定受保护的动作</translation>
+    </message>
+    <message>
+        <source>Change the shortcuts for %1?</source>
+        <translation>要更改“%1”的快捷键吗？</translation>
+    </message>
+    <message>
+        <source>Remove shortcut %1</source>
+        <translation>移除快捷键 %1</translation>
+    </message>
+    <message>
+        <source>Delete command and all its shortcuts</source>
+        <translation>删除命令及其所有快捷键</translation>
+    </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="47"/>
         <source>Preferences</source>
-        <translation>首选项</translation>
+        <translation>偏好设置</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="53"/>
@@ -1109,12 +1036,7 @@
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="3666"/>
         <source>Controls</source>
-        <translation>控制中心</translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/settingsdialog.ui" line="3964"/>
-        <source>Scripts</source>
-        <translation>脚本</translation>
+        <translation>操作与快捷键</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="4139"/>
@@ -1124,7 +1046,7 @@
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="415"/>
         <source>Language:</source>
-        <translation type="unfinished"></translation>
+        <translation>语言：</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="473"/>
@@ -1271,7 +1193,7 @@
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="1713"/>
         <source>Slideshow</source>
-        <translation>幻灯片</translation>
+        <translation>幻灯片播放</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="1796"/>
@@ -1316,22 +1238,22 @@
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="1410"/>
         <source>Loop folder</source>
-        <translation type="unfinished"></translation>
+        <translation>在当前文件夹内循环</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="1417"/>
         <source>Go to the next folder</source>
-        <translation type="unfinished"></translation>
+        <translation>进入下一个文件夹</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="1400"/>
         <source>Stop</source>
-        <translation type="unfinished"></translation>
+        <translation>停止</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="435"/>
         <source>Requires application restart</source>
-        <translation type="unfinished"></translation>
+        <translation>重启应用后生效</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="2889"/>
@@ -1351,62 +1273,62 @@
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="551"/>
         <source>User interface</source>
-        <translation type="unfinished"></translation>
+        <translation>界面</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="699"/>
         <source>On</source>
-        <translation type="unfinished"></translation>
+        <translation>开启</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="706"/>
         <source>Off</source>
-        <translation type="unfinished"></translation>
+        <translation>关闭</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="753"/>
         <source>Automatic window resize</source>
-        <translation type="unfinished"></translation>
+        <translation>自动调整窗口大小</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="763"/>
         <source>Match displayed content</source>
-        <translation type="unfinished"></translation>
+        <translation>适应显示内容</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="799"/>
         <source>Screen area limit for auto resize:</source>
-        <translation type="unfinished"></translation>
+        <translation>自动调整时的屏幕占用上限：</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="1031"/>
         <source>Pinned</source>
-        <translation type="unfinished"></translation>
+        <translation>固定</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="1119"/>
         <source>Previews only</source>
-        <translation type="unfinished"></translation>
+        <translation>仅显示预览图</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="1139"/>
         <source>Show filename and resolution</source>
-        <translation type="unfinished"></translation>
+        <translation>显示文件名和分辨率</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="1424"/>
         <source>After reaching the end:</source>
-        <translation type="unfinished"></translation>
+        <translation>到达末尾后：</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="1893"/>
         <source>View</source>
-        <translation type="unfinished"></translation>
+        <translation>查看</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="1949"/>
         <source>Display options</source>
-        <translation type="unfinished"></translation>
+        <translation>显示选项</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="2025"/>
@@ -1421,7 +1343,7 @@
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="2119"/>
         <source>Grid background on images with transparency</source>
-        <translation type="unfinished"></translation>
+        <translation>用网格显示图片的透明区域</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="2156"/>
@@ -1436,12 +1358,12 @@
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="2323"/>
         <source>Unlock minimum zoom</source>
-        <translation type="unfinished"></translation>
+        <translation>解除最小缩放限制</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="2333"/>
         <source>Always allow zooming below 100%</source>
-        <translation type="unfinished"></translation>
+        <translation>始终允许缩小至 100% 以下</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="2455"/>
@@ -1451,33 +1373,33 @@
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="2499"/>
         <source>Load defaults</source>
-        <translation type="unfinished"></translation>
+        <translation>恢复默认值</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="2774"/>
         <source>Theme</source>
-        <translation type="unfinished"></translation>
+        <translation>主题</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="2846"/>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="2850"/>
         <source>Black</source>
-        <translation>黑色</translation>
+        <translation>纯黑</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="2855"/>
         <source>Dark</source>
-        <translation>深黑</translation>
+        <translation>深色</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="2860"/>
         <source>Dark Blue</source>
-        <translation>深蓝色</translation>
+        <translation>深蓝</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="2865"/>
         <source>Light</source>
-        <translation>光亮</translation>
+        <translation>浅色</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="3336"/>
@@ -1665,7 +1587,7 @@ hr { height: 1px; border-width: 0; }
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="3810"/>
         <source>Action</source>
-        <translation>行为</translation>
+        <translation>动作</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="3815"/>
@@ -1685,7 +1607,7 @@ hr { height: 1px; border-width: 0; }
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="4209"/>
         <source>Load adjacent images in background</source>
-        <translation type="unfinished"></translation>
+        <translation>在后台加载相邻图片</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="4352"/>
@@ -1700,7 +1622,7 @@ hr { height: 1px; border-width: 0; }
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="4323"/>
         <source>Dynamically unload items to save memory</source>
-        <translation type="unfinished"></translation>
+        <translation>动态释放资源以节省内存</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="4237"/>
@@ -1710,32 +1632,32 @@ hr { height: 1px; border-width: 0; }
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="1050"/>
         <source>Disable in windowed mode</source>
-        <translation type="unfinished"></translation>
+        <translation>窗口模式下禁用</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="1018"/>
         <source>Crop previews</source>
-        <translation type="unfinished"></translation>
+        <translation>裁剪预览图</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="1057"/>
         <source>Center selected image</source>
-        <translation type="unfinished"></translation>
+        <translation>选中图片居中</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="1276"/>
         <source>Left</source>
-        <translation type="unfinished"></translation>
+        <translation>左侧</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="1281"/>
         <source>Right</source>
-        <translation type="unfinished"></translation>
+        <translation>右侧</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="1183"/>
         <source>Preview size:</source>
-        <translation type="unfinished"></translation>
+        <translation>预览图大小：</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="4275"/>
@@ -1780,17 +1702,17 @@ hr { height: 1px; border-width: 0; }
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="2096"/>
         <source>Part of image that&apos;s focused after switching to 1:1</source>
-        <translation type="unfinished"></translation>
+        <translation>切换到 1:1 时对准的图片区域</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="3139"/>
         <source>Background (fullscreen mode)</source>
-        <translation type="unfinished"></translation>
+        <translation>背景（全屏模式）</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="3521"/>
         <source>Other window tweaks</source>
-        <translation type="unfinished"></translation>
+        <translation>其他窗口设置</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="3867"/>
@@ -1800,22 +1722,12 @@ hr { height: 1px; border-width: 0; }
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="3888"/>
         <source>Scroll image with:</source>
-        <translation type="unfinished"></translation>
+        <translation>滚动图片的方式：</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="3932"/>
         <source>Note: you can also zoom by holding RMB and moving the mouse</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/settingsdialog.ui" line="4020"/>
-        <source>Note: these will appear in &quot;Open with&quot; menu.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/settingsdialog.ui" line="4030"/>
-        <source>Also, you can assign shortcuts to scripts (in &quot;Controls&quot; section).</source>
-        <translation type="unfinished"></translation>
+        <translation>按住鼠标右键并移动鼠标也可以缩放</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/settingsdialog.ui" line="4425"/>
@@ -1897,23 +1809,520 @@ hr { height: 1px; border-width: 0; }
         <source>Navigate to mpv binary</source>
         <translation>定位mpv文件路径</translation>
     </message>
+    <message>
+        <source>About</source>
+        <translation>关于</translation>
+    </message>
+    <message>
+        <source>Next image</source>
+        <translation>下一张</translation>
+    </message>
+    <message>
+        <source>Previous image</source>
+        <translation>上一张</translation>
+    </message>
+    <message>
+        <source>Toggle fullscreen</source>
+        <translation>切换全屏</translation>
+    </message>
+    <message>
+        <source>Fit window</source>
+        <translation>适应窗口</translation>
+    </message>
+    <message>
+        <source>Fit width</source>
+        <translation>适应宽度</translation>
+    </message>
+    <message>
+        <source>Original size</source>
+        <translation>原始大小</translation>
+    </message>
+    <message>
+        <source>Next fit mode</source>
+        <translation>下一种适应模式</translation>
+    </message>
+    <message>
+        <source>Play or pause / toggle fit</source>
+        <translation>播放或暂停 / 切换适应模式</translation>
+    </message>
+    <message>
+        <source>Resize</source>
+        <translation>调整大小</translation>
+    </message>
+    <message>
+        <source>Rotate right</source>
+        <translation>向右旋转</translation>
+    </message>
+    <message>
+        <source>Rotate left</source>
+        <translation>向左旋转</translation>
+    </message>
+    <message>
+        <source>Scroll up / volume up</source>
+        <translation>向上滚动 / 提高音量</translation>
+    </message>
+    <message>
+        <source>Scroll down / volume down</source>
+        <translation>向下滚动 / 降低音量</translation>
+    </message>
+    <message>
+        <source>Scroll left</source>
+        <translation>向左滚动</translation>
+    </message>
+    <message>
+        <source>Scroll right</source>
+        <translation>向右滚动</translation>
+    </message>
+    <message>
+        <source>Zoom in</source>
+        <translation>放大</translation>
+    </message>
+    <message>
+        <source>Zoom out</source>
+        <translation>缩小</translation>
+    </message>
+    <message>
+        <source>Zoom in at cursor</source>
+        <translation>以光标为中心放大</translation>
+    </message>
+    <message>
+        <source>Zoom out at cursor</source>
+        <translation>以光标为中心缩小</translation>
+    </message>
+    <message>
+        <source>Open file</source>
+        <translation>打开文件</translation>
+    </message>
+    <message>
+        <source>Set as wallpaper</source>
+        <translation>设为壁纸</translation>
+    </message>
+    <message>
+        <source>Crop</source>
+        <translation>裁剪</translation>
+    </message>
+    <message>
+        <source>Delete permanently</source>
+        <translation>永久删除</translation>
+    </message>
+    <message>
+        <source>Copy to folder</source>
+        <translation>复制到文件夹</translation>
+    </message>
+    <message>
+        <source>Move to folder</source>
+        <translation>移动到文件夹</translation>
+    </message>
+    <message>
+        <source>First image</source>
+        <translation>第一张</translation>
+    </message>
+    <message>
+        <source>Last image</source>
+        <translation>最后一张</translation>
+    </message>
+    <message>
+        <source>Close fullscreen / quit</source>
+        <translation>退出全屏或退出程序</translation>
+    </message>
+    <message>
+        <source>Quit</source>
+        <translation>退出程序</translation>
+    </message>
+    <message>
+        <source>Flip horizontally</source>
+        <translation>水平翻转</translation>
+    </message>
+    <message>
+        <source>Flip vertically</source>
+        <translation>垂直翻转</translation>
+    </message>
+    <message>
+        <source>Folder view</source>
+        <translation>文件夹视图</translation>
+    </message>
+    <message>
+        <source>Next frame</source>
+        <translation>下一帧</translation>
+    </message>
+    <message>
+        <source>Previous frame</source>
+        <translation>上一帧</translation>
+    </message>
+    <message>
+        <source>Switch image / folder view</source>
+        <translation>切换图片与文件夹视图</translation>
+    </message>
+    <message>
+        <source>Move to trash</source>
+        <translation>移到回收站</translation>
+    </message>
+    <message>
+        <source>Reload image</source>
+        <translation>重新加载图片</translation>
+    </message>
+    <message>
+        <source>Copy file to clipboard</source>
+        <translation>复制文件到剪贴板</translation>
+    </message>
+    <message>
+        <source>Copy path to clipboard</source>
+        <translation>复制路径到剪贴板</translation>
+    </message>
+    <message>
+        <source>Rename</source>
+        <translation>重命名</translation>
+    </message>
+    <message>
+        <source>Context menu</source>
+        <translation>右键菜单</translation>
+    </message>
+    <message>
+        <source>Transparency grid</source>
+        <translation>透明背景网格</translation>
+    </message>
+    <message>
+        <source>Sort by name</source>
+        <translation>按名称排序</translation>
+    </message>
+    <message>
+        <source>Sort by time</source>
+        <translation>按时间排序</translation>
+    </message>
+    <message>
+        <source>Sort by size</source>
+        <translation>按大小排序</translation>
+    </message>
+    <message>
+        <source>Image information</source>
+        <translation>图片信息</translation>
+    </message>
+    <message>
+        <source>Shuffle</source>
+        <translation>随机顺序</translation>
+    </message>
+    <message>
+        <source>Scaling filter</source>
+        <translation>缩放滤镜</translation>
+    </message>
+    <message>
+        <source>Mute</source>
+        <translation>静音</translation>
+    </message>
+    <message>
+        <source>Show in file manager</source>
+        <translation>在文件管理器中显示</translation>
+    </message>
+    <message>
+        <source>Quick copy</source>
+        <translation>快速复制</translation>
+    </message>
+    <message>
+        <source>Parent folder</source>
+        <translation>上级文件夹</translation>
+    </message>
+    <message>
+        <source>Undo</source>
+        <translation>撤销</translation>
+    </message>
+    <message>
+        <source>Next folder</source>
+        <translation>下一个文件夹</translation>
+    </message>
+    <message>
+        <source>Previous folder</source>
+        <translation>上一个文件夹</translation>
+    </message>
+    <message>
+        <source>Seek forward</source>
+        <translation>快进</translation>
+    </message>
+    <message>
+        <source>Seek back</source>
+        <translation>快退</translation>
+    </message>
+    <message>
+        <source>Lock zoom</source>
+        <translation>锁定缩放比例</translation>
+    </message>
+    <message>
+        <source>Lock zoom and position</source>
+        <translation>锁定缩放比例和位置</translation>
+    </message>
+    <message>
+        <source>Print</source>
+        <translation>打印</translation>
+    </message>
+    <message>
+        <source>Paste image</source>
+        <translation>粘贴图片</translation>
+    </message>
+    <message>
+        <source>Paste files here</source>
+        <translation>在此处粘贴文件</translation>
+    </message>
+    <message>
+        <source>Select next</source>
+        <translation>选择下一项</translation>
+    </message>
+    <message>
+        <source>Select previous</source>
+        <translation>选择上一项</translation>
+    </message>
+    <message>
+        <source>Select above</source>
+        <translation>选择上方一项</translation>
+    </message>
+    <message>
+        <source>Select below</source>
+        <translation>选择下方一项</translation>
+    </message>
+    <message>
+        <source>Page up</source>
+        <translation>向上翻页</translation>
+    </message>
+    <message>
+        <source>Page down</source>
+        <translation>向下翻页</translation>
+    </message>
+    <message>
+        <source>Select first</source>
+        <translation>选择第一项</translation>
+    </message>
+    <message>
+        <source>Select last</source>
+        <translation>选择最后一项</translation>
+    </message>
+    <message>
+        <source>Select all</source>
+        <translation>全选</translation>
+    </message>
+    <message>
+        <source>Open selected</source>
+        <translation>打开所选项</translation>
+    </message>
+    <message>
+        <source>Global</source>
+        <translation>全局</translation>
+    </message>
+    <message>
+        <source>Image view</source>
+        <translation>图片视图</translation>
+    </message>
+    <message>
+        <source>Original size or free zoom</source>
+        <translation>原始大小或自由缩放时</translation>
+    </message>
+    <message>
+        <source>Shortcuts</source>
+        <translation>快捷键</translation>
+    </message>
+    <message>
+        <source>External commands</source>
+        <translation>外部命令</translation>
+    </message>
+    <message>
+        <source>%1 (%2)</source>
+        <translation>%1（%2）</translation>
+    </message>
+    <message>
+        <source>Search actions or shortcuts</source>
+        <translation>搜索动作或快捷键</translation>
+    </message>
+    <message>
+        <source>Show more unassigned actions (%1)</source>
+        <translation>显示另外 %1 个未绑定动作</translation>
+    </message>
+    <message>
+        <source>Hide extra unassigned actions (%1)</source>
+        <translation>收起这 %1 个未绑定动作</translation>
+    </message>
+    <message>
+        <source>Unassigned</source>
+        <translation>未绑定</translation>
+    </message>
+    <message>
+        <source>Unassigned (default: %1)</source>
+        <translation>未绑定（默认：%1）</translation>
+    </message>
+    <message>
+        <source>Default: %1</source>
+        <translation>默认：%1</translation>
+    </message>
+    <message>
+        <source>No default shortcut</source>
+        <translation>无默认快捷键</translation>
+    </message>
+    <message>
+        <source>Add shortcut</source>
+        <translation>添加快捷键</translation>
+    </message>
+    <message>
+        <source>System language</source>
+        <translation>跟随系统</translation>
+    </message>
+    <message>
+        <source>Custom</source>
+        <translation>自定义</translation>
+    </message>
+    <message>
+        <source>%1 px</source>
+        <translation>%1 像素</translation>
+    </message>
+    <message>
+        <source>Maximum</source>
+        <translation>最大</translation>
+    </message>
+    <message>
+        <source>Enlarge small images</source>
+        <translation>放大小图</translation>
+    </message>
+    <message>
+        <source>Maximum enlargement when fitting the image to the window</source>
+        <translation>图片适应窗口时的最大放大倍数</translation>
+    </message>
+    <message>
+        <source>Use fixed zoom levels</source>
+        <translation>使用固定缩放级别</translation>
+    </message>
+    <message>
+        <source>Performance and memory</source>
+        <translation>性能与内存</translation>
+    </message>
+    <message>
+        <source>Saving and file actions</source>
+        <translation>保存与文件操作</translation>
+    </message>
+    <message>
+        <source>Media</source>
+        <translation>媒体</translation>
+    </message>
+    <message>
+        <source>Quick copy folder:</source>
+        <translation>快速复制目标文件夹：</translation>
+    </message>
+    <message>
+        <source>Default: system Pictures folder</source>
+        <translation>默认使用系统图片文件夹</translation>
+    </message>
+    <message>
+        <source>Choose a quick copy folder</source>
+        <translation>选择快速复制目标文件夹</translation>
+    </message>
+    <message>
+        <source>Browse…</source>
+        <translation>浏览…</translation>
+    </message>
+    <message>
+        <source>mpv executable for video thumbnails:</source>
+        <translation>生成视频缩略图的 mpv 程序：</translation>
+    </message>
+    <message>
+        <source>Detect automatically</source>
+        <translation>自动检测</translation>
+    </message>
+    <message>
+        <source>Nearest neighbor (pixel art)</source>
+        <translation>最近邻（像素画）</translation>
+    </message>
+    <message>
+        <source>Smooth (fast)</source>
+        <translation>平滑（快速）</translation>
+    </message>
+    <message>
+        <source>Smooth + sharpen</source>
+        <translation>平滑并锐化</translation>
+    </message>
+    <message>
+        <source>High quality (Lanczos3 / Catmull-Rom)</source>
+        <translation>高质量（Lanczos3 / Catmull-Rom）</translation>
+    </message>
+    <message>
+        <source>High quality + sharpen</source>
+        <translation>高质量并锐化</translation>
+    </message>
+    <message>
+        <source>Show hidden files</source>
+        <translation>显示隐藏文件</translation>
+    </message>
+    <message>
+        <source>Switch image by clicking window edges</source>
+        <translation>点击窗口边缘切换图片</translation>
+    </message>
+    <message>
+        <source>Visible edges</source>
+        <translation>显示边缘</translation>
+    </message>
+    <message>
+        <source>Mouse scrolling speed:</source>
+        <translation>鼠标滚动速度：</translation>
+    </message>
+    <message>
+        <source>Trackpad detection</source>
+        <translation>检测触控板</translation>
+    </message>
+    <message>
+        <source>Disable if you have issues with mouse scrolling</source>
+        <translation>鼠标滚动异常时可关闭此项</translation>
+    </message>
+    <message>
+        <source>Memory allocation limit per image, MB (requires restart):</source>
+        <translation>单张图片内存上限，单位 MB（需重启）：</translation>
+    </message>
+    <message>
+        <source>About ImPulse</source>
+        <translation>关于 ImPulse</translation>
+    </message>
+</context>
+<context>
+    <name>ActionButton</name>
+    <message>
+        <source>Open folder view (Enter)</source>
+        <translation>打开文件夹视图（Enter）</translation>
+    </message>
 </context>
 <context>
     <name>ShortcutCreatorDialog</name>
     <message>
+        <source>Built-in action</source>
+        <translation>内置动作</translation>
+    </message>
+    <message>
+        <source>External command</source>
+        <translation>外部命令</translation>
+    </message>
+    <message>
+        <source>New command</source>
+        <translation>新建命令</translation>
+    </message>
+    <message>
+        <source>Name:</source>
+        <translation>名称：</translation>
+    </message>
+    <message>
+        <source>Command:</source>
+        <translation>命令：</translation>
+    </message>
+    <message>
+        <source>Browse…</source>
+        <translation>浏览…</translation>
+    </message>
+    <message>
+        <source>Select a program or script</source>
+        <translation>选择程序或脚本</translation>
+    </message>
+    <message>
+        <source>Use %file% for the current file. Commands appear in the image menu even without a shortcut.</source>
+        <translation>用 %file% 代表当前文件。不设置快捷键也可从图片右键菜单运行。</translation>
+    </message>
+    <message>
+        <source>A command with this name already exists.</source>
+        <translation>已有同名命令。</translation>
+    </message>
+    <message>
         <location filename="../../gui/dialogs/shortcutcreatordialog.ui" line="14"/>
         <source>New shortcut</source>
         <translation>新快捷键</translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/shortcutcreatordialog.ui" line="34"/>
-        <source>Action:</source>
-        <translation>行为:</translation>
-    </message>
-    <message>
-        <location filename="../../gui/dialogs/shortcutcreatordialog.ui" line="73"/>
-        <source>Script:</source>
-        <translation>脚本:</translation>
     </message>
     <message>
         <location filename="../../gui/dialogs/shortcutcreatordialog.ui" line="117"/>
@@ -1921,9 +2330,80 @@ hr { height: 1px; border-width: 0; }
         <translation>快捷键:</translation>
     </message>
     <message>
-        <location filename="../../gui/dialogs/shortcutcreatordialog.ui" line="124"/>
-        <source>[Enter shortcut]</source>
-        <translation>[输入快捷方式]</translation>
+        <source>Add shortcut</source>
+        <translation>添加快捷键</translation>
+    </message>
+    <message>
+        <source>Viewing an image</source>
+        <translation>查看图片时</translation>
+    </message>
+    <message>
+        <source>Browsing a folder</source>
+        <translation>浏览文件夹时</translation>
+    </message>
+    <message>
+        <source>Original size or free zoom</source>
+        <translation>原始大小或自由缩放时</translation>
+    </message>
+    <message>
+        <source>Across views</source>
+        <translation>跨视图</translation>
+    </message>
+    <message>
+        <source>The folder grid handles mouse gestures itself. Choose a keyboard shortcut.</source>
+        <translation>文件夹网格自行处理鼠标操作，请使用键盘快捷键。</translation>
+    </message>
+    <message>
+        <source>This input is unavailable for this action. Choose another shortcut.</source>
+        <translation>此动作不支持该输入，请选择其他快捷键。</translation>
+    </message>
+    <message>
+        <source>Replaces %1</source>
+        <translation>将替换“%1”</translation>
+    </message>
+    <message>
+        <source>%1: overrides %2</source>
+        <translation>%1：将覆盖“%2”</translation>
+    </message>
+    <message>
+        <source>%1: keeps %2</source>
+        <translation>%1：仍执行“%2”</translation>
+    </message>
+    <message>
+        <source>A double-click also sends the first click.</source>
+        <translation>双击时也会触发第一次单击。</translation>
+    </message>
+    <message>
+        <source>Navigation</source>
+        <translation>浏览</translation>
+    </message>
+    <message>
+        <source>View</source>
+        <translation>查看</translation>
+    </message>
+    <message>
+        <source>Edit</source>
+        <translation>编辑</translation>
+    </message>
+    <message>
+        <source>File</source>
+        <translation>文件</translation>
+    </message>
+    <message>
+        <source>Window</source>
+        <translation>窗口</translation>
+    </message>
+    <message>
+        <source>Grid</source>
+        <translation>文件夹</translation>
+    </message>
+    <message>
+        <source>Playback</source>
+        <translation>播放</translation>
+    </message>
+    <message>
+        <source>This key is reserved for navigation or confirmation.</source>
+        <translation>此键用于导航或确认，无法重新绑定。</translation>
     </message>
 </context>
 <context>
@@ -1968,6 +2448,13 @@ hr { height: 1px; border-width: 0; }
     <message>
         <source>Path copied</source>
         <translation>目录已拷贝</translation>
+    </message>
+</context>
+<context>
+    <name>ScriptManager</name>
+    <message>
+        <source>Could not start %1. Check the command in Controls.</source>
+        <translation>无法启动 %1。请检查“操作与快捷键”中的命令。</translation>
     </message>
 </context>
 </TS>

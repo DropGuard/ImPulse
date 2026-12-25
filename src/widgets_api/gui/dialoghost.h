@@ -1,7 +1,7 @@
 #pragma once
 
 // Modal dialogs, extracted from MW (the strangler rewrite of mainwindow.cpp):
-// open, save-as, resize, settings, script settings, the file-replace dialog
+// open, save-as, resize, settings, the file-replace dialog
 // and the confirmation box. The host owns no state — dialogs are
 // stack-allocated per invocation; it only parents them to the window and
 // re-emits the user's intent (opened / resizeRequested)
@@ -23,7 +23,6 @@ class DialogHost : public QObject {
     QString getSaveFileName(const QString &filePath);
     void showResizeDialog(QSize initialSize);
     void showSettings();
-    void showScriptSettings();
     bool showConfirmation(const QString &title, const QString &msg);
     DialogResult fileReplaceDialog(const QString &source, const QString &target, FileReplaceMode mode, bool multiple);
 

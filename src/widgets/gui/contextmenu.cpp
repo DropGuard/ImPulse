@@ -60,11 +60,11 @@ ContextMenu::ContextMenu(QWidget *parent) : QWidget(parent), m_ui(new Ui::Contex
     m_ui->setWallpaper->setIconPath(":/res/icons/common/menuitem/wallpaper16.png");
 
     m_ui->copy->setAction("copyFile");
-    m_ui->copy->setText(tr("Quick copy"));
+    m_ui->copy->setText(tr("Copy to folder"));
     m_ui->copy->setIconPath(":/res/icons/common/menuitem/copy16.png");
 
     m_ui->move->setAction("moveFile");
-    m_ui->move->setText(tr("Quick move"));
+    m_ui->move->setText(tr("Move to folder"));
     m_ui->move->setIconPath(":/res/icons/common/menuitem/move16.png");
 
     m_ui->trash->setAction("moveToTrash");
@@ -75,7 +75,7 @@ ContextMenu::ContextMenu(QWidget *parent) : QWidget(parent), m_ui(new Ui::Contex
     m_ui->open->setText(tr("Open"));
     m_ui->open->setIconPath(":/res/icons/common/menuitem/open16.png");
 
-    m_ui->folderView->setAction("folderView");
+    m_ui->folderView->setAction("toggleFolderView");
     m_ui->folderView->setText(tr("Folder View"));
     m_ui->folderView->setIconPath(":/res/icons/common/menuitem/folderview16.png");
 
@@ -87,28 +87,9 @@ ContextMenu::ContextMenu(QWidget *parent) : QWidget(parent), m_ui(new Ui::Contex
     m_ui->settings->setText(tr("Settings"));
     m_ui->settings->setIconPath(":/res/icons/common/menuitem/settings16.png");
     // -------------------------------------------------------------------------
-    m_ui->openWith->setText(tr("Open with..."));
-    m_ui->openWith->setIconPath(":/res/icons/common/menuitem/run16.png");
-    m_ui->openWith->setPassthroughClicks(false);
-    connect(m_ui->openWith, &ContextMenuItem::pressed, this, &ContextMenu::switchToScriptsPage);
-    // -------------------------------------------------------------------------
     m_ui->showLocation->setAction("showInDirectory");
     m_ui->showLocation->setText(tr("Show in folder"));
     m_ui->showLocation->setIconPath(":/res/icons/common/menuitem/folder16.png");
-    // -------------------------------------------------------------------------
-    // force resize to fit new menuitem width
-    this->adjustSize();
-
-    // Scripts page
-    // -------------------------------------------------------------------------
-    m_ui->backButton->setText(tr("Back"));
-    m_ui->backButton->setIconPath(":/res/icons/common/menuitem/back16.png");
-    m_ui->backButton->setPassthroughClicks(false);
-    m_ui->scriptSetupButton->setText(tr("Configure menu"));
-    m_ui->scriptSetupButton->setIconPath(":/res/icons/common/menuitem/settings16.png");
-    connect(m_ui->backButton, &ContextMenuItem::pressed, this, &ContextMenu::switchToMainPage);
-    connect(m_ui->scriptSetupButton, &ContextMenuItem::pressed, this, &ContextMenu::showScriptSettings);
-    fillOpenWithMenu();
 }
 
 ContextMenu::~ContextMenu() {
@@ -120,8 +101,7 @@ ContextMenu::~ContextMenu() {
 // never lands on a dead row
 QList<ContextMenuItem *> ContextMenu::visibleItems() const {
     QList<ContextMenuItem *> items;
-    const auto children =
-        m_ui->stackedWidget->currentWidget()->findChildren<ContextMenuItem *>(QString(), Qt::FindDirectChildrenOnly);
+    const auto children = m_ui->menuPage->findChildren<ContextMenuItem *>(QString(), Qt::FindDirectChildrenOnly);
     for(auto *item : children)
         if(item->isVisible() && item->isEnabled())
             items.append(item);
@@ -145,8 +125,7 @@ void ContextMenu::clearSelection() {
     m_selectedIndex = -1;
     // every child, visible or not: a stale property from a previous open
     // must not resurrect as a phantom highlight
-    const auto children =
-        m_ui->stackedWidget->currentWidget()->findChildren<ContextMenuItem *>(QString(), Qt::FindDirectChildrenOnly);
+    const auto children = m_ui->menuPage->findChildren<ContextMenuItem *>(QString(), Qt::FindDirectChildrenOnly);
     for(auto *item : children) {
         if(item->property("selected").isValid()) {
             item->setProperty("selected", false);
@@ -176,26 +155,22 @@ void ContextMenu::activateSelected() {
     items[m_selectedIndex]->activate();
 }
 
-void ContextMenu::fillOpenWithMenu() {
-    auto scripts = scriptManager->allScripts();
-    QMap<QString, Script>::iterator i;
-    for(i = scripts.begin(); i != scripts.end(); ++i) {
-        if(!i.value().command.isEmpty()) {
-            auto btn = new ContextMenuItem();
-            btn->setAction("s:" + i.key());
-            btn->setIconPath(":/res/icons/common/menuitem/open16.png");
-            btn->setText(i.key());
-            m_ui->scriptsLayout->addWidget(btn);
-        }
+void ContextMenu::refreshCommands() {
+    auto *layout = m_ui->commandsLayout;
+    while(auto *item = layout->takeAt(0)) {
+        delete item->widget();
+        delete item;
     }
-}
-
-void ContextMenu::switchToMainPage() {
-    m_ui->stackedWidget->setCurrentIndex(0);
-}
-
-void ContextMenu::switchToScriptsPage() {
-    m_ui->stackedWidget->setCurrentIndex(1);
+    if(!m_imageEntriesEnabled)
+        return;
+    const auto &commands = scriptManager->allScripts();
+    for(auto it = commands.cbegin(); it != commands.cend(); ++it) {
+        auto *button = new ContextMenuItem(m_ui->menuPage);
+        button->setAction(QStringLiteral("s:") + it.key());
+        button->setIconPath(":/res/icons/common/menuitem/run16.png");
+        button->setText(it.key());
+        layout->addWidget(button);
+    }
 }
 
 void ContextMenu::setImageEntriesEnabled(bool mode) {
@@ -209,12 +184,13 @@ void ContextMenu::setImageEntriesEnabled(bool mode) {
     m_ui->copy->setEnabled(mode);
     m_ui->move->setEnabled(mode);
     m_ui->trash->setEnabled(mode);
-    m_ui->openWith->setEnabled(mode);
+    m_imageEntriesEnabled = mode;
     m_ui->showLocation->setEnabled(mode);
 }
 
 void ContextMenu::showAt(QPoint pos) {
-    switchToMainPage();
+    refreshCommands();
+    adjustSize();
     clearSelection();
     QRect geom = geometry();
     geom.moveTopLeft(pos);
@@ -266,12 +242,13 @@ void ContextMenu::keyPressEvent(QKeyEvent *event) {
     // Escape closes, and everything else is swallowed — an open menu must
     // not fire global actions behind itself (F used to toggle fullscreen
     // with the menu up, and Esc double-fired closeFullScreenOrExit)
-    switch(event->key()) {
-    case Qt::Key_Escape: hide(); return;
-    case Qt::Key_Up: moveSelection(-1); return;
-    case Qt::Key_Down: moveSelection(1); return;
-    case Qt::Key_Return:
-    case Qt::Key_Enter: activateSelected(); return;
-    default: break;
-    }
+    const auto answer = dialogKey(event);
+    if(answer == DialogKey::Cancel)
+        hide();
+    else if(answer == DialogKey::Confirm)
+        activateSelected();
+    else if(event->key() == Qt::Key_Up)
+        moveSelection(-1);
+    else if(event->key() == Qt::Key_Down)
+        moveSelection(1);
 }

@@ -2,10 +2,7 @@
 
 #include "appversion.h"
 
-#include <QFileInfo>
-#include <QMessageBox>
-#include <QSettings>
-#include <algorithm>
+#include <initializer_list>
 
 #include <utility>
 #include "ui_settingsdialog.h"
@@ -77,6 +74,9 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent), m_ui(new Ui::
     this->setWindowTitle(tr("Preferences — ") + qApp->applicationName());
 
     m_ui->shortcutsTableWidget->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    connect(m_ui->shortcutFilter, &QLineEdit::textChanged, this, [this] {
+        renderShortcuts();
+    });
     m_ui->aboutAppTextBrowser->viewport()->setAutoFillBackground(false);
     m_ui->aboutAppTextBrowser->setHtml(aboutHtml());
     m_ui->versionLabel->setText("" + QApplication::applicationVersion());
@@ -84,54 +84,27 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent), m_ui(new Ui::
     m_ui->appIconLabel->setPixmap(QIcon(":/res/icons/common/logo/app/22.png").pixmap(22, 22));
     m_ui->qtIconLabel->setPixmap(QIcon(":/res/icons/common/logo/3rdparty/qt22.png").pixmap(22, 16));
 
-    // fake combobox that acts as a menu button
-    // less code than using pushbutton with menu
-    // will be replaced with something custom later
-    connect(m_ui->themeSelectorComboBox, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
-        m_ui->themeSelectorComboBox->blockSignals(true);
-        m_ui->themeSelectorComboBox->setCurrentIndex(index);
-        m_ui->themeSelectorComboBox->blockSignals(false);
-        switch(index) {
-        case 0:
-            setColorScheme(ThemeStore::colorScheme(COLORS_BLACK));
-            settings->setColorTid(COLORS_BLACK);
-            break;
-        case 1:
-            setColorScheme(ThemeStore::colorScheme(COLORS_DARK));
-            settings->setColorTid(COLORS_DARK);
-            break;
-        case 2:
-            setColorScheme(ThemeStore::colorScheme(COLORS_DARKBLUE));
-            settings->setColorTid(COLORS_DARKBLUE);
-            break;
-        case 3:
-            setColorScheme(ThemeStore::colorScheme(COLORS_LIGHT));
-            settings->setColorTid(COLORS_LIGHT);
-            break;
-        default: break;
-        }
+    auto *themes = m_ui->themeSelectorComboBox;
+    themes->addItem(tr("Black"), COLORS_BLACK);
+    themes->addItem(tr("Dark"), COLORS_DARK);
+    themes->addItem(tr("Dark Blue"), COLORS_DARKBLUE);
+    themes->addItem(tr("Light"), COLORS_LIGHT);
+    themes->setPlaceholderText(tr("Custom"));
+    connect(themes, &QComboBox::activated, this, [this, themes](int index) {
+        setColorScheme(ThemeStore::colorScheme(static_cast<ColorSchemes>(themes->itemData(index).toInt())));
     });
-
-    connect(m_ui->useSystemColorsCheckBox, &QCheckBox::toggled, this, [this](bool useSystemTheme) {
-        if(useSystemTheme) {
-            m_ui->themeSelectorComboBox->setCurrentIndex(-1);
-            setColorScheme(ThemeStore::colorScheme(COLORS_SYSTEM));
-            settings->setColorTid(COLORS_SYSTEM);
-        } else {
-            readColorScheme();
-            settings->setColorTid(COLORS_CUSTOMIZED);
-        }
-        m_ui->themeSelectorComboBox->setEnabled(!useSystemTheme);
-        m_ui->colorConfigSubgroup->setEnabled(!useSystemTheme);
-        m_ui->modifySystemSchemeLabel->setVisible(useSystemTheme);
-    });
-
-    connect(m_ui->modifySystemSchemeLabel, &ClickableLabel::clicked, this, [this]() {
+    const auto colorButtons = m_ui->colorConfigSubgroup->findChildren<ColorSelectorButton *>();
+    for(auto *button : colorButtons) {
+        connect(button, &ColorSelectorButton::colorEdited, themes, [themes] {
+            themes->setCurrentIndex(-1);
+        });
+    }
+    connect(m_ui->modifySystemSchemeLabel, &ClickableLabel::clicked, this, [this] {
         m_ui->useSystemColorsCheckBox->setChecked(false);
         setColorScheme(ThemeStore::colorScheme(COLORS_CUSTOMIZED));
-        settings->setColorTid(COLORS_CUSTOMIZED);
     });
 
+    m_ui->colorSelectorIcons->setDescription(tr("Icons"));
     m_ui->colorSelectorAccent->setDescription(tr("Accent color"));
     m_ui->colorSelectorBackground->setDescription(tr("Windowed mode background"));
     m_ui->colorSelectorFullscreen->setDescription(tr("Fullscreen mode background"));
@@ -149,11 +122,35 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent), m_ui(new Ui::
 #endif
 
 #ifndef USE_MPV
-    ui->videoPlaybackGroup->setEnabled(false);
-    //ui->novideoInfoLabel->setHidden(false);
-#else
-    //ui->novideoInfoLabel->setHidden(true);
+    m_ui->videoPlaybackGroup->hide();
 #endif
+
+    // Initialize dependencies even when loading the default does not emit toggled().
+    const auto showDetails = [](QCheckBox *option, std::initializer_list<QWidget *> details) {
+        for(auto *detail : details) {
+            detail->setVisible(option->isChecked());
+            connect(option, &QCheckBox::toggled, detail, &QWidget::setVisible);
+        }
+    };
+    showDetails(m_ui->enablePanelCheckBox, {m_ui->thumbnailPanelGroupContents});
+    showDetails(m_ui->videoPlaybackCheckBox, {m_ui->videoPlaybackGroupContents});
+    showDetails(m_ui->useFixedZoomLevelsCheckBox, {m_ui->fixedZoomControls});
+    showDetails(m_ui->autoResizeWindowCheckBox,
+                {m_ui->autoResizeLimitLabel, m_ui->autoResizeLimitSlider, m_ui->autoResizeLimit});
+    showDetails(m_ui->expandImageCheckBox,
+                {m_ui->expandLimitSlider, m_ui->expandImagesGroupContents, m_ui->expandLimitNote});
+    showDetails(m_ui->clickableEdgesCheckBox, {m_ui->clickableEdgesVisibleCheckBox});
+    showDetails(m_ui->useSystemColorsCheckBox, {m_ui->modifySystemSchemeLabel});
+    connect(m_ui->useSystemColorsCheckBox, &QCheckBox::toggled, m_ui->colorsGroup, &QWidget::setHidden);
+    connect(m_ui->useSystemColorsCheckBox, &QCheckBox::toggled, m_ui->themeSelectorComboBox, &QWidget::setHidden);
+    connect(m_ui->useSystemColorsCheckBox, &QCheckBox::toggled, m_ui->loadPresetLabel, &QWidget::setHidden);
+    connect(m_ui->quickCopyBrowseButton, &QPushButton::clicked, this, [this] {
+        const auto folder =
+            QFileDialog::getExistingDirectory(this, tr("Choose a quick copy folder"), m_ui->quickCopyLineEdit->text());
+        if(!folder.isEmpty())
+            m_ui->quickCopyLineEdit->setText(folder);
+    });
+    connect(m_ui->panelSizeSlider, &QSlider::valueChanged, this, &SettingsDialog::onPanelSizeChanged);
 
     auto *filters = m_ui->scalingQualityComboBox;
     filters->addItem(tr("Nearest neighbor (pixel art)"), QI_FILTER_NEAREST);
@@ -164,8 +161,6 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent), m_ui(new Ui::
 
     if(!settings->supportedFormats().contains("jxl"))
         m_ui->animatedJxlCheckBox->hide();
-
-    setupSidebar();
 
     // setup radioBtn groups
     m_fitModeGrp.addButton(m_ui->fitModeWindow);
@@ -178,27 +173,16 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent), m_ui(new Ui::
     m_zoomIndGrp.addButton(m_ui->zoomIndicatorOff);
     m_zoomIndGrp.addButton(m_ui->zoomIndicatorOn);
 
-    // readable language names (ctor-local: consumed by the binding below)
-    QMap<QString, QString> langs;
-    langs.insert("de_DE", "Deutsch");
-    langs.insert("en_US", "English");
-    langs.insert("es_ES", "Español");
-    langs.insert("fr_FR", "Français");
-    langs.insert("ja_JP", "日本語");
-    langs.insert("tr_TR", "Türkçe");
-    langs.insert("uk_UA", "Українська");
-    langs.insert("zh_CN", "简体中文");
-    // fill langs combobox, sorted by locale
-    m_ui->langComboBox->addItems(langs.values());
-    // insert system language entry manually at the beginning
-    langs.insert("system", "System language");
-    m_ui->langComboBox->insertItem(0, "System language");
-    // the combo is [System language] + locales in map order; the stored value
-    // for index 0 is "system". Unknown stored values fall back to en_US.
-    QStringList langValues = langs.keys(); // sorted, "system" included
-    langValues.removeAll("system");
-    langValues.prepend("system"); // combo index 0 is the System entry
-    m_combos = {{m_ui->langComboBox, &K_Language, langValues, QStringLiteral("en_US")}};
+    auto *language = m_ui->langComboBox;
+    language->addItem(tr("System language"), QStringLiteral("system"));
+    language->addItem(QStringLiteral("Deutsch"), QStringLiteral("de_DE"));
+    language->addItem(QStringLiteral("English"), QStringLiteral("en_US"));
+    language->addItem(QStringLiteral("Español"), QStringLiteral("es_ES"));
+    language->addItem(QStringLiteral("Français"), QStringLiteral("fr_FR"));
+    language->addItem(QStringLiteral("日本語"), QStringLiteral("ja_JP"));
+    language->addItem(QStringLiteral("Türkçe"), QStringLiteral("tr_TR"));
+    language->addItem(QStringLiteral("Українська"), QStringLiteral("uk_UA"));
+    language->addItem(QStringLiteral("简体中文"), QStringLiteral("zh_CN"));
 
     connect(this, &SettingsDialog::settingsChanged, settings, &Settings::sendChangeNotification);
     readSettings();
@@ -212,80 +196,23 @@ SettingsDialog::~SettingsDialog() {
 //------------------------------------------------------------------------------
 // an attempt to force minimum width to fit contents
 void SettingsDialog::adjustSizeToContents() {
-    // general tab
-    m_ui->gridLayout->activate();
-    m_ui->horizontalLayout_28->activate();
-    m_ui->horizontalLayout_19->activate();
-    m_ui->gridLayout_3->activate();
-    m_ui->horizontalLayout_18->activate();
-    m_ui->gridLayout_4->activate();
-    m_ui->horizontalLayout_24->activate();
-    m_ui->gridLayout_5->activate();
-    m_ui->slideshowGroupContents->activate();
-    m_ui->scrollAreaWidgetContents->layout()->activate();
-    m_ui->scrollArea->setMinimumWidth(m_ui->scrollAreaWidgetContents->minimumSizeHint().width());
-    // view tab
-    m_ui->horizontalLayout_29->activate();
-    m_ui->horizontalLayout_31->activate();
-    m_ui->widget->layout()->activate();
-    m_ui->scrollAreaWidgetContents_3->layout()->activate();
-    m_ui->scrollArea_3->setMinimumWidth(m_ui->scrollAreaWidgetContents_3->minimumSizeHint().width());
-    // container
-    //ui->stackedWidget->layout()->activate();
-    this->setMinimumWidth(sizeHint().width() + 22);
+    for(auto *area : {m_ui->scrollArea, m_ui->scrollArea_3}) {
+        area->widget()->layout()->activate();
+        area->setMinimumWidth(area->widget()->minimumSizeHint().width());
+    }
+    setMinimumWidth(sizeHint().width() + 22);
+}
 
-    //qDebug() << "window:" << this->sizeHint() << this->minimumSizeHint() << this->size();
-    //qDebug() << "stackedwidget:" << ui->stackedWidget->sizeHint() << ui->stackedWidget->minimumSizeHint() << ui->stackedWidget->size();
-    //qDebug() << "scrollarea:" << ui->scrollArea->sizeHint() << ui->scrollArea->minimumSizeHint() << ui->scrollArea->size();
-    //qDebug() << "scrollareawidget:" << ui->scrollAreaWidgetContents->sizeHint() << ui->scrollAreaWidgetContents->minimumSizeHint() << ui->scrollAreaWidgetContents->size();
-    //qDebug() << "grid" << ui->gridLayout_15->sizeHint();
-    //qDebug() << "wtf" << ui->startInFolderViewCheckBox->sizeHint() << ui->startInFolderViewCheckBox->minimumSizeHint();
-}
-//------------------------------------------------------------------------------
-void SettingsDialog::resetToDesktopTheme() {
-    settings->setColorScheme(ThemeStore::colorScheme(ColorSchemes::COLORS_SYSTEM));
-    this->readColorScheme();
-}
-//------------------------------------------------------------------------------
-void SettingsDialog::setupSidebar() {
-}
-//------------------------------------------------------------------------------
 void SettingsDialog::readSettings() {
     // checkbox bindings: one declaration, both directions
     for(const CheckBinding &b : std::as_const(m_checks))
         b.box->setChecked((settings->*b.get)());
-    for(const ComboBinding &b : std::as_const(m_combos)) {
-        int idx = b.values.indexOf(settings->load<QString>(*b.desc));
-        if(idx < 0)
-            idx = b.values.indexOf(b.fallback);
-        b.box->setCurrentIndex(idx);
-    }
-    m_ui->loopSlideshowCheckBox->setChecked(settings->loopSlideshow());
-    m_ui->videoPlaybackCheckBox->setChecked(settings->videoPlayback());
-    m_ui->videoPlaybackGroupContents->setEnabled(settings->videoPlayback());
-    m_ui->playSoundsCheckBox->setChecked(settings->playVideoSounds());
-    m_ui->enablePanelCheckBox->setChecked(settings->panelEnabled());
-    m_ui->thumbnailPanelGroupContents->setEnabled(settings->panelEnabled());
-    m_ui->panelFullscreenOnlyCheckBox->setChecked(settings->panelFullscreenOnly());
-    m_ui->squareThumbnailsCheckBox->setChecked(settings->squareThumbnails());
-    m_ui->transparencyGridCheckBox->setChecked(settings->transparencyGrid());
-    m_ui->enableSmoothScrollCheckBox->setChecked(settings->enableSmoothScroll());
-    m_ui->usePreloaderCheckBox->setChecked(settings->usePreloader());
-    m_ui->useThumbnailCacheCheckBox->setChecked(settings->useThumbnailCache());
-    m_ui->smoothUpscalingCheckBox->setChecked(settings->smoothUpscaling());
-    m_ui->expandImageCheckBox->setChecked(settings->expandImage());
-    m_ui->expandImagesGroupContents->setEnabled(settings->expandImage());
-    m_ui->smoothAnimatedImagesCheckBox->setChecked(settings->smoothAnimatedImages());
+    auto *language = m_ui->langComboBox;
+    const int index = language->findData(settings->language());
+    language->setCurrentIndex(index >= 0 ? index : language->findData(QString::fromUtf8(K_Language.defS)));
     m_ui->bgOpacitySlider->setValue(static_cast<int>(settings->backgroundOpacity() * 100));
-    m_ui->blurBackgroundCheckBox->setChecked(settings->blurBackground());
+    onBgOpacitySliderChanged(m_ui->bgOpacitySlider->value());
     m_ui->sortingComboBox->setCurrentIndex(settings->sortingMode());
-    m_ui->confirmTrashCheckBox->setChecked(settings->confirmTrash());
-    m_ui->unlockMinZoomCheckBox->setChecked(settings->unlockMinZoom());
-    m_ui->trackpadDetectionCheckBox->setChecked(settings->trackpadDetection());
-    m_ui->clickableEdgesCheckBox->setChecked(settings->clickableEdges());
-    m_ui->clickableEdgesVisibleCheckBox->setChecked(settings->clickableEdgesVisible());
-    m_ui->clickableEdgesVisibleCheckBox->setEnabled(settings->clickableEdges());
-    m_ui->showHiddenFilesCheckBox->setChecked(settings->showHiddenFiles());
 
     if(settings->zoomIndicatorMode() == INDICATOR_ENABLED)
         m_ui->zoomIndicatorOn->setChecked(true);
@@ -293,10 +220,6 @@ void SettingsDialog::readSettings() {
         m_ui->zoomIndicatorAuto->setChecked(true);
     else
         m_ui->zoomIndicatorOff->setChecked(true);
-    m_ui->showInfoBarFullscreen->setChecked(settings->infoBarFullscreen());
-    m_ui->showInfoBarWindowed->setChecked(settings->infoBarWindowed());
-    m_ui->showExtendedInfoTitle->setChecked(settings->windowTitleExtendedInfo());
-    m_ui->cursorAutohideCheckBox->setChecked(settings->cursorAutohide());
     if(settings->focusPointIn1to1Mode() == FOCUS_TOP)
         m_ui->focus1to1Top->setChecked(true);
     else if(settings->focusPointIn1to1Mode() == FOCUS_CENTER)
@@ -305,21 +228,13 @@ void SettingsDialog::readSettings() {
         m_ui->focus1to1Cursor->setChecked(true);
     m_ui->slideshowIntervalSpinBox->setValue(settings->slideshowInterval());
     m_ui->imageScrollingComboBox->setCurrentIndex(settings->imageScrolling());
-    m_ui->unloadThumbsCheckBox->setChecked(settings->unloadThumbs());
     if(settings->thumbPanelStyle() == TH_PANEL_SIMPLE)
         m_ui->thumbStyleSimple->setChecked(true);
     else
         m_ui->thumbStyleExtended->setChecked(true);
-    m_ui->animatedJxlCheckBox->setChecked(settings->jxlAnimation());
-    m_ui->autoResizeWindowCheckBox->setChecked(settings->autoResizeWindow());
-    m_ui->panelCenterSelectionCheckBox->setChecked(settings->panelCenterSelection());
-    m_ui->useFixedZoomLevelsCheckBox->setChecked(settings->useFixedZoomLevels());
     m_ui->zoomLevels->setText(settings->zoomLevels());
 
-    if(settings->defaultViewMode() == MODE_FOLDERVIEW)
-        m_ui->startInFolderViewCheckBox->setChecked(true);
-    else
-        m_ui->startInFolderViewCheckBox->setChecked(false);
+    m_ui->startInFolderViewCheckBox->setChecked(settings->defaultViewMode() == MODE_FOLDERVIEW);
 
     if(settings->folderEndAction() == FOLDER_END_NO_ACTION)
         m_ui->folderEndNoAction->setChecked(true);
@@ -328,8 +243,9 @@ void SettingsDialog::readSettings() {
     else
         m_ui->folderEndSwitchFolder->setChecked(true);
 
-    m_ui->mpvLineEdit->setText(settings->mpvBinary());
-    m_ui->quickCopyLineEdit->setText(settings->quickCopyDirectory());
+    // Automatic discovery must not turn into a fixed override on Apply.
+    m_ui->mpvLineEdit->setText(settings->load<QString>(K_MpvBinary));
+    m_ui->quickCopyLineEdit->setText(settings->load<QString>(K_QuickCopyDirectory));
 
     m_ui->zoomStepSlider->setValue(static_cast<int>(settings->zoomStep() * 100.f));
     onZoomStepSliderChanged(m_ui->zoomStepSlider->value());
@@ -358,21 +274,18 @@ void SettingsDialog::readSettings() {
 
     // ##### UI #####
     m_ui->scalingQualityComboBox->setCurrentIndex(m_ui->scalingQualityComboBox->findData(settings->scalingFilter()));
-    m_ui->fullscreenCheckBox->setChecked(settings->fullscreenMode());
-    m_ui->pinPanelCheckBox->setChecked(settings->panelPinned());
     m_ui->panelPositionComboBox->setCurrentIndex(settings->panelPosition());
 
     // reduce by 10x to have nice granular control in qslider
     m_ui->panelSizeSlider->setValue(settings->panelPreviewsSize() / 10);
 
-    m_ui->useSystemColorsCheckBox->setChecked(settings->useSystemColorScheme());
-    m_ui->modifySystemSchemeLabel->setVisible(settings->useSystemColorScheme());
-    m_ui->themeSelectorComboBox->setEnabled(!settings->useSystemColorScheme());
-    m_ui->colorConfigSubgroup->setEnabled(!settings->useSystemColorScheme());
+    onPanelSizeChanged(m_ui->panelSizeSlider->value());
 
-    readColorScheme();
-    readShortcuts();
-    readScripts();
+    m_ui->useSystemColorsCheckBox->setChecked(settings->useSystemColorScheme());
+    setColorScheme(settings->colorScheme());
+    m_shortcuts = actionManager->keymap();
+    m_commands = scriptManager->allScripts();
+    renderShortcuts();
 }
 //------------------------------------------------------------------------------
 void SettingsDialog::saveSettings() {
@@ -380,14 +293,8 @@ void SettingsDialog::saveSettings() {
     // Core::readSettings() drains the shared worker pool before re-reading
     for(const CheckBinding &b : std::as_const(m_checks))
         (settings->*b.set)(b.box->isChecked());
-    for(const ComboBinding &b : std::as_const(m_combos)) {
-        int idx = b.box->currentIndex();
-        if(idx >= 0 && idx < b.values.size())
-            settings->store(*b.desc, b.values.at(idx));
-    }
+    settings->setLanguage(m_ui->langComboBox->currentData().toString());
 
-    settings->setLoopSlideshow(m_ui->loopSlideshowCheckBox->isChecked());
-    settings->setFullscreenMode(m_ui->fullscreenCheckBox->isChecked());
     if(m_ui->fitModeWindow->isChecked())
         settings->setImageFitMode(FIT_WINDOW);
     else if(m_ui->fitModeWidth->isChecked())
@@ -395,28 +302,8 @@ void SettingsDialog::saveSettings() {
     else
         settings->setImageFitMode(FIT_ORIGINAL);
 
-    settings->setVideoPlayback(m_ui->videoPlaybackCheckBox->isChecked());
-    settings->setPlayVideoSounds(m_ui->playSoundsCheckBox->isChecked());
-    settings->setPanelEnabled(m_ui->enablePanelCheckBox->isChecked());
-    settings->setPanelFullscreenOnly(m_ui->panelFullscreenOnlyCheckBox->isChecked());
-    settings->setSquareThumbnails(m_ui->squareThumbnailsCheckBox->isChecked());
-    settings->setTransparencyGrid(m_ui->transparencyGridCheckBox->isChecked());
-    settings->setShowHiddenFiles(m_ui->showHiddenFilesCheckBox->isChecked());
-    settings->setEnableSmoothScroll(m_ui->enableSmoothScrollCheckBox->isChecked());
-    settings->setUsePreloader(m_ui->usePreloaderCheckBox->isChecked());
-    settings->setUseThumbnailCache(m_ui->useThumbnailCacheCheckBox->isChecked());
-    settings->setSmoothUpscaling(m_ui->smoothUpscalingCheckBox->isChecked());
-    settings->setExpandImage(m_ui->expandImageCheckBox->isChecked());
-    settings->setSmoothAnimatedImages(m_ui->smoothAnimatedImagesCheckBox->isChecked());
-
     settings->setBackgroundOpacity(static_cast<qreal>(m_ui->bgOpacitySlider->value()) / 100.f);
-    settings->setBlurBackground(m_ui->blurBackgroundCheckBox->isChecked());
     settings->setSortingMode(static_cast<SortingMode>(m_ui->sortingComboBox->currentIndex()));
-    settings->setConfirmTrash(m_ui->confirmTrashCheckBox->isChecked());
-    settings->setUnlockMinZoom(m_ui->unlockMinZoomCheckBox->isChecked());
-    settings->setTrackpadDetection(m_ui->trackpadDetectionCheckBox->isChecked());
-    settings->setClickableEdges(m_ui->clickableEdgesCheckBox->isChecked());
-    settings->setClickableEdgesVisible(m_ui->clickableEdgesVisibleCheckBox->isChecked());
 
     if(m_ui->zoomIndicatorOn->isChecked())
         settings->setZoomIndicatorMode(INDICATOR_ENABLED);
@@ -424,10 +311,6 @@ void SettingsDialog::saveSettings() {
         settings->setZoomIndicatorMode(INDICATOR_AUTO);
     else
         settings->setZoomIndicatorMode(INDICATOR_DISABLED);
-    settings->setInfoBarFullscreen(m_ui->showInfoBarFullscreen->isChecked());
-    settings->setInfoBarWindowed(m_ui->showInfoBarWindowed->isChecked());
-    settings->setWindowTitleExtendedInfo(m_ui->showExtendedInfoTitle->isChecked());
-    settings->setCursorAutohide(m_ui->cursorAutohideCheckBox->isChecked());
     if(m_ui->focus1to1Top->isChecked())
         settings->setFocusPointIn1to1Mode(FOCUS_TOP);
     else if(m_ui->focus1to1Center->isChecked())
@@ -453,18 +336,12 @@ void SettingsDialog::saveSettings() {
     settings->setQuickCopyDirectory(m_ui->quickCopyLineEdit->text());
     settings->setScalingFilter(static_cast<ScalingFilter>(m_ui->scalingQualityComboBox->currentData().toInt()));
     settings->setImageScrolling(static_cast<ImageScrolling>(m_ui->imageScrollingComboBox->currentIndex()));
-    settings->setUnloadThumbs(m_ui->unloadThumbsCheckBox->isChecked());
     if(m_ui->thumbStyleSimple->isChecked())
         settings->setThumbPanelStyle(TH_PANEL_SIMPLE);
     else
         settings->setThumbPanelStyle(TH_PANEL_EXTENDED);
-    settings->setJxlAnimation(m_ui->animatedJxlCheckBox->isChecked());
-    settings->setAutoResizeWindow(m_ui->autoResizeWindowCheckBox->isChecked());
-    settings->setPanelCenterSelection(m_ui->panelCenterSelectionCheckBox->isChecked());
-    settings->setUseFixedZoomLevels(m_ui->useFixedZoomLevelsCheckBox->isChecked());
     settings->setZoomLevels(m_ui->zoomLevels->text());
 
-    settings->setPanelPinned(m_ui->pinPanelCheckBox->isChecked());
     int panelPos = m_ui->panelPositionComboBox->currentIndex();
     settings->setPanelPosition(static_cast<PanelPosition>(panelPos));
 
@@ -482,11 +359,6 @@ void SettingsDialog::saveSettings() {
     saveColorScheme();
     saveShortcuts();
 
-    scriptManager->saveScripts();
-    // one loop over the family: the four hand-written calls were a fifth
-    // enumeration of the scopes in the same function that already loops over
-    // them to save, and an enumeration of a family goes stale (this one had
-    // the order Global, Grid, Document, Inspect — arbitrary, and unread).
     for(Scope scope : kAllScopes)
         actionManager->saveScope(scope);
     emit settingsChanged();
@@ -502,17 +374,19 @@ void SettingsDialog::resetZoomLevels() {
 }
 //------------------------------------------------------------------------------
 void SettingsDialog::selectMpvPath() {
-    QFileDialog dialog;
-    QString file;
-    file = dialog.getOpenFileName(this, tr("Navigate to mpv binary"), "", "mpv*");
-    if(!file.isEmpty()) {
+    const auto file =
+        QFileDialog::getOpenFileName(this, tr("Navigate to mpv binary"), m_ui->mpvLineEdit->text(), "mpv*");
+    if(!file.isEmpty())
         m_ui->mpvLineEdit->setText(file);
-    }
 }
-//------------------------------------------------------------------------------
+
+void SettingsDialog::onPanelSizeChanged(int value) {
+    m_ui->panelSizeLabel->setText(tr("%1 px").arg(value * 10));
+}
+
 void SettingsDialog::onExpandLimitSliderChanged(int value) {
     if(value == 0)
-        m_ui->expandLimitLabel->setText("-");
+        m_ui->expandLimitLabel->setText(tr("Maximum"));
     else
         m_ui->expandLimitLabel->setText(QString::number(value) + "x");
 }
@@ -535,12 +409,4 @@ void SettingsDialog::onBgOpacitySliderChanged(int value) {
 //------------------------------------------------------------------------------
 void SettingsDialog::onAutoResizeLimitSliderChanged(int value) {
     m_ui->autoResizeLimit->setText(QString::number(value * 5.f, 'f', 0) + "%");
-}
-//------------------------------------------------------------------------------
-int SettingsDialog::exec() {
-    return QDialog::exec();
-}
-
-void SettingsDialog::switchToPage(int number) {
-    m_ui->sideBar2->selectEntry(number);
 }

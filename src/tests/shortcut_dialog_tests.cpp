@@ -1,245 +1,445 @@
-// The settings dialog's keymap page and script list, driven through their
-// public slots: sections render apart and save apart, offers render gray
-// and are ignored by save, and deleting a script unbinds it from every
-// table it lives in - the sweep that once forgot the document table.
-
 #include "gtest_qt.h"
-#include <utility>
+#include <QTimer>
+#include <QDialogButtonBox>
 #include <QSignalSpy>
+#include "gui/contextmenu.h"
+#include "gui/customwidgets/contextmenuitem.h"
+#include <QMenu>
+#include <QMessageBox>
+#include <QLabel>
+#include "gui/customwidgets/keysequenceedit.h"
+#include <QLineEdit>
+#include <QPushButton>
+#include <QRegularExpression>
 #include <QApplication>
 
 #include "core_test_helpers.h"
 #include "testhelpers.h"
-#include "core.h"
-#include "settings.h"
-#include "sharedresources.h"
 #include "components/actionmanager/actionmanager.h"
-#include "components/directorymanager/enginebridge.h"
-#include "components/workerpool/workerpool.h"
 #include "components/scriptmanager/scriptmanager.h"
-#include "utils/inputmap.h"
 #include "gui/dialogs/settingsdialog.h"
-#include "actions_table.h"
-#include "gui/folderview/folderview.h"
-#include "gui/folderview/folderview.h"
-#include "gui/customwidgets/iconbutton.h"
+
 class TestShortcutDialog : public ::testing::Test {
   protected:
     IsolatedHome m_home;
     coretest::AppSingletons m_singletons;
-    QString m_base, m_alpha;
-
-    void writeImage(const QString &path) {
-        EXPECT_TRUE(makeImageFile(path, QSize(8, 8)));
-    }
-    QString uniqueDir(const QString &tag) {
-        const QString dir = QDir(m_base).filePath(tag + QStringLiteral("-%1").arg(QCoreApplication::applicationPid()));
-        QDir().mkpath(dir);
-        return dir;
-    }
-
-    void SetUp() override {
-        ASSERT_TRUE(m_home.path() != nullptr);
-        m_base = QDir(m_home.path()).filePath("scopes");
-        m_alpha = QDir(m_base).filePath("alpha");
-        ASSERT_TRUE(QDir().mkpath(m_alpha));
-        writeImage(QDir(m_alpha).filePath("a.png"));
-        writeImage(QDir(m_alpha).filePath("a.png"));
-    }
 };
 
-// Deleting a script must unbind it from EVERY table it lives in. The
-// three-table sweep that did this forgot the document table — the same
-// shape the conflict checker had forgotten once before — so a script
-// bound in the document view survived the deletion and kept firing an
-// action the user had just removed.
-//
-// This drives the REAL path (SettingsDialog::removeScript, invoked by its
-// slot name) rather than the door it uses: a pin that calls the door only
-// proves the door works, and the bug was in the caller.
-TEST_F(TestShortcutDialog, deletingAScriptUnbindsItFromEveryScope) {
-    const QString scriptName = QStringLiteral("scope-pin-script");
-    const QString action = QStringLiteral("s:") + scriptName;
-    scriptManager->addScript(scriptName, Script(QStringLiteral("/bin/true")));
-
-    for(Scope scope : kAllScopes) {
-        // one distinct key per scope so the bindings cannot collide
-        const QString key = QStringLiteral("Ctrl+Alt+F") + QString::number(static_cast<int>(scope) + 1);
-        actionManager->insertShortcut(scope, key, action);
-        EXPECT_EQ(actionManager->tableForPublic(scope).value(key), action);
+namespace {
+int rowFor(const QTableWidget *table, const QString &name) {
+    for(int row = 0; row < table->rowCount(); ++row) {
+        const auto *item = table->item(row, 0);
+        if(item && item->data(Qt::UserRole).toString() == name)
+            return row;
     }
-
-    // the editor's own removal path, with the script selected in its list
-    SettingsDialog dialog;
-    dialog.readSettings();
-    auto *scripts = dialog.findChild<QListWidget *>(QStringLiteral("scriptsListWidget"));
-    EXPECT_TRUE(scripts) << "the scripts list did not materialize";
-    int scriptRow = -1;
-    for(int r = 0; r < scripts->count(); r++)
-        if(scripts->item(r)->text() == scriptName)
-            scriptRow = r;
-    EXPECT_TRUE(scriptRow >= 0) << "the script was not listed";
-    scripts->setCurrentRow(scriptRow);
-    EXPECT_TRUE(QMetaObject::invokeMethod(&dialog, "removeScript", Qt::DirectConnection));
-
-    for(Scope scope : kAllScopes) {
-        const QMap<QString, QString> &table = actionManager->tableForPublic(scope);
-        for(auto it = table.constBegin(); it != table.constEnd(); ++it)
-            EXPECT_TRUE(it.value() != action)
-                << qPrintable(QStringLiteral("a deleted script is still bound in scope ") + scopeTag(scope));
-    }
-    scriptManager->removeScript(scriptName);
+    return -1;
 }
 
-// The keymap page renders as scenarios: one section per scope under a
-// header row, and a row saves into the table its section stands for.
-// The render half is pinned through readSettings (a public slot); the
-// save half through saveShortcuts (public on the same seam) — an
-// injected grid row must land in the grid table and nowhere else, and
-// the cycle must otherwise be an identity.
-TEST_F(TestShortcutDialog, shortcutDialogSectionsRenderAndSaveApart) {
-    const QMap<QString, QString> gridSnapshot = actionManager->tableForPublic(Scope::Grid);
-    const int globalBefore = actionManager->tableForPublic(Scope::Global).size();
-    const int gridBefore = gridSnapshot.size();
-    const int inspectBefore = actionManager->tableForPublic(Scope::Inspect).size();
-    const int docBefore = actionManager->tableForPublic(Scope::Document).size();
-
-    SettingsDialog dialog;
-    dialog.readSettings();
-    auto *table = dialog.findChild<QTableWidget *>(QStringLiteral("shortcutsTableWidget"));
-    EXPECT_TRUE(table) << "the shortcuts table did not materialize";
-    int headers = 0, global = 0, grid = 0, inspect = 0, document = 0;
-    for(int r = 0; r < table->rowCount(); r++) {
-        QTableWidgetItem *item = table->item(r, 0);
-        const QString tag = item ? item->data(Qt::UserRole).toString() : QString();
-        // count only rows that carry a key: the section also offers the
-        // scope's unbound actions as gray rows with an empty cell
-        if(tag.isEmpty())
-            headers++;
-        else if(table->item(r, 1)->text().isEmpty())
-            continue;
-        else if(tag == QLatin1String("all"))
-            global++;
-        else if(tag == QLatin1String("grid"))
-            grid++;
-        else if(tag == QLatin1String("document"))
-            document++;
-        else if(tag == QLatin1String("inspect"))
-            inspect++;
-    }
-    EXPECT_EQ(headers, static_cast<int>(std::size(kAllScopes))); // one section per scope
-    EXPECT_EQ(global, globalBefore);
-    EXPECT_EQ(grid, gridBefore);
-    EXPECT_EQ(document, docBefore);
-    EXPECT_EQ(inspect, inspectBefore);
-
-    // an injected row in the grid section saves into the grid table only
-    const int injectRow = table->rowCount();
-    table->insertRow(injectRow);
-    QTableWidgetItem *actionItem = new QTableWidgetItem(QStringLiteral("Select last"));
-    // the row's identity is the tooltip (the registry name); the visible
-    // cell is a display name, which a translated UI changes
-    actionItem->setToolTip(QStringLiteral("gridSelectLast"));
-    actionItem->setData(Qt::UserRole, QStringLiteral("grid"));
-    table->setItem(injectRow, 0, actionItem);
-    table->setItem(injectRow, 1, new QTableWidgetItem(QStringLiteral("F7")));
-
-    dialog.saveShortcuts();
-
-    EXPECT_EQ(actionManager->tableForPublic(Scope::Global).size(), globalBefore);
-    EXPECT_EQ(actionManager->tableForPublic(Scope::Inspect).size(), inspectBefore);
-    EXPECT_EQ(actionManager->tableForPublic(Scope::Document).size(), docBefore);
-    EXPECT_EQ(actionManager->tableForPublic(Scope::Grid).size(), gridBefore + 1);
-    EXPECT_EQ(actionManager->tableForPublic(Scope::Grid).value(QStringLiteral("F7")), QStringLiteral("gridSelectLast"));
-
-    // put the manager back the way the rest of the suite expects it
-    actionManager->removeAllShortcuts(Scope::Grid);
-    for(auto it = gridSnapshot.constBegin(); it != gridSnapshot.constEnd(); ++it)
-        actionManager->insertShortcut(Scope::Grid, it.key(), it.value());
-}
-
-// The actions no table claims are offered, not hidden: each unbound
-// action renders as a gray row with an empty shortcut cell, in the
-// section its first binding would land in. The save cycle must ignore
-// the empty cells (an offer is not a binding), and editing one must
-// bind into the section it sits in — placement IS the destination.
-TEST_F(TestShortcutDialog, unboundActionsAreOfferedAndIgnoredBySave) {
-    const QMap<QString, QString> docSnapshot = actionManager->tableForPublic(Scope::Document);
-    const QMap<QString, QString> gridSnapshot = actionManager->tableForPublic(Scope::Grid);
-    const QMap<QString, QString> globalSnapshot = actionManager->tableForPublic(Scope::Global);
-    const QMap<QString, QString> inspectSnapshot = actionManager->tableForPublic(Scope::Inspect);
-
-    SettingsDialog dialog;
-    dialog.readSettings();
-    auto *table = dialog.findChild<QTableWidget *>(QStringLiteral("shortcutsTableWidget"));
-    EXPECT_TRUE(table) << "the shortcuts table did not materialize";
-
-    // the orphans render, gray, with an empty shortcut cell — and every
-    // registered action appears at least once across bound + offered
-    // rows (an action may hold several keys, so "at least once" is the
-    // contract; the dupes are one action with multiple bindings)
-    QSet<QString> seen;
-    int unboundRows = 0;
-    for(int r = 0; r < table->rowCount(); r++) {
-        QTableWidgetItem *actionItem = table->item(r, 0);
-        if(!actionItem || actionItem->data(Qt::UserRole).toString().isEmpty())
-            continue; // a header
-        // the registry name lives in the tooltip; the cell shows the
-        // display name and may be translated — a sweep that read the text
-        // would compare display names against registry names
-        const QString action = actionItem->toolTip();
-        EXPECT_TRUE(!action.isEmpty()) << "a bound or offered row carries no registry name";
-        const QString shortcut = table->item(r, 1)->text();
-        if(shortcut.isEmpty()) {
-            unboundRows++;
-            EXPECT_TRUE(!seen.contains(action))
-                << qPrintable(QStringLiteral("unbound action offered twice: ") + action);
-            EXPECT_TRUE(actionItem->foreground().color() == Qt::gray)
-                << qPrintable(QStringLiteral("the unbound row for ") + action + " does not read as an offer");
+void chooseBinding(const QString &token) {
+    auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+    ASSERT_NE(menu, nullptr);
+    const auto actions = menu->actions();
+    for(auto *action : actions) {
+        if(action->text().contains(token)) {
+            menu->setActiveAction(action);
+            QTest::keyClick(menu, Qt::Key_Return);
+            return;
         }
-        EXPECT_TRUE(actionItem->text() != action || !ActionTable::descFor(action))
-            << qPrintable(QStringLiteral("the row still shows the registry name instead of a display name: ") + action);
-        seen.insert(action);
     }
-    EXPECT_TRUE(unboundRows > 0) << "no unbound actions were offered — the orphans are still invisible";
-    const QStringList registered = actionManager->actionList();
-    for(const QString &action : registered)
-        EXPECT_TRUE(seen.contains(action)) << qPrintable(QStringLiteral("registered action not offered: ") + action);
-    EXPECT_EQ(seen.size(), registered.size());
+    menu->close();
+    FAIL() << "Missing shortcut " << qPrintable(token);
+}
+}
 
-    // the save cycle ignores the offers: an untouched dialog round-trips
-    // every table unchanged
-    dialog.saveShortcuts();
-    EXPECT_EQ(actionManager->tableForPublic(Scope::Document), docSnapshot);
-    EXPECT_EQ(actionManager->tableForPublic(Scope::Grid), gridSnapshot);
-    EXPECT_EQ(actionManager->tableForPublic(Scope::Global), globalSnapshot);
-    EXPECT_EQ(actionManager->tableForPublic(Scope::Inspect), inspectSnapshot);
+TEST_F(TestShortcutDialog, shortcutRowsStayUniformAfterOpeningAndFiltering) {
+    FreshSettings fresh;
+    const auto snapshot = actionManager->keymap();
+    auto edited = snapshot;
+    edited[Scope::Document].remove("PgDown");
+    edited[Scope::Document].insert("Ctrl+Alt+F8", "nextImage");
+    actionManager->applyKeymap(edited);
+    SettingsDialog dialog;
+    actionManager->applyKeymap(snapshot);
+    auto *table = dialog.findChild<QTableWidget *>("shortcutsTableWidget");
+    auto *filter = dialog.findChild<QLineEdit *>("shortcutFilter");
+    ASSERT_NE(table, nullptr);
+    ASSERT_NE(filter, nullptr);
+    dialog.show();
+    dialog.findChild<QStackedWidget *>("stackedWidget")->setCurrentWidget(dialog.findChild<QWidget *>("Controls"));
+    QApplication::processEvents();
+    const int single = rowFor(table, "quickCopy");
+    ASSERT_GE(single, 0);
+    const int height = table->rowHeight(single);
+    table->setFixedWidth(360);
+    filter->setText("nextImage");
+    const int next = rowFor(table, "nextImage");
+    ASSERT_GE(next, 0);
+    const auto *keys = table->item(next, 1);
+    ASSERT_NE(keys, nullptr);
+    EXPECT_TRUE(keys->toolTip().contains("Ctrl+Alt+F8"));
+    EXPECT_TRUE(keys->toolTip().contains("PgDown"));
+    EXPECT_EQ(table->rowHeight(next), height);
+}
 
-    // editing an offer binds it into the section it sits in. quickCopy
-    // has no default key anywhere; its row lives in the document
-    // section, so that is where the binding must land.
-    int quickCopyRow = -1;
-    for(int r = 0; r < table->rowCount(); r++) {
-        QTableWidgetItem *actionItem = table->item(r, 0);
-        if(actionItem && actionItem->toolTip() == QLatin1String("quickCopy") &&
-           !actionItem->data(Qt::UserRole).toString().isEmpty())
-            quickCopyRow = r;
+TEST_F(TestShortcutDialog, externalCommandCanStartMenuOnlyAndGainAKeyOnApply) {
+    FreshSettings fresh;
+    ContextMenu menu;
+    auto *commands = menu.findChild<QVBoxLayout *>("commandsLayout");
+    ASSERT_NE(commands, nullptr);
+    menu.showAt({20, 20});
+    EXPECT_EQ(commands->count(), 0);
+    menu.hide();
+    SettingsDialog dialog;
+    auto *table = dialog.findChild<QTableWidget *>("shortcutsTableWidget");
+    ASSERT_NE(table, nullptr);
+    QTimer::singleShot(0, &dialog, [] {
+        auto *editor = qobject_cast<ShortcutCreatorDialog *>(QApplication::activeModalWidget());
+        ASSERT_NE(editor, nullptr);
+        editor->findChild<QRadioButton *>("externalRadioButton")->click();
+        auto *ok = editor->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
+        editor->findChild<QLineEdit *>("commandName")->setText("Preview");
+        EXPECT_FALSE(ok->isEnabled());
+        editor->findChild<QLineEdit *>("commandLine")->setText("viewer %file%");
+        EXPECT_TRUE(ok->isEnabled());
+        editor->accept();
+    });
+    ASSERT_TRUE(QMetaObject::invokeMethod(&dialog, "addShortcut"));
+    EXPECT_FALSE(scriptManager->scriptExists("Preview"));
+    const int row = rowFor(table, "s:Preview");
+    ASSERT_GE(row, 0);
+    dialog.saveSettings();
+    menu.showAt({20, 20});
+    ASSERT_EQ(commands->count(), 1);
+    auto *item = qobject_cast<ContextMenuItem *>(commands->itemAt(0)->widget());
+    ASSERT_NE(item, nullptr);
+    EXPECT_EQ(item->text(), "Preview");
+    EXPECT_TRUE(item->shortcut().isEmpty());
+    QSignalSpy runs(actionManager, &ActionManager::runScript);
+    QTest::keyClick(&menu, Qt::Key_Up);
+    QTest::keyClick(&menu, Qt::Key_Return);
+    ASSERT_EQ(runs.count(), 1);
+    EXPECT_EQ(runs.first().first().toString(), "Preview");
+    QTimer::singleShot(0, &dialog, [] {
+        auto *editor = qobject_cast<ShortcutCreatorDialog *>(QApplication::activeModalWidget());
+        ASSERT_NE(editor, nullptr);
+        EXPECT_EQ(editor->command(), "viewer %file%");
+        editor->setShortcut("F8");
+        editor->accept();
+    });
+    ASSERT_TRUE(QMetaObject::invokeMethod(&dialog, "editShortcut", Q_ARG(int, row)));
+    dialog.saveSettings();
+    menu.showAt({20, 20});
+    ASSERT_EQ(commands->count(), 1);
+    EXPECT_EQ(qobject_cast<ContextMenuItem *>(commands->itemAt(0)->widget())->shortcut(), "F8");
+    menu.hide();
+    table->setCurrentCell(rowFor(table, "s:Preview"), 0);
+    QTimer::singleShot(0, &dialog, [] {
+        chooseBinding("F8");
+    });
+    ASSERT_TRUE(QMetaObject::invokeMethod(&dialog, "removeShortcut"));
+    dialog.saveSettings();
+    EXPECT_TRUE(actionManager->keymap().bindingsFor("s:Preview").isEmpty());
+    EXPECT_TRUE(scriptManager->scriptExists("Preview"));
+    scriptManager->removeScript("Preview");
+}
+
+TEST_F(TestShortcutDialog, externalCommandRenameAndDeletionFollowApplyAcrossAllScopes) {
+    FreshSettings fresh;
+    scriptManager->addScript("Old", Script("viewer %file%"));
+    for(Scope scope : kAllScopes) {
+        const auto key = QStringLiteral("Ctrl+Alt+F%1").arg(static_cast<int>(scope) + 1);
+        actionManager->insertShortcut(scope, key, "s:Old");
     }
-    EXPECT_TRUE(quickCopyRow >= 0) << "quickCopy was not offered";
-    const QString quickCopyScope = table->item(quickCopyRow, 0)->data(Qt::UserRole).toString();
-    table->item(quickCopyRow, 1)->setText(QStringLiteral("F8"));
-    dialog.saveShortcuts();
-    if(quickCopyScope == QLatin1String("document"))
-        EXPECT_EQ(actionManager->tableForPublic(Scope::Document).value(QStringLiteral("F8")),
-                  QStringLiteral("quickCopy"));
-    else if(quickCopyScope == QLatin1String("grid"))
-        EXPECT_EQ(actionManager->tableForPublic(Scope::Grid).value(QStringLiteral("F8")), QStringLiteral("quickCopy"));
-    else
-        EXPECT_EQ(actionManager->tableForPublic(Scope::Global).value(QStringLiteral("F8")),
-                  QStringLiteral("quickCopy"));
+    SettingsDialog dialog;
+    auto *table = dialog.findChild<QTableWidget *>("shortcutsTableWidget");
+    ASSERT_NE(table, nullptr);
+    const int row = rowFor(table, "s:Old");
+    ASSERT_GE(row, 0);
+    QTimer::singleShot(0, &dialog, [&dialog] {
+        ASSERT_NO_FATAL_FAILURE(chooseBinding("Ctrl+Alt+F1"));
+        QTimer::singleShot(0, &dialog, [] {
+            auto *editor = qobject_cast<ShortcutCreatorDialog *>(QApplication::activeModalWidget());
+            ASSERT_NE(editor, nullptr);
+            editor->findChild<QLineEdit *>("commandName")->setText("New");
+            editor->accept();
+        });
+    });
+    ASSERT_TRUE(QMetaObject::invokeMethod(&dialog, "editShortcut", Q_ARG(int, row)));
+    EXPECT_TRUE(scriptManager->scriptExists("Old"));
+    dialog.saveSettings();
+    scriptManager->readScripts();
+    actionManager->reloadShortcuts();
+    EXPECT_FALSE(scriptManager->scriptExists("Old"));
+    EXPECT_TRUE(scriptManager->scriptExists("New"));
+    const auto remove = [&] {
+        const auto commandRow = rowFor(table, "s:New");
+        ASSERT_GE(commandRow, 0);
+        table->setCurrentCell(commandRow, 0);
+        QTimer::singleShot(0, &dialog, [] {
+            auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            ASSERT_NE(popup, nullptr);
+            // Delete the command itself, the only choice without a binding.
+            const auto actions = popup->actions();
+            for(auto *action : actions) {
+                if(!action->data().isValid()) {
+                    popup->setActiveAction(action);
+                    QTest::keyClick(popup, Qt::Key_Return);
+                    return;
+                }
+            }
+            popup->close();
+            FAIL() << "Missing command deletion choice";
+        });
+        ASSERT_TRUE(QMetaObject::invokeMethod(&dialog, "removeShortcut"));
+    };
+    remove();
+    dialog.reject();
+    EXPECT_TRUE(scriptManager->scriptExists("New"));
+    for(Scope scope : kAllScopes)
+        EXPECT_FALSE(actionManager->tableForPublic(scope).key("s:New").isEmpty());
+    dialog.readSettings();
+    remove();
+    dialog.saveSettings();
+    scriptManager->readScripts();
+    actionManager->reloadShortcuts();
+    EXPECT_FALSE(scriptManager->scriptExists("New"));
+    EXPECT_EQ(actionManager->keymap(), actionManager->defaultKeymap());
+}
 
-    // put the manager back the way the rest of the suite expects it
-    actionManager->removeAllShortcuts(Scope::Document);
-    for(auto it = docSnapshot.constBegin(); it != docSnapshot.constEnd(); ++it)
-        actionManager->insertShortcut(Scope::Document, it.key(), it.value());
+TEST_F(TestShortcutDialog, oneRowPerActionAndAutomaticFolderBinding) {
+    const auto snapshot = actionManager->keymap();
+    SettingsDialog dialog;
+    auto *table = dialog.findChild<QTableWidget *>(QStringLiteral("shortcutsTableWidget"));
+    ASSERT_NE(table, nullptr);
+    QMap<QString, QString> displayedKeys;
+    for(int r = 0; r < table->rowCount(); ++r) {
+        const auto *keys = table->item(r, 1);
+        if(!keys)
+            continue;
+        const auto *item = table->item(r, 0);
+        ASSERT_NE(item, nullptr);
+        const auto id = item->data(Qt::UserRole).toString();
+        EXPECT_FALSE(displayedKeys.contains(id)) << qPrintable(id);
+        displayedKeys.insert(id, keys->text());
+    }
+    QSet<QString> boundActions;
+    for(Scope scope : kAllScopes) {
+        for(auto it = snapshot[scope].cbegin(); it != snapshot[scope].cend(); ++it) {
+            boundActions.insert(it.value());
+            EXPECT_TRUE(displayedKeys.value(it.value()).contains(it.key()))
+                << qPrintable(it.value()) << " is missing " << qPrintable(it.key());
+        }
+    }
+    EXPECT_EQ(displayedKeys.size(), boundActions.size());
+    auto *filter = dialog.findChild<QLineEdit *>(QStringLiteral("shortcutFilter"));
+    ASSERT_NE(filter, nullptr);
+    filter->setText(QStringLiteral("gridSelectAll"));
+    const int gridRow = rowFor(table, "gridSelectAll");
+    ASSERT_GE(gridRow, 0);
+    EXPECT_EQ(rowFor(table, "quickCopy"), -1);
+    table->setCurrentCell(gridRow, 0);
+    QTimer::singleShot(0, &dialog, [] {
+        auto *editor = qobject_cast<ShortcutCreatorDialog *>(QApplication::activeModalWidget());
+        ASSERT_NE(editor, nullptr);
+        EXPECT_EQ(editor->selectedAction(), QStringLiteral("gridSelectAll"));
+        editor->setShortcut(QStringLiteral("F7"));
+        editor->accept();
+    });
+    ASSERT_TRUE(QMetaObject::invokeMethod(&dialog, "addShortcut"));
+    dialog.saveShortcuts();
+    auto expected = snapshot;
+    expected[Scope::Grid].insert(QStringLiteral("F7"), QStringLiteral("gridSelectAll"));
+    EXPECT_EQ(actionManager->keymap(), expected);
+    actionManager->applyKeymap(snapshot);
+}
+
+TEST_F(TestShortcutDialog, editingTheMouseMenuKeepsTheMenuKeyAfterReload) {
+    FreshSettings fresh;
+    SettingsDialog dialog;
+    auto *table = dialog.findChild<QTableWidget *>("shortcutsTableWidget");
+    ASSERT_NE(table, nullptr);
+    const int row = rowFor(table, "contextMenu");
+    ASSERT_GE(row, 0);
+    QTimer::singleShot(0, &dialog, [&dialog] {
+        ASSERT_NO_FATAL_FAILURE(chooseBinding("RMB"));
+        QTimer::singleShot(0, &dialog, [] {
+            auto *editor = qobject_cast<ShortcutCreatorDialog *>(QApplication::activeModalWidget());
+            ASSERT_NE(editor, nullptr);
+            EXPECT_EQ(editor->selectedShortcut(), "RMB");
+            QTest::mouseClick(editor->findChild<KeySequenceEdit *>(), Qt::MiddleButton, Qt::ControlModifier);
+            editor->accept();
+        });
+    });
+    ASSERT_TRUE(QMetaObject::invokeMethod(&dialog, "editShortcut", Q_ARG(int, row)));
+    dialog.saveSettings();
+    actionManager->resetDefaults();
+    actionManager->reloadShortcuts();
+    EXPECT_EQ(actionManager->actionForToken("Menu"), "contextMenu");
+    EXPECT_EQ(actionManager->actionForToken("Ctrl+MiddleButton"), "contextMenu");
+    EXPECT_TRUE(actionManager->actionForToken("RMB").isEmpty());
+    table->setCurrentCell(rowFor(table, "contextMenu"), 0);
+    QTimer::singleShot(0, &dialog, [] {
+        chooseBinding("Menu");
+    });
+    ASSERT_TRUE(QMetaObject::invokeMethod(&dialog, "removeShortcut"));
+    const int remaining = rowFor(table, "contextMenu");
+    ASSERT_GE(remaining, 0);
+    EXPECT_EQ(table->item(remaining, 1)->text(), "Ctrl+MiddleButton");
+}
+
+TEST_F(TestShortcutDialog, unassignedActionsExpandInPlaceAndStaySearchableWhenCollapsed) {
+    const auto snapshot = actionManager->keymap();
+    SettingsDialog dialog;
+    auto *table = dialog.findChild<QTableWidget *>(QStringLiteral("shortcutsTableWidget"));
+    ASSERT_NE(table, nullptr);
+    auto *search = dialog.findChild<QLineEdit *>(QStringLiteral("shortcutFilter"));
+    ASSERT_NE(search, nullptr);
+    dialog.show();
+    dialog.findChild<QStackedWidget *>("stackedWidget")->setCurrentWidget(dialog.findChild<QWidget *>("Controls"));
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&dialog));
+    const auto toggle = [table] {
+        return qobject_cast<QPushButton *>(table->cellWidget(table->rowCount() - 1, 0));
+    };
+    const auto unassignedCount = [&] {
+        static const QRegularExpression number(QStringLiteral("\\d+"));
+        return number.match(toggle()->text()).captured().toInt();
+    };
+    EXPECT_EQ(rowFor(table, "lockZoom"), -1);
+    ASSERT_NE(toggle(), nullptr);
+    const int initialCount = unassignedCount();
+    ASSERT_GT(initialCount, 0);
+    table->scrollToBottom();
+    QTest::mouseClick(toggle(), Qt::LeftButton);
+    EXPECT_GE(rowFor(table, "lockZoom"), 0);
+    ASSERT_NE(table->currentItem(), nullptr);
+    EXPECT_TRUE(table->viewport()->rect().intersects(table->visualItemRect(table->currentItem())));
+    search->setText("quickCopy");
+    search->clear();
+    EXPECT_GE(rowFor(table, "lockZoom"), 0);
+    table->setFocus();
+    table->setCurrentCell(table->rowCount() - 2, 0);
+    QTest::keyClick(table, Qt::Key_Down);
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Space);
+    EXPECT_EQ(rowFor(table, "lockZoom"), -1);
+    search->setText(QStringLiteral("lockZoom"));
+    EXPECT_EQ(toggle(), nullptr);
+    const int row = rowFor(table, QStringLiteral("lockZoom"));
+    ASSERT_GE(row, 0);
+    EXPECT_FALSE(table->item(row, 1)->text().isEmpty());
+    QTimer::singleShot(0, &dialog, [] {
+        auto *editor = qobject_cast<ShortcutCreatorDialog *>(QApplication::activeModalWidget());
+        ASSERT_NE(editor, nullptr);
+        EXPECT_EQ(editor->selectedAction(), QStringLiteral("lockZoom"));
+        editor->setShortcut(QStringLiteral("F8"));
+        editor->accept();
+    });
+    ASSERT_TRUE(QMetaObject::invokeMethod(&dialog, "editShortcut", Q_ARG(int, row)));
+    search->clear();
+    const int assigned = rowFor(table, "lockZoom");
+    ASSERT_GE(assigned, 0);
+    EXPECT_EQ(rowFor(table, "lockView"), -1);
+    ASSERT_NE(toggle(), nullptr);
+    EXPECT_EQ(unassignedCount(), initialCount - 1);
+    dialog.saveShortcuts();
+    EXPECT_EQ(actionManager->tableForPublic(Scope::Document).value("F8"), QStringLiteral("lockZoom"));
+    table->setCurrentCell(assigned, 0);
+    ASSERT_TRUE(QMetaObject::invokeMethod(&dialog, "removeShortcut"));
+    EXPECT_GE(rowFor(table, "lockZoom"), 0);
+    ASSERT_TRUE(QMetaObject::invokeMethod(&dialog, "resetShortcuts"));
+    EXPECT_EQ(rowFor(table, "lockZoom"), -1);
+    dialog.reject();
+    EXPECT_EQ(actionManager->tableForPublic(Scope::Document).value("F8"), QStringLiteral("lockZoom"));
+    actionManager->applyKeymap(snapshot);
+}
+
+TEST_F(TestShortcutDialog, removeOneOfSeveralKeysKeepsOtherGestures) {
+    const auto snapshot = actionManager->keymap();
+    SettingsDialog dialog;
+    auto *table = dialog.findChild<QTableWidget *>(QStringLiteral("shortcutsTableWidget"));
+    ASSERT_NE(table, nullptr);
+    const auto row = rowFor(table, QStringLiteral("toggleFullscreen"));
+    ASSERT_GE(row, 0);
+    table->setCurrentCell(row, 0);
+    QTimer::singleShot(0, &dialog, [] {
+        chooseBinding("F11");
+    });
+    ASSERT_TRUE(QMetaObject::invokeMethod(&dialog, "removeShortcut"));
+    EXPECT_EQ(actionManager->keymap(), snapshot);
+    dialog.saveShortcuts();
+    auto expected = snapshot;
+    expected[Scope::Global].remove(QStringLiteral("F11"));
+    EXPECT_EQ(actionManager->keymap(), expected);
+    actionManager->applyKeymap(snapshot);
+}
+
+TEST_F(TestShortcutDialog, captureDistinguishesReservedKeysFromModifiedReturns) {
+    ShortcutCreatorDialog editor(actionManager->keymap(), scriptManager->allScripts(), nullptr);
+    auto *actions = editor.findChild<QComboBox *>("actionsComboBox");
+    auto *capture = editor.findChild<KeySequenceEdit *>();
+    auto *warning = editor.findChild<QLabel *>("warningLabel");
+    auto *ok = editor.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
+    ASSERT_TRUE(actions && capture && warning && ok);
+    for(const char *id : {"gridOpen", "gridSelectNext", "closeFullScreenOrExit"})
+        EXPECT_EQ(actions->findData(QString::fromLatin1(id)), -1);
+    editor.setAction("gridSelectAll");
+    editor.setShortcut("WheelUp");
+    EXPECT_FALSE(ok->isEnabled());
+    editor.setAction("toggleFolderView");
+    EXPECT_TRUE(ok->isEnabled());
+    editor.show();
+    editor.activateWindow();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&editor));
+    capture->setFocus();
+    QTest::mouseDClick(capture, Qt::RightButton, Qt::AltModifier);
+    QTest::mouseRelease(capture, Qt::RightButton, Qt::AltModifier);
+    EXPECT_EQ(editor.selectedShortcut(), "Alt+RMB_DoubleClick");
+    QTest::mouseClick(capture, Qt::MiddleButton, Qt::ControlModifier | Qt::ShiftModifier);
+    EXPECT_EQ(editor.selectedShortcut(), "Ctrl+Shift+MiddleButton");
+    ASSERT_TRUE(coretest::deliverWindowKey(capture, Qt::Key_Return));
+    EXPECT_FALSE(ok->isEnabled());
+    EXPECT_FALSE(warning->text().isEmpty());
+    for(auto mod : {Qt::ControlModifier, Qt::AltModifier, Qt::ShiftModifier, Qt::MetaModifier}) {
+        ASSERT_TRUE(coretest::deliverWindowKey(capture, Qt::Key_Return, mod));
+        const auto token = editor.selectedShortcut();
+        EXPECT_TRUE(ok->isEnabled());
+        EXPECT_EQ(token, QKeySequence(mod | Qt::Key_Enter).toString());
+        ASSERT_TRUE(coretest::deliverWindowKey(capture, Qt::Key_Enter, mod | Qt::KeypadModifier));
+        EXPECT_EQ(editor.selectedShortcut(), token);
+    }
+    ASSERT_TRUE(coretest::deliverWindowKey(capture, Qt::Key_Tab));
+    EXPECT_FALSE(capture->hasFocus());
+    capture->setFocus();
+    ASSERT_TRUE(coretest::deliverWindowKey(capture, Qt::Key_Escape));
+    EXPECT_FALSE(editor.isVisible());
+    EXPECT_EQ(editor.result(), QDialog::Rejected);
+}
+
+TEST_F(TestShortcutDialog, decliningProtectedRemovalOrDisplacementKeepsOriginalKeys) {
+    FreshSettings fresh;
+    SettingsDialog dialog;
+    auto *table = dialog.findChild<QTableWidget *>("shortcutsTableWidget");
+    ASSERT_NE(table, nullptr);
+    int confirmations = 0;
+    const auto decline = [&] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        ASSERT_NE(box, nullptr);
+        ++confirmations;
+        box->button(QMessageBox::No)->click();
+    };
+    table->setCurrentCell(rowFor(table, "moveToTrash"), 0);
+    QTimer::singleShot(0, &dialog, decline);
+    ASSERT_TRUE(QMetaObject::invokeMethod(&dialog, "removeShortcut"));
+    ASSERT_EQ(confirmations, 1);
+    table->setCurrentCell(rowFor(table, "quickCopy"), 0);
+    QTimer::singleShot(0, &dialog, [&] {
+        auto *editor = qobject_cast<ShortcutCreatorDialog *>(QApplication::activeModalWidget());
+        ASSERT_NE(editor, nullptr);
+        editor->setShortcut("Del");
+        editor->accept();
+        QTimer::singleShot(0, &dialog, decline);
+    });
+    ASSERT_TRUE(QMetaObject::invokeMethod(&dialog, "addShortcut"));
+    EXPECT_EQ(confirmations, 2);
+    dialog.saveShortcuts();
+    EXPECT_EQ(actionManager->keymap(), actionManager->defaultKeymap());
 }

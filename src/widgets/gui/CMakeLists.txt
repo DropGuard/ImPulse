@@ -37,7 +37,6 @@ target_sources(qimgv_widgets PRIVATE
 
     dialogs/filereplacedialog.cpp
     dialogs/resizedialog.cpp
-    dialogs/scripteditordialog.cpp
     dialogs/settingsdialog.cpp
     dialogs/settingsdialog_editors.cpp
     dialogs/shortcutcreatordialog.cpp
@@ -89,7 +88,6 @@ target_sources(qimgv_widgets PRIVATE
 
     dialogs/filereplacedialog.ui
     dialogs/resizedialog.ui
-    dialogs/scripteditordialog.ui
     dialogs/settingsdialog.ui
     dialogs/shortcutcreatordialog.ui
     dialogs/printdialog.ui

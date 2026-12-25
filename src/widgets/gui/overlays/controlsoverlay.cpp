@@ -1,8 +1,9 @@
 #include "controlsoverlay.h"
 
 ControlsOverlay::ControlsOverlay(FloatingWidgetContainer *parent) : FloatingWidget(parent) {
-    m_folderViewButton = new ActionButton("folderView", ":/res/icons/common/buttons/panel/folderview20.png", 30);
+    m_folderViewButton = new ActionButton("toggleFolderView", ":/res/icons/common/buttons/panel/folderview20.png", 30);
     m_folderViewButton->setAccessibleName("ButtonSmall");
+    m_folderViewButton->setToolTip(QCoreApplication::translate("ActionButton", "Open folder view (Enter)"));
     m_settingsButton = new ActionButton("openSettings", ":/res/icons/common/buttons/panel/settings20.png", 30);
     m_settingsButton->setAccessibleName("ButtonSmall");
     m_closeButton = new ActionButton("exit", ":/res/icons/common/buttons/panel/close16.png", 30);

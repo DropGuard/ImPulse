@@ -14,6 +14,9 @@ class ColorSelectorButton : public ClickableLabel {
     QColor color();
     void setDescription(QString text);
 
+  signals:
+    void colorEdited();
+
   protected:
     void paintEvent(QPaintEvent *e) override;
 

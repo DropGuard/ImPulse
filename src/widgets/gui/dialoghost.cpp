@@ -139,10 +139,3 @@ void DialogHost::showSettings() {
     SettingsDialog settingsDialog(m_window);
     settingsDialog.exec();
 }
-
-void DialogHost::showScriptSettings() {
-    m_docWidget->hideFloatingPanel();
-    SettingsDialog settingsDialog(m_window);
-    settingsDialog.switchToPage(4);
-    settingsDialog.exec();
-}

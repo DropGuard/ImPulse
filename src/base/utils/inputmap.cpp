@@ -287,6 +287,7 @@ void InputMap::initModMap() {
     m_modMap.clear();
     m_modMap.insert(keyNameCtrl(), Qt::ControlModifier);
     m_modMap.insert(keyNameAlt(), Qt::AltModifier);
+    m_modMap.insert(QStringLiteral("Meta"), Qt::MetaModifier);
     m_modMap.insert(keyNameShift(), Qt::ShiftModifier);
 }
 

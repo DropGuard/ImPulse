@@ -48,8 +48,6 @@ QString ShortcutBuilder::processWheelEvent(QWheelEvent *event) {
 }
 //------------------------------------------------------------------------------
 // Detects mouse button clicks only
-// DoubleClick works only for LMB
-// Otherwise treated as a regular click
 QString ShortcutBuilder::processMouseEvent(QMouseEvent *event) {
     QString sequence;
     if(event->button() == Qt::LeftButton)
@@ -62,6 +60,8 @@ QString ShortcutBuilder::processMouseEvent(QMouseEvent *event) {
         sequence = "XButton1";
     else if(event->button() == Qt::XButton2)
         sequence = "XButton2";
+    else
+        return {};
 
     sequence.prepend(modifierKeys(event));
 

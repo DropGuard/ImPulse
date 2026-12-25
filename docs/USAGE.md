@@ -11,15 +11,19 @@ impulse --help
 
 ## Browse and inspect
 
-In document view, use Left/Right or the mouse wheel to browse images. Enter or
-Backspace opens the folder view. In folder view, use the arrow keys to select a
+In image view, use Page Down or J for the next image, Page Up or K for the
+previous one. These work at any zoom. Left/Right also switch images when
+fitting the window or width, and pan at original size or free zoom. The mouse
+wheel also browses unless the image consumes the scroll.
+
+Enter or Backspace opens the folder view. Use the arrow keys to select a
 thumbnail, Enter to open it, and Backspace to go to the parent folder. Ctrl+A
 selects all entries. The directory tree provides another way to navigate.
 
 Use `1` to fit the image to the window, `2` to fit its width and `3` for original
 size. Ctrl+wheel zooms at the cursor. F or F11 toggles fullscreen; Esc leaves
 fullscreen or quits when windowed. A surfaced dialog or overlay handles Esc
-first. When inspecting a zoomed image, Left/Right can pan instead of navigating.
+first.
 
 ## Edit and save
 
@@ -57,11 +61,44 @@ folder. If a file with the same name exists, ImPulse skips it. Choose a differen
 **Quick copy folder** in **Preferences → Advanced**, or clear the field to use
 the system folder again.
 
+## External commands
+
+Open **Preferences → Controls** and click **Add → External command**. Enter a name such as “Edit in GIMP” and a command
+such as `gimp %file%`. Assign a shortcut if you want one, then click **OK** and
+**Apply**. The command appears directly in the image context menu.
+
+Use double quotes around program paths or arguments containing spaces. ImPulse
+passes `%file%` as the path of the file on disk, without unsaved edits. It starts
+the program directly, so use an executable script for shell pipelines.
+
+Use **Edit** to change the name or command. **Remove** lets you unbind a key
+or delete the command across all views. Resetting shortcuts keeps the commands.
+
 ## Default keyboard reference
 
-These are the shipped defaults. Press P to open Preferences and edit shortcuts;
-your configuration may differ. Bindings are scoped to the active view, so the
-same key can serve different purposes in document and folder views.
+Press P to open **Preferences → Controls**. Find an action by category, name
+or shortcut. Each action has one row with all its keys and mouse gestures.
+For example, **Context menu** lists both Menu and RMB (right click). Use
+**Add** for another shortcut, or **Edit** / **Remove** to change just one.
+Search includes all actions. To browse actions without a default or custom
+shortcut, choose **Show more unassigned actions** at the end of the list.
+They appear in their usual categories. External commands always appear,
+even without shortcuts. Hover over a shortcut to see the defaults. Apply or
+accept to save changes, including **Reset to defaults**.
+
+ImPulse chooses where each shortcut works. For example, assigning F to Crop
+makes F crop while viewing an image and keeps F for fullscreen in the folder
+view. Remove that Crop binding to restore fullscreen in both views.
+A shortcut assigned to another action in the same context replaces it.
+The folder grid handles its own mouse gestures, including double-click to
+open and Ctrl+wheel for thumbnail size. A double-click on the image also
+sends the first click, so consider a modifier when assigning both gestures.
+
+Esc and Enter have fixed roles. In the folder grid, the arrow keys, Home,
+End, PgUp and PgDown always move the selection. You can assign additional
+shortcuts for switching views and customize Select All, sorting, paste and
+parent-folder shortcuts in the folder view. Return and keypad Enter share
+one binding, including combinations such as Ctrl+Enter.
 
 | Context | Keys | Action |
 | --- | --- | --- |
@@ -73,12 +110,17 @@ same key can serve different purposes in document and folder views.
 | Global | Del / Shift+Del | Trash / permanently delete |
 | Global | Ctrl+C / Ctrl+Shift+C | Copy file references / copy paths |
 | Global | Ctrl+D | Show in file manager |
-| Document | Left / Right, PgUp / PgDown | Previous / next image |
+| Document, any zoom | PgUp / PgDown or K / J | Previous / next image |
+| Fit window or width | Left / Right | Previous / next image |
 | Document | Shift+Left / Shift+Right | Previous / next folder |
 | Document | Home / End | First / last image |
 | Document | Enter / Backspace | Open folder view |
 | Document | 1 / 2 / 3 | Fit window / fit width / original size |
-| Document | Space / Shift+Space | Toggle / cycle fit mode |
+| Still image | Space | Toggle fit window / original size |
+| Image or animation | Shift+Space | Cycle fit modes |
+| Image or animation | Up / Down | Scroll vertically |
+| Animation or video | Space | Pause / resume |
+| Video | Up / Down | Raise / lower volume |
 | Document | Ctrl+wheel, + / − | Zoom |
 | Document | I / F5 | Image information / reload |
 | Document | X / R | Crop / resize |
@@ -97,7 +139,10 @@ same key can serve different purposes in document and folder views.
 | Folder | Home / End | First / last entry |
 | Folder | Enter / Backspace | Open selection / parent folder |
 | Folder | Ctrl+A / Ctrl+V | Select all / paste files here |
-| Inspect | Left / Right | Pan horizontally |
+| Original size or free zoom | Left / Right | Pan horizontally |
+
+Rebinding Space or Up/Down in the image view changes both uses of that
+key. Folder navigation has separate bindings.
 
 The declarations in `src/model/actions_table.h` define the defaults. Upstream
 qimgv shortcut configurations are not imported.

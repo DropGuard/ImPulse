@@ -80,16 +80,14 @@ MW::MW(State *state, QWidget *parent)
     m_windowShell = new WindowShell(this);
     Ui ui = createUi();
     adoptUi(ui);
-    // the keymap's inspect scope follows the viewer's fit mode: fit original
-    // / free zoom declare "I am inspecting this image" — the arrows pan and
-    // never change images until the user leaves the mode
-    m_fitModeObserver = m_viewerWidget->observeFitMode([this] {
-        ImageFitMode mode = m_viewerWidget->fitMode();
-        actionManager->setInspectMode(mode == FIT_ORIGINAL || mode == FIT_FREE);
-    });
+    // The viewer has already applied the configured fit mode at construction.
+    const auto syncInspectMode = [this] {
+        actionManager->setInspectMode(m_viewerWidget->inspecting());
+    };
+    m_fitModeObserver = m_viewerWidget->observeFitMode(syncInspectMode);
+    syncInspectMode();
     m_overlayHost = new OverlayHost(this, m_viewerWidget, m_docWidget);
     m_cropController = new CropController(this, state, m_viewerWidget, m_sidePanel, m_docWidget);
-    connect(m_viewerWidget, &ViewerWidget::showScriptSettings, m_dialogHost, &DialogHost::showScriptSettings);
 
     connect(settings, &Settings::settingsChanged, this, &MW::readSettings);
     connect(m_windowShell, &WindowShell::fullscreenStateChanged, this, &MW::adaptToWindowState);
@@ -297,22 +295,6 @@ void MW::fitOriginal() {
     }
 }
 
-// switch between 1:1 and Fit All
-// TODO: move to viewerWidget?
-void MW::switchFitMode() {
-    // Space in video mode is play/pause — the context check used to live in
-    // ViewerWidget::keyPressEvent, an input side door; the action handler
-    // owns the context now
-    if(m_viewerWidget->currentWidgetType() == VIDEOPLAYER) {
-        m_viewerWidget->toggleVideoPlayback();
-        return;
-    }
-    if(m_viewerWidget->fitMode() == FIT_WINDOW)
-        m_viewerWidget->setFitMode(FIT_ORIGINAL);
-    else
-        m_viewerWidget->setFitMode(FIT_WINDOW);
-}
-
 // Shift+Space: cycle Window -> Width -> Original -> Window
 void MW::cycleFitMode() {
     if(m_viewerWidget->fitMode() == FIT_WINDOW)
@@ -471,20 +453,33 @@ void MW::wheelEvent(QWheelEvent *event) {
 
 void MW::mousePressEvent(QMouseEvent *event) {
     event->accept();
+    if(event->button() == Qt::RightButton)
+        m_ignoreRightRelease = false;
     actionManager->processEvent(event);
 }
 
 void MW::mouseReleaseEvent(QMouseEvent *event) {
     event->accept();
+    if(event->button() == Qt::RightButton && m_ignoreRightRelease) {
+        m_ignoreRightRelease = false;
+        return;
+    }
     actionManager->processEvent(event);
 }
 
 void MW::mouseDoubleClickEvent(QMouseEvent *event) {
     event->accept();
-    QMouseEvent *fakePressEvent = new QMouseEvent(QEvent::MouseButtonPress, event->pos(), event->globalPosition(),
-                                                  event->button(), event->buttons(), event->modifiers());
-    actionManager->processEvent(fakePressEvent);
-    actionManager->processEvent(event);
+    // The first click has already been delivered. Only repeat the press if
+    // this button has no double-click binding of its own.
+    const auto action = actionManager->actionForToken(ShortcutBuilder::fromEvent(event));
+    if(!action.isEmpty()) {
+        m_ignoreRightRelease = event->button() == Qt::RightButton;
+        actionManager->invokeAction(action);
+        return;
+    }
+    QMouseEvent press(QEvent::MouseButtonPress, event->position(), event->globalPosition(), event->button(),
+                      event->buttons(), event->modifiers());
+    actionManager->processEvent(&press);
 }
 
 void MW::close() {

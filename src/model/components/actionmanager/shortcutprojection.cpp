@@ -8,11 +8,15 @@
 #include <QShortcut>
 #include <QWidget>
 
-bool isPointerToken(const QString &token) {
-    return token == QStringLiteral("WheelUp") || token == QStringLiteral("WheelDown") ||
-           token == QStringLiteral("LMB") || token == QStringLiteral("RMB") ||
-           token == QStringLiteral("MiddleButton") || token == QStringLiteral("XButton1") ||
-           token == QStringLiteral("XButton2") || token.endsWith(QStringLiteral("_DoubleClick"));
+bool isPointerToken(const QString &sequence) {
+    auto token = QStringView(sequence).mid(sequence.lastIndexOf(QLatin1Char('+')) + 1);
+    if(token == QLatin1String("WheelUp") || token == QLatin1String("WheelDown"))
+        return true;
+    constexpr auto doubleClick = QLatin1String("_DoubleClick");
+    if(token.endsWith(doubleClick))
+        token.chop(doubleClick.size());
+    return token == QLatin1String("LMB") || token == QLatin1String("RMB") || token == QLatin1String("MiddleButton") ||
+           token == QLatin1String("XButton1") || token == QLatin1String("XButton2");
 }
 
 ShortcutProjection::ShortcutProjection(QObject *context, std::function<void(const QString &)> invoke)
@@ -21,12 +25,12 @@ ShortcutProjection::ShortcutProjection(QObject *context, std::function<void(cons
 
 ShortcutProjection::~ShortcutProjection() = default;
 
-// The global table's projection onto the registered QActions. What is left
-// here is small on purpose: the keyboard's view-specific keys are not in this
-// table at all any more, they ride the document surface's and the grid's own
-// QShortcuts. So there is nothing to de-claim — a key belongs to exactly one
-// surface by construction, and Qt's context rules do the rest.
-void ShortcutProjection::reproject(const QMap<QString, QString> &globalTable, const QMap<QString, QAction *> &actions) {
+void ShortcutProjection::reproject(QWidget *window, const QMap<QString, QString> &globalTable,
+                                   const QMap<QString, QAction *> &actions) {
+    if(window == m_window && globalTable == m_globals)
+        return;
+    m_window = window;
+    m_globals = globalTable;
     QMap<QString, QList<QKeySequence>> projected;
     for(auto it = globalTable.constBegin(); it != globalTable.constEnd(); ++it) {
         if(isPointerToken(it.key()))
@@ -34,7 +38,21 @@ void ShortcutProjection::reproject(const QMap<QString, QString> &globalTable, co
         projected[it.value()].append(ActionManager::sequencesForToken(it.key()));
     }
     for(auto it = actions.constBegin(); it != actions.constEnd(); ++it)
-        it.value()->setShortcuts(projected.value(it.key()));
+        it.value()->setShortcuts(projected.take(it.key()));
+
+    // External commands have no registered QAction. Give each its own window shortcut.
+    qDeleteAll(m_globalCommands);
+    m_globalCommands.clear();
+    if(!window)
+        return;
+    for(auto it = projected.cbegin(); it != projected.cend(); ++it) {
+        auto *shortcut = new QShortcut(window);
+        shortcut->setKeys(it.value());
+        QObject::connect(shortcut, &QShortcut::activated, m_context, [this, action = it.key()] {
+            m_invoke(action);
+        });
+        m_globalCommands.append(shortcut);
+    }
 }
 
 void ShortcutProjection::rebuildGrid(QWidget *surface, const QMap<QString, QString> &gridTable) {
@@ -103,6 +121,11 @@ void ShortcutProjection::rebuildDocument(QWidget *surface, const QMap<QString, Q
     applyInspect(inspectMode);
 }
 
+void ShortcutProjection::forgetWindow() {
+    m_window = nullptr;
+    m_globalCommands.clear();
+}
+
 void ShortcutProjection::forgetGrid() {
     m_gridProjections.clear();
 }
@@ -112,27 +135,18 @@ void ShortcutProjection::forgetDocument() {
     m_inspectProjections.clear(); // both claim sets die with the surface
 }
 
-// Arming and disarming, without touching an object: the inspect claims and the
-// document claims they shadow are both already built; only their enabled bits
-// move. The law is per TOKEN, not per set, because users can bind any token
-// into either table — "disable all of document while inspect is armed" would
-// silently take away document keys that inspect does not claim (every
-// non-arrow key). Token comparison, not sequence comparison: two tables can
-// spell the same physical key differently and still collide.
-//
-// Order matters for exactly one reason: turn OFF before turning ON, so no key
-// is ever live twice, not even between two statements.
+// Tokens are canonical on entry. Disable the previous owner before enabling
+// its replacement, and keep unclaimed document shortcuts active.
 void ShortcutProjection::applyInspect(bool inspectMode) {
     QSet<QString> inspectTokens;
     for(const SurfaceClaim &claim : std::as_const(m_inspectProjections))
         inspectTokens.insert(claim.token);
 
     if(inspectMode) {
-        // document first: give up every claim the inspect layer is about to take
-        for(const SurfaceClaim &claim : std::as_const(m_documentProjections)) {
-            if(inspectTokens.contains(claim.token))
-                claim.shortcut->setEnabled(false);
-        }
+        // A rebuild can start in inspect mode with every shortcut disabled.
+        // Explicitly enable the document keys that inspection leaves alone.
+        for(const SurfaceClaim &claim : std::as_const(m_documentProjections))
+            claim.shortcut->setEnabled(!inspectTokens.contains(claim.token));
         for(const SurfaceClaim &claim : std::as_const(m_inspectProjections))
             claim.shortcut->setEnabled(true);
     } else {

@@ -220,12 +220,19 @@ void ViewerWidget::zoomOutCursor() {
     m_imageViewer->zoomOutCursor();
 }
 
-void ViewerWidget::scrollUp() {
-    m_imageViewer->scrollUp();
+// Each binding follows the displayed content, including after a rebind.
+void ViewerWidget::scrollOrVolumeUp() {
+    if(m_currentWidget == VIDEOPLAYER)
+        m_videoPlayer->volumeUp();
+    else
+        m_imageViewer->scrollUp();
 }
 
-void ViewerWidget::scrollDown() {
-    m_imageViewer->scrollDown();
+void ViewerWidget::scrollOrVolumeDown() {
+    if(m_currentWidget == VIDEOPLAYER)
+        m_videoPlayer->volumeDown();
+    else
+        m_imageViewer->scrollDown();
 }
 
 void ViewerWidget::scrollLeft() {
@@ -351,6 +358,11 @@ QPropertyNotifier ViewerWidget::observeFitMode(std::function<void()> callback) {
     return m_imageViewer->observeFitMode(std::move(callback));
 }
 
+bool ViewerWidget::inspecting() const {
+    const auto mode = m_imageViewer->fitMode();
+    return mode == FIT_ORIGINAL || mode == FIT_FREE;
+}
+
 void ViewerWidget::onScalingFinished(std::unique_ptr<QPixmap> scaled) {
     m_imageViewer->setScaledPixmap(std::move(scaled));
 }
@@ -361,11 +373,13 @@ void ViewerWidget::closeImage() {
     showCursor();
 }
 
-void ViewerWidget::pauseResumePlayback() {
+void ViewerWidget::playPauseOrFit() {
     if(m_currentWidget == VIDEOPLAYER)
-        m_videoPlayer.get()->pauseResume();
+        m_videoPlayer->pauseResume();
     else if(m_imageViewer->hasAnimation())
         m_imageViewer->pauseResume();
+    else
+        setFitMode(fitMode() == FIT_WINDOW ? FIT_ORIGINAL : FIT_WINDOW);
 }
 
 void ViewerWidget::seek(int pos) {
@@ -414,17 +428,6 @@ void ViewerWidget::toggleMute() {
     if(m_currentWidget == VIDEOPLAYER) {
         m_videoPlayer->setMuted(!m_videoPlayer->muted());
         m_videoControls->onVideoMuted(m_videoPlayer->muted());
-    }
-}
-
-void ViewerWidget::volumeUp() {
-    if(m_currentWidget == VIDEOPLAYER)
-        m_videoPlayer->volumeUp();
-}
-
-void ViewerWidget::volumeDown() {
-    if(m_currentWidget == VIDEOPLAYER) {
-        m_videoPlayer->volumeDown();
     }
 }
 
@@ -627,10 +630,8 @@ void ViewerWidget::showContextMenu() {
 
 void ViewerWidget::showContextMenu(QPoint pos) {
     if(isVisible() && interactionEnabled()) {
-        if(!m_contextMenu) {
-            m_contextMenu.reset(new ContextMenu(this));
-            connect(m_contextMenu.get(), &ContextMenu::showScriptSettings, this, &ViewerWidget::showScriptSettings);
-        }
+        if(!m_contextMenu)
+            m_contextMenu = std::make_unique<ContextMenu>(this);
         m_contextMenu->setImageEntriesEnabled(isDisplaying());
         if(!m_contextMenu->isVisible())
             m_contextMenu->showAt(pos);
@@ -677,16 +678,6 @@ void ViewerWidget::hideEvent(QHideEvent *event) {
 bool ViewerWidget::focusNextPrevChild(bool mode) {
     Q_UNUSED(mode)
     return false;
-}
-
-// keyboard events are not handled here: an unhandled press propagates to
-// MW, whose keyPressEvent is the single funnel into the action system.
-// The video-mode Space intercept that used to live in this door moved to
-// MW::switchFitMode, which owns the context now.
-
-void ViewerWidget::toggleVideoPlayback() {
-    if(m_currentWidget == VIDEOPLAYER)
-        m_videoPlayer->pauseResume();
 }
 
 void ViewerWidget::leaveEvent(QEvent *event) {

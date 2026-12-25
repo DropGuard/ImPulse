@@ -1,74 +1,19 @@
-// The shortcut resolver's own surface: which table answers a token or a key
-// sequence, the one token->sequence expansion every reader shares, and the
-// disjointness precondition the resolver's simplicity stands on. What is
-// deliberately NOT here any more is a caller-declared surface rank - the
-// keyboard left this path entirely, and a focused surface ranks by claiming
-// its keys back before dispatch ever reaches this code. Delivery through
-// Qt's shortcut map lives in shortcut_delivery_tests.
-
+// Shortcut lookup and fallback. Real Qt delivery is in shortcut_delivery_tests.
 #include "gtest_qt.h"
-#include <utility>
 #include <QSignalSpy>
 #include <QApplication>
 
 #include "core_test_helpers.h"
 #include "testhelpers.h"
 #include "core.h"
-#include "settings.h"
-#include "sharedresources.h"
 #include "components/actionmanager/actionmanager.h"
-#include "components/directorymanager/enginebridge.h"
-#include "components/workerpool/workerpool.h"
-#include "components/scriptmanager/scriptmanager.h"
-#include "utils/inputmap.h"
-#include "gui/dialogs/settingsdialog.h"
-#include "actions_table.h"
-#include "gui/folderview/folderview.h"
-#include "gui/folderview/folderview.h"
-#include "gui/customwidgets/iconbutton.h"
+
 class TestShortcutResolver : public ::testing::Test {
   protected:
     IsolatedHome m_home;
     coretest::AppSingletons m_singletons;
-    QString m_base, m_alpha;
-
-    void writeImage(const QString &path) {
-        EXPECT_TRUE(makeImageFile(path, QSize(8, 8)));
-    }
-    QString uniqueDir(const QString &tag) {
-        const QString dir = QDir(m_base).filePath(tag + QStringLiteral("-%1").arg(QCoreApplication::applicationPid()));
-        QDir().mkpath(dir);
-        return dir;
-    }
-
-    void SetUp() override {
-        ASSERT_TRUE(m_home.path() != nullptr);
-        m_base = QDir(m_home.path()).filePath("scopes");
-        m_alpha = QDir(m_base).filePath("alpha");
-        ASSERT_TRUE(QDir().mkpath(m_alpha));
-        writeImage(QDir(m_alpha).filePath("a.png"));
-        writeImage(QDir(m_alpha).filePath("a.png"));
-    }
 };
 
-namespace {
-// QApplication::sendEvent delivers synchronously and does not take the event:
-// the caller owns it. A heap event handed to it is a leak per call (LSan named
-// all ten); postEvent is the one that takes ownership.
-void sendFocus(QObject *receiver, QEvent::Type type) {
-    QFocusEvent event(type);
-    QApplication::sendEvent(receiver, &event);
-}
-} // namespace
-
-// Pointer tokens never ride QShortcutMap, so they have no projection to
-// prove: what can be wrong is the RESOLUTION ORDER, which is code and was
-// pinned by nothing. The order is inspect -> document -> global, and the
-// last step is not decoration: the global table is the folder view's
-// fallback for a pointer token (documentActive is false there), which is
-// why enforceDisjointness deliberately does NOT erase a global entry a
-// scope also holds. Both halves are asserted here — the ordering, and the
-// fallback existing at all.
 TEST_F(TestShortcutResolver, pointerTokensResolveInOrderAndKeepTheirGlobalFallback) {
     const QString token = QStringLiteral("WheelUp");
     EXPECT_TRUE(actionManager->tableForPublic(Scope::Document).value(token) == QLatin1String("prevImage"))
@@ -93,8 +38,13 @@ TEST_F(TestShortcutResolver, pointerTokensResolveInOrderAndKeepTheirGlobalFallba
     actionManager->insertShortcut(Scope::Inspect, token, QStringLiteral("scrollLeft"));
     actionManager->setInspectMode(true);
     EXPECT_EQ(actionManager->actionForToken(token), QStringLiteral("scrollLeft"));
-    actionManager->setInspectMode(false);
-    EXPECT_EQ(actionManager->actionForToken(token), QStringLiteral("prevImage"));
+    actionManager->setDocumentActive(false);
+    EXPECT_EQ(actionManager->actionForToken(token), "exit");
+    actionManager->setDocumentActive(true);
+    actionManager->removeAllShortcuts(Scope::Inspect, "scrollLeft");
+    EXPECT_EQ(actionManager->actionForToken(token), "prevImage");
+    actionManager->removeAllShortcuts(Scope::Document, "prevImage");
+    EXPECT_EQ(actionManager->actionForToken(token), "exit");
 
     // restore the family to its defaults for the rest of the suite
     actionManager->removeAllShortcuts(Scope::Global, QStringLiteral("exit"));
@@ -106,8 +56,7 @@ TEST_F(TestShortcutResolver, pointerTokensResolveInOrderAndKeepTheirGlobalFallba
 
 // The one token->sequence expansion every reader shares: "Enter" claims
 // both Returns, and a non-Qt token expands to nothing rather than to a
-// guess. The crop overlay's save-chord veto and the rename overlay's
-// filter read through this — a second spelling here would desync them.
+// guess.
 TEST_F(TestShortcutResolver, tokenExpansionIsTheSharedOne) {
     const QList<QKeySequence> enter = ActionManager::sequencesForToken(QStringLiteral("Enter"));
     EXPECT_EQ(enter.size(), 2);
@@ -119,43 +68,30 @@ TEST_F(TestShortcutResolver, tokenExpansionIsTheSharedOne) {
               QKeySequence::fromString(QStringLiteral("Ctrl+S")));
 }
 
-// The token walk's contract, after the merge: invokeActionForShortcut
-// answers through actionForToken — the same tables, order and gates
-// actionForKeySequence runs, with the pointer-token exception (the grid
-// gate asks which surface holds keyboard focus; a pointer event reaching
-// the funnel was not consumed by any surface, so it has no surface to
-// rank). The dispatch leg is heard through its own signal; the lookup
-// leg is asserted by name.
 TEST_F(TestShortcutResolver, tokenWalkAnswersThroughTheSameTables) {
+    const QString path = QDir(m_home.path()).filePath("a.png");
+    ASSERT_TRUE(makeImageFile(path, QSize(8, 8)));
     Core core;
-    EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.isSettled();
-        },
-        10000));
-    auto *proxy = core.mainWindow()->getFolderView();
-    auto *grid = proxy->findChild<FolderGridView *>();
-    EXPECT_TRUE(grid != nullptr) << "no FolderGridView under the folder view";
-
-    // keyboard token, grid unfocused: the document table answers
-    sendFocus(grid, QEvent::FocusOut);
-    EXPECT_EQ(actionManager->actionForToken(QStringLiteral("Right")), QStringLiteral("nextImage"));
-    EXPECT_EQ(actionManager->actionForToken(QStringLiteral("Ctrl+V")), QStringLiteral("pasteFile"));
-
-    // keyboard token, grid focused: the grid's table answers — the same
-    // gate actionForKeySequence applies
-    sendFocus(grid, QEvent::FocusIn);
-    EXPECT_EQ(actionManager->actionForToken(QStringLiteral("Right")), QStringLiteral("gridSelectNext"));
-    EXPECT_EQ(actionManager->actionForToken(QStringLiteral("Ctrl+V")), QStringLiteral("pasteFilesHere"));
-    sendFocus(grid, QEvent::FocusOut);
-
-    // the pointer exception: WheelDown answers the document table even
-    // while the grid holds focus — the gate is a keyboard-focus question,
-    // and the wheel event the funnel sees was not consumed by any surface
-    sendFocus(grid, QEvent::FocusIn);
-    EXPECT_EQ(actionManager->actionForToken(QStringLiteral("WheelDown")), QStringLiteral("nextImage"));
-    sendFocus(grid, QEvent::FocusOut);
+    ASSERT_TRUE(core.loadPath(path));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    auto *window = core.mainWindow();
+    window->show();
+    window->activateWindow();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(window));
+    window->viewer()->setFocus();
+    EXPECT_EQ(actionManager->actionForToken("Right"), "nextImage");
+    EXPECT_EQ(actionManager->actionForToken("Ctrl+V"), "pasteFile");
+    EXPECT_EQ(actionManager->actionForToken("Backspace"), "toggleFolderView");
+    core.enableFolderView();
+    auto *grid = window->findChild<FolderGridView *>();
+    ASSERT_NE(grid, nullptr);
+    grid->setFocus();
+    ASSERT_TRY_TRUE_TIMEOUT(grid->hasFocus(), 5000);
+    EXPECT_EQ(actionManager->actionForToken("Right"), "gridSelectNext");
+    EXPECT_EQ(actionManager->actionForToken("Ctrl+V"), "pasteFilesHere");
+    EXPECT_EQ(actionManager->actionForToken("Backspace"), "goUp");
+    EXPECT_TRUE(actionManager->actionForToken("WheelDown").isEmpty());
+    core.toggleFolderView();
 
     // the dispatch leg fires the action the walk named
     QSignalSpy next(actionManager->action("nextImage"), &QAction::triggered);
@@ -166,14 +102,7 @@ TEST_F(TestShortcutResolver, tokenWalkAnswersThroughTheSameTables) {
     EXPECT_EQ(next.count(), 1);
 }
 
-// The one-key-one-surface law holds against the editor and the config,
-// not just the defaults: a token a scope table claims cannot enter the
-// global table. addShortcut is the editor's insert door; initShortcuts
-// runs the same drop after readShortcuts for configs saved by older
-// releases (which carry the pre-split global table, Enter included).
-// A dropped entry must not reach the projection either — the ambiguity
-// never gets to QShortcutMap.
-TEST_F(TestShortcutResolver, globalTableRefusesTokensOwnedByScopes) {
+TEST_F(TestShortcutResolver, fixedNavigationKeysCannotBeReassignedGlobally) {
     const QMap<QString, QString> before = actionManager->tableForPublic(Scope::Global);
 
     // Enter: the grid's and the doc's; Right: the doc's and the grid's

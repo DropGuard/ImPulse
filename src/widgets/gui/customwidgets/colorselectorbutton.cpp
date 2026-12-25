@@ -21,9 +21,10 @@ QColor ColorSelectorButton::color() {
 
 void ColorSelectorButton::showColorSelector() {
     QColor newColor = QColorDialog::getColor(m_color, this, m_description);
-    if(newColor.isValid()) {
+    if(newColor.isValid() && newColor != m_color) {
         m_color = newColor;
         update();
+        emit colorEdited();
     }
 }
 

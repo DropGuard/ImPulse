@@ -11,8 +11,7 @@ class QObject;
 class QShortcut;
 class QWidget;
 
-// Tokens QKeySequence cannot represent: the pointer vocabulary stays on the
-// manual funnel, and a table entry carrying one is display-only.
+// These gestures are dispatched from mouse events outside QShortcutMap.
 bool isPointerToken(const QString &token);
 
 // The Qt-side keyboard projection. ActionManager owns the keymap tables, the
@@ -27,7 +26,7 @@ class ShortcutProjection {
 
     // Global table -> QAction shortcut lists. Every registered action gets a
     // list (empty clears stale sequences).
-    void reproject(const QMap<QString, QString> &globalTable, const QMap<QString, QAction *> &actions);
+    void reproject(QWidget *window, const QMap<QString, QString> &globalTable, const QMap<QString, QAction *> &actions);
     // Grid table -> QShortcuts parented to the grid surface.
     void rebuildGrid(QWidget *surface, const QMap<QString, QString> &gridTable);
     // Document plus inspect tables -> QShortcuts; inspectMode picks the enabled
@@ -36,6 +35,7 @@ class ShortcutProjection {
                          const QMap<QString, QString> &inspectTable, bool inspectMode);
     // Surfaces died: Qt destroyed the child QShortcuts; drop the dangling
     // pointers without deleting them again.
+    void forgetWindow();
     void forgetGrid();
     void forgetDocument();
     // Arming only flips enabled bits; no object is created or destroyed.
@@ -50,6 +50,9 @@ class ShortcutProjection {
     QObject *m_context;
     std::function<void(const QString &)> m_invoke;
     QList<QShortcut *> m_gridProjections;
+    QWidget *m_window = nullptr;
+    QMap<QString, QString> m_globals;
+    QList<QShortcut *> m_globalCommands;
     // Both document-surface claim sets store their source token: the hand-over
     // when inspection arms is per KEY, and a QShortcut does not remember which
     // table token produced it ("Enter" expands to two sequences, so squinting

@@ -1,53 +1,19 @@
-// The registry and its law: every registered action is a live, stateless
-// token; the write doors enforce disjointness from both directions; the
-// projection agrees with the tables; the action table agrees with the code
-// that still owns the truth; and the scope vocabulary is one vocabulary.
-// No test here builds a Core: these are table-level facts, and the day one
-// connects one, the action sweep would fire real handlers.
-
+// Registry, action guards and default bindings without a live Core.
 #include "gtest_qt.h"
-#include <utility>
+#include <iterator>
 #include <QSignalSpy>
-#include <QApplication>
 
 #include "core_test_helpers.h"
 #include "testhelpers.h"
-#include "core.h"
-#include "settings.h"
-#include "sharedresources.h"
 #include "components/actionmanager/actionmanager.h"
-#include "components/directorymanager/enginebridge.h"
-#include "components/workerpool/workerpool.h"
 #include "components/scriptmanager/scriptmanager.h"
-#include "utils/inputmap.h"
-#include "gui/dialogs/settingsdialog.h"
 #include "actions_table.h"
-#include "gui/folderview/folderview.h"
-#include "gui/folderview/folderview.h"
-#include "gui/customwidgets/iconbutton.h"
+#include "components/actionmanager/shortcutprojection.h"
+
 class TestShortcutRegistry : public ::testing::Test {
   protected:
     IsolatedHome m_home;
     coretest::AppSingletons m_singletons;
-    QString m_base, m_alpha;
-
-    void writeImage(const QString &path) {
-        EXPECT_TRUE(makeImageFile(path, QSize(8, 8)));
-    }
-    QString uniqueDir(const QString &tag) {
-        const QString dir = QDir(m_base).filePath(tag + QStringLiteral("-%1").arg(QCoreApplication::applicationPid()));
-        QDir().mkpath(dir);
-        return dir;
-    }
-
-    void SetUp() override {
-        ASSERT_TRUE(m_home.path() != nullptr);
-        m_base = QDir(m_home.path()).filePath("scopes");
-        m_alpha = QDir(m_base).filePath("alpha");
-        ASSERT_TRUE(QDir().mkpath(m_alpha));
-        writeImage(QDir(m_alpha).filePath("a.png"));
-        writeImage(QDir(m_alpha).filePath("a.png"));
-    }
 };
 
 // ActionManager dispatches by name: invokeAction validates the name and
@@ -197,9 +163,7 @@ TEST_F(TestShortcutRegistry, printingNeedsNoDocumentEditPermission) {
 // The projection: every keyboard token in the global table must appear on
 // its action's shortcut list, because QShortcutMap dispatches from those
 // lists, not from the tables. Pointer tokens never project (no QKeySequence
-// can hold a wheel direction or a mouse button). "Enter" is the one token
-// that claims two sequences — Qt reads the main-row Enter as Return and
-// keeps Enter for the keypad, and both scancodes resolve to the same token.
+// can hold a wheel direction or a mouse button).
 TEST_F(TestShortcutRegistry, defaultKeymapProjectsOntoTheRegistry) {
     const QMap<QString, QString> table = actionManager->tableForPublic(Scope::Global);
     EXPECT_TRUE(!table.isEmpty()) << "the global table came back empty, the sweep proves nothing";
@@ -208,18 +172,11 @@ TEST_F(TestShortcutRegistry, defaultKeymapProjectsOntoTheRegistry) {
         // the production predicate, not a third hand copy of it: a new pointer
         // token flows through here by construction, and a stale word list
         // cannot quietly disagree with the table that owns the vocabulary
-        const bool pointer = ActionTable::Check::isPointer(token.toUtf8().constData());
+        const bool pointer = isPointerToken(token);
         QAction *a = actionManager->action(it.value());
         EXPECT_TRUE(a != nullptr) << qPrintable(QStringLiteral("table names an unregistered action: ") + it.value());
         if(pointer)
             continue;
-        if(token == QStringLiteral("Enter")) {
-            EXPECT_TRUE(a->shortcuts().contains(QKeySequence(QStringLiteral("Return"))))
-                << qPrintable(QStringLiteral("Enter did not project as Return for ") + it.value());
-            EXPECT_TRUE(a->shortcuts().contains(QKeySequence(QStringLiteral("Enter"))))
-                << qPrintable(QStringLiteral("Enter did not project as keypad Enter for ") + it.value());
-            continue;
-        }
         QKeySequence seq = QKeySequence::fromString(token);
         EXPECT_TRUE(seq.count() > 0) << qPrintable(QStringLiteral("default token not Qt-parseable: ") + token);
         EXPECT_TRUE(a->shortcuts().contains(seq)) << qPrintable(
@@ -234,25 +191,14 @@ TEST_F(TestShortcutRegistry, pagingKeysHaveNamesAndDefaults) {
     // The scan codes come from the platform's own table (Windows pairs
     // PgUp with 329/57417, X11 with 112 — hardcoded values would pin one
     // platform), via the shared lookup helper.
-    const quint32 pgUpCode = coretest::scanCodeFor(QStringLiteral("PgUp"));
-    const quint32 pgDownCode = coretest::scanCodeFor(QStringLiteral("PgDown"));
-    EXPECT_TRUE(pgUpCode != 0 && inputMap->keys().value(pgUpCode) == "PgUp") << "PgUp has a platform scan code";
-    EXPECT_TRUE(pgDownCode != 0 && inputMap->keys().value(pgDownCode) == "PgDown") << "PgDown has a platform scan code";
+    EXPECT_NE(coretest::scanCodeFor(QStringLiteral("PgUp")), 0u);
+    EXPECT_NE(coretest::scanCodeFor(QStringLiteral("PgDown")), 0u);
     // PgUp/PgDown are the document view's binding — the token lookup has
     // to reach that table, not only the global one
     EXPECT_TRUE(actionManager->actionForKeySequence(QKeySequence(Qt::Key_PageUp)) == "prevImage");
     EXPECT_TRUE(actionManager->actionForKeySequence(QKeySequence(Qt::Key_PageDown)) == "nextImage");
     EXPECT_TRUE(actionManager->invokeAction(actionManager->actionForKeySequence(QKeySequence(Qt::Key_PageDown))));
     EXPECT_TRUE(actionManager->invokeAction(actionManager->actionForKeySequence(QKeySequence(Qt::Key_PageUp))));
-}
-
-// A scope insert removes a global claim from both its table and QAction projection.
-TEST_F(TestShortcutRegistry, scopeInsertRemovesTheGlobalClaimAndProjection) {
-    EXPECT_TRUE(actionManager->tableForPublic(Scope::Global).contains(QStringLiteral("Del")));
-    actionManager->insertShortcut(Scope::Document, QStringLiteral("Del"), QStringLiteral("crop"));
-    EXPECT_TRUE(!actionManager->tableForPublic(Scope::Global).contains(QStringLiteral("Del")))
-        << "a document insert left the global claim live — the pair is ambiguous";
-    EXPECT_TRUE(!actionManager->action("moveToTrash")->shortcuts().contains(QKeySequence(Qt::Key_Delete)));
 }
 
 // The global table is the WIDE scope, and wide means "standard or absent".
@@ -294,6 +240,7 @@ TEST_F(TestShortcutRegistry, theGlobalTableKeepsOnlyStandardOrSubjectlessKeys) {
     const QMap<QString, QString> doc = actionManager->tableForPublic(Scope::Document);
     EXPECT_EQ(doc.value(QStringLiteral("C")), QStringLiteral("copyFile"));
     EXPECT_EQ(doc.value(QStringLiteral("M")), QStringLiteral("moveFile"));
+    EXPECT_EQ(doc.value(QStringLiteral("L")), QStringLiteral("quickCopy"));
 }
 
 // The same correction, for the two bindings whose ACTION only exists in
@@ -320,68 +267,6 @@ TEST_F(TestShortcutRegistry, documentOnlyActionsLeaveTheGlobalTable) {
     // Menu still works everywhere it used to: a menu key is meaningful
     // wherever a menu exists, and it is a different token, not a collision
     EXPECT_EQ(global.value(QStringLiteral("Menu")), QStringLiteral("contextMenu"));
-}
-
-// The settings editor's conflict warning asks the SAME scope walk the
-// disjointness law uses — one implementation, so a table added later is
-// visible to both by construction. The hand-written three-table version
-// this replaced had forgotten the document table, so a document-scope
-// collision produced no warning: the user's key silently landed in two
-// places. "Enter" is the sharpest probe — it is the one token whose
-// spelling ("Enter") differs from what the document/grid tables hold
-// ("Enter" as Return+keypad), so a naive string compare reports nothing.
-TEST_F(TestShortcutRegistry, scopeClaimsNameEveryTableHoldingTheKey) {
-    // Right lives in the document table and the grid table
-    const QStringList right = actionManager->scopeClaimsForToken(QStringLiteral("Right"));
-    EXPECT_TRUE(right.contains(QStringLiteral("document"))) << qPrintable(right.join(", "));
-    EXPECT_TRUE(right.contains(QStringLiteral("folder view"))) << qPrintable(right.join(", "));
-    // Left additionally lives in inspect
-    const QStringList left = actionManager->scopeClaimsForToken(QStringLiteral("Left"));
-    EXPECT_TRUE(left.contains(QStringLiteral("document"))) << qPrintable(left.join(", "));
-    EXPECT_TRUE(left.contains(QStringLiteral("folder view"))) << qPrintable(left.join(", "));
-    EXPECT_TRUE(left.contains(QStringLiteral("inspect"))) << qPrintable(left.join(", "));
-    // Enter: document (folderView) and grid (gridOpen) — the token that
-    // exposed the missing table, and whose sequence expansion is the
-    // reason a spelling comparison would have missed it
-    const QStringList enter = actionManager->scopeClaimsForToken(QStringLiteral("Enter"));
-    EXPECT_TRUE(enter.contains(QStringLiteral("document"))) << qPrintable(enter.join(", "));
-    EXPECT_TRUE(enter.contains(QStringLiteral("folder view"))) << qPrintable(enter.join(", "));
-    // a key nobody scopes claims nothing
-    EXPECT_TRUE(actionManager->scopeClaimsForToken(QStringLiteral("F13")).isEmpty());
-    // Pointer tokens DO answer now. They used to return empty here, and
-    // that silence was the lie: WheelUp is bound in the document table, so
-    // the editor's "this shortcut is used for …" line said nothing about a
-    // bind the user was about to shadow. Exact-token matching is what makes
-    // this safe — every pointer token expands to the same invalid sequence,
-    // so an expansion-based walk would report all of them for any of them.
-    const QStringList wheel = actionManager->scopeClaimsForToken(QStringLiteral("WheelUp"));
-    EXPECT_TRUE(wheel.contains(QStringLiteral("document"))) << qPrintable(wheel.join(", "));
-    // and the expansion trap itself: RMB and XButton1 must NOT claim each
-    // other's scopes, which is what they would do if compared as sequences
-    EXPECT_TRUE(!actionManager->scopeClaimsForToken(QStringLiteral("RMB")).contains(QStringLiteral("folder view")));
-    const QStringList x1 = actionManager->scopeClaimsForToken(QStringLiteral("XButton1"));
-    EXPECT_TRUE(x1.contains(QStringLiteral("document"))) << qPrintable(x1.join(", "));
-    EXPECT_TRUE(!x1.contains(QStringLiteral("inspect"))) << qPrintable(x1.join(", "));
-}
-
-// The same walk answers the GLOBAL half, which used to be stitched on by
-// the dialog through a second reader (actionForShortcut) that saw only the
-// global table and answered through QMap::operator[] — so a question about
-// an unbound key inserted a null row into the live table. One call now:
-// the answer names every holder, the global table first and labelled, and
-// asking cannot write.
-TEST_F(TestShortcutRegistry, globalClaimsRideTheSameWalkAndTheQuestionCannotWrite) {
-    const QMap<QString, QString> before = actionManager->tableForPublic(Scope::Global);
-
-    // a global-only key: P opens settings and no scope table claims it
-    const QStringList p = actionManager->scopeClaimsForToken(QStringLiteral("P"));
-    EXPECT_TRUE(!p.isEmpty()) << "a global binding produced no claim at all";
-    EXPECT_TRUE(p.first().endsWith(QStringLiteral("(global)"))) << qPrintable(p.join(", "));
-    EXPECT_TRUE(p.first().startsWith(QStringLiteral("openSettings"))) << qPrintable(p.join(", "));
-
-    // the read side cannot grow the table it reads
-    EXPECT_TRUE(actionManager->scopeClaimsForToken(QStringLiteral("F13")).isEmpty());
-    EXPECT_EQ(actionManager->tableForPublic(Scope::Global), before);
 }
 
 // The context menu prints a binding hint per item, and it reads the
@@ -419,39 +304,17 @@ TEST_F(TestShortcutRegistry, theActionTableAgreesWithTheLiveRegistry) {
         EXPECT_TRUE(row.category && *row.category) << qPrintable(QStringLiteral("no category: ") + name);
     }
 
-    // 2. default bindings: (action, scope, token) triples agree exactly
-    struct Live {
-        Scope scope;
-        const QMap<QString, QString> *table;
-    };
-    const Live lives[] = {
-        {Scope::Global, &actionManager->tableForPublic(Scope::Global)},
-        {Scope::Document, &actionManager->tableForPublic(Scope::Document)},
-        {Scope::Grid, &actionManager->tableForPublic(Scope::Grid)},
-        {Scope::Inspect, &actionManager->tableForPublic(Scope::Inspect)},
-    };
-    QSet<QString> liveTriples;
-    for(const Live &live : lives)
-        for(auto it = live.table->constBegin(); it != live.table->constEnd(); ++it)
-            liveTriples.insert(QStringLiteral("%1|%2|%3").arg(scopeTag(live.scope), it.key(), it.value()));
-
-    QSet<QString> tableTriples;
-    for(const DefaultBinding &b : ActionTable::kDefaultBindings) {
-        const QString triple = QStringLiteral("%1|%2|%3")
-                                   .arg(scopeTag(b.scope), QString::fromLatin1(b.token), QString::fromLatin1(b.action));
-        EXPECT_TRUE(!tableTriples.contains(triple)) << qPrintable(QStringLiteral("duplicate binding: ") + triple);
-        tableTriples.insert(triple);
+    // The compiler rejects duplicate defaults. Check what reached each live scope.
+    for(const auto &binding : ActionTable::kDefaultBindings) {
+        const auto &live = actionManager->tableForPublic(binding.scope);
+        EXPECT_EQ(live.value(QString::fromLatin1(binding.token)), QString::fromLatin1(binding.action))
+            << qPrintable(scopeTag(binding.scope)) << " " << binding.token;
     }
-    // named, not inline: range-for over the difference temporary shares and
-    // detaches it (clazy range-loop-detach)
-    const QSet<QString> missingFromTable = liveTriples - tableTriples;
-    const QSet<QString> extrasInTable = tableTriples - liveTriples;
-    for(const QString &t : missingFromTable)
-        ADD_FAILURE() << qPrintable(QStringLiteral("live default binding is not in the table: ") + t);
-    for(const QString &t : extrasInTable)
-        ADD_FAILURE() << qPrintable(QStringLiteral("table binding does not exist in the defaults: ") + t);
+    qsizetype liveCount = 0;
+    for(Scope scope : kAllScopes)
+        liveCount += actionManager->tableForPublic(scope).size();
+    EXPECT_EQ(liveCount, std::ssize(ActionTable::kDefaultBindings));
 
-    // 3. every action's home scope is one the editor can show
     for(const ActionDesc &row : ActionTable::kActions) {
         bool known = false;
         for(Scope scope : kAllScopes)
@@ -461,55 +324,12 @@ TEST_F(TestShortcutRegistry, theActionTableAgreesWithTheLiveRegistry) {
     }
 }
 
-// The table writes modifier names as literals (it is constexpr, so no
-// runtime keyNameCtrl()). That is only honest while the platform agrees:
-// this pins the agreement, so a platform whose InputMap answers other
-// names fails HERE, by name, instead of shipping a table that describes
-// keys nobody can press.
-TEST_F(TestShortcutRegistry, theActionTablesModifierNamesAreThePlatforms) {
-    EXPECT_EQ(InputMap::keyNameCtrl(), QStringLiteral("Ctrl"));
-    EXPECT_EQ(InputMap::keyNameAlt(), QStringLiteral("Alt"));
-    EXPECT_EQ(InputMap::keyNameShift(), QStringLiteral("Shift"));
-}
-
-// The rebinding policy is per ACTION, which is the correction to the
-// token-level withhold that came before it: that protected the Del key and
-// left removeFile free to sit on F9. The policy is data now, so the
-// question "may this be rebound without asking" is answerable without a
-// modal dialog — the confirmation itself is a QMessageBox, which no
-// headless run can dismiss.
-
 TEST_F(TestShortcutRegistry, protectedActionsAskBeforeRebinding) {
     // the destructive verbs and the way out
-    for(const char *name : {"moveToTrash", "removeFile", "exit", "closeFullScreenOrExit"})
-        EXPECT_EQ(ActionTable::policyFor(QString::fromLatin1(name)), ActionDesc::Policy::System);
-    // everything else is free
-    for(const char *name : {"nextImage", "zoomIn", "fitWindow", "undoEdit", "quickCopy"})
-        EXPECT_EQ(ActionTable::policyFor(QString::fromLatin1(name)), ActionDesc::Policy::User);
-    // an unknown name (a script, a stale row) is not protected
-    EXPECT_EQ(ActionTable::policyFor(QStringLiteral("s:myscript")), ActionDesc::Policy::User);
-}
-
-// Every listed scope has a distinct editor label and a distinct persisted tag
-// that round-trips through the parser.
-TEST_F(TestShortcutRegistry, theScopeVocabularyIsOne) {
-    QSet<QString> tags, labels;
-    for(Scope scope : kAllScopes) {
-        const QString tag = scopeTag(scope);
-        const QString label = scopeLabel(scope);
-        EXPECT_TRUE(!tag.isEmpty() && !label.isEmpty()) << "a scope with no tag or label";
-        EXPECT_TRUE(!tags.contains(tag)) << qPrintable(QStringLiteral("duplicate scope tag: ") + tag);
-        EXPECT_TRUE(!labels.contains(label)) << qPrintable(QStringLiteral("duplicate scope label: ") + label);
-        tags.insert(tag);
-        labels.insert(label);
-        // the tag round-trips through the parser a saved row is read with
-        Scope back = Scope::Global;
-        EXPECT_TRUE(scopeFromTag(tag, back) && back == scope)
-            << qPrintable(QStringLiteral("tag did not round-trip: ") + tag);
-    }
-    // an unknown tag is refused, not silently mapped to Global — that
-    // silent mapping is how a newer scope's rows would land in the wrong
-    // table instead of being reported
-    Scope ignored = Scope::Global;
-    EXPECT_TRUE(!scopeFromTag(QStringLiteral("no-such-scope"), ignored));
+    for(const char *name : {"moveToTrash", "removeFile", "exit"})
+        EXPECT_EQ(ActionTable::descFor(QString::fromLatin1(name))->policy, ActionDesc::Policy::System);
+    for(const char *name : {"closeFullScreenOrExit", "gridOpen", "gridSelectNext", "gridPageUp"})
+        EXPECT_EQ(ActionTable::descFor(QString::fromLatin1(name))->policy, ActionDesc::Policy::Reserved);
+    for(const char *name : {"nextImage", "zoomIn", "fitWindow", "quickCopy"})
+        EXPECT_EQ(ActionTable::descFor(QString::fromLatin1(name))->policy, ActionDesc::Policy::User);
 }

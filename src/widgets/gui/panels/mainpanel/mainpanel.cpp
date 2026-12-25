@@ -12,8 +12,10 @@ MainPanel::MainPanel(FloatingWidgetContainer *parent) : SlidePanel(parent) {
     m_exitButton = new ActionButton("exit", ":res/icons/common/buttons/panel/close16.png", 30, this);
     m_exitButton->setAccessibleName("ButtonSmall");
     m_exitButton->setTriggerMode(TriggerMode::PressTrigger);
-    m_folderViewButton = new ActionButton("folderView", ":res/icons/common/buttons/panel/folderview20.png", 30, this);
+    m_folderViewButton =
+        new ActionButton("toggleFolderView", ":res/icons/common/buttons/panel/folderview20.png", 30, this);
     m_folderViewButton->setAccessibleName("ButtonSmall");
+    m_folderViewButton->setToolTip(QCoreApplication::translate("ActionButton", "Open folder view (Enter)"));
     m_folderViewButton->setTriggerMode(TriggerMode::PressTrigger);
     m_pinButton = new ActionButton("", ":res/icons/common/buttons/panel/pin-panel20.png", 30, this);
     m_pinButton->setAccessibleName("ButtonSmall");

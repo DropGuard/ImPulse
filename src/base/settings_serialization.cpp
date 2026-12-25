@@ -1,5 +1,5 @@
 // The serialization half of Settings: the shortcut codec shared by every
-// scope's table, and the scripts store with its pre-@Variant migration. The
+// scope's table, and the JSON script store. The
 // rest of the class is the typed accessor facade over settings_table.h; the
 // QSettings gate and the write-if-changed discipline are the private statics
 // declared in settings.h, one spelling shared by both halves.
@@ -9,7 +9,6 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
-#include <QSet>
 
 namespace {
 // Qt6 removed the QDataStream channel that let custom types ride in QSettings
@@ -36,72 +35,70 @@ Script scriptFromStoredValue(const QVariant &value) {
     s.command = obj.value(QStringLiteral("command")).toString();
     return s;
 }
+
+// Earlier ImPulse builds stored full scope tables. Carry renamed actions
+// across both live bindings and the old action-wide removal records.
+QString currentAction(const QString &action) {
+    if(action == QLatin1String("folderView"))
+        return QStringLiteral("toggleFolderView");
+    if(action == QLatin1String("toggleFitMode"))
+        return QStringLiteral("playPauseOrFit");
+    if(action == QLatin1String("scrollUp"))
+        return QStringLiteral("scrollOrVolumeUp");
+    if(action == QLatin1String("scrollDown"))
+        return QStringLiteral("scrollOrVolumeDown");
+    if(action == QLatin1String("discardEdits"))
+        return QStringLiteral("undoEdit");
+    return action;
+}
 } // namespace
 
-// the shortcut codec is shared by every scope's table: one "action=key"
-// list format per named value under Controls/, the trailing-= escape (a
-// shortcut can literally be "=") folded into "eq". `key` selects the
-// value: "shortcuts" is the global table, "gridShortcuts" the folder
-// grid's, and the same escape rules apply to each.
-void Settings::readShortcuts(QMap<QString, QString> &shortcuts, const QString &key) {
-    uiThreadOnly(m_settingsConf, __func__)->beginGroup("Controls");
-    QStringList in, pair;
-    in = uiThreadOnly(m_settingsConf, __func__)->value(key).toStringList();
-    QStringList unbound;
-    for(int i = 0; i < in.count(); i++) {
-        pair = in[i].split("=");
-        // a tombstone is "-action": the user removed the binding a default
-        // gave this action, and the codec carries the removal. Read AFTER
-        // the inserts below (the list is one pass, and a `-x` may sit before
-        // the default it was meant to kill), which is why the tokens are
-        // collected here and applied at the end. A live entry's left side is
-        // an action name — a script is "s:<name>" — so a leading '-' cannot
-        // be one.
-        if(pair[0].startsWith(QLatin1Char('-')))
-            unbound << pair[0].mid(1);
-        else if(!pair[0].isEmpty() && !pair[1].isEmpty()) {
-            if(pair[1].endsWith("eq"))
-                pair[1] = pair[1].chopped(2) + "=";
-            shortcuts.insert(pair[1], pair[0]);
+// Overlay only explicit edits on the scope's current defaults.
+void Settings::readShortcuts(QMap<QString, QString> &shortcuts, const QString &key,
+                             const std::function<bool(const QString &, const QString &)> &accept) {
+    const auto entries =
+        uiThreadOnly(m_settingsConf, __func__)->value(QStringLiteral("Controls/") + key).toStringList();
+    // Apply legacy removals to defaults first, preserving any custom binding
+    // that now shares a name with a renamed action.
+    for(const QString &entry : entries) {
+        if(entry.startsWith(QLatin1Char('-')) && !entry.contains(QLatin1Char('='))) {
+            const auto removed = currentAction(entry.mid(1));
+            shortcuts.removeIf([&removed](auto it) {
+                return it.value() == removed;
+            });
         }
     }
-    uiThreadOnly(m_settingsConf, __func__)->endGroup();
-    for(const QString &action : std::as_const(unbound))
-        for(auto i = shortcuts.begin(); i != shortcuts.end();) {
-            if(i.value() == action)
-                i = shortcuts.erase(i);
-            else
-                ++i;
-        }
-}
-
-void Settings::saveShortcutsWithTombstones(const QMap<QString, QString> &shortcuts,
-                                           const QMap<QString, QString> &defaults, const QString &key) {
-    saveShortcuts(shortcuts, key);
-    uiThreadOnly(m_settingsConf, __func__)->beginGroup("Controls");
-    QStringList out = uiThreadOnly(m_settingsConf, __func__)->value(key).toStringList();
-    // every default whose action the table no longer holds gets a tombstone.
-    // Scoped per action, not per token: the editor deletes a ROW, and an
-    // action may hold several keys, so "this action is unbound" is the fact
-    // that survives. An action still bound elsewhere keeps its live rows and
-    // needs no marker.
-    QSet<QString> live;
-    for(auto it = shortcuts.constBegin(); it != shortcuts.constEnd(); ++it)
-        live.insert(it.value());
-    QSet<QString> marked;
-    for(auto it = defaults.constBegin(); it != defaults.constEnd(); ++it) {
-        if(live.contains(it.value()) || marked.contains(it.value()))
+    for(const QString &entry : entries) {
+        const auto split = entry.lastIndexOf(QLatin1Char('='));
+        if(split <= 0 || split == entry.size() - 1)
             continue;
-        marked.insert(it.value());
-        out << QLatin1String("-") + it.value();
+        const QString action = currentAction(entry.left(split));
+        QString token = entry.mid(split + 1);
+        if(token.endsWith(QLatin1String("eq")))
+            token = token.chopped(2) + QLatin1Char('=');
+        if(action.startsWith(QLatin1Char('-'))) {
+            if(shortcuts.value(token) == action.mid(1))
+                shortcuts.remove(token);
+        } else if(!accept || accept(token, action)) {
+            shortcuts.insert(token, action);
+        }
     }
-    writeIfChanged(uiThreadOnly(m_settingsConf, __func__), key, out);
-    uiThreadOnly(m_settingsConf, __func__)->endGroup();
 }
 
-void Settings::saveShortcuts(const QMap<QString, QString> &shortcuts, const QString &key) {
-    uiThreadOnly(m_settingsConf, __func__)->beginGroup("Controls");
-    QMapIterator<QString, QString> i(shortcuts);
+void Settings::saveShortcuts(const QMap<QString, QString> &shortcuts, const QString &key,
+                             const QMap<QString, QString> &defaults) {
+    QMap<QString, QString> entries;
+    for(auto it = shortcuts.cbegin(); it != shortcuts.cend(); ++it) {
+        if(defaults.value(it.key()) != it.value())
+            entries.insert(it.key(), it.value());
+    }
+    // A reassigned key already overrides its default. For a missing key,
+    // record both action and token so a future unrelated default survives.
+    for(auto it = defaults.cbegin(); it != defaults.cend(); ++it) {
+        if(!shortcuts.contains(it.key()))
+            entries.insert(it.key(), QLatin1Char('-') + it.value());
+    }
+    QMapIterator<QString, QString> i(entries);
     QStringList out;
     while(i.hasNext()) {
         i.next();
@@ -110,53 +107,23 @@ void Settings::saveShortcuts(const QMap<QString, QString> &shortcuts, const QStr
         else
             out << i.value() + "=" + i.key();
     }
-    writeIfChanged(uiThreadOnly(m_settingsConf, __func__), key, out);
-    uiThreadOnly(m_settingsConf, __func__)->endGroup();
+    writeIfChanged(uiThreadOnly(m_settingsConf, __func__), QStringLiteral("Controls/") + key, out);
 }
 //------------------------------------------------------------------------------
 void Settings::readScripts(QMap<QString, Script> &scripts) {
     scripts.clear();
     uiThreadOnly(m_settingsConf, __func__)->beginGroup("Scripts");
 
-    // pre-@Variant generation layout: <n>/name and <n>/command sit directly
-    // under the group; collect them so the array pass can fall back to real
-    // data when the value slot holds a Qt6-dead shell
-    QMap<int, Script> legacy;
-    const QStringList groupKeys = uiThreadOnly(m_settingsConf, __func__)->allKeys();
-    for(const QString &k : groupKeys) {
-        const QStringList parts = k.split('/');
-        if(parts.size() != 2 || parts.at(1) != QStringLiteral("command"))
-            continue;
-        bool isIndex = false;
-        const int idx = parts.at(0).toInt(&isIndex);
-        if(!isIndex)
-            continue;
-        Script s;
-        s.command = uiThreadOnly(m_settingsConf, __func__)->value(k).toString();
-        legacy.insert(idx, s);
-    }
-
     int size = uiThreadOnly(m_settingsConf, __func__)->beginReadArray("script");
     for(int i = 0; i < size; i++) {
         uiThreadOnly(m_settingsConf, __func__)->setArrayIndex(i);
         QString name = uiThreadOnly(m_settingsConf, __func__)->value("name").toString();
         Script scr = scriptFromStoredValue(uiThreadOnly(m_settingsConf, __func__)->value("value"));
-        if(scr.command.isEmpty() && legacy.contains(i + 1))
-            scr = legacy.value(i + 1);
-        if(!name.isEmpty())
+        if(!name.isEmpty() && !scr.command.isEmpty())
             scripts.insert(name, scr);
     }
     uiThreadOnly(m_settingsConf, __func__)->endArray();
 
-    // legacy-only configs: group keys without any array at all
-    if(size == 0) {
-        for(auto it = legacy.constBegin(); it != legacy.constEnd(); ++it) {
-            const QString name =
-                uiThreadOnly(m_settingsConf, __func__)->value(QString::number(it.key()) + "/name").toString();
-            if(!name.isEmpty())
-                scripts.insert(name, it.value());
-        }
-    }
     uiThreadOnly(m_settingsConf, __func__)->endGroup();
 }
 

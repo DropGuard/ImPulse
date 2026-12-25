@@ -358,8 +358,6 @@ void Core::initActions() {
     // "s:<name>" binding, so the runScript carrier signal stays a plain
     // connect (R12's documented exception)
     connect(actionManager, &ActionManager::runScript, this, &Core::runScript);
-    actionManager->connectAction("folderView", m_nav, &NavigationController::enableFolderView);
-    actionManager->connectAction("documentView", m_nav, &NavigationController::enableDocumentView);
     actionManager->connectAction("toggleFolderView", m_nav, &NavigationController::toggleFolderView);
     actionManager->connectAction("reloadImage", m_fileOps, qOverload<>(&FileOpsController::reloadImage));
     actionManager->connectAction("copyFileClipboard", m_transfer, &TransferController::copyFileClipboard);
@@ -399,21 +397,20 @@ void Core::connectWindowActions() {
     actionManager->connectAction("fitWidth", m_mw->viewer(), &ViewerWidget::fitWidth);
     actionManager->connectAction("fitNormal", m_mw->viewer(), &ViewerWidget::fitOriginal);
     actionManager->connectAction("nextFitMode", m_mw, &MW::cycleFitMode);
-    actionManager->connectAction("toggleFitMode", m_mw, &MW::switchFitMode);
     actionManager->connectAction("toggleFullscreen", m_mw->shell(), &WindowShell::triggerFullScreen);
-    actionManager->connectAction("lockZoom", m_mw->viewer(), &ViewerWidget::toggleLockZoom);
-    actionManager->connectAction("lockView", m_mw->viewer(), &ViewerWidget::toggleLockView);
+    actionManager->connectAction("lockZoom", m_mw, &MW::toggleLockZoom);
+    actionManager->connectAction("lockView", m_mw, &MW::toggleLockView);
     actionManager->connectAction("zoomIn", m_mw->viewer(), &ViewerWidget::zoomIn);
     actionManager->connectAction("zoomOut", m_mw->viewer(), &ViewerWidget::zoomOut);
     actionManager->connectAction("zoomInCursor", m_mw->viewer(), &ViewerWidget::zoomInCursor);
     actionManager->connectAction("zoomOutCursor", m_mw->viewer(), &ViewerWidget::zoomOutCursor);
-    actionManager->connectAction("scrollUp", m_mw->viewer(), &ViewerWidget::scrollUp);
-    actionManager->connectAction("scrollDown", m_mw->viewer(), &ViewerWidget::scrollDown);
+    actionManager->connectAction("scrollOrVolumeUp", m_mw->viewer(), &ViewerWidget::scrollOrVolumeUp);
+    actionManager->connectAction("scrollOrVolumeDown", m_mw->viewer(), &ViewerWidget::scrollOrVolumeDown);
     actionManager->connectAction("scrollLeft", m_mw->viewer(), &ViewerWidget::scrollLeft);
     actionManager->connectAction("scrollRight", m_mw->viewer(), &ViewerWidget::scrollRight);
     actionManager->connectAction("openSettings", m_mw->dialogs(), &DialogHost::showSettings);
     actionManager->connectAction("closeFullScreenOrExit", m_mw->shell(), &WindowShell::closeFullScreenOrExit);
-    actionManager->connectAction("pauseVideo", m_mw->viewer(), &ViewerWidget::pauseResumePlayback);
+    actionManager->connectAction("playPauseOrFit", m_mw->viewer(), &ViewerWidget::playPauseOrFit);
     actionManager->connectAction("seekVideoForward", m_mw->viewer(), &ViewerWidget::seekForward);
     actionManager->connectAction("seekVideoBackward", m_mw->viewer(), &ViewerWidget::seekBackward);
     actionManager->connectAction("frameStep", m_mw->viewer(), &ViewerWidget::frameStep);
@@ -422,8 +419,6 @@ void Core::connectWindowActions() {
     actionManager->connectAction("toggleTransparencyGrid", m_mw->viewer(), &ViewerWidget::toggleTransparencyGrid);
     actionManager->connectAction("toggleScalingFilter", m_mw, &MW::toggleScalingFilter);
     actionManager->connectAction("toggleMute", m_mw->viewer(), &ViewerWidget::toggleMute);
-    actionManager->connectAction("volumeUp", m_mw->viewer(), &ViewerWidget::volumeUp);
-    actionManager->connectAction("volumeDown", m_mw->viewer(), &ViewerWidget::volumeDown);
     actionManager->connectAction("gridSelectNext", m_mw->getFolderView(), &FolderView::gridSelectNext);
     actionManager->connectAction("gridSelectPrev", m_mw->getFolderView(), &FolderView::gridSelectPrev);
     actionManager->connectAction("gridSelectAbove", m_mw->getFolderView(), &FolderView::gridSelectAbove);

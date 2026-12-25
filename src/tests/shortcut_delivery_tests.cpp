@@ -6,8 +6,8 @@
 // shortcut_resolver_tests.
 
 #include "gtest_qt.h"
-#include <utility>
 #include <QSignalSpy>
+#include <QtTest/qtestwheel.h>
 #include <QApplication>
 
 #include "core_test_helpers.h"
@@ -15,109 +15,83 @@
 #include "testhelpers.h"
 #include "core.h"
 #include "settings.h"
-#include "sharedresources.h"
 #include "components/actionmanager/actionmanager.h"
-#include "components/directorymanager/enginebridge.h"
-#include "components/workerpool/workerpool.h"
 #include "components/scriptmanager/scriptmanager.h"
-#include "utils/inputmap.h"
-#include "gui/dialogs/settingsdialog.h"
-#include "actions_table.h"
 #include "gui/folderview/folderview.h"
 #include "gui/customwidgets/iconbutton.h"
+
 class TestShortcutDelivery : public ::testing::Test {
   protected:
     IsolatedHome m_home;
     coretest::AppSingletons m_singletons;
-    QString m_base, m_alpha;
 
-    void writeImage(const QString &path) {
-        EXPECT_TRUE(makeImageFile(path, QSize(8, 8)));
-    }
-    QString uniqueDir(const QString &tag) {
-        const QString dir = QDir(m_base).filePath(tag + QStringLiteral("-%1").arg(QCoreApplication::applicationPid()));
-        QDir().mkpath(dir);
-        return dir;
-    }
-
-    void SetUp() override {
-        ASSERT_TRUE(m_home.path() != nullptr);
-        m_base = QDir(m_home.path()).filePath("scopes");
-        m_alpha = QDir(m_base).filePath("alpha");
-        ASSERT_TRUE(QDir().mkpath(m_alpha));
-        writeImage(QDir(m_alpha).filePath("a.png"));
+    QString writeImage(const QString &name = QStringLiteral("a.png"), QSize size = QSize(8, 8),
+                       QColor color = Qt::red) {
+        const QDir dir(QDir(m_home.path()).filePath("scopes"));
+        EXPECT_TRUE(dir.mkpath("."));
+        const QString path = dir.filePath(name);
+        EXPECT_TRUE(makeImageFile(path, size, "PNG", color));
+        return path;
     }
 };
 
-// mode = intent. Fit original declares "I am inspecting this image": the
-// mode persists across image switches, and while it holds, the arrow keys
-// pan (the keymap's inspect layer overrides the base bindings) — the
-// software does not get to decide the inspection is over. Leaving the
-// mode (1/2/4, Space) restores the browse arrows: left/right change
-// images again.
-TEST_F(TestShortcutDelivery, fitOriginalPersistsAndArrowsStayInInspectMode) {
-    writeImage(QDir(m_base).filePath("insA.png"));
-    writeImage(QDir(m_base).filePath("insB.png"));
+// Exercise the window's actual shortcut map: inspecting takes the arrows,
+// but the same previous/next bindings must work throughout a comparison.
+TEST_F(TestShortcutDelivery, browsingWhileInspectingPreservesOriginalSizeAndLockedZoom) {
+    const QString first = writeImage("insA.png", QSize(1800, 900));
+    const QString second = writeImage("insB.png", QSize(1800, 900), Qt::blue);
+    settings->setFocusPointIn1to1Mode(FOCUS_CENTER);
     Core core;
-    EXPECT_TRUE(core.loadPath(QDir(m_base).filePath("insA.png")));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.currentFilePath() == QDir(m_base).filePath("insA.png");
-        },
-        10000));
-    // the path moving is not the frame landing: navigation is asynchronous,
-    // and isSettled() includes the frame for the file on screen
+    ASSERT_TRUE(core.loadPath(first));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
-    EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("insA.png"));
-    core.mainWindow()->fitOriginal();
-    auto *viewer = core.mainWindow()->findChild<ViewerWidget *>();
-    EXPECT_TRUE(viewer);
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return viewer->fitMode() == FIT_ORIGINAL;
-        },
-        5000));
+    auto *window = core.mainWindow();
+    auto *viewer = window->viewer();
+    window->resize(640, 480);
+    window->show();
+    ASSERT_TRUE(QTest::qWaitForWindowExposed(window));
+    window->activateWindow();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(window));
+    viewer->setFocus();
+    ASSERT_TRUE(viewer->hasFocus());
+
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_3));
+    ASSERT_EQ(viewer->fitMode(), FIT_ORIGINAL);
+    const QPoint original = viewer->imageRect().topLeft();
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_PageDown));
+    ASSERT_TRY_TRUE_TIMEOUT(core.currentFilePath() == second && core.isSettled(), 10000);
+    EXPECT_EQ(viewer->fitMode(), FIT_ORIGINAL);
+    EXPECT_EQ(viewer->imageRect().topLeft(), original);
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_PageUp));
+    ASSERT_TRY_TRUE_TIMEOUT(core.currentFilePath() == first && core.isSettled(), 10000);
     EXPECT_EQ(viewer->fitMode(), FIT_ORIGINAL);
 
-    core.nextImage();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.currentFilePath() == QDir(m_base).filePath("insB.png");
-        },
-        10000));
-    // the path moving is not the frame landing: navigation is asynchronous,
-    // and isSettled() includes the frame for the file on screen
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
-    EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("insB.png"));
-    EXPECT_EQ(viewer->fitMode(), FIT_ORIGINAL);
-
-    // armed: left pans, it never flips images
-    EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Left)), QStringLiteral("scrollLeft"));
-    EXPECT_TRUE(actionManager->invokeAction(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Left))));
-    EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("insB.png"));
-
-    // back in a browse mode the same key navigates again
-    core.mainWindow()->fitWindow();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return viewer->fitMode() == FIT_WINDOW;
-        },
-        5000));
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_1));
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Right));
+    ASSERT_TRY_TRUE_TIMEOUT(core.currentFilePath() == second && core.isSettled(), 10000);
     EXPECT_EQ(viewer->fitMode(), FIT_WINDOW);
-    EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Left)), QStringLiteral("prevImage"));
-    EXPECT_TRUE(actionManager->invokeAction(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Left))));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.currentFilePath() == QDir(m_base).filePath("insA.png");
-        },
-        10000));
-    EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("insA.png"));
+
+    auto *canvas = viewer->findChild<ImageViewerV2 *>();
+    ASSERT_NE(canvas, nullptr);
+    auto *viewport = canvas->viewport();
+    QTest::mouseClick(viewport, Qt::XButton1);
+    ASSERT_TRY_TRUE_TIMEOUT(core.currentFilePath() == first && core.isSettled(), 10000);
+    const auto pos = viewport->mapTo(window, viewport->rect().center());
+    QTest::wheelEvent(window->windowHandle(), pos, {0, -120});
+    ASSERT_TRY_TRUE_TIMEOUT(core.currentFilePath() == second && core.isSettled(), 10000);
+    QSignalSpy fullscreen(actionManager->action("toggleFullscreen"), &QAction::triggered);
+    QSignalSpy single(actionManager->action("scrollRight"), &QAction::triggered);
+    actionManager->insertShortcut(Scope::Document, "LMB", "scrollRight");
+    QTest::mouseDClick(viewport, Qt::LeftButton);
+    EXPECT_EQ(fullscreen.count(), 1);
+    EXPECT_EQ(single.count(), 0); // a double-click event must not synthesize another press
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_F11));
+    EXPECT_EQ(fullscreen.count(), 2);
 }
 
 // The folder view home button must reach the navigator through the live
 // window wiring and load the configured home directory.
 TEST_F(TestShortcutDelivery, theFolderViewsHomeButtonReachesTheNavigator) {
-    const QString start = QDir(m_alpha).filePath("a.png");
+    const QString start = writeImage();
     Core core;
     EXPECT_TRUE(core.loadPath(start));
     EXPECT_TRUE(QTest::qWaitFor(
@@ -143,20 +117,15 @@ TEST_F(TestShortcutDelivery, theFolderViewsHomeButtonReachesTheNavigator) {
         10000));
 }
 
-// User bindings may move an edit verb out of its home scope. Both Qt's
-// global QAction carrier and the document/grid QShortcut carriers must
-// still enforce the same document-edit permission when they deliver it.
+// Global edits are available while viewing an image. The slideshow guard
+// still applies, and the grid cannot claim image edits.
 TEST_F(TestShortcutDelivery, reboundEditsRespectDocumentStateThroughQtShortcutMap) {
     ManualScheduler scheduler; // slideshow ticks cannot race the keyboard delivery assertions
     Core::Deps deps;
     deps.scheduler = &scheduler;
     Core core(deps);
-    ASSERT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
-    ASSERT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.isSettled();
-        },
-        10000));
+    ASSERT_TRUE(core.loadPath(writeImage()));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     auto *mw = core.mainWindow();
     mw->show();
     ASSERT_TRUE(QTest::qWaitForWindowExposed(mw));
@@ -238,7 +207,7 @@ TEST_F(TestShortcutDelivery, reboundEditsRespectDocumentStateThroughQtShortcutMa
     ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F7, modifiers));
     EXPECT_EQ(rotations, 2);
     EXPECT_EQ(flips, 2);
-    EXPECT_EQ(refused.count(), 4); // global and grid bindings cannot grant edit permission
+    EXPECT_EQ(refused.count(), 2); // neither key reaches the editor from the grid
     EXPECT_EQ(core.viewState().viewMode.value(), MODE_FOLDERVIEW);
 
     core.toggleFolderView();
@@ -253,26 +222,23 @@ TEST_F(TestShortcutDelivery, reboundEditsRespectDocumentStateThroughQtShortcutMa
     ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F7, modifiers));
     EXPECT_EQ(rotations, 3);
     EXPECT_EQ(flips, 3);
-    EXPECT_EQ(refused.count(), 4);
+    EXPECT_EQ(refused.count(), 2);
 }
 
 // Return opens the folder view from a document and opens the selected image
 // from the grid. Both shortcut carriers are present in the real window.
 TEST_F(TestShortcutDelivery, returnKeyMeansFolderViewInTheDocumentAndGridOpenInTheGrid) {
     Core core;
-    EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.isSettled();
-        },
-        10000));
+    ASSERT_TRUE(core.loadPath(writeImage()));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     auto *mw = core.mainWindow();
     mw->show();
     EXPECT_TRUE(QTest::qWaitForWindowExposed(mw));
     mw->activateWindow();
     EXPECT_TRUE(QTest::qWaitForWindowActive(mw));
 
-    QSignalSpy folderView(actionManager->action("folderView"), &QAction::triggered);
+    actionManager->applyKeymap({});
+    QSignalSpy folderView(actionManager->action("toggleFolderView"), &QAction::triggered);
     QSignalSpy gridOpen(actionManager->action("gridOpen"), &QAction::triggered);
     EXPECT_TRUE(folderView.isValid() && gridOpen.isValid());
 
@@ -311,7 +277,7 @@ TEST_F(TestShortcutDelivery, returnKeyMeansFolderViewInTheDocumentAndGridOpenInT
 
     // leg two: the grid holds focus — gridOpen fires alone, and the
     // toggle does not re-fire (an ambiguous pair would fire NEITHER)
-    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_Return));
+    ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_Enter, Qt::KeypadModifier));
     EXPECT_TRUE(QTest::qWaitFor(
         [&] {
             return gridOpen.count() == 1;
@@ -346,12 +312,8 @@ TEST_F(TestShortcutDelivery, inspectShortcutsCarryUserOverrides) {
 // hands Left between image navigation and panning through actual Qt delivery.
 TEST_F(TestShortcutDelivery, inspectArmingHandsTheKeyOverWithoutRebuilding) {
     Core core;
-    EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.isSettled();
-        },
-        10000));
+    ASSERT_TRUE(core.loadPath(writeImage()));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     auto *mw = core.mainWindow();
     mw->show();
     EXPECT_TRUE(QTest::qWaitForWindowExposed(mw));
@@ -438,16 +400,12 @@ TEST_F(TestShortcutDelivery, inspectArmingHandsTheKeyOverWithoutRebuilding) {
 // still break Space and the rest — so this drives a key inspect
 // does not touch.
 TEST_F(TestShortcutDelivery, inspectArmingKeepsUnclaimedDocumentKeysLive) {
-    const QString first = QDir(m_alpha).filePath("a.png");
-    const QString second = QDir(m_alpha).filePath("b.png");
-    writeImage(second);
+    settings->setImageFitMode(FIT_ORIGINAL);
+    const QString first = writeImage();
+    const QString second = writeImage("b.png");
     Core core;
-    EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.isSettled();
-        },
-        10000));
+    ASSERT_TRUE(core.loadPath(first));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     auto *mw = core.mainWindow();
     mw->show();
     EXPECT_TRUE(QTest::qWaitForWindowExposed(mw));
@@ -457,13 +415,9 @@ TEST_F(TestShortcutDelivery, inspectArmingKeepsUnclaimedDocumentKeysLive) {
     QSignalSpy fullscreen(actionManager->action("toggleFullscreen"), &QAction::triggered);
     EXPECT_TRUE(fullscreen.isValid());
 
-    mw->fitOriginal();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return mw->viewer()->fitMode() == FIT_ORIGINAL;
-        },
-        5000));
-    EXPECT_EQ(mw->viewer()->fitMode(), FIT_ORIGINAL);
+    // Starting at original size must arm the same keys as pressing 3.
+    ASSERT_EQ(mw->viewer()->fitMode(), FIT_ORIGINAL);
+    EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Left)), QStringLiteral("scrollLeft"));
     mw->viewer()->setFocus();
     EXPECT_TRUE(QTest::qWaitFor(
         [&] {
@@ -541,4 +495,113 @@ TEST_F(TestShortcutDelivery, replacingTheWindowSurfaceDetachesTheOldOne) {
 
     actionManager->attachWindowSurface(real);
     EXPECT_TRUE(real->actions().contains(fullscreen)) << "could not restore the real window";
+}
+
+TEST_F(TestShortcutDelivery, globalExternalCommandFollowsTheWindowAndUnbinding) {
+    QWidget window;
+    window.show();
+    window.activateWindow();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&window));
+    actionManager->attachWindowSurface(&window);
+    scriptManager->addScript("Preview", Script("viewer %file%"));
+    QSignalSpy runs(actionManager, &ActionManager::runScript);
+    actionManager->addShortcut("F8", "s:Preview");
+    ASSERT_TRUE(coretest::deliverWindowKey(&window, Qt::Key_F8));
+    ASSERT_EQ(runs.count(), 1);
+    EXPECT_EQ(runs.first().first().toString(), "Preview");
+    actionManager->removeShortcut("F8");
+    ASSERT_TRUE(coretest::deliverWindowKey(&window, Qt::Key_F8));
+    EXPECT_EQ(runs.count(), 1);
+    scriptManager->removeScript("Preview");
+}
+
+TEST_F(TestShortcutDelivery, localOverridesHandKeysAndMouseBackToTheirParent) {
+    Core core;
+    auto *window = core.mainWindow();
+    window->show();
+    window->activateWindow();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(window));
+    window->viewer()->setFocus();
+    ASSERT_TRY_TRUE_TIMEOUT(window->viewer()->hasFocus(), 5000);
+    QSignalSpy parent(actionManager->action("toggleFullscreenInfoBar"), &QAction::triggered);
+    QSignalSpy image(actionManager->action("scrollOrVolumeUp"), &QAction::triggered);
+    QSignalSpy zoomed(actionManager->action("scrollRight"), &QAction::triggered);
+    QSignalSpy folder(actionManager->action("gridSelectAll"), &QAction::triggered);
+    const auto key = [&] {
+        return coretest::deliverWindowKey(window, Qt::Key_F8, Qt::ControlModifier | Qt::ShiftModifier);
+    };
+    const auto mouse = [&] {
+        QTest::mouseClick(window, Qt::MiddleButton, Qt::ControlModifier);
+    };
+    actionManager->insertShortcut(Scope::Document, "Shift+Ctrl+F8", "scrollOrVolumeUp");
+    for(const auto *token : {"Ctrl+Shift+F8", "Ctrl+MiddleButton"}) {
+        actionManager->insertShortcut(Scope::Global, token, "toggleFullscreenInfoBar");
+        actionManager->insertShortcut(Scope::Inspect, token, "scrollRight");
+    }
+    actionManager->insertShortcut(Scope::Document, "Ctrl+MiddleButton", "scrollOrVolumeUp");
+    actionManager->setInspectMode(false);
+    ASSERT_TRUE(key());
+    mouse();
+    EXPECT_EQ(image.count(), 2);
+    EXPECT_TRUE(parent.isEmpty());
+    actionManager->setInspectMode(true);
+    ASSERT_TRUE(key());
+    mouse();
+    EXPECT_EQ(zoomed.count(), 2);
+    EXPECT_EQ(image.count(), 2);
+    core.enableFolderView();
+    auto *grid = window->findChild<FolderGridView *>();
+    ASSERT_NE(grid, nullptr);
+    grid->setFocus();
+    ASSERT_TRY_TRUE_TIMEOUT(grid->hasFocus(), 5000);
+    ASSERT_TRUE(key());
+    mouse();
+    EXPECT_EQ(parent.count(), 2);
+    actionManager->insertShortcut(Scope::Grid, "Ctrl+Shift+F8", "gridSelectAll");
+    ASSERT_TRUE(key());
+    EXPECT_EQ(folder.count(), 1);
+    actionManager->removeAllShortcuts(Scope::Grid, "gridSelectAll");
+    ASSERT_TRUE(key());
+    EXPECT_EQ(parent.count(), 3);
+    core.toggleFolderView();
+    window->viewer()->setFocus();
+    actionManager->removeAllShortcuts(Scope::Inspect, "scrollRight");
+    ASSERT_TRUE(key());
+    mouse();
+    EXPECT_EQ(image.count(), 4);
+    actionManager->removeAllShortcuts(Scope::Document, "scrollOrVolumeUp");
+    ASSERT_TRUE(key());
+    mouse();
+    EXPECT_EQ(parent.count(), 5);
+    EXPECT_EQ(zoomed.count(), 2);
+}
+
+TEST_F(TestShortcutDelivery, modifiedReturnAliasesHaveOneBindingAfterReload) {
+    FreshSettings fresh;
+    settings->saveShortcuts({{"Ctrl+Return", "zoomIn"}, {"Ctrl+Enter", "zoomOut"}}, "document");
+    actionManager->reloadShortcuts();
+    EXPECT_EQ(Keymap::canonicalToken("Ctrl+Return"), "Ctrl+Enter");
+    actionManager->saveScope(Scope::Document);
+    actionManager->resetDefaults();
+    actionManager->reloadShortcuts();
+    QWidget window;
+    window.show();
+    window.activateWindow();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&window));
+    window.setFocus();
+    actionManager->attachWindowSurface(&window);
+    actionManager->attachDocumentSurface(&window);
+    QSignalSpy zoomIn(actionManager->action("zoomIn"), &QAction::triggered);
+    QSignalSpy zoomOut(actionManager->action("zoomOut"), &QAction::triggered);
+    ASSERT_TRUE(coretest::deliverWindowKey(&window, Qt::Key_Return, Qt::ControlModifier));
+    EXPECT_EQ(zoomIn.count() + zoomOut.count(), 1);
+    ASSERT_TRUE(coretest::deliverWindowKey(&window, Qt::Key_Enter, Qt::ControlModifier | Qt::KeypadModifier));
+    EXPECT_TRUE((zoomIn.count() == 2 && zoomOut.isEmpty()) || (zoomOut.count() == 2 && zoomIn.isEmpty()));
+
+    actionManager->applyKeymap({});
+    actionManager->insertShortcut(Scope::Document, "Esc", "zoomIn");
+    QSignalSpy leave(actionManager->action("closeFullScreenOrExit"), &QAction::triggered);
+    ASSERT_TRUE(coretest::deliverWindowKey(&window, Qt::Key_Escape));
+    EXPECT_EQ(leave.count(), 1);
+    EXPECT_EQ(zoomIn.count() + zoomOut.count(), 2);
 }

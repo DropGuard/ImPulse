@@ -32,7 +32,7 @@ FolderView::FolderView(QWidget *parent) : FloatingWidgetContainer(parent), m_ui(
     m_ui->exitButton->setAction("exit");
     m_ui->exitButton->setIconPath(":res/icons/common/buttons/panel/close16.png");
     m_ui->exitButton->setIconOffset(-1, 0);
-    m_ui->docViewButton->setAction("documentView");
+    m_ui->docViewButton->setAction("toggleFolderView");
     m_ui->docViewButton->setIconPath(":res/icons/common/buttons/panel/document-view20.png");
     m_ui->togglePlacesPanelButton->setCheckable(true);
     m_ui->togglePlacesPanelButton->setIconPath(":res/icons/common/buttons/panel/toggle-panel20.png");

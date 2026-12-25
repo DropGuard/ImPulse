@@ -19,13 +19,11 @@ class MenuItem : public QWidget {
     void setShortcutText(const QString &m_textLabel);
     QString shortcut();
     void setIconPath(const QString &path);
-    void setPassthroughClicks(bool mode);
 
   protected:
     IconButton m_iconWidget;
     QLabel m_textLabel, m_shortcutLabel;
     QHBoxLayout m_layout;
-    bool m_passthroughClicks = true;
     void paintEvent(QPaintEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
