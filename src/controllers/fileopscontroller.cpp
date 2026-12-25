@@ -269,7 +269,7 @@ void FileOpsController::quickCopyToFixedDirectory() {
     options.createDestination = true;
     options.skipExisting = true;
     options.regularFileOnly = true;
-    startFileOperation({source}, destDir, {.mode = FileOpsService::Mode::Copy, .quickCopy = true}, options);
+    startFileOperation({source}, destDir, {FileOpsService::Mode::Copy, true}, options);
 }
 
 void FileOpsController::interactiveCopy(const QList<QString> &paths, const QString &destDirectory) {

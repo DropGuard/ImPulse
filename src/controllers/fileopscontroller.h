@@ -69,8 +69,12 @@ class FileOpsController : public QObject {
         Closed
     };
     struct Transfer {
+        Transfer(FileOpsService::Mode requestedMode, bool isQuickCopy = false)
+            : mode(requestedMode), quickCopy(isQuickCopy) {
+        }
+
         FileOpsService::Mode mode;
-        bool quickCopy = false;
+        bool quickCopy;
     };
     struct Removal {
         Removal(FileOpsService::RemovalMode requestedMode, quint64 requestedTotal)
