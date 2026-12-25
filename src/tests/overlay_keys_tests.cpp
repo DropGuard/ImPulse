@@ -45,6 +45,96 @@ class TestOverlayKeys : public ::testing::Test {
     }
 };
 
+TEST_F(TestOverlayKeys, inspectHintShowsBothNavigationPairsOnceWithoutTakingInput) {
+    const auto path = QDir(m_base).filePath("inspect.png");
+    writeImage(path);
+    Core core;
+    ASSERT_TRUE(core.loadPath(path));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    auto *window = core.mainWindow();
+    auto *viewer = window->viewer();
+    ASSERT_TRUE(QTest::qWaitForWindowExposed(window));
+    window->activateWindow();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(window));
+    viewer->setFocus();
+    ASSERT_TRUE(viewer->hasFocus());
+    EXPECT_FALSE(viewer->findChild<FloatingMessage *>("inspectHint"));
+
+    window->overlays()->showMessage("Saved");
+    auto *status = viewer->findChild<FloatingMessage *>();
+    ASSERT_TRUE(status && status->isVisible());
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_3));
+    coretest::drainEvents();
+    auto *hint = viewer->findChild<FloatingMessage *>("inspectHint");
+    ASSERT_TRUE(hint && hint->isVisible());
+    EXPECT_NE(hint, status);
+    EXPECT_TRUE(status->isVisible());
+    auto *label = hint->findChild<QLabel *>("textLabel");
+    ASSERT_TRUE(label);
+    EXPECT_TRUE(label->text().contains("J/K"));
+    EXPECT_TRUE(label->text().contains("PgUp/PgDn"));
+    EXPECT_TRUE(hint->testAttribute(Qt::WA_TransparentForMouseEvents));
+    EXPECT_TRUE(viewer->hasFocus());
+    EXPECT_TRUE(viewer->rect().contains(hint->geometry()));
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_1));
+    coretest::drainEvents();
+    EXPECT_TRUE(hint->isHidden());
+    viewer->zoomIn();
+    coretest::drainEvents();
+    ASSERT_EQ(viewer->fitMode(), FIT_FREE);
+    EXPECT_TRUE(hint->isHidden());
+}
+
+TEST_F(TestOverlayKeys, originalSizeAtStartupHintsOnlyEffectiveKeyboardBindings) {
+    settings->setImageFitMode(FIT_ORIGINAL);
+    const auto path = QDir(m_base).filePath("original.png");
+    writeImage(path);
+    Core core;
+    auto keys = actionManager->keymap();
+    keys[Scope::Inspect].insert("J", "scrollLeft");
+    keys[Scope::Inspect].remove("Left");
+    keys[Scope::Document].remove("Left");
+    keys[Scope::Document].remove("K");
+    keys[Scope::Document].remove("PgUp");
+    keys[Scope::Document].remove("PgDown");
+    keys[Scope::Document].insert("N", "nextImage");
+    keys[Scope::Global].insert("B", "prevImage");
+    actionManager->applyKeymap(keys);
+    ASSERT_TRUE(core.loadPath(path));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    auto *viewer = core.mainWindow()->viewer();
+    ASSERT_TRUE(QTest::qWaitForWindowExposed(core.mainWindow()));
+    auto *hint = viewer->findChild<FloatingMessage *>("inspectHint");
+    ASSERT_TRUE(hint && hint->isVisible());
+    auto *label = hint->findChild<QLabel *>("textLabel");
+    ASSERT_TRUE(label);
+    EXPECT_TRUE(label->text().contains("J/Right"));
+    EXPECT_TRUE(label->text().contains("N/B"));
+    EXPECT_FALSE(label->text().contains("PgUp"));
+    EXPECT_FALSE(label->text().contains("J/K"));
+    EXPECT_FALSE(label->text().contains("Wheel"));
+    ASSERT_TRY_TRUE_TIMEOUT(hint->isHidden(), 5000);
+    viewer->zoomIn();
+    coretest::drainEvents();
+    EXPECT_TRUE(hint->isHidden());
+}
+
+TEST_F(TestOverlayKeys, narrowHintBreaksBetweenPanAndBrowse) {
+    FloatingWidgetContainer viewer;
+    FloatingMessage hint(&viewer);
+    auto *label = hint.findChild<QLabel *>("textLabel");
+    ASSERT_TRUE(label);
+    const QString pan = QStringLiteral("Arrow keys to pan");
+    const QString browse = QStringLiteral("J/K or PgUp/PgDn to switch images");
+    viewer.resize(label->fontMetrics().horizontalAdvance(browse) + 50, 240);
+    viewer.show();
+    hint.showHint({pan, browse}, 3000);
+    coretest::drainEvents();
+    EXPECT_EQ(label->text(), pan + '\n' + browse);
+    EXPECT_GE(label->height(), 2 * label->fontMetrics().height());
+    EXPECT_TRUE(viewer.rect().contains(hint.geometry()));
+}
+
 // surfaced floating panels own Esc: it dismisses the surface and never
 // reaches the action system, where "Esc" maps to closeFullScreenOrExit
 // (app exit in windowed mode). Each surface's own key door handles it.

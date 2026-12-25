@@ -26,6 +26,7 @@ class FloatingMessage : public OverlayWidget {
     ~FloatingMessage() override;
     void showMessage(QString text, FloatingMessageIcon icon, int fadeDuration);
     void showMessage(QString text, FloatingWidgetPosition anchor, FloatingMessageIcon icon, int duration);
+    void showHint(const QStringList &parts, int duration);
 
   public slots:
     void show();

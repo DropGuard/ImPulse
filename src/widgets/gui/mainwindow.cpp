@@ -83,6 +83,9 @@ MW::MW(State *state, QWidget *parent)
     // The viewer has already applied the configured fit mode at construction.
     const auto syncInspectMode = [this] {
         actionManager->setInspectMode(m_viewerWidget->inspecting());
+        // A zoom step can pass through free zoom and snap back to fit-window.
+        // Only advertise the mode that survives the gesture.
+        QMetaObject::invokeMethod(m_viewerWidget, &ViewerWidget::updateInspectHint, Qt::QueuedConnection);
     };
     m_fitModeObserver = m_viewerWidget->observeFitMode(syncInspectMode);
     syncInspectMode();
@@ -363,18 +366,18 @@ void MW::onSortingChanged(SortingMode mode) {
 void MW::toggleLockZoom() {
     viewer()->toggleLockZoom();
     if(m_viewerWidget->lockZoomEnabled())
-        m_overlayHost->showMessage("Zoom lock: ON");
+        m_overlayHost->showMessage(tr("Zoom locked"));
     else
-        m_overlayHost->showMessage("Zoom lock: OFF");
+        m_overlayHost->showMessage(tr("Zoom unlocked"));
     refreshInfoViews();
 }
 
 void MW::toggleLockView() {
     viewer()->toggleLockView();
     if(m_viewerWidget->lockViewEnabled())
-        m_overlayHost->showMessage("View lock: ON");
+        m_overlayHost->showMessage(tr("Zoom and position locked"));
     else
-        m_overlayHost->showMessage("View lock: OFF");
+        m_overlayHost->showMessage(tr("Zoom and position unlocked"));
     refreshInfoViews();
 }
 

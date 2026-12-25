@@ -13,6 +13,7 @@
 #include <functional>
 #include <QDebug>
 #include <memory>
+#include <optional>
 #include <cmath>
 #include "settings.h"
 
@@ -134,7 +135,6 @@ class ImageViewerV2 : public QGraphicsView {
     void scrollToX(int x);
     void scrollToY(int y);
     void centerOnPixmap();
-    void onScrollTimelineFinished();
 
     void onDPRChanged();
 
@@ -165,7 +165,7 @@ class ImageViewerV2 : public QGraphicsView {
 
     float m_zoomStep = 0.1, m_dpr;
     float m_minScale, m_maxScale, m_fitWindowScale, m_expandLimit, m_lockedScale;
-    QPointF m_savedViewportPos;
+    std::optional<QPointF> m_savedViewportPos;
     ViewLockMode m_viewLock;
 
     QPair<QPointF, QPoint> m_zoomAnchor; // [pixmap coords, viewport coords]
@@ -219,7 +219,7 @@ class ImageViewerV2 : public QGraphicsView {
     bool fitFree(float scale);
     void applySavedViewportPos();
     void saveViewportPos();
-    void lockZoom();
+    void toggleViewLock(ViewLockMode mode);
     void doZoomIn(bool atCursor);
     void doZoomOut(bool atCursor);
 };

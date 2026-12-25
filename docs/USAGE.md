@@ -25,6 +25,14 @@ size. Ctrl+wheel zooms at the cursor. F or F11 toggles fullscreen; Esc leaves
 fullscreen or quits when windowed. A surfaced dialog or overlay handles Esc
 first.
 
+At original size, switching images preserves the relative position on the
+image. Free zoom normally resets on the next image. **Lock zoom** keeps the
+chosen scale across images; **Lock zoom and position** also keeps the same
+region in view. Search for **Lock zoom** in **Preferences → Controls** to
+bind either action. For example,
+zoom in, lock zoom and position, then use the arrows to pan and J/K to
+compare the same detail across photos.
+
 ## Edit and save
 
 Use X for crop, R for resize, Ctrl+R/Ctrl+L for rotation, and H/V for horizontal

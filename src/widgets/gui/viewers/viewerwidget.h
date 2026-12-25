@@ -11,6 +11,8 @@
 #include "gui/overlays/clickzoneoverlay.h"
 #include "gui/contextmenu.h"
 
+class FloatingMessage;
+
 enum CurrentWidget {
     IMAGEVIEWER,
     VIDEOPLAYER,
@@ -28,6 +30,7 @@ class ViewerWidget : public FloatingWidgetContainer {
     // forwards to ImageViewerV2's fit-mode notifications
     QPropertyNotifier observeFitMode(std::function<void()> callback);
     bool inspecting() const;
+    void updateInspectHint();
     explicit ViewerWidget(QWidget *parent = nullptr);
     ~ViewerWidget() override;
     QRect imageRect();
@@ -62,8 +65,10 @@ class ViewerWidget : public FloatingWidgetContainer {
     std::unique_ptr<ContextMenu> m_contextMenu;
     VideoControlsProxyWrapper *m_videoControls;
     ZoomIndicatorOverlayProxy *m_zoomIndicator;
+    FloatingMessage *m_inspectHint = nullptr;
     ClickZoneOverlay *m_clickZoneOverlay;
 
+    static QStringList inspectHintParts();
     void enableImageViewer();
     void enableVideoPlayer();
 
@@ -154,6 +159,7 @@ class ViewerWidget : public FloatingWidgetContainer {
     void mouseMoveEvent(QMouseEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
+    void showEvent(QShowEvent *event) override;
     void hideEvent(QHideEvent *event) override;
 
     void leaveEvent(QEvent *event) override;

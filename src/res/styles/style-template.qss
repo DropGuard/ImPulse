@@ -319,6 +319,16 @@ FloatingMessage QLabel {
     font: bold;
 }
 
+FloatingMessage#inspectHint {
+    background-color: %overlay_rgba%;
+    border-radius: 6px;
+}
+
+FloatingMessage#inspectHint QLabel {
+    color: %overlay_text%;
+    font: normal;
+}
+
 /*----------------------------------------------------------------------------*/
 /* Crop panel */
 /*----------------------------------------------------------------------------*/

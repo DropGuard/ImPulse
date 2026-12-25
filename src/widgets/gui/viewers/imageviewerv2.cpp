@@ -48,8 +48,6 @@ ImageViewerV2::ImageViewerV2(QWidget *parent)
     m_scrollTimeLineX->setEasingCurve(QEasingCurve::OutSine);
     m_scrollTimeLineX->setDuration(m_animationSpeed);
     m_scrollTimeLineX->setUpdateInterval(m_scrollUpdateRate);
-    connect(m_scrollTimeLineX, &QTimeLine::finished, this, &ImageViewerV2::onScrollTimelineFinished);
-    connect(m_scrollTimeLineY, &QTimeLine::finished, this, &ImageViewerV2::onScrollTimelineFinished);
 
     m_playback = std::make_unique<AnimationPlayback>(
         [this](AnimationSession &session, const QImage &image) {
@@ -263,12 +261,10 @@ bool ImageViewerV2::displayAnimatedImage(AnimationSession &session, const QImage
 
 bool ImageViewerV2::fitContentInView(quint64 contentRevision) {
     QPointer<ImageViewerV2> guard(this);
-    if(m_imageFitMode.value() == FIT_FREE)
-        m_imageFitMode = m_imageFitModeDefault;
-    if(!guard || m_contentRevision != contentRevision)
-        return false;
     if(m_viewLock == LOCK_NONE) {
-        if(!applyFitMode())
+        if(m_imageFitMode.value() == FIT_FREE)
+            m_imageFitMode = m_imageFitModeDefault;
+        if(!guard || m_contentRevision != contentRevision || !applyFitMode())
             return false;
         // fit original declares "I am inspecting": the viewport follows the
         // user across switches instead of re-centering
@@ -336,6 +332,10 @@ void ImageViewerV2::showImage(std::unique_ptr<QPixmap> _pixmap) {
 void ImageViewerV2::reset() {
     ++m_contentRevision;
     stopPosAnimation();
+    // Capture what was actually visible, even on the first image or midway
+    // through a pan. A second reset while loading has no image to capture.
+    if(m_pixmap)
+        saveViewportPos();
     const bool wasPlaying = m_playback->detach();
     m_pixmapItemScaled.setPixmap(QPixmap());
     m_pixmapScaled.reset(nullptr);
@@ -633,7 +633,6 @@ void ImageViewerV2::wheelEvent(QWheelEvent *event) {
     }
     if(event->modifiers() == Qt::NoModifier) {
         handleWheelScroll(event);
-        saveViewportPos();
         return;
     }
     event->ignore();
@@ -657,8 +656,11 @@ void ImageViewerV2::showEvent(QShowEvent *event) {
         return;
     // reapply fitmode to fix viewport position; the saved viewport follows
     // so a show in the middle of an inspection does not re-center
-    if(m_imageFitMode.value() == FIT_ORIGINAL && applyFitMode())
-        applySavedViewportPos();
+    if(m_pixmap && m_imageFitMode.value() == FIT_ORIGINAL) {
+        saveViewportPos();
+        if(applyFitMode())
+            applySavedViewportPos();
+    }
 }
 
 void ImageViewerV2::drawBackground(QPainter *painter, const QRectF &rect) {
@@ -675,7 +677,6 @@ inline void ImageViewerV2::mousePan(QMouseEvent *event) {
     m_mouseMoveStartPos -= event->pos();
     scroll(m_mouseMoveStartPos.x(), m_mouseMoveStartPos.y(), false);
     m_mouseMoveStartPos = event->pos();
-    saveViewportPos();
 }
 
 //  zooming while the right button is pressed
@@ -877,7 +878,6 @@ void ImageViewerV2::resizeEvent(QResizeEvent *event) {
         if(m_scaleTimer->isActive())
             m_scaleTimer->stop();
         m_scaleTimer->start();
-        saveViewportPos();
     }
 }
 
@@ -942,7 +942,6 @@ void ImageViewerV2::scrollSmooth(int dx, int dy) {
         m_scrollTimeLineY->setFrameRange(currentYPos, newEndFrame);
         m_scrollTimeLineY->start();
     }
-    saveViewportPos();
 }
 
 void ImageViewerV2::scrollPrecise(int dx, int dy) {
@@ -951,7 +950,6 @@ void ImageViewerV2::scrollPrecise(int dx, int dy) {
     m_vs->setValue(m_vs->value() + dy);
     centerIfNecessary();
     snapToEdges();
-    saveViewportPos();
 }
 
 // used by scrollTimeLine: paint this frame now, and only paint it. The
@@ -974,10 +972,6 @@ void ImageViewerV2::scrollToY(int y) {
     centerIfNecessary();
     snapToEdges();
     viewport()->repaint();
-}
-
-void ImageViewerV2::onScrollTimelineFinished() {
-    saveViewportPos();
 }
 
 void ImageViewerV2::swapToOriginalPixmap() {
@@ -1095,46 +1089,31 @@ void ImageViewerV2::doZoomOut(bool atCursor) {
 }
 
 void ImageViewerV2::toggleLockZoom() {
-    if(!isDisplaying())
-        return;
-    if(m_viewLock != LOCK_ZOOM) {
-        m_viewLock = LOCK_ZOOM;
-        lockZoom();
-    } else {
-        m_viewLock = LOCK_NONE;
-    }
+    toggleViewLock(LOCK_ZOOM);
 }
 
 bool ImageViewerV2::lockZoomEnabled() {
     return (m_viewLock == LOCK_ZOOM);
 }
 
-void ImageViewerV2::lockZoom() {
-    m_lockedScale = m_pixmapItem.scale();
-    QPointer<ImageViewerV2> guard(this);
-    const quint64 contentRevision = m_contentRevision;
-    m_imageFitMode = FIT_FREE;
-    if(guard && m_contentRevision == contentRevision)
-        saveViewportPos();
-}
-
 void ImageViewerV2::toggleLockView() {
-    if(!isDisplaying())
-        return;
-    if(m_viewLock != LOCK_ALL) {
-        m_viewLock = LOCK_ALL;
-        QPointer<ImageViewerV2> guard(this);
-        const quint64 contentRevision = m_contentRevision;
-        lockZoom();
-        if(guard && m_contentRevision == contentRevision)
-            saveViewportPos();
-    } else {
-        m_viewLock = LOCK_NONE;
-    }
+    toggleViewLock(LOCK_ALL);
 }
 
 bool ImageViewerV2::lockViewEnabled() {
     return (m_viewLock == LOCK_ALL);
+}
+
+void ImageViewerV2::toggleViewLock(ViewLockMode mode) {
+    if(!isDisplaying())
+        return;
+    if(m_viewLock == mode) {
+        m_viewLock = LOCK_NONE;
+        return;
+    }
+    m_viewLock = mode;
+    m_lockedScale = m_pixmapItem.scale();
+    m_imageFitMode = FIT_FREE;
 }
 
 // savedViewportPos is [0...1][0...1]
@@ -1143,22 +1122,22 @@ void ImageViewerV2::saveViewportPos() {
     // the position persists for LOCK_ALL, and for fit original: the mode
     // itself declares "I am inspecting", so the viewport follows the user
     // across image switches until they leave the mode
+    m_savedViewportPos.reset();
     if(m_viewLock != LOCK_ALL && m_imageFitMode.value() != FIT_ORIGINAL)
         return;
-    QGraphicsPixmapItem *item = &m_pixmapItem;
-    QPointF sceneCenter = mapToScene(viewport()->rect().center()) + QPointF(1, 1);
-    auto itemRect = item->sceneBoundingRect();
-    m_savedViewportPos.setX(qBound(qreal(0), (sceneCenter.x() - itemRect.left()) / itemRect.width(), qreal(1)));
-    m_savedViewportPos.setY(qBound(qreal(0), (sceneCenter.y() - itemRect.top()) / itemRect.height(), qreal(1)));
+    const auto rect = m_pixmapItem.sceneBoundingRect();
+    if(rect.isEmpty())
+        return;
+    const QPointF center = mapToScene(viewport()->rect()).boundingRect().center() - rect.topLeft();
+    m_savedViewportPos =
+        QPointF(qBound(0.0, center.x() / rect.width(), 1.0), qBound(0.0, center.y() / rect.height(), 1.0));
 }
 
 void ImageViewerV2::applySavedViewportPos() {
-    QGraphicsPixmapItem *item = &m_pixmapItem;
-    auto itemRect = item->sceneBoundingRect();
-    QPointF newScenePos;
-    newScenePos.setX(itemRect.left() + itemRect.width() * m_savedViewportPos.x());
-    newScenePos.setY(itemRect.top() + itemRect.height() * m_savedViewportPos.y());
-    centerOn(newScenePos);
+    if(!m_savedViewportPos)
+        return;
+    const auto rect = m_pixmapItem.sceneBoundingRect();
+    centerOn(rect.topLeft() + QPointF(rect.width() * m_savedViewportPos->x(), rect.height() * m_savedViewportPos->y()));
     centerIfNecessary();
     snapToEdges();
 }

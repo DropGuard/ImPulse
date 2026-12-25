@@ -4,6 +4,8 @@
  */
 
 #include "viewerwidget.h"
+#include "components/actionmanager/shortcutprojection.h"
+#include "gui/overlays/floatingmessage.h"
 
 #include <QScrollBar>
 
@@ -128,6 +130,7 @@ void ViewerWidget::disableImageViewer() {
     if(m_currentWidget == IMAGEVIEWER) {
         m_currentWidget = UNSET;
         m_imageViewer->closeImage();
+        updateInspectHint();
         m_imageViewer->hide();
         m_zoomIndicator->hide();
         disconnect(m_imageViewer.get(), &ImageViewerV2::durationChanged, m_videoControls,
@@ -187,6 +190,7 @@ void ViewerWidget::setCanvasInputPolicy(CanvasInputPolicy policy) {
     if(m_canvasInputPolicy == policy)
         return;
     m_canvasInputPolicy = policy;
+    updateInspectHint();
     m_imageViewer->setAttribute(Qt::WA_TransparentForMouseEvents, policy != CanvasInputPolicy::All);
     if(policy != CanvasInputPolicy::All)
         hideContextMenu();
@@ -296,6 +300,7 @@ bool ViewerWidget::showImage(std::unique_ptr<QPixmap> pixmap) {
     m_videoControls->hide();
     enableImageViewer();
     m_imageViewer->showImage(std::move(pixmap));
+    updateInspectHint();
     hideCursorTimed(false);
     return true;
 }
@@ -306,6 +311,7 @@ bool ViewerWidget::showAnimation(const std::shared_ptr<AnimationSession> &animat
     stopPlayback();
     enableImageViewer();
     m_imageViewer->showAnimation(animation);
+    updateInspectHint();
     hideCursorTimed(false);
     return true;
 }
@@ -363,12 +369,72 @@ bool ViewerWidget::inspecting() const {
     return mode == FIT_ORIGINAL || mode == FIT_FREE;
 }
 
+QStringList ViewerWidget::inspectHintParts() {
+    // Use the live document map: inspection can shadow a browsing key.
+    auto bindings = actionManager->documentShortcutView();
+    bindings.removeIf([](auto it) {
+        return isPointerToken(it.key());
+    });
+
+    QStringList parts;
+    if(bindings.value("Left") == "scrollLeft" && bindings.value("Right") == "scrollRight" &&
+       bindings.value("Up") == "scrollOrVolumeUp" && bindings.value("Down") == "scrollOrVolumeDown") {
+        parts << tr("Arrow keys to pan");
+    } else {
+        const auto left = bindings.key("scrollLeft");
+        const auto right = bindings.key("scrollRight");
+        if(!left.isEmpty() && !right.isEmpty())
+            parts << tr("%1/%2 to pan horizontally").arg(left, right);
+    }
+
+    // Keep Page Up/Down together and show at most one other pair.
+    const bool pages = bindings.value("PgUp") == "prevImage" && bindings.value("PgDown") == "nextImage";
+    if(pages) {
+        bindings.remove("PgUp");
+        bindings.remove("PgDown");
+    }
+    const auto next = bindings.key("nextImage");
+    const auto prev = bindings.key("prevImage");
+    QStringList pairs;
+    if(!next.isEmpty() && !prev.isEmpty())
+        pairs << next + '/' + prev;
+    if(pages)
+        pairs << QStringLiteral("PgUp/PgDn");
+    if(!pairs.isEmpty())
+        parts << tr("%1 to switch images").arg(pairs.join(tr(" or ")));
+    else if(!next.isEmpty())
+        parts << tr("%1 for next image").arg(next);
+    else if(!prev.isEmpty())
+        parts << tr("%1 for previous image").arg(prev);
+    return parts;
+}
+
+void ViewerWidget::updateInspectHint() {
+    if(!inspecting() || !isVisible() || m_currentWidget != IMAGEVIEWER || !isDisplaying() || !interactionEnabled()) {
+        if(m_inspectHint && !m_inspectHint->isHidden())
+            m_inspectHint->hide();
+        return;
+    }
+    if(m_inspectHint)
+        return;
+    const auto parts = inspectHintParts();
+    if(parts.isEmpty())
+        return;
+    // Its lifetime records that this viewer has given the hint. Status
+    // messages have their own overlay and cannot displace it.
+    m_inspectHint = new FloatingMessage(this);
+    m_inspectHint->setObjectName(QStringLiteral("inspectHint"));
+    connect(settings, &Settings::settingsChanged, m_inspectHint, &FloatingMessage::hide);
+    m_inspectHint->showHint(parts, 3000);
+}
+
 void ViewerWidget::onScalingFinished(std::unique_ptr<QPixmap> scaled) {
     m_imageViewer->setScaledPixmap(std::move(scaled));
 }
 
 void ViewerWidget::closeImage() {
     m_imageViewer->closeImage();
+    updateInspectHint();
     m_videoPlayer->stop();
     showCursor();
 }
@@ -669,8 +735,14 @@ void ViewerWidget::hideContextMenu() {
         m_contextMenu->hide();
 }
 
+void ViewerWidget::showEvent(QShowEvent *event) {
+    QWidget::showEvent(event);
+    updateInspectHint();
+}
+
 void ViewerWidget::hideEvent(QHideEvent *event) {
     QWidget::hideEvent(event);
+    updateInspectHint();
     hideContextMenu();
 }
 

@@ -507,6 +507,33 @@
     </message>
 </context>
 <context>
+    <name>ViewerWidget</name>
+    <message>
+        <source>Arrow keys to pan</source>
+        <translation>方向键平移</translation>
+    </message>
+    <message>
+        <source>%1/%2 to pan horizontally</source>
+        <translation>%1/%2 左右平移</translation>
+    </message>
+    <message>
+        <source> or </source>
+        <translation> 或 </translation>
+    </message>
+    <message>
+        <source>%1 to switch images</source>
+        <translation>%1 翻页</translation>
+    </message>
+    <message>
+        <source>%1 for next image</source>
+        <translation>%1 下一张</translation>
+    </message>
+    <message>
+        <source>%1 for previous image</source>
+        <translation>%1 上一张</translation>
+    </message>
+</context>
+<context>
     <name>MW</name>
     <message>
         <location filename="../../gui/mainwindow.cpp" line="771"/>
@@ -535,6 +562,22 @@
         <location filename="../../gui/mainwindow.cpp" line="846"/>
         <source>Fit 1:1</source>
         <translation>适应 1:1</translation>
+    </message>
+    <message>
+        <source>Zoom locked</source>
+        <translation>已锁定缩放比例</translation>
+    </message>
+    <message>
+        <source>Zoom unlocked</source>
+        <translation>已解锁缩放比例</translation>
+    </message>
+    <message>
+        <source>Zoom and position locked</source>
+        <translation>已锁定缩放比例和位置</translation>
+    </message>
+    <message>
+        <source>Zoom and position unlocked</source>
+        <translation>已解锁缩放比例和位置</translation>
     </message>
 </context>
 <context>

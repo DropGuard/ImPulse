@@ -65,6 +65,32 @@ TEST_F(TestShortcutDelivery, browsingWhileInspectingPreservesOriginalSizeAndLock
     ASSERT_TRY_TRUE_TIMEOUT(core.currentFilePath() == first && core.isSettled(), 10000);
     EXPECT_EQ(viewer->fitMode(), FIT_ORIGINAL);
 
+    viewer->zoomIn();
+    ASSERT_EQ(viewer->fitMode(), FIT_FREE);
+    const float scale = viewer->currentScale();
+    ASSERT_GT(scale, 1.0f);
+    ASSERT_TRUE(actionManager->invokeAction("lockView"));
+    ASSERT_TRUE(viewer->lockViewEnabled());
+    const int start = viewer->imageRect().left();
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Right));
+    ASSERT_TRY_TRUE_TIMEOUT(viewer->imageRect().left() < start, 5000);
+    ASSERT_EQ(core.currentFilePath(), first);
+    int modeChanges = 0;
+    auto observer = viewer->observeFitMode([&] {
+        ++modeChanges;
+    });
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_J));
+    ASSERT_TRY_TRUE_TIMEOUT(core.currentFilePath() == second && core.isSettled(), 10000);
+    EXPECT_FLOAT_EQ(viewer->currentScale(), scale);
+    EXPECT_LT(viewer->imageRect().left(), start);
+    const QPoint locked = viewer->imageRect().topLeft();
+    ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_K));
+    ASSERT_TRY_TRUE_TIMEOUT(core.currentFilePath() == first && core.isSettled(), 10000);
+    EXPECT_FLOAT_EQ(viewer->currentScale(), scale);
+    EXPECT_EQ(viewer->imageRect().topLeft(), locked);
+    EXPECT_EQ(modeChanges, 0) << "a locked view must not briefly return the arrows to browsing";
+
+    ASSERT_TRUE(actionManager->invokeAction("lockView"));
     ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_1));
     ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Right));
     ASSERT_TRY_TRUE_TIMEOUT(core.currentFilePath() == second && core.isSettled(), 10000);

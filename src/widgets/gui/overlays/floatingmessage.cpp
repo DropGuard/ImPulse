@@ -52,6 +52,21 @@ void FloatingMessage::showMessage(QString text, FloatingMessageIcon icon, int du
     doShowMessage(std::move(text), icon, duration);
 }
 
+void FloatingMessage::showHint(const QStringList &parts, int duration) {
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    auto *label = m_ui->textLabel;
+    label->setTextFormat(Qt::PlainText);
+    label->setAlignment(Qt::AlignCenter);
+    label->setMaximumHeight(QWIDGETSIZE_MAX);
+    label->ensurePolished();
+    const auto margins = layout()->contentsMargins();
+    const int available = containerSize().width() - margins.left() - margins.right();
+    auto text = parts.join(QStringLiteral("  ·  "));
+    if(label->fontMetrics().horizontalAdvance(text) > available)
+        text = parts.join('\n');
+    showMessage(text, FloatingWidgetPosition::TOP, NO_ICON, duration);
+}
+
 void FloatingMessage::doShowMessage(QString text, FloatingMessageIcon icon, int duration) {
     m_hideDelay = duration;
     setIcon(icon);
