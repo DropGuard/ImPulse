@@ -1,3 +1,4 @@
+#include "expectedcrash.h"
 #include "threadcontracts.h"
 #include <QCoreApplication>
 #include <cstring>
@@ -9,8 +10,10 @@ int main(int argc, char **argv) {
         ThreadContract::requireOwner(&local, "before application");
         ThreadContract::requireApplication("single-threaded startup", true);
     }
-    if(requireApp)
+    if(requireApp) {
+        suppressExpectedCoreDump();
         ThreadContract::requireApplication("missing application");
+    }
     {
         QCoreApplication app(argc, argv);
         ThreadContract::requireApplication("live application");

@@ -1,11 +1,9 @@
+#include "expectedcrash.h"
 #include "components/directorymanager/enginebridge.h"
 #include "utils/filelog.h"
 #include <QCoreApplication>
 #include <QTimer>
 #include <csignal>
-#ifdef Q_OS_UNIX
-#include <sys/resource.h>
-#endif
 #include <thread>
 #include <vector>
 
@@ -21,8 +19,7 @@ int main(int argc, char **argv) {
         return 2;
     if(fatal) {
 #ifdef Q_OS_UNIX
-        const rlimit noCore{0, 0};
-        setrlimit(RLIMIT_CORE, &noCore);
+        suppressExpectedCoreDump();
         std::raise(SIGSEGV);
 #elif defined(Q_OS_WIN)
         volatile int *fault = nullptr;

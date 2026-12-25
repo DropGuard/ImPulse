@@ -1,3 +1,4 @@
+#include "expectedcrash.h"
 #include "components/loadpolicycapture.h"
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
@@ -21,9 +22,6 @@
 #include <QTimer>
 #include <QVector>
 #include <thread>
-#if defined(Q_OS_UNIX)
-#include <sys/resource.h>
-#endif
 #include "components/directorymanager/enginebridge.h"
 #include "components/directorymodel.h"
 
@@ -68,11 +66,8 @@ class TestDecode : public ::testing::Test, protected EngineStackFixture {
 
 TEST(LoadPolicyBoundaryTests, captureRejectsWorkerThread) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
-#if defined(Q_OS_UNIX)
-    const rlimit noCoreDump{0, 0};
-    ASSERT_EQ(setrlimit(RLIMIT_CORE, &noCoreDump), 0);
-#endif
     ASSERT_DEATH(([] {
+                     suppressExpectedCoreDump();
                      std::thread worker([] {
                          (void)captureLoadPolicy();
                      });

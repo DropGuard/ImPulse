@@ -1,3 +1,4 @@
+#include "expectedcrash.h"
 #include <QScopeGuard>
 #include <QThread>
 #include <atomic>
@@ -6,9 +7,6 @@
 #include <thread>
 #include <tuple>
 #include <unordered_set>
-#if defined(Q_OS_UNIX)
-#include <sys/resource.h>
-#endif
 
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
@@ -167,15 +165,6 @@ class ReenteringCancelJob final : public PoolJob {
   private:
     WorkerPool &m_pool;
 };
-
-void preparePoolCallbackDeathTest() {
-    GTEST_FLAG_SET(death_test_style, "threadsafe");
-#if defined(Q_OS_UNIX)
-    const rlimit noCoreDump{0, 0};
-    if(setrlimit(RLIMIT_CORE, &noCoreDump) != 0)
-        qFatal("WorkerPool death test could not disable child core dumps");
-#endif
-}
 
 } // namespace
 
@@ -564,8 +553,9 @@ TEST_F(TestWorkerPool, cancelDoesNotSatisfyWaiters) {
 }
 
 TEST(WorkerPoolCallbackDeathTests, cancelHookCannotReenterThePool) {
-    preparePoolCallbackDeathTest();
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
     ASSERT_DEATH(([] {
+                     suppressExpectedCoreDump();
                      WorkerPool pool(1);
                      pool.submit(PoolOwner::Loader, 0, std::make_unique<ReenteringCancelJob>(pool));
                      pool.cancel(PoolOwner::Loader);
@@ -574,8 +564,9 @@ TEST(WorkerPoolCallbackDeathTests, cancelHookCannotReenterThePool) {
 }
 
 TEST(WorkerPoolCallbackDeathTests, queryMatchCannotReenterThePool) {
-    preparePoolCallbackDeathTest();
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
     ASSERT_DEATH(([] {
+                     suppressExpectedCoreDump();
                      WorkerPool pool(1);
                      std::atomic_bool gate{false};
                      std::atomic_int starts{0}, deaths{0};

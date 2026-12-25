@@ -57,7 +57,8 @@ class BenchmarkReportTests(unittest.TestCase):
                 validate_sample(sample, 'flight', 4, 3)
             failed = root / 'failed.json'
             result = run('--scenario', 'flight', '--flips', '4', '--output', str(failed))
-            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn(b"more files than flips", result.stderr)
             self.assertFalse(failed.exists())
 
     def test_missing_frames_are_counted_instead_of_becoming_fast_samples(self):

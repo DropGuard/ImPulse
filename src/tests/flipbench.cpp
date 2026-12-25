@@ -167,8 +167,10 @@ int main(int argc, char **argv) {
         qFatal("fixture contains no JPG/PNG files");
     const int flips = positive(parser, "flips");
     const int interval = positive(parser, "interval");
-    if(scenario == "flight" && flips >= files.size())
-        qFatal("flight requires more files than flips (no wraparound)");
+    if(scenario == "flight" && flips >= files.size()) {
+        qCritical("flight requires more files than flips (no wraparound)");
+        return 2;
+    }
 
     IsolatedHome home;
     coretest::AppSingletons singletons;

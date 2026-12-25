@@ -1,3 +1,4 @@
+#include "expectedcrash.h"
 #include "gtest_qt.h"
 #include <QImage>
 #include "engineoperations.h"
@@ -26,6 +27,7 @@ TEST(ThreadContract, ApplicationAndObjectOwnerAreDistinctContracts) {
 TEST(ThreadContractDeathTest, WrongObjectThreadFailsInRelease) {
     EXPECT_DEATH(
         {
+            suppressExpectedCoreDump();
             QObject owner;
             std::thread worker([&] {
                 ThreadContract::requireOwner(&owner, "wrong owner");
@@ -38,6 +40,7 @@ TEST(ThreadContractDeathTest, WrongObjectThreadFailsInRelease) {
 TEST(ThreadContractDeathTest, ModelServiceRejectsMutationFromWorker) {
     EXPECT_DEATH(
         {
+            suppressExpectedCoreDump();
             WorkerPool pool(1);
             FileOpsService service(pool);
             std::thread worker([&] {
@@ -61,6 +64,7 @@ TEST(CallbackBoundary, SuccessfulPayloadIsDeliveredOnce) {
 TEST(CallbackBoundaryDeathTest, AllocationFailureIsFatalAfterLocalCleanup) {
     EXPECT_DEATH(
         {
+            suppressExpectedCoreDump();
             CallbackBoundary::invoke([] {
                 struct Resource {
                     ~Resource() {
@@ -137,6 +141,7 @@ TEST(EngineSeamDeathTest, RealRustCallbackContainsExceptionAndCleansLocals) {
     const QByteArray encoded = path.toUtf8();
     EXPECT_DEATH(
         {
+            suppressExpectedCoreDump();
             const auto status =
                 EngineSeam::pngText(encoded.constData(), {+[](void *, EngineSeam::Bytes, EngineSeam::Bytes) noexcept {
                                                               CallbackBoundary::invoke([] {
