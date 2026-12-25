@@ -48,6 +48,10 @@ Use the actual filename you downloaded. The AppImage is built against an
 Ubuntu 22.04 baseline; desktop compatibility still needs verification on your
 system. Distribution packages named `qimgv` install upstream qimgv.
 
+To install or update from a source checkout, [set up the Linux toolchain](DEVELOPING.md#linux)
+once, then run `./install_linux.sh`. It builds as your user and uses `sudo` to
+install under `/usr/local`. Restart ImPulse after updating.
+
 ### Windows
 
 Download `ImPulse-<version>-windows-x86_64-setup.exe` and run the installer.

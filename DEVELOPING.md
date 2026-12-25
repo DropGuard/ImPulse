@@ -83,7 +83,17 @@ Watcher cancellation must drain pending notifications with a bounded wait.
 
 ## Build, run and install
 
-After preparing the toolchain:
+For a daily Linux install or update after toolchain setup, run:
+
+```bash
+./install_linux.sh
+```
+
+Run it as your normal user. It builds the application, translations and enabled
+player plugin in `build/linux`, then uses `sudo` to install under `/usr/local`.
+Restart ImPulse after updating.
+
+To run the full checks and try the build without installing:
 
 ```bash
 cmake --preset linux
@@ -113,14 +123,18 @@ ignored `CMakeUserPresets.json` or command-line options. Start with
 Set `CMAKE_PREFIX_PATH` for another Qt installation. When changing compilers
 in an existing tree, use `cmake --preset linux --fresh` to preserve preset choices.
 
-Set the install prefix at configure time so the executable, translations and
-desktop integration agree on the data location:
+For a user-only install, run these commands instead of the system installer:
 
 ```bash
 cmake --preset linux -DCMAKE_INSTALL_PREFIX="$HOME/.local"
-cmake --build --preset linux --parallel 4
+cmake --build --preset linux --target impulse-runtime
 cmake --install build/linux
 ```
+
+Use the same preset directory for building and installing. In an older checkout,
+`build/` may still contain a working install script from before the preset
+migration. `cmake --install build` runs that script without rebuilding or
+looking in `build/linux/`, so it can silently reinstall an older executable.
 
 Qt messages keep Qt category filtering and reach a synchronous spdlog rotating
 sink under the cache `logs/` directory, retaining severity, category and thread ID.

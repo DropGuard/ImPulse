@@ -201,8 +201,11 @@ endif()
 
 add_subdirectory(src)
 
+# Build the installable application (including Qt translations) without the test suites.
+add_custom_target(impulse-runtime DEPENDS qimgv)
 if(VIDEO_SUPPORT)
     add_subdirectory(plugins/player_mpv)
+    add_dependencies(impulse-runtime player_mpv)
     add_dependencies(check player_mpv)
 endif()
 if(WIN32)
