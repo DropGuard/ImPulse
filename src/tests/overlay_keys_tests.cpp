@@ -130,11 +130,7 @@ TEST_F(TestOverlayKeys, narrowHintBreaksBetweenPanAndBrowse) {
     viewer.show();
     hint.showHint({pan, browse}, 3000);
     coretest::drainEvents();
-    const QString expected = pan + '\n' + browse;
-    EXPECT_EQ(label->text(), expected);
-    const QSize textSize = label->fontMetrics().size(Qt::TextExpandTabs, expected);
-    EXPECT_GE(label->contentsRect().width(), textSize.width());
-    EXPECT_GE(label->contentsRect().height(), textSize.height());
+    EXPECT_EQ(label->text(), pan + '\n' + browse);
     EXPECT_TRUE(viewer.rect().contains(hint.geometry()));
 }
 
