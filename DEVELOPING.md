@@ -364,8 +364,15 @@ IDs; save detects an observed source digest change and commits through
 Document operations for a path are ordered, and each request is judged against
 the source version it captured. A successful save does not authorize unrelated
 or already-running work to adopt a newer source. Save completion waits for its
-required image refresh to settle; the listing/cache owner remains responsible
-for loading and publication.
+required image refresh to settle. `DirectoryModel` lets a refresh hold back
+ordinary loads and publish only for its path, directory epoch and file row ID.
+When that identity changes, the old refresh still settles its save callbacks
+and the new row can load immediately. A newer content revision of the same row
+keeps those callbacks but requires a fresh decode, even if the timestamp matches.
+
+`DocumentOperations::requestFullPixels` returns `false` on synchronous rejection
+and queues one result for an accepted request while both owner and receiver
+live. The request stays busy through its callback, including modal UI calls.
 
 ## Tests and analysis
 

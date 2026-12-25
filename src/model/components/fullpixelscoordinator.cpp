@@ -55,11 +55,6 @@ void FullPixelsCoordinator::startFullPixels(quint64 ticket, const DocumentInput:
         queueFullPixelsResult(ticket, std::move(result));
         return;
     }
-    if(it->requested.entryId == 0) {
-        result.state = FullPixelsJob::State::Failed;
-        queueFullPixelsResult(ticket, std::move(result));
-        return;
-    }
     // This is a value copy. No later edit/save in the FIFO can grant this
     // already-started request a different input or replacement authorization.
     it->source = source;

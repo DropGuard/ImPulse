@@ -67,7 +67,9 @@ class DocumentOperations : public QObject {
     bool savePending(const QString &filePath) const;
     bool saveBusy() const;
     void saveFile(const QString &filePath, const QString &destPath, SaveCompletion completion);
-    void requestFullPixels(const QString &path, QObject *receiver, PixelCompletion completion);
+    // False rejects the request synchronously. Accepted requests deliver once
+    // through the GUI queue while both the receiver and this owner live.
+    bool requestFullPixels(const QString &path, QObject *receiver, PixelCompletion completion);
 
   signals:
     void imageUpdated(const QString &filePath);

@@ -38,7 +38,7 @@ DirectoryModel::DirectoryModel(WorkerPool &pool, EngineBridge &bridge, QObject *
     connect(&m_dirManager, &DirectoryManager::sortingChanged, this, &DirectoryModel::onSortingChanged);
     connect(&m_loader, &Loader::loadFinished, this, &DirectoryModel::onImageReady);
     connect(&m_loader, &Loader::loadFailed, this, [this](const QString &path) {
-        if(!redisplayHeld(path))
+        if(!currentReload(path))
             emit loadFailed(path);
     });
 }
@@ -81,11 +81,7 @@ void DirectoryModel::moveFileTo(const QString &srcFile, const QString &destDirPa
 bool DirectoryModel::setDirectory(const QString &path, const QString &named) {
     ++m_directoryEpoch;
     m_loader.invalidate();
-    // Required save refreshes still settle their waiters, but their captured
-    // directory epoch prevents publication into this new listing.
-    m_reloads.removeIf([](const auto &entry) {
-        return entry.value().completions.isEmpty();
-    });
+    m_reloads.clear();
     m_cache.clear();
     m_scaledCache.clear();
     return m_dirManager.setDirectory(path, named);
@@ -115,7 +111,7 @@ bool DirectoryModel::loaderBusy() const {
 }
 
 void DirectoryModel::onImageReady(std::shared_ptr<Image> img, const QString &path, bool scaled) {
-    if(redisplayHeld(path)) {
+    if(currentReload(path)) {
         qCDebug(lcSchedModel) << "frame withheld: a save or reload owns" << path;
         return;
     }
@@ -156,10 +152,11 @@ bool DirectoryModel::publishImage(const std::shared_ptr<Image> &img, const QStri
     return true;
 }
 
-bool DirectoryModel::redisplayHeld(const QString &path) const {
-    // A pending model-owned reload withholds ordinary frames until it publishes
-    // (or determines that its captured listing row is no longer current).
-    return m_reloads.contains(path);
+std::shared_ptr<DirectoryModel::ReloadFlight> DirectoryModel::currentReload(const QString &path) const {
+    const auto flight = m_reloads.value(path);
+    if(!flight || flight->entry.entryId == 0 || flight->entry != mirrorAt(path).entry)
+        return {};
+    return flight;
 }
 
 void DirectoryModel::onSortingChanged() {
@@ -173,8 +170,7 @@ void DirectoryModel::onListingOpened() {
 void DirectoryModel::onFilesChanged(const ListingFileChanges &changes) {
     for(const auto &file : changes.displaced) {
         m_loader.invalidate(file.oldPath);
-        const auto reload = m_reloads.constFind(file.oldPath);
-        if(reload != m_reloads.cend() && reload->completions.isEmpty())
+        if(!currentReload(file.oldPath))
             m_reloads.remove(file.oldPath);
         unload(file.oldPath);
         m_announcedDivergences.remove(file.oldPath);
@@ -185,7 +181,7 @@ void DirectoryModel::onFilesChanged(const ListingFileChanges &changes) {
         // the source kept its timestamp. Request-bound reloads own their
         // separate continuation and are not discarded by invalidation.
         const bool pending = m_loader.invalidate(path);
-        if(pending && !m_cache.contains(path) && !m_documents.editedImageAt(path) && !redisplayHeld(path))
+        if(pending && !m_cache.contains(path) && !m_documents.editedImageAt(path) && !currentReload(path))
             m_loader.loadAsync(path, captureLoadPolicy());
         refreshModifiedFile(path, true);
     }
@@ -202,9 +198,11 @@ void DirectoryModel::refreshModifiedFile(const QString &filePath, bool contentCh
         return;
     if(m_documents.deferSaveRefresh(filePath))
         return;
-    std::shared_ptr<Image> img = m_documents.editedImageAt(filePath);
-    if(!img)
-        img = m_cache.get(filePath);
+    // Only a save absorbs its own watcher notice. An ordinary F5 can
+    // overlap a new draft whose divergence still needs to be announced.
+    if(const auto flight = currentReload(filePath); flight && !flight->completions.isEmpty())
+        return;
+    const auto img = cachedImage(filePath);
     if(!img) {
         // nothing cached to compare against: the mirror saw it, pass it on
         emit fileModified(filePath);
@@ -225,7 +223,7 @@ void DirectoryModel::refreshModifiedFile(const QString &filePath, bool contentCh
         }
         return;
     }
-    reload(filePath);
+    startReload(filePath);
     m_announcedDivergences.remove(filePath); // any divergence is resolved
     emit fileModified(filePath);
 }
@@ -257,7 +255,7 @@ void DirectoryModel::load(const QString &filePath, bool asyncHint) {
         emit imageReady(edited, filePath, false);
         return;
     }
-    if(!m_dirManager.containsFile(filePath) || redisplayHeld(filePath))
+    if(!m_dirManager.containsFile(filePath) || currentReload(filePath))
         return;
     if(!m_cache.contains(filePath)) {
         if(!asyncHint)
@@ -275,7 +273,7 @@ void DirectoryModel::load(const QString &filePath, bool asyncHint) {
 
 void DirectoryModel::reload(const QString &filePath) {
     if(m_documents.deferSaveRefresh(filePath))
-        return; // DocumentOperations owns the save barrier; its request goes through this model's loader.
+        return;
     if(auto edited = m_documents.editedImageAt(filePath)) {
         emit imageReady(edited, filePath, false);
         return;
@@ -285,53 +283,54 @@ void DirectoryModel::reload(const QString &filePath) {
 }
 
 void DirectoryModel::startReload(const QString &path, std::function<void()> completion) {
-    if(!completion && redisplayHeld(path))
+    auto flight = currentReload(path);
+    if(flight && !completion)
         return;
-    const auto entry = mirrorAt(path).entry;
-    if(entry.entryId == 0 && !completion)
-        return;
-    const quint64 ticket = ++m_nextReloadTicket;
-    auto completions = m_reloads.value(path).completions;
+    if(!flight) {
+        const auto entry = mirrorAt(path).entry;
+        if(entry.entryId == 0 && !completion)
+            return; // A named open can cache a frame before its row lands.
+        flight = std::make_shared<ReloadFlight>();
+        flight->entry = entry;
+        m_reloads.insert(path, flight);
+    }
     if(completion)
-        completions.append(std::move(completion));
-    m_reloads.insert(path, {ticket, entry, std::move(completions)});
+        flight->completions.append(std::move(completion));
     unload(path);
     m_scaledCache.remove(path);
-    reloadImage(ticket, path);
+    reloadImage(path, flight);
 }
 
-void DirectoryModel::reloadImage(quint64 ticket, const QString &path) {
-    m_loader.reloadAsync(path, false, captureLoadPolicy(), [this, ticket, path](auto image, const QString &, bool) {
-        auto it = m_reloads.constFind(path);
-        if(it == m_reloads.cend() || it->ticket != ticket)
+void DirectoryModel::reloadImage(const QString &filePath, const std::shared_ptr<ReloadFlight> &flight) {
+    const auto ticket = ++flight->ticket;
+    const auto revision = mirrorAt(filePath).contentRevision;
+    auto onReload = [this, flight, ticket, revision](auto image, const QString &path, bool) {
+        if(flight->ticket != ticket)
             return;
         QPointer<DirectoryModel> self(this);
-        bool published = true;
-        if(it->entry.entryId != 0 && mirrorAt(path).entry == it->entry) {
+        if(currentReload(path) == flight) {
+            // A newer revision of this row keeps the save waiters, but the
+            // decoded pixels may be stale even if the writer preserved mtime.
             if(auto edited = m_documents.editedImageAt(path))
                 emit imageReady(edited, path, false);
-            else
-                published = publishImage(image.value_or(nullptr), path, false);
+            else if(mirrorAt(path).contentRevision != revision || !publishImage(image.value_or(nullptr), path, false)) {
+                reloadImage(path, flight);
+                return;
+            }
         }
-        if(!self)
+        // Publication may synchronously replace this row or start another
+        // save of the same row. Only the latter inherits these waiters.
+        if(!self || flight->ticket != ticket)
             return;
-        if(!published) {
-            reloadImage(ticket, path);
-            return;
-        }
-        // Publishing can synchronously start other work. Retire only this
-        // request, after the view has received its result (or failure).
-        it = m_reloads.constFind(path);
-        if(it == m_reloads.cend() || it->ticket != ticket)
-            return;
-        const auto completions = it->completions;
-        m_reloads.remove(path);
-        for(const auto &completion : completions) {
+        if(m_reloads.value(path) == flight)
+            m_reloads.remove(path);
+        for(const auto &completion : std::as_const(flight->completions)) {
             completion();
             if(!self)
                 return;
         }
-    });
+    };
+    m_loader.reloadAsync(filePath, false, captureLoadPolicy(), std::move(onReload));
 }
 
 void DirectoryModel::loadFocused(const QString &filePath, bool forward, bool withPreload) {
@@ -355,7 +354,7 @@ void DirectoryModel::loadPathImpl(const QString &filePath, bool forward, bool wi
         emit imageReady(edited, filePath, false);
         return;
     }
-    if((!allowUnlisted && !m_dirManager.containsFile(filePath)) || redisplayHeld(filePath))
+    if((!allowUnlisted && !m_dirManager.containsFile(filePath)) || currentReload(filePath))
         return;
     QSet<QString> window;
     window.insert(filePath);
@@ -390,7 +389,7 @@ void DirectoryModel::loadPathImpl(const QString &filePath, bool forward, bool wi
 }
 
 void DirectoryModel::preload(const QString &filePath) {
-    if(m_dirManager.containsFile(filePath) && !m_cache.contains(filePath) && !redisplayHeld(filePath))
+    if(m_dirManager.containsFile(filePath) && !m_cache.contains(filePath) && !currentReload(filePath))
         m_loader.loadAsync(filePath, captureLoadPolicy()); // tier-1 scaled
 }
 

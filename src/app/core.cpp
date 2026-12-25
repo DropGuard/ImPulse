@@ -567,8 +567,7 @@ void Core::print() {
     // answers. Navigation remains free while the original image is prepared.
     const QString pdfPath = QDir(m_model->listing().directoryPath()).filePath(QFileInfo(path).baseName() + ".pdf");
     const quint64 token = ++m_printToken;
-    m_printBusy = true;
-    m_model->documents().requestFullPixels(path, this, [this, token, pdfPath](DocumentOperations::PixelResult result) {
+    auto onPixels = [this, token, pdfPath](DocumentOperations::PixelResult result) {
         if(m_closing || token != m_printToken)
             return;
         // Keep busy through the display call, including a synchronous reentry
@@ -605,7 +604,8 @@ void Core::print() {
             dialog->setOutputPath(pdfPath);
             dialog->exec();
         }
-    });
+    };
+    m_printBusy = m_model->documents().requestFullPixels(path, this, std::move(onPixels));
 }
 
 void Core::scalingRequest(QSize size, ScalingFilter filter) {

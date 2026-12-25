@@ -24,6 +24,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QSignalBlocker>
 #include <QTimer>
 
 #include <cstdio> // std::rename: the external rename below is what a file
@@ -670,6 +671,111 @@ TEST_F(TestCoreDelivery, anObservedSameTimestampRevisionReplacesPostedPixelsBefo
     ASSERT_TRUE(model->cachedImage(path));
     EXPECT_EQ(model->cachedImage(path)->size(), QSize(20, 10));
 }
+
+enum class Replacement {
+    NewImage,
+    BrokenImage,
+    ReopenedDirectory,
+    SameRowNewRevision
+};
+
+class SaveRefreshReplacement : public TestCoreDelivery, public ::testing::WithParamInterface<Replacement> {};
+
+TEST_P(SaveRefreshReplacement, onlyTheCurrentImageIsDeliveredAndTheSaveSettlesOnce) {
+    const bool decodable = GetParam() != Replacement::BrokenImage;
+    const bool reopen = GetParam() == Replacement::ReopenedDirectory;
+    const bool sameRow = GetParam() == Replacement::SameRowNewRevision;
+    WorkerPool pool(1);
+    EngineBridge bridge;
+    PixelRecordingView view;
+    auto deps = headlessDeps();
+    deps.pool = &pool;
+    deps.bridge = &bridge;
+    deps.view = &view;
+    Core core(deps);
+    const QString path = QDir(uniqueDir("save-replacement")).filePath("a.png");
+    ASSERT_TRUE(writeSplitImage(path));
+    ASSERT_TRUE(core.loadPath(path));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    const auto model = core.directoryModel();
+    auto &documents = model->documents();
+    core.editing().flipH();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && documents.hasEdit(path), 10000);
+    ASSERT_EQ(view.displayedColors.constLast(), QColor(Qt::blue));
+    view.displayedColors.clear();
+
+    QSignalBlocker notifications(&bridge);
+    EngineBridge::Snapshot snapshot;
+    ASSERT_TRUE(bridge.readSnapshot(snapshot));
+    ASSERT_EQ(snapshot.files.size(), 1u);
+    QSignalSpy ready(model.get(), &DirectoryModel::imageReady);
+    QSignalSpy failed(model.get(), &DirectoryModel::loadFailed);
+    int completions = 0;
+    bool replaced = false;
+    QObject::connect(&documents, &DocumentOperations::imageUpdated, &core, [&](const QString &updated) {
+        if(updated != path || replaced || !documents.savePending(path))
+            return;
+        // Leave the saved blue frame queued on the GUI thread.
+        pool.waitForOwner(PoolOwner::SaveReload);
+        ASSERT_EQ(completions, 0);
+        if(sameRow) {
+            const auto stamp = QFileInfo(path).lastModified();
+            ASSERT_TRUE(writeSolidImage(path, Qt::green, QSize(20, 10)));
+            QFile file(path);
+            ASSERT_TRUE(file.open(QIODevice::ReadWrite));
+            ASSERT_TRUE(file.setFileTime(stamp, QFileDevice::FileModificationTime));
+            file.close();
+            ASSERT_EQ(QFileInfo(path).lastModified(), stamp);
+        } else if(decodable) {
+            ASSERT_TRUE(writeSolidImage(path, Qt::green));
+        } else {
+            ASSERT_EQ(writeTestFile(path, "broken png"), path);
+        }
+        const QFileInfo disk(path);
+        auto &row = snapshot.files.front();
+        ++snapshot.revision;
+        if(reopen) {
+            // Reuse even the row ID in another directory epoch.
+            ASSERT_TRUE(model->setDirectory(snapshot.directory, path));
+            snapshot.session = bridge.session();
+        } else if(!sameRow) {
+            // A synthetic replacement, unlike the save's atomic overwrite.
+            ++row.id;
+        }
+        row.contentRevision = sameRow ? row.contentRevision + 1 : 1;
+        row.metadataKnown = true;
+        row.mtimeMs = disk.lastModified().toMSecsSinceEpoch();
+        row.size = static_cast<quint64>(disk.size());
+        replaced = true;
+        DirectoryManagerTestPeer::publish(model->listing(), std::move(snapshot));
+        if(reopen)
+            model->load(path, false); // the new epoch requests its own full refresh
+    });
+    documents.saveFile(path, path, [&](DocumentOperations::SaveResult result) {
+        ++completions;
+        EXPECT_EQ(result, DocumentOperations::SaveResult::Saved);
+        EXPECT_TRUE(failed.isEmpty());
+        EXPECT_EQ(ready.size(), sameRow ? 1 : 0) << "only the same row should retain the save's waiter";
+    });
+    ASSERT_TRY_TRUE_TIMEOUT(!documents.editBusy() && !model->loaderBusy(), 10000);
+    ASSERT_TRUE(replaced);
+    EXPECT_EQ(completions, 1);
+    EXPECT_TRUE(core.isSettled());
+    EXPECT_EQ(ready.size(), decodable ? 1 : 0);
+    EXPECT_EQ(failed.size(), decodable ? 0 : 1);
+    if(decodable) {
+        EXPECT_EQ(view.displayedColors, QList<QColor>{Qt::green});
+        ASSERT_TRUE(model->cachedImage(path));
+        EXPECT_EQ(model->cachedImage(path)->getImage()->pixelColor(0, 0), QColor(Qt::green));
+    } else {
+        EXPECT_TRUE(view.displayedColors.isEmpty());
+        EXPECT_FALSE(model->cachedImage(path));
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Delivery, SaveRefreshReplacement,
+                         ::testing::Values(Replacement::NewImage, Replacement::BrokenImage,
+                                           Replacement::ReopenedDirectory, Replacement::SameRowNewRevision));
 
 // The engine has already observed a new content version here. Its publication
 // must refresh both displayed and preloaded pixels even when the writer kept

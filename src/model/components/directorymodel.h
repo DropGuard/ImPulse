@@ -6,6 +6,7 @@
 #include <QPointer>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <variant>
 #include "cache/cache.h"
@@ -126,26 +127,24 @@ class DirectoryModel : public QObject {
     QSet<QString> m_scaledCache; // paths whose cached image is tier-1 (scaled)
     Cache m_cache;
     struct ReloadFlight {
-        quint64 ticket;
+        quint64 ticket = 0;
         DocumentInput::EntryRef entry;
-        // Saves wait for publication; ordinary F5 reloads have no completion.
-        // Replacements retain all waiters until the newest refresh settles.
+        // Saves of the same row wait for its newest refresh. F5 has no waiter.
         QList<std::function<void()>> completions;
     };
-    // Retained through UI delivery, not just while the worker is busy.
-    QHash<QString, ReloadFlight> m_reloads;
-    quint64 m_nextReloadTicket = 0;
+    // The table grants display ownership. The queued Loader continuation
+    // keeps the flight's save waiters alive even after the row leaves it.
+    QHash<QString, std::shared_ptr<ReloadFlight>> m_reloads;
     quint64 m_directoryEpoch = 0;
     DocumentInput::MirrorSnapshot mirrorAt(const QString &path) const;
+    std::shared_ptr<ReloadFlight> currentReload(const QString &path) const;
     void startReload(const QString &path, std::function<void()> completion = {});
-    void reloadImage(quint64 ticket, const QString &path);
+    void reloadImage(const QString &filePath, const std::shared_ptr<ReloadFlight> &flight);
     void onListingOpened();
 
     // Owns document requests and their jobs. Declared after the borrowed
     // listing/cache/loader services so those outlive its shutdown.
     DocumentOperations m_documents;
-    // One request table owns redisplay for ordinary reloads and save refreshes.
-    bool redisplayHeld(const QString &path) const;
     bool publishImage(const std::shared_ptr<Image> &img, const QString &path, bool scaled);
     void refreshModifiedFile(const QString &filePath, bool contentChanged);
     // The load body the public entries share; `allowUnlisted` is the named

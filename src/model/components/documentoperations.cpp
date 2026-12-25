@@ -141,28 +141,33 @@ void DocumentOperations::saveFile(const QString &filePath, const QString &destPa
     enqueue(filePath, {m_deps.mirrorAt(filePath).entry, SaveStep{destPath, std::move(completion)}});
 }
 
-void DocumentOperations::requestFullPixels(const QString &path, QObject *receiver, PixelCompletion completion) {
+bool DocumentOperations::requestFullPixels(const QString &path, QObject *receiver, PixelCompletion completion) {
     ThreadContract::requireOwner(this, Q_FUNC_INFO);
     // Row-bound like editImage and saveFile: while the named open's row has
     // not landed there is no identity to name, and the FIFO would carry id 0
     // through guards that only ever see two equal bogus references.
     const auto requested = m_deps.mirrorAt(path).entry;
-    if(requested.entryId == 0)
-        return;
+    if(requested.entryId == 0 || !receiver || !completion)
+        return false;
     const auto ticket = m_fullPixels.createFlight(path, receiver, std::move(completion), requested);
     enqueue(path, {requested, FullPixelsStep{ticket}});
+    return true;
 }
 
 bool DocumentOperations::deferSaveRefresh(const QString &path) {
+    // While writing, collect watcher and F5 requests for the save report.
+    // Once loading starts the model decides which row owns redisplay.
+    bool deferred = false;
     for(auto it = m_pipelines.cbegin(); it != m_pipelines.cend(); ++it) {
         auto *flight = std::get_if<SaveFlight>(&it.value()->active);
-        if(flight && (it.key() == path || flight->destination == path)) {
-            if(auto *writing = std::get_if<SaveWriting>(&flight->phase))
-                writing->changedPaths.insert(path);
-            return true;
+        if(!flight || (it.key() != path && flight->destination != path))
+            continue;
+        if(auto *writing = std::get_if<SaveWriting>(&flight->phase)) {
+            writing->changedPaths.insert(path);
+            deferred = true;
         }
     }
-    return false;
+    return deferred;
 }
 
 void DocumentOperations::observeListingChanges(const std::function<bool(const QString &)> &affected) {

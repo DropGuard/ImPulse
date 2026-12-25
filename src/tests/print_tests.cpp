@@ -163,6 +163,33 @@ TEST_F(TestPrint, originalTargetAndPdfPathSurviveNavigationAndReentrantPrintsCol
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
 }
 
+TEST_F(TestPrint, printingAFolderDoesNotBlockPrintingTheNextImage) {
+    const QString folder = QDir(m_dir).filePath("subfolder");
+    const QString file = QDir(m_dir).filePath("image.png");
+    ASSERT_TRUE(QDir().mkpath(folder));
+    ASSERT_TRUE(makeImageFile(file, QSize(16, 8), "PNG", Qt::green));
+    WorkerPool pool(1);
+    FolderGridView grid;
+    Core core(headlessDeps(pool));
+    core.folderPresenter().setView(&grid);
+    ASSERT_TRUE(openImage(core, file));
+    core.enableFolderView();
+    core.folderPresenter().setShowDirs(true);
+    core.folderPresenter().selectAndFocus(folder);
+    ASSERT_EQ(core.selection().selectedPath(), folder);
+    ASSERT_TRUE(requestPrint(core));
+    EXPECT_TRUE(m_shown.isEmpty());
+
+    core.folderPresenter().selectAndFocus(file);
+    ASSERT_EQ(core.selection().selectedPath(), file);
+    ASSERT_TRUE(requestPrint(core));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    ASSERT_EQ(m_shown.size(), 1);
+    EXPECT_EQ(m_shown.constFirst().pixels->pixelColor(0, 0), QColor(Qt::green));
+    EXPECT_EQ(m_shown.constFirst().outputPath, QDir(m_dir).filePath("image.pdf"));
+    EXPECT_EQ(m_overlays.errorCalls, 0);
+}
+
 TEST_F(TestPrint, tierOneJpegCacheIsNeverPrintedAsFullQuality) {
     const auto *screen = QGuiApplication::primaryScreen();
     ASSERT_NE(screen, nullptr);
