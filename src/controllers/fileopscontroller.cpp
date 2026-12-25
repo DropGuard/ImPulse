@@ -143,7 +143,7 @@ void FileOpsController::renameCurrentSelection(const QString &newName) {
     // The watcher follows successful renames just as it follows external moves.
     const auto image = samePath(oldPath, m_state.currentFilePath) ? m_model->cachedImage(oldPath) : nullptr;
     const bool releaseCurrent = image && (image->type() == ANIMATED || image->type() == VIDEO);
-    startFileOperation({oldPath}, newName, FileOpsService::Mode::Rename, {}, tr("Rename"), releaseCurrent);
+    startFileOperation({oldPath}, newName, {FileOpsService::Mode::Rename}, {}, releaseCurrent);
 }
 
 void FileOpsController::startRemoval(const QStringList &paths, FileOpsService::RemovalMode mode) {
@@ -155,8 +155,6 @@ void FileOpsController::startRemoval(const QStringList &paths, FileOpsService::R
         return;
     }
     const QString source = m_state.currentFilePath;
-    const QString title =
-        mode == FileOpsService::RemovalMode::Permanent ? tr("Delete permanently") : tr("Move to trash");
     const auto pathContainsCurrent = [&source](const QString &path) {
         return sameOrBelow(source, path);
     };
@@ -168,44 +166,34 @@ void FileOpsController::startRemoval(const QStringList &paths, FileOpsService::R
     // The first worker only scans. It cannot reach a mutation until its report
     // is accepted here, after the current decoder has released its file.
     const auto id = m_fileOps.startRemoval(paths, mode);
-    if(!prepareOperation(id, Removal{mode, quint64(paths.size())}, source, title, releaseCurrent))
-        return;
-    onFileOperationProgress(id, 0, 0, {});
-}
-
-bool FileOpsController::prepareOperation(FileOpsService::OperationId operationId, OperationKind kind,
-                                         const QString &source, const QString &title, bool releaseCurrent) {
-    if(operationId == 0)
-        return false;
-    m_activeUiOperation.emplace(ActiveUiOperation{operationId, ++m_startedGeneration, std::move(kind), source, title,
-                                                  releaseCurrent ? MediaRelease::Requested : MediaRelease::Unneeded});
-    return releaseCurrentImage(operationId);
+    prepareOperation(id, Removal{mode, quint64(paths.size())}, source, releaseCurrent);
 }
 
 bool FileOpsController::hasActiveOperation(FileOpsService::OperationId operationId) const {
     return m_activeUiOperation && m_activeUiOperation->id == operationId;
 }
 
-bool FileOpsController::releaseCurrentImage(FileOpsService::OperationId operationId) {
-    if(!m_activeUiOperation || m_activeUiOperation->id != operationId)
-        return false;
-    if(m_activeUiOperation->mediaRelease != MediaRelease::Requested)
-        return true;
+void FileOpsController::prepareOperation(FileOpsService::OperationId operationId, OperationKind kind,
+                                         const QString &source, bool releaseCurrent) {
+    if(!operationId)
+        return;
+    m_activeUiOperation.emplace(operationId, ++m_startedGeneration, std::move(kind), source);
+    if(!releaseCurrent)
+        return;
     QPointer<FileOpsController> guard(this);
     m_activeUiOperation->mediaRelease = MediaRelease::UpdatesDisabled;
     m_view->setUpdatesEnabled(false);
-    if(!guard || !m_activeUiOperation || m_activeUiOperation->id != operationId)
-        return false;
+    if(!guard || !hasActiveOperation(operationId))
+        return;
     if(!samePath(m_state.currentFilePath, m_activeUiOperation->source)) {
         m_activeUiOperation->mediaRelease = MediaRelease::Unneeded;
         m_view->setUpdatesEnabled(true);
-        return guard && guard->hasActiveOperation(operationId);
+        return;
     }
     // closeImage tears down before notifying observers. Commit that release
     // before entering it, so a synchronous cancellation can restore the media.
     m_activeUiOperation->mediaRelease = MediaRelease::Closed;
     m_view->closeImage();
-    return guard && guard->hasActiveOperation(operationId);
 }
 
 // A batch reports both its successes and its refusals in one message — a
@@ -281,65 +269,57 @@ void FileOpsController::quickCopyToFixedDirectory() {
     options.createDestination = true;
     options.skipExisting = true;
     options.regularFileOnly = true;
-    startFileOperation({source}, destDir, FileOpsService::Mode::Copy, options, tr("Quick copy"), false, true);
+    startFileOperation({source}, destDir, {.mode = FileOpsService::Mode::Copy, .quickCopy = true}, options);
 }
 
 void FileOpsController::interactiveCopy(const QList<QString> &paths, const QString &destDirectory) {
-    if(paths.isEmpty())
-        return;
-    startFileOperation(paths, destDirectory, FileOpsService::Mode::Copy, {}, tr("Copy"));
+    startFileOperation(paths, destDirectory, {FileOpsService::Mode::Copy});
 }
 
 void FileOpsController::interactiveMove(const QList<QString> &paths, const QString &destDirectory) {
-    if(paths.isEmpty())
-        return;
-    startFileOperation(paths, destDirectory, FileOpsService::Mode::Move, {}, tr("Move"));
+    startFileOperation(paths, destDirectory, {FileOpsService::Mode::Move});
 }
 
 void FileOpsController::moveCurrentFile(const QString &destDirectory) {
     const QString source = m_selection.selectedPath();
     if(source.isEmpty())
         return;
-    startFileOperation({source}, destDirectory, FileOpsService::Mode::Move, {}, tr("Move"), true);
+    startFileOperation({source}, destDirectory, {FileOpsService::Mode::Move}, {}, true);
 }
 
 void FileOpsController::copyCurrentFile(const QString &destDirectory) {
     const QString source = m_selection.selectedPath();
     if(source.isEmpty())
         return;
-    startFileOperation({source}, destDirectory, FileOpsService::Mode::Copy, {}, tr("Copy"));
+    startFileOperation({source}, destDirectory, {FileOpsService::Mode::Copy});
 }
 
-FileOpsService::OperationId FileOpsController::startFileOperation(const QList<QString> &paths,
-                                                                  const QString &destination, FileOpsService::Mode mode,
-                                                                  const FileOpsService::Options &options,
-                                                                  const QString &title, bool releaseCurrent,
-                                                                  bool quickCopy) {
+void FileOpsController::startFileOperation(const QList<QString> &paths, const QString &destination, Transfer transfer,
+                                           const FileOpsService::Options &options, bool releaseCurrent) {
     if(paths.isEmpty())
-        return 0;
+        return;
     if(m_fileOps.busy()) {
         m_overlays->showMessage(tr("Another file operation is already running."));
-        return 0;
+        return;
     }
-    const auto id = mode == FileOpsService::Mode::Rename
+    const auto id = transfer.mode == FileOpsService::Mode::Rename
                         ? m_fileOps.startRename(paths.constFirst(), destination)
-                        : m_fileOps.start(QStringList(paths), destination, mode, options);
-    return prepareOperation(id, Transfer{mode, quickCopy}, paths.constFirst(), title,
-                            releaseCurrent && samePath(paths.constFirst(), m_state.currentFilePath))
-               ? id
-               : 0;
+                        : m_fileOps.start(paths, destination, transfer.mode, options);
+    prepareOperation(id, transfer, paths.constFirst(),
+                     releaseCurrent && samePath(paths.constFirst(), m_state.currentFilePath));
 }
 
 void FileOpsController::onFileOperationProgress(FileOpsService::OperationId operationId, quint64 completed,
-                                                quint64 total, const QString &currentPath) {
-    if(!m_activeUiOperation || m_activeUiOperation->id != operationId || !m_ui)
+                                                quint64 total, const QString &currentPath, quint64 discovered) {
+    // During a tree scan the batch is known before its final total is.
+    if(!m_ui || !m_activeUiOperation || m_activeUiOperation->id != operationId || discovered < 2)
         return;
-    // Removal reports its outcome through overlays, without a progress dialog.
-    if(std::holds_alternative<Removal>(m_activeUiOperation->kind))
+    const auto *transfer = std::get_if<Transfer>(&m_activeUiOperation->kind);
+    if(!transfer || (transfer->mode != FileOpsService::Mode::Copy && transfer->mode != FileOpsService::Mode::Move))
         return;
+    const QString title = transfer->mode == FileOpsService::Mode::Copy ? tr("Copy") : tr("Move");
     const int done = int(std::min<quint64>(completed, quint64(std::numeric_limits<int>::max())));
     const int count = int(std::min<quint64>(total, quint64(std::numeric_limits<int>::max())));
-    const QString title = m_activeUiOperation->title;
     QPointer<FileOpsController> guard(this);
     m_ui->showFileOperationProgress(title, currentPath, done, count, false, [guard, operationId] {
         if(guard && guard->hasActiveOperation(operationId))

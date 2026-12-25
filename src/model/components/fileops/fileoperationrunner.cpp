@@ -727,4 +727,5 @@ bool FileOperationRunner::hasStarted() const {
 void FileOperationRunner::step(Report &report, const CancelToken &cancel, bool stopping,
                                const std::optional<FileOpsService::Resolution> &answer, const QString &newName) {
     m_impl->step(report, cancel, stopping, answer, newName);
+    report.discovered = quint64(m_impl->nodes.size());
 }

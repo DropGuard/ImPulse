@@ -65,13 +65,12 @@ class FileOpsController : public QObject {
   private:
     enum class MediaRelease {
         Unneeded,
-        Requested,
         UpdatesDisabled,
         Closed
     };
     struct Transfer {
         FileOpsService::Mode mode;
-        bool quickCopy;
+        bool quickCopy = false;
     };
     struct Removal {
         Removal(FileOpsService::RemovalMode requestedMode, quint64 requestedTotal)
@@ -85,26 +84,24 @@ class FileOpsController : public QObject {
     using OperationKind = std::variant<Transfer, Removal>;
     struct ActiveUiOperation {
         ActiveUiOperation(FileOpsService::OperationId operationId, quint64 startedGeneration,
-                          OperationKind operationKind, QString sourcePath, QString operationTitle, MediaRelease release)
+                          OperationKind operationKind, QString sourcePath)
             : id(operationId), generation(startedGeneration), kind(std::move(operationKind)),
-              source(std::move(sourcePath)), title(std::move(operationTitle)), mediaRelease(release) {
+              source(std::move(sourcePath)) {
         }
 
         FileOpsService::OperationId id;
         quint64 generation;
         OperationKind kind;
         QString source;
-        QString title;
         QStringList failureReport;
-        MediaRelease mediaRelease;
+        MediaRelease mediaRelease = MediaRelease::Unneeded;
         bool sourceRemoved = false;
     };
 
-    bool prepareOperation(FileOpsService::OperationId operationId, OperationKind kind, const QString &source,
-                          const QString &title, bool releaseCurrent);
+    void prepareOperation(FileOpsService::OperationId operationId, OperationKind kind, const QString &source,
+                          bool releaseCurrent);
     bool hasActiveOperation(FileOpsService::OperationId operationId) const;
     void startRemoval(const QStringList &paths, FileOpsService::RemovalMode mode);
-    bool releaseCurrentImage(FileOpsService::OperationId operationId);
     void reportBatchRemoval(const QString &doneVerb, quint64 total, quint64 successCount) const;
     using IdleCheck = std::function<bool()>;
     bool finishMediaRelease(const ActiveUiOperation &operation, const IdleCheck &stillIdle);
@@ -113,12 +110,10 @@ class FileOpsController : public QObject {
                                const QStringList &failureReport);
     void reportTransferFinished(const Transfer &transfer, const FileOpsService::Summary &summary,
                                 const QStringList &failureReport);
-    FileOpsService::OperationId startFileOperation(const QList<QString> &paths, const QString &destination,
-                                                   FileOpsService::Mode mode, const FileOpsService::Options &options,
-                                                   const QString &title, bool releaseCurrent = false,
-                                                   bool quickCopy = false);
+    void startFileOperation(const QList<QString> &paths, const QString &destination, Transfer transfer,
+                            const FileOpsService::Options &options = {}, bool releaseCurrent = false);
     void onFileOperationProgress(FileOpsService::OperationId operationId, quint64 completed, quint64 total,
-                                 const QString &currentPath);
+                                 const QString &currentPath, quint64 discovered);
     void onFileOperationConflict(FileOpsService::OperationId operationId, const FileOpsService::Conflict &conflict);
     void onFileOperationItem(FileOpsService::OperationId operationId, const FileOpsService::ItemResult &item);
     void onFileOperationFinished(FileOpsService::OperationId operationId, const FileOpsService::Summary &summary);

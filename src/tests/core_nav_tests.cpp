@@ -1326,10 +1326,8 @@ TEST_F(TestCoreNav, batchTrashAllSuccessStillReportsTheCount) {
 
     EXPECT_TRUE(!QFileInfo::exists(QDir(dir).filePath("a.png")));
     EXPECT_TRUE(!QFileInfo::exists(QDir(dir).filePath("b.png")));
-    EXPECT_TRUE(overlayFake.successCalls > 0) << "the success report never reached the injected host";
-    EXPECT_TRUE(overlayFake.lastSuccess.contains(QStringLiteral("2 files")) &&
-                !overlayFake.lastSuccess.contains(QStringLiteral("failed")))
-        << qPrintable(QStringLiteral("all-success batch reported: \"") + overlayFake.lastSuccess + "\"");
+    EXPECT_EQ(overlayFake.successCalls, 1);
+    EXPECT_EQ(overlayFake.lastSuccess, QStringLiteral("Moved to trash: 2 files"));
 }
 
 // The NavigationController pilot moved here from core_fileops_tests.cpp with

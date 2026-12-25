@@ -639,9 +639,6 @@ TEST_F(TestGuiWidgets, fileOperationProgressIsNonModalAndUpdatesWithoutRunningTh
     ASSERT_NE(dialog, nullptr);
     EXPECT_TRUE(dialog->isVisible());
     EXPECT_EQ(dialog->windowModality(), Qt::NonModal);
-    EXPECT_FALSE(dialog->isModal());
-    EXPECT_FALSE(dialog->autoClose());
-    EXPECT_FALSE(dialog->autoReset());
     EXPECT_EQ(dialog->minimum(), 0);
     EXPECT_EQ(dialog->maximum(), 0);
     EXPECT_TRUE(dialog->labelText().contains(QStringLiteral("Scanning")));

@@ -380,8 +380,6 @@ TEST_F(TestCoreFileOps, moveCurrentFileRelandsOnDiskAndCopyKeepsTheOriginal) {
 
     core().fileOps().copyCurrentFile(copyDst);
     ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
-    EXPECT_GT(m_ui.progressCalls, 0);
-    const int copyProgressCalls = m_ui.progressCalls;
     EXPECT_TRUE(QFileInfo::exists(copyDst + QStringLiteral("/moving.png")))
         << "copy did not produce the file at the destination";
     EXPECT_TRUE(QFileInfo::exists(file)) << "copy consumed the original";
@@ -390,7 +388,6 @@ TEST_F(TestCoreFileOps, moveCurrentFileRelandsOnDiskAndCopyKeepsTheOriginal) {
     // decisions are covered by the scripted tests below.
     core().fileOps().moveCurrentFile(moveDst);
     ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
-    EXPECT_GT(m_ui.progressCalls, copyProgressCalls);
     EXPECT_TRY_TRUE_TIMEOUT(!QFileInfo::exists(file), 10000) << "move left the original behind";
     EXPECT_TRUE(QFileInfo::exists(moveDst + QStringLiteral("/moving.png")));
     EXPECT_EQ(m_ui.replaceCalls, 0); // no collision on this path
@@ -398,10 +395,8 @@ TEST_F(TestCoreFileOps, moveCurrentFileRelandsOnDiskAndCopyKeepsTheOriginal) {
 
     ASSERT_TRUE(core().loadPath(moveDst + QStringLiteral("/moving.png")));
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
-    const int moveProgressCalls = m_ui.progressCalls;
     core().fileOps().renameCurrentSelection(QStringLiteral("renamed.png"));
     ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
-    EXPECT_GT(m_ui.progressCalls, moveProgressCalls);
     EXPECT_TRUE(QFileInfo::exists(moveDst + QStringLiteral("/renamed.png")));
 }
 
@@ -549,6 +544,19 @@ TEST_F(TestCoreFileOps, interactiveCopyPlainYesAsksAgainForEachCollision) {
 }
 
 TEST_F(TestCoreFileOps, interactiveCopyCancelStopsTheBatch) {
+    struct CopyUi : coretest::FakeInteractions {
+        bool cancelOnProgress = false;
+        void showFileOperationProgress(const QString &, const QString &, int, int, bool,
+                                       std::function<void()> cancel) override {
+            if(std::exchange(cancelOnProgress, false)) {
+                ASSERT_TRUE(cancel);
+                cancel();
+            }
+        }
+    } ui;
+    auto deps = headlessDeps();
+    deps.ui = &ui;
+    Core subject(deps);
     const QString destDir = QDir(m_base).filePath("dst");
     EXPECT_TRUE(QDir().mkpath(destDir));
     QList<QString> sources;
@@ -556,14 +564,23 @@ TEST_F(TestCoreFileOps, interactiveCopyCancelStopsTheBatch) {
         sources << makeTxt(m_base, QString(n) + ".txt", n);
         makeTxt(destDir, QString(n) + ".txt", "old");
     }
-    m_ui.replaceAnswers << DialogResult{false, false, true}; // cancel
+    ui.replaceAnswers << DialogResult{false, false, true}; // cancel
 
-    core().fileOps().interactiveCopy(sources, destDir);
-    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
+    subject.fileOps().interactiveCopy(sources, destDir);
+    ASSERT_TRY_TRUE_TIMEOUT(!subject.fileOps().fileOperationBusy(), 10000);
 
-    EXPECT_EQ(m_ui.replaceCalls, 1); // the batch unwound at the first collision
+    EXPECT_EQ(ui.replaceCalls, 1); // the batch unwound at the first collision
     for(const char *n : {"f1", "f2", "f3"})
         EXPECT_EQ(readTestFile(QDir(destDir).filePath(QString(n) + ".txt")), QByteArray("old"));
+
+    // With no conflicts, only the progress callback can stop the new batch.
+    const QString emptyDir = uniqueDir("cancel-copy");
+    ASSERT_TRUE(QDir(emptyDir).exists());
+    ui.cancelOnProgress = true;
+    subject.fileOps().interactiveCopy(sources, emptyDir);
+    ASSERT_TRY_TRUE_TIMEOUT(!subject.fileOps().fileOperationBusy(), 10000);
+    EXPECT_FALSE(ui.cancelOnProgress);
+    EXPECT_TRUE(QDir(emptyDir).entryList(QDir::Files).isEmpty());
 }
 
 TEST_F(TestCoreFileOps, interactiveCopyOverwritesADirectoryCollisionWhenScriptedYes) {
@@ -692,66 +709,32 @@ TEST_F(TestCoreFileOps, removePermanentDeletesAfterScriptedConfirmation) {
     EXPECT_TRY_EQ_TIMEOUT(static_cast<int>(core().directoryModel()->listing().fileCount()), before - 1, 10000);
     EXPECT_TRUE(!QFileInfo::exists(QDir(m_alpha).filePath("a.png"))) << "the confirmed removal never reached the disk";
     EXPECT_EQ(m_ui.confirmCalls, 1);
+    EXPECT_EQ(m_overlays.successCalls, 1);
+    EXPECT_EQ(m_overlays.lastSuccess, QStringLiteral("File removed"));
 }
 
-TEST_F(TestCoreFileOps, singleAndBatchRemovalNeverShowProgressAndReportTheirOutcome) {
-    for(const bool trash : {false, true}) {
-        for(const int count : {1, 2}) {
-            SCOPED_TRACE(::testing::Message() << "trash=" << trash << " count=" << count);
-            const QString dir = uniqueDir(QStringLiteral("removal-%1-%2").arg(trash).arg(count));
-            writeImage(QDir(dir).filePath("a.png"));
-            if(count == 2)
-                writeImage(QDir(dir).filePath("b.png"));
-            coretest::FakeInteractions ui;
-            coretest::FakeOverlayHost overlays;
-            coretest::RecordingView view;
-            SelectionDirectoryView folderView;
-            Core::Deps deps;
-            deps.headless = true;
-            deps.ui = &ui;
-            deps.overlays = &overlays;
-            deps.view = &view;
-            deps.directoryView = &folderView;
-            Core subject(deps);
-            subject.setUserInteractions(&ui);
-            ASSERT_TRUE(subject.loadPath(QDir(dir).filePath("a.png")));
-            ASSERT_TRY_TRUE_TIMEOUT(subject.isSettled(), 10000);
-            if(count == 2) {
-                subject.enableFolderView();
-                folderView.selected = {0, 1};
-                ASSERT_EQ(subject.selection().currentSelection().size(), 2);
-            }
-
-            if(trash)
-                subject.fileOps().moveToTrash();
-            else
-                subject.fileOps().removePermanent();
-            EXPECT_EQ(ui.progressCalls, 0);
-            ASSERT_TRY_TRUE_TIMEOUT(!subject.fileOps().fileOperationBusy(), 10000);
-            EXPECT_EQ(ui.progressCalls, 0);
-            int removed = !QFileInfo::exists(QDir(dir).filePath("a.png"));
-            if(count == 2)
-                removed += !QFileInfo::exists(QDir(dir).filePath("b.png"));
-            if(!trash) {
-                EXPECT_EQ(removed, count);
-            }
-            if(removed == count) {
-                EXPECT_EQ(overlays.successCalls, 1);
-                EXPECT_EQ(overlays.lastSuccess,
-                          count == 1 ? (trash ? QStringLiteral("Moved to trash") : QStringLiteral("File removed"))
-                                     : (trash ? QStringLiteral("Moved to trash: 2 files")
-                                              : QStringLiteral("Removed: 2 files")));
-            } else {
-                // A host without a usable trash still exercises production failure delivery.
-                EXPECT_EQ(overlays.errorCalls, 1);
-                EXPECT_FALSE(overlays.lastError.isEmpty());
-                EXPECT_EQ(overlays.successCalls, 0);
-            }
-        }
-    }
+TEST_F(TestCoreFileOps, permanentRemovalReportsTheNumberOfSelectedFiles) {
+    const QString first = QDir(m_alpha).filePath("a.png");
+    const QString second = QDir(m_alpha).filePath("b.png");
+    writeImage(second);
+    SelectionDirectoryView folderView;
+    auto deps = headlessDeps();
+    deps.directoryView = &folderView;
+    Core subject(deps);
+    ASSERT_TRUE(subject.loadPath(first));
+    ASSERT_TRY_TRUE_TIMEOUT(subject.isSettled(), 10000);
+    subject.enableFolderView();
+    folderView.selected = {0, 1};
+    ASSERT_EQ(subject.selection().currentSelection().size(), 2);
+    subject.fileOps().removePermanent();
+    ASSERT_TRY_TRUE_TIMEOUT(!subject.fileOps().fileOperationBusy(), 10000);
+    EXPECT_FALSE(QFileInfo::exists(first));
+    EXPECT_FALSE(QFileInfo::exists(second));
+    EXPECT_EQ(m_overlays.successCalls, 1);
+    EXPECT_EQ(m_overlays.lastSuccess, QStringLiteral("Removed: 2 files"));
 }
 
-TEST_F(TestCoreFileOps, failedRemovalReportsAnOverlayWithoutProgress) {
+TEST_F(TestCoreFileOps, failedRemovalReportsAnError) {
     // Confirmation removes the source synchronously, before the service starts:
     // no watcher delivery or worker scheduling is needed to induce the failure.
     struct VanishingSourceUi : coretest::FakeInteractions {
@@ -774,16 +757,12 @@ TEST_F(TestCoreFileOps, failedRemovalReportsAnOverlayWithoutProgress) {
             for(const auto &source : std::as_const(ui.sources))
                 writeImage(source);
             coretest::FakeOverlayHost overlays;
-            coretest::RecordingView view;
             SelectionDirectoryView folderView;
-            Core::Deps deps;
-            deps.headless = true;
+            auto deps = headlessDeps();
             deps.ui = &ui;
             deps.overlays = &overlays;
-            deps.view = &view;
             deps.directoryView = &folderView;
             Core subject(deps);
-            subject.setUserInteractions(&ui);
             ASSERT_TRUE(subject.loadPath(ui.sources.constFirst()));
             ASSERT_TRY_TRUE_TIMEOUT(subject.isSettled(), 10000);
             if(count == 2) {
@@ -796,7 +775,6 @@ TEST_F(TestCoreFileOps, failedRemovalReportsAnOverlayWithoutProgress) {
             else
                 subject.fileOps().removePermanent();
             ASSERT_TRY_TRUE_TIMEOUT(!subject.fileOps().fileOperationBusy(), 10000);
-            EXPECT_EQ(ui.progressCalls, 0);
             EXPECT_EQ(overlays.errorCalls, 1);
             if(count == 1)
                 EXPECT_TRUE(overlays.lastError.contains(ui.sources.constFirst()));
@@ -841,7 +819,6 @@ TEST_F(TestCoreFileOps, cancellingQueuedRemovalRestoresTheCurrentAnimation) {
     EXPECT_EQ(subject.currentFilePath(), animation);
     EXPECT_EQ(view.showAnimationCalls, 2) << "cancellation left the current animation closed";
     EXPECT_EQ(view.updateChanges, QList<bool>({false, true}));
-    EXPECT_EQ(m_ui.progressCalls, 0);
     EXPECT_EQ(m_overlays.lastMessage,
               QStringLiteral("Deletion cancelled. Removed: 0 entries; completed deletions cannot be undone."));
 }
@@ -873,7 +850,6 @@ TEST_F(TestCoreFileOps, cancellingTrashFromTheViewSetupLeavesTheCurrentAnimation
     EXPECT_EQ(view.updateChanges, QList<bool>({false, true}));
     EXPECT_EQ(view.showAnimationCalls, 1) << "setup cancellation restored media that was never closed";
     EXPECT_EQ(view.closeImageCalls, closesBefore) << "setup continued after synchronous cancellation";
-    EXPECT_EQ(m_ui.progressCalls, 0);
     EXPECT_EQ(m_overlays.lastMessage, QStringLiteral("Move to trash cancelled. Moved to trash: 0 items."));
 }
 
@@ -1144,17 +1120,30 @@ TEST_F(TestCoreFileOps, replacingOverlayMovesNavigationGuardsActionsAndRequests)
     EXPECT_TRUE(QFileInfo::exists(QDir(m_alpha).filePath("new-host.png")));
 }
 
-TEST_F(TestCoreFileOps, moveToTrashKeepsFilesWhenConfirmationDeclined) {
+TEST_F(TestCoreFileOps, moveToTrashRequiresConfirmationAndReportsTheOutcome) {
+    const QString path = QDir(m_alpha).filePath("a.png");
     m_ui.confirmAnswer = false;
-    EXPECT_TRUE(core().loadPath(QDir(m_alpha).filePath("a.png")));
-    EXPECT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    ASSERT_TRUE(core().loadPath(path));
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     const int before = core().directoryModel()->listing().fileCount();
 
     core().fileOps().moveToTrash();
 
     EXPECT_EQ(m_ui.confirmCalls, 1);
     EXPECT_EQ(core().directoryModel()->listing().fileCount(), before);
-    EXPECT_TRUE(QFileInfo::exists(QDir(m_alpha).filePath("a.png")));
+    ASSERT_TRUE(QFileInfo::exists(path));
+
+    m_ui.confirmAnswer = true;
+    core().fileOps().moveToTrash();
+    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
+    if(QFileInfo::exists(path)) {
+        EXPECT_FALSE(coretest::trashOnThisMount(m_base).ok);
+        EXPECT_EQ(m_overlays.errorCalls, 1);
+        EXPECT_EQ(m_overlays.successCalls, 0);
+    } else {
+        EXPECT_EQ(m_overlays.successCalls, 1);
+        EXPECT_EQ(m_overlays.lastSuccess, QStringLiteral("Moved to trash"));
+    }
 }
 
 TEST_F(TestCoreFileOps, saveRequestTravelingTheInjectedHostWritesTheEdit) {

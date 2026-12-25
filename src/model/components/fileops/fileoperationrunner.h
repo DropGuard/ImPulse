@@ -19,6 +19,7 @@ class FileOperationRunner {
   public:
     struct Report {
         std::atomic_bool ready{false};
+        quint64 discovered = 0;
         quint64 total = 0; // zero until the scan has finished
         QString currentPath;
         std::vector<FileOpsService::ItemResult> items;

@@ -104,9 +104,10 @@ class FileOpsService : public QObject {
                  const QString &newName = {});
 
   signals:
-    // discovered is zero during the cancellable scan, then the fixed plan size.
-    void progress(FileOpsService::OperationId operationId, quint64 completed, quint64 discovered,
-                  const QString &currentPath);
+    // During the cancellable scan discovered grows while total remains zero.
+    // Once the plan is fixed both counts equal its size.
+    void progress(FileOpsService::OperationId operationId, quint64 completed, quint64 total, const QString &currentPath,
+                  quint64 discovered);
     void conflict(FileOpsService::OperationId operationId, const FileOpsService::Conflict &conflict);
     void itemFinished(FileOpsService::OperationId operationId, const FileOpsService::ItemResult &result);
     void finished(FileOpsService::OperationId operationId, const FileOpsService::Summary &summary);

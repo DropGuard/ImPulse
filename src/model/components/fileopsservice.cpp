@@ -221,7 +221,7 @@ void FileOpsService::acceptReport() {
             return;
     }
     m_operation->deliveringReport.reset();
-    emit progress(id, m_operation->summary.completed, report->total, report->currentPath);
+    emit progress(id, m_operation->summary.completed, report->total, report->currentPath, report->discovered);
     if(!guard || !m_operation || m_operation->id != id)
         return;
     if(report->done) {
