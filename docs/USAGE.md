@@ -41,6 +41,11 @@ permanently. F2 renames. Ctrl+C copies file references; Ctrl+Shift+C copies path
 In document view, Ctrl+V pastes an image; in folder view it pastes files into the
 current directory. C/M open copy-to-folder/move-to-folder controls.
 
+In image view, press L to copy the current file straight to the system Pictures
+folder. If a file with the same name exists, ImPulse skips it. Choose a different
+**Quick copy folder** in **Preferences → Advanced**, or clear the field to use
+the system folder again.
+
 ## Default keyboard reference
 
 These are the shipped defaults. Press P to open Preferences and edit shortcuts;
@@ -74,6 +79,7 @@ same key can serve different purposes in document and folder views.
 | Document | Ctrl+P | Print |
 | Document | Ctrl+V | Paste image |
 | Document | C / M | Copy / move to folder |
+| Document | L | Quick copy (defaults to Pictures) |
 | Document | Backtick / Ctrl+backtick | Slideshow / shuffle |
 | Video | Ctrl+Right / Ctrl+Left | Seek forward / backward |
 | Video | . / , | Step forward / backward a frame |

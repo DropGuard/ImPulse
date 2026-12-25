@@ -358,14 +358,16 @@ TEST_F(TestCoreFileOps, quickCopyLandsInTheConfiguredFolder) {
     EXPECT_TRUE(core().loadPath(img));
     EXPECT_TRY_EQ_TIMEOUT(core().currentFilePath(), img, 10000);
 
-    actionManager->invokeAction(QStringLiteral("quickCopy"));
+    ASSERT_TRUE(actionManager->invokeActionForShortcut(QStringLiteral("L")));
     ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
     EXPECT_TRUE(QFileInfo::exists(QDir(dest).filePath("qc.png")));
+    EXPECT_EQ(m_overlays.lastSuccess, QStringLiteral("File copied."));
 
     // second press: the same-name file is skipped, still exactly one copy
     actionManager->invokeAction(QStringLiteral("quickCopy"));
     ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
     EXPECT_EQ(QDir(dest).entryList(QDir::Files).size(), 1);
+    EXPECT_EQ(m_overlays.lastMessage, QStringLiteral("Already in the quick copy folder"));
 }
 
 TEST_F(TestCoreFileOps, moveCurrentFileRelandsOnDiskAndCopyKeepsTheOriginal) {
@@ -1061,14 +1063,16 @@ TEST_F(TestCoreFileOps, aSeamReplacedAfterConstructionReachesTheFileOperations) 
     EXPECT_EQ(m_ui.confirmCalls, 0) << "the confirmation went to the replaced provider";
     EXPECT_TRUE(QFileInfo::exists(QDir(m_alpha).filePath("a.png"))) << "the replaced provider's yes deleted the file";
 
-    settings->setQuickCopyDirectory(QString()); // unconfigured: the command answers with a message
-    const int oldHostMessages = m_overlays.messageCalls;
+    settings->setQuickCopyDirectory(uniqueDir("quick-copy"));
+    const int oldSuccesses = m_overlays.successCalls;
     core().fileOps().quickCopyToFixedDirectory();
-    EXPECT_EQ(replacementOverlays.messageCalls, 1) << "the message never reached the replacement host";
-    EXPECT_EQ(m_overlays.messageCalls, oldHostMessages) << "the message went to the replaced host";
+    EXPECT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
+    EXPECT_EQ(replacementOverlays.successCalls, 1);
+    EXPECT_EQ(m_overlays.successCalls, oldSuccesses);
+    const int oldHostMessages = m_overlays.messageCalls;
     // the clipboard half borrows the same seam
     core().transfer().copyPathClipboard();
-    EXPECT_EQ(replacementOverlays.messageCalls, 2) << "the clipboard's message never reached the replacement host";
+    EXPECT_EQ(replacementOverlays.messageCalls, 1) << "the clipboard's message never reached the replacement host";
     EXPECT_EQ(m_overlays.messageCalls, oldHostMessages) << "the clipboard's message went to the replaced host";
 
     // the fixture's fakes outlive the test body; the replacements do not

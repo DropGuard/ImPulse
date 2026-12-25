@@ -199,6 +199,7 @@ constexpr DefaultBinding kDefaultBindings[] = {
     {"flipV", Scope::Document, "V"},
     {"copyFile", Scope::Document, "C"},
     {"moveFile", Scope::Document, "M"},
+    {"quickCopy", Scope::Document, "L"},
     {"contextMenu", Scope::Document, "RMB"},
     {"pasteFile", Scope::Document, "Ctrl+V"},
     {"folderView", Scope::Document, "Enter"},

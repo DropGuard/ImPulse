@@ -294,7 +294,8 @@ void Settings::fillVideoFormats() {
 }
 //------------------------------------------------------------------------------
 QString Settings::quickCopyDirectory() {
-    return load<QString>(K_QuickCopyDirectory);
+    const QString configured = load<QString>(K_QuickCopyDirectory);
+    return configured.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) : configured;
 }
 
 void Settings::setQuickCopyDirectory(const QString &dir) {
