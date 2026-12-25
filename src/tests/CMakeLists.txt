@@ -40,10 +40,7 @@ target_include_directories(engine_contract_tests PRIVATE ${CMAKE_SOURCE_DIR}/eng
 # toolchain's own — an implicit context, the exact thing the hook already
 # refuses for cmake/ctest/python ("the configure-time cache records the exact
 # binaries the tree was configured with"). The DLL directory is recorded here
-# at configure time, next to the compiler; the caller's PATH is snapshotted at
-# configure too, which is the same policy: a test runs against what the tree
-# was configured with, not with whatever the invoking shell has. List
-# separation survives as \; inside the element; ctest unescapes on delivery.
+# at configure time, next to the compiler.
 set(TEST_ENV ${QIMGV_RESOURCE_ENV})
 if(WIN32)
     get_filename_component(_toolchain_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
@@ -363,7 +360,16 @@ set_tests_properties(ANALYSIS_POLICY PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIM
 # Skips (77) without the tools required by the lint gate.
 add_test(NAME ANALYSIS_DRIVER
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/lint_driver_test.py)
-set_tests_properties(ANALYSIS_DRIVER PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" SKIP_RETURN_CODE 77 TIMEOUT ${QIMGV_TEST_LINT_DRIVER_TIMEOUT})
+# The driver and its lint.py children also need Git from the developer shell.
+set(driver_env "${PY_TEST_ENV}")
+if(WIN32)
+    list(FILTER driver_env EXCLUDE REGEX "^PATH=")
+    set_property(TEST ANALYSIS_DRIVER PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_toolchain_bin}")
+endif()
+set_tests_properties(ANALYSIS_DRIVER PROPERTIES
+    ENVIRONMENT "${driver_env}"
+    SKIP_RETURN_CODE 77
+    TIMEOUT ${QIMGV_TEST_LINT_DRIVER_TIMEOUT})
 
 # Real Clazy/tidy module coverage, shared owned headers and frontend failures.
 add_test(NAME ANALYSIS_CLANG_BUNDLE
