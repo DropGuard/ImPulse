@@ -1,3 +1,5 @@
+#include <span>
+#include <QThread>
 #include "expectedcrash.h"
 #include "gtest_qt.h"
 #include <QImage>
@@ -7,13 +9,14 @@
 #include "components/workerpool/workerpool.h"
 #include <cstdio>
 #include <new>
-#include "threadcontracts.h"
 #include "utils/callbackboundary.h"
-#include "utils/resample.h"
 #include "components/workerpool/poolmutex.h"
 #include <QApplication>
 #include <stdexcept>
 #include <thread>
+
+import impulse.runtime;
+import impulse.media;
 
 TEST(ThreadContract, ApplicationAndObjectOwnerAreDistinctContracts) {
     ThreadContract::requireApplication("application owner");

@@ -1,70 +1,61 @@
 #include "cache.h"
+#include "sourcecontainers/image.h"
 
-Cache::Cache() {
-}
+struct CachePin final {};
 
-// the map owns its items raw: without this, every entry alive at destruction
-// leaks (caught by LSan on the first sanitizer run)
-Cache::~Cache() {
-    qDeleteAll(m_items);
-}
+struct Cache::Entry {
+    std::shared_ptr<Image> image;
+    std::weak_ptr<const CachePin> pin;
+};
+
+Cache::Cache() = default;
+Cache::~Cache() = default;
 
 bool Cache::contains(const QString &path) const {
     return m_items.contains(path);
 }
 
 bool Cache::insert(std::shared_ptr<Image> img) {
-    if(!img)
-        return false; // reporting success for a failed decode hides the failure
-    if(m_items.contains(img->filePath()))
+    if(!img || m_items.contains(img->filePath()))
         return false;
-    m_items.insert(img->filePath(), new CacheItem(img));
+    m_items.insert(img->filePath(), Entry{img, {}});
     return true;
 }
 
 void Cache::remove(const QString &path) {
-    if(m_items.contains(path) && !m_items[path]->pinned()) {
-        auto *item = m_items.take(path);
-        delete item;
-    }
+    const auto it = m_items.find(path);
+    if(it != m_items.end() && it->pin.expired())
+        m_items.erase(it);
 }
 
 void Cache::clear() {
-    // Eviction never waits for a lease: its owner may need this same event
-    // loop to finish scaling. A later trim/clear removes released entries.
-    for(auto it = m_items.begin(); it != m_items.end();) {
-        if(it.value()->pinned()) {
-            ++it;
-            continue;
-        }
-        delete it.value();
-        it = m_items.erase(it);
-    }
+    // A scaler may need this same event loop before releasing its lease.
+    trimTo({});
 }
 
 std::shared_ptr<Image> Cache::get(const QString &path) const {
-    if(m_items.contains(path)) {
-        CacheItem *item = m_items.value(path);
-        return item->getContents();
-    }
-    return nullptr;
+    const auto it = m_items.constFind(path);
+    return it == m_items.cend() ? nullptr : it->image;
 }
 
 CacheLease Cache::lease(const QString &path) {
-    const auto item = m_items.value(path, nullptr);
-    return item ? item->lease() : CacheLease{};
+    const auto it = m_items.find(path);
+    if(it == m_items.end())
+        return {};
+    auto pin = it->pin.lock();
+    if(!pin) {
+        pin = std::make_shared<const CachePin>();
+        it->pin = pin;
+    }
+    return pin;
 }
 
-// removes all items except the ones in list
 void Cache::trimTo(const QStringList &pathList) {
     for(auto it = m_items.begin(); it != m_items.end();) {
-        // keep what the caller listed, keep what is in use, evict the rest now
-        if(!pathList.contains(it.key()) && !it.value()->pinned()) {
-            delete it.value();
+        if(it->pin.expired() && !pathList.contains(it.key()))
             it = m_items.erase(it);
-        } else {
+        else
             ++it;
-        }
     }
 }
 

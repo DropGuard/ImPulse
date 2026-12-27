@@ -20,6 +20,8 @@
 #include "gui/folderview/folderview.h"
 #include "gui/customwidgets/iconbutton.h"
 
+import impulse.input;
+
 class TestShortcutDelivery : public ::testing::Test {
   protected:
     IsolatedHome m_home;
@@ -606,7 +608,7 @@ TEST_F(TestShortcutDelivery, modifiedReturnAliasesHaveOneBindingAfterReload) {
     FreshSettings fresh;
     settings->saveShortcuts({{"Ctrl+Return", "zoomIn"}, {"Ctrl+Enter", "zoomOut"}}, "document");
     actionManager->reloadShortcuts();
-    EXPECT_EQ(Keymap::canonicalToken("Ctrl+Return"), "Ctrl+Enter");
+    EXPECT_EQ(canonicalToken("Ctrl+Return"), "Ctrl+Enter");
     actionManager->saveScope(Scope::Document);
     actionManager->resetDefaults();
     actionManager->reloadShortcuts();

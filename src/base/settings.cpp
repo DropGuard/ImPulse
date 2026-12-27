@@ -1,8 +1,11 @@
-#include <type_traits>
-#include <algorithm>
-#include <optional>
+#include "settingdesc.h"
+#include <QApplication>
+#include <QImageReader>
+#include <QStandardPaths>
 #include "settings.h"
-#include "threadcontracts.h"
+
+import impulse.runtime;
+import impulse.preferences;
 
 // Every read and write of the three QSettings objects goes through here, and
 // only the UI thread may make one. One QSettings instance shared across threads
@@ -32,8 +35,6 @@ void Settings::writeIfChanged(QSettings *conf, QAnyStringView key, const QVarian
     conf->setValue(key, value);
 }
 
-#include <QStandardPaths>
-
 Settings *settings = nullptr;
 
 namespace {
@@ -57,68 +58,12 @@ template <> constexpr SettingDesc::Kind kindOf<QString>() {
     return SettingDesc::Kind::Str;
 }
 
-template <class T> T settingDefault(const SettingDesc &d) {
-    Q_ASSERT(d.kind == kindOf<T>());
-    if constexpr(std::is_same_v<T, bool>)
-        return d.defB;
-    else if constexpr(std::is_same_v<T, int> || std::is_same_v<T, qlonglong>)
-        return static_cast<T>(d.defI);
-    else if constexpr(std::is_same_v<T, float> || std::is_same_v<T, double>)
-        return static_cast<T>(d.defR);
-    else
-        return QString::fromUtf8(d.defS);
-}
-
-std::optional<qlonglong> readBoundedInteger(const QVariant &raw, const SettingDesc &d) {
-    // QVariant::canConvert is lenient for QString->number (junk "converts" to
-    // 0), so the ok flag decides: INI configs hand values back as strings, and
-    // "3000" must convert while "banana" must not.
-    bool ok = false;
-    qlonglong v = raw.toLongLong(&ok);
-    if(!ok)
-        return std::nullopt;
-    const bool outside = (d.hasLo && v < static_cast<qlonglong>(d.lo)) || (d.hasHi && v > static_cast<qlonglong>(d.hi));
-    if(outside && d.resetOnRange)
-        return std::nullopt;
-    if(d.hasLo)
-        v = std::max<qlonglong>(v, static_cast<qlonglong>(d.lo));
-    if(d.hasHi)
-        v = std::min<qlonglong>(v, static_cast<qlonglong>(d.hi));
-    return v;
-}
-
-std::optional<double> readBoundedReal(const QVariant &raw, const SettingDesc &d) {
-    bool ok = false;
-    double v = raw.toDouble(&ok);
-    if(!ok)
-        return std::nullopt;
-    const bool outside = (d.hasLo && v < d.lo) || (d.hasHi && v > d.hi);
-    if(outside && d.resetOnRange)
-        return std::nullopt;
-    if(d.hasLo)
-        v = std::max(v, d.lo);
-    if(d.hasHi)
-        v = std::min(v, d.hi);
-    return v;
-}
 }
 
 template <class T> T Settings::load(const SettingDesc &d) const {
     Q_ASSERT(d.kind == kindOf<T>());
     const QVariant raw = uiThreadOnly(m_settingsConf, __func__)->value(d.key);
-    if(!raw.isValid())
-        return settingDefault<T>(d);
-    if constexpr(std::is_same_v<T, bool>) {
-        return raw.toBool();
-    } else if constexpr(std::is_same_v<T, int> || std::is_same_v<T, qlonglong>) {
-        const auto value = readBoundedInteger(raw, d);
-        return value ? static_cast<T>(*value) : settingDefault<T>(d);
-    } else if constexpr(std::is_same_v<T, float> || std::is_same_v<T, double>) {
-        const auto value = readBoundedReal(raw, d);
-        return value ? static_cast<T>(*value) : settingDefault<T>(d);
-    } else {
-        return raw.toString();
-    }
+    return decodeSetting<T>(raw, d);
 }
 
 template <class T> void Settings::store(const SettingDesc &d, const T &v) {
@@ -393,7 +338,7 @@ QVersionNumber Settings::lastVersion() {
     return QVersionNumber(load<int>(K_LastVerMajor), load<int>(K_LastVerMinor), load<int>(K_LastVerMicro));
 }
 
-void Settings::setLastVersion(QVersionNumber &ver) {
+void Settings::setLastVersion(const QVersionNumber &ver) {
     store(K_LastVerMajor, ver.majorVersion());
     store(K_LastVerMinor, ver.minorVersion());
     store(K_LastVerMicro, ver.microVersion());

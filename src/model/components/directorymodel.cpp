@@ -1,6 +1,5 @@
 #include "components/loadpolicycapture.h"
 #include "directorymodel.h"
-#include "utils/diagnostics.h"
 #include "utils/schedlog.h"
 
 #include "components/directorymanager/enginebridge.h"
@@ -11,6 +10,9 @@
 #include <QSet>
 #include <algorithm>
 #include <utility>
+
+import impulse.diagnostics;
+import impulse.files;
 
 DirectoryModel::DirectoryModel(WorkerPool &pool, EngineBridge &bridge, QObject *parent)
     : QObject(parent), scaler(std::make_unique<Scaler>(&m_cache, pool)), m_dirManager(bridge), m_loader(pool),

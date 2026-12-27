@@ -1,10 +1,39 @@
-#include "components/animationjob.h"
-
+module;
 #include "animationdecoder.h"
-
-#include <QMetaObject>
-#include <mutex>
+#include "animationruntime.h"
+#include "components/workerpool/workerpool.h"
+#include <functional>
 #include <utility>
+
+module impulse.playback;
+
+namespace Playback {
+// Pool-lane worker for one AnimationSession. It owns the decoder, observes
+// budget/revision/cancellation state and publishes one frame per demand.
+class AnimationJob final : public PoolJob {
+  public:
+    explicit AnimationJob(std::shared_ptr<AnimationPlaybackState> state);
+
+    void run() override;
+
+  protected:
+    void onCancelLocked() override;
+
+  private:
+    enum class PublishOutcome {
+        Continue,
+        Reposition,
+        Stop
+    };
+
+    bool waitForWork(std::optional<int> &seek, quint64 &revision, quint64 &activeRevision);
+    AnimationDecodeResult decodeRequest(AnimationDecoder &decoder, std::optional<int> seek, bool &positioned,
+                                        const std::function<bool()> &isInterrupted);
+    PublishOutcome publishResult(AnimationDecodeResult &result, quint64 revision, bool frameAccounted,
+                                 QString &accountingError, bool &positioned);
+
+    std::shared_ptr<AnimationPlaybackState> m_state;
+};
 
 AnimationJob::AnimationJob(std::shared_ptr<AnimationPlaybackState> state) : m_state(std::move(state)) {
 }
@@ -36,7 +65,10 @@ void AnimationJob::run() {
         AnimationDecodeResult result = decodeRequest(decoder, seek, positioned, isInterrupted);
         bool frameAccounted = false;
         QString accountingError;
-        accountFrame(result, revision, frameAccounted, accountingError);
+        if(result.frame && result.frame->image)
+            frameAccounted = accountPixels(budget, result.frame->image, revision, accountingError);
+        else
+            releaseReservation(budget);
         // Any unconsumed tracked result is destroyed after state->mutex is
         // released; its cleanup only takes the independent budget mutex.
         const PublishOutcome outcome = publishResult(result, revision, frameAccounted, accountingError, positioned);
@@ -48,7 +80,7 @@ void AnimationJob::run() {
 }
 
 void AnimationJob::onCancelLocked() {
-    m_state->stop();
+    stop(m_state);
 }
 
 bool AnimationJob::waitForWork(std::optional<int> &seek, quint64 &revision, quint64 &activeRevision) {
@@ -93,28 +125,6 @@ AnimationDecodeResult AnimationJob::decodeRequest(AnimationDecoder &decoder, std
     return decoder.readNext(isInterrupted);
 }
 
-void AnimationJob::accountFrame(AnimationDecodeResult &result, quint64 revision, bool &frameAccounted,
-                                QString &accountingError) {
-    const auto budget = m_state->budget;
-    if(!result.frame || !result.frame->image) {
-        releaseReservation(budget);
-        return;
-    }
-    const qsizetype actualBytes = result.frame->image->sizeInBytes();
-    auto credit = std::make_shared<BudgetCredit>(budget);
-    auto tracked = trackedImage(result.frame->image, credit);
-    if(!tracked) {
-        releaseReservation(budget);
-        accountingError = QStringLiteral("Cannot retain animation frame output buffer");
-        return;
-    }
-    result.frame->image = std::move(tracked);
-    const CommitResult committed = commitReservation(budget, actualBytes, revision, credit);
-    frameAccounted = committed == CommitResult::committed;
-    if(committed == CommitResult::invalid)
-        accountingError = QStringLiteral("Animation frame exceeds its reserved playback buffer budget");
-}
-
 AnimationJob::PublishOutcome AnimationJob::publishResult(AnimationDecodeResult &result, quint64 revision,
                                                          bool frameAccounted, QString &accountingError,
                                                          bool &positioned) {
@@ -151,3 +161,10 @@ AnimationJob::PublishOutcome AnimationJob::publishResult(AnimationDecodeResult &
     wakeGuiLocked(m_state);
     return PublishOutcome::Continue;
 }
+
+std::unique_ptr<PoolJob> makeJob(const State &state) {
+    if(state->stopped)
+        return {};
+    return std::make_unique<AnimationJob>(state);
+}
+} // namespace Playback

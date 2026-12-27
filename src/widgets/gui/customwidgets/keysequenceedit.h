@@ -1,7 +1,6 @@
 #pragma once
 
 #include <QPushButton>
-#include "shortcutbuilder.h"
 
 class KeySequenceEdit : public QPushButton {
     Q_OBJECT

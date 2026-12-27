@@ -1,12 +1,15 @@
+#include <span>
 #include "shortcutcreatordialog.h"
 #include "ui_shortcutcreatordialog.h"
 
-#include "actions_table.h"
 #include <QStandardItemModel>
 #include <utility>
-#include "components/actionmanager/shortcutprojection.h"
 #include <QFileDialog>
 #include <QCoreApplication>
+
+import impulse.commands;
+import impulse.actions;
+import impulse.input;
 
 ShortcutCreatorDialog::ShortcutCreatorDialog(const Keymap &bindings, const QMap<QString, Script> &commands,
                                              QWidget *parent, ShortcutBinding original)
@@ -17,7 +20,7 @@ ShortcutCreatorDialog::ShortcutCreatorDialog(const Keymap &bindings, const QMap<
     // Categories recur throughout the registry. Collect them before adding
     // their headings, so each appears once and names stay independent of IDs.
     QMap<QString, QList<const ActionDesc *>> categories;
-    for(const auto &row : ActionTable::kActions) {
+    for(const auto &row : ActionTable::actions()) {
         if(row.policy != ActionDesc::Policy::Reserved)
             categories[tr(row.category)].append(&row);
     }
@@ -92,8 +95,8 @@ QString ShortcutCreatorDialog::selectedShortcut() {
 
 ShortcutBinding ShortcutCreatorDialog::selectedBinding() {
     const auto action = selectedAction();
-    const auto token = Keymap::canonicalToken(selectedShortcut());
-    auto scope = Keymap::preferredScope(action, token);
+    const auto token = canonicalToken(selectedShortcut());
+    auto scope = ActionTable::preferredScope(action, token);
     // Keep the original placement when editing an existing custom binding,
     // including a command renamed in this dialog.
     const bool sameCommand =
@@ -101,10 +104,10 @@ ShortcutBinding ShortcutCreatorDialog::selectedBinding() {
     if(!m_original.token.isEmpty() && (action == m_originalAction || sameCommand)) {
         // A custom placement survives an edit. For a shipped binding, choose
         // the placement of the new input just as Add would.
-        if(m_original.scope != Keymap::preferredScope(m_originalAction, m_original.token))
+        if(m_original.scope != ActionTable::preferredScope(m_originalAction, m_original.token))
             scope = m_original.scope;
     } else if(token == m_original.token && m_original.scope != Scope::Global &&
-              Keymap::canAssign(m_original.scope, token, action))
+              ActionTable::canAssign(m_original.scope, token, action))
         scope = m_original.scope;
     return {scope, token};
 }
@@ -125,15 +128,15 @@ void ShortcutCreatorDialog::onShortcutEdited() {
     const bool external = m_ui->externalRadioButton->isChecked();
     const auto name = m_ui->commandName->text().trimmed();
     const bool duplicate = external && name != originalCommandName() && m_commands.contains(name);
-    const bool validCommand = !name.isEmpty() && !duplicate && !ScriptManager::splitCommandLine(command()).isEmpty();
+    const bool validCommand = !name.isEmpty() && !duplicate && !Commands::splitCommandLine(command()).isEmpty();
     const bool menuOnly = external && selectedShortcut().isEmpty();
-    const bool allowed = Keymap::canAssign(scope, key, action);
+    const bool allowed = ActionTable::canAssign(scope, key, action);
     m_ui->buttonBox->button(QDialogButtonBox::Ok)->setEnabled((menuOnly || allowed) && (!external || validCommand));
     auto *warning = m_ui->warningLabel;
     warning->clear();
     if(duplicate)
         warning->setText(tr("A command with this name already exists."));
-    else if(Keymap::isReserved(scope, key))
+    else if(ActionTable::isReserved(scope, key))
         warning->setText(tr("This key is reserved for navigation or confirmation."));
     else if(scope == Scope::Grid && isPointerToken(key))
         warning->setText(tr("The folder grid handles mouse gestures itself. Choose a keyboard shortcut."));
@@ -156,8 +159,8 @@ void ShortcutCreatorDialog::onShortcutEdited() {
         if(isPointerToken(key) && !key.endsWith(QLatin1String("WheelUp")) && !key.endsWith(QLatin1String("WheelDown")))
             related = key.endsWith(doubleClick) ? key.chopped(doubleClick.size()) : key + doubleClick;
         for(auto view : {Scope::Document, Scope::Inspect, Scope::Grid}) {
-            const auto before = m_bindings.effective(view).value(key);
-            const auto bindings = next.effective(view);
+            const auto before = ActionTable::effective(m_bindings, view).value(key);
+            const auto bindings = ActionTable::effective(next, view);
             const auto after = bindings.value(key);
             if(!related.isEmpty() && after == action && bindings.contains(related)) {
                 messages << tr("A double-click also sends the first click.");
@@ -165,8 +168,8 @@ void ShortcutCreatorDialog::onShortcutEdited() {
             }
             if(before.isEmpty() || before == action || before == previous || after.isEmpty())
                 continue;
-            if(view == Scope::Inspect && before == m_bindings.effective(Scope::Document).value(key) &&
-               after == next.effective(Scope::Document).value(key))
+            if(view == Scope::Inspect && before == ActionTable::effective(m_bindings, Scope::Document).value(key) &&
+               after == ActionTable::effective(next, Scope::Document).value(key))
                 continue;
             messages << (after == action ? tr("%1: overrides %2").arg(situation(view), display(before))
                                          : tr("%1: keeps %2").arg(situation(view), display(after)));

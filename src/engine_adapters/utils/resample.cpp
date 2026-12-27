@@ -1,5 +1,9 @@
-#include "utils/resample.h"
+module;
+#include <span>
+#include <QSize>
 #include "qimgv_engine.h"
+
+module impulse.media;
 
 bool EngineResample::resize(std::span<const uchar> src, QSize size, std::span<uchar> dst, QSize target) {
     if(size.isEmpty() || target.isEmpty())

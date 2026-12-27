@@ -1,24 +1,16 @@
 #include "editjob.h"
 
-#include <QCryptographicHash>
 #include <QFileInfo>
 #include <utility>
-#include "sourcecontainers/documentinfo.h"
-#include "utils/fileoperations.h"
-#include "utils/imagefactory.h"
+#include "sourcecontainers/documentsource.h"
+
+import impulse.documents;
+import impulse.images;
 
 EditJob::EditJob(quint64 ticket, QString path, bool firstEdit, std::shared_ptr<ImageStatic> source,
                  QDateTime sourceStamp, const LoadPolicy &policy, Transform transform)
     : m_ticket(ticket), m_path(std::move(path)), m_firstEdit(firstEdit), m_source(std::move(source)),
       m_sourceStamp(std::move(sourceStamp)), m_policy(policy), m_transform(std::move(transform)) {
-}
-
-QByteArray EditJob::sourceDigest(const QString &path) {
-    if(!QFileInfo(path).isFile())
-        return {};
-    FileOpResult result;
-    const auto bytes = FileOperations::readShared(path, result);
-    return bytes ? QCryptographicHash::hash(*bytes, QCryptographicHash::Sha256) : QByteArray();
 }
 
 void EditJob::run() {
@@ -31,12 +23,12 @@ void EditJob::run() {
         emit finished(m_ticket, m_path, base, digest, pixels);
     };
     if(m_firstEdit) {
-        auto source = DocumentInfo::capture(m_path, m_policy);
+        auto source = DocumentInput::capture(m_path, m_policy);
         if(!source) {
             base.reset();
             return report();
         }
-        digest = QCryptographicHash::hash(source->bytes, QCryptographicHash::Sha256);
+        digest = DocumentInput::digestOf(source->bytes);
         // Preserve the cached-original stamp gate. A fresh decode consumes
         // exactly the bytes hashed above, not a second read of the path.
         if(base && QFileInfo(m_path).lastModified() != m_sourceStamp)
@@ -46,7 +38,7 @@ void EditJob::run() {
             base = decoded ? std::dynamic_pointer_cast<ImageStatic>(*decoded) : nullptr;
             // Same-input decoding does not mean the source stayed unchanged:
             // retain the existing cancellation when it changes during decode.
-            if(!base || sourceDigest(m_path) != digest) {
+            if(!base || DocumentInput::sourceDigest(m_path) != digest) {
                 base.reset();
                 digest.clear();
                 return report();

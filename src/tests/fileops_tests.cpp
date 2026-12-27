@@ -1,3 +1,4 @@
+#include "utils/fileopresult.h"
 #include <unistd.h>
 #include <cerrno>
 #include <QFile>
@@ -10,11 +11,12 @@
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
 #include "testhelpers.h"
-#include "utils/fileoperations.h"
 
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif
+
+import impulse.files;
 
 class FileOperationsTestPeer {
   public:

@@ -34,8 +34,6 @@ class FileOperationRunner {
                                                          const FileOpsService::Options &options);
     static std::shared_ptr<FileOperationRunner> removal(const QStringList &sources, FileOpsService::RemovalMode mode);
     static std::shared_ptr<FileOperationRunner> rename(const QString &source, const QString &newName);
-    static bool safeBasename(const QString &name);
-    static int conflictKind(const FileOpsService::Conflict &conflict);
 
     bool hasSources() const;
     bool hasStarted() const;

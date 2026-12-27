@@ -1,12 +1,11 @@
 #pragma once
 
-#include <QDateTime>
 #include <QImage>
 #include <QString>
 #include <QUuid>
 #include <memory>
 #include <optional>
-#include "savejob.h"
+#include "documentidentity.h"
 
 class ImageStatic;
 
@@ -24,41 +23,6 @@ struct TaskTicket {
     }
 };
 
-struct EntryRef {
-    quint64 directoryEpoch = 0;
-    quint64 entryId = 0;
-    bool operator==(const EntryRef &other) const {
-        return directoryEpoch == other.directoryEpoch && entryId == other.entryId;
-    }
-    bool operator!=(const EntryRef &other) const {
-        return !(*this == other);
-    }
-};
-
-struct DiskStamp {
-    bool isFile = false;
-    QDateTime modified;
-    qint64 size = -1;
-    bool operator==(const DiskStamp &other) const {
-        return isFile == other.isFile && modified == other.modified && size == other.size;
-    }
-    bool operator!=(const DiskStamp &other) const {
-        return !(*this == other);
-    }
-};
-
-struct MirrorMetadata {
-    qint64 modifiedMs = 0;
-    qint64 size = 0;
-};
-
-struct MirrorSnapshot {
-    EntryRef entry;
-    quint64 contentRevision = 0;
-    // Absent when the listing deferred file attributes.
-    std::optional<MirrorMetadata> metadata;
-};
-
 // Identity of one observed draft state, including the absence of a draft.
 // DocumentDrafts replaces it on every mutation, so edit/discard cannot restore
 // the validity of an older request even when both observations have no draft.
@@ -74,23 +38,7 @@ struct DraftSnapshot {
     }
 };
 
-struct InputVersion {
-    EntryRef entry;
-    QString path;
-    quint64 contentRevision = 0;
-    DiskStamp stamp;
-};
-
-// The receipt describes the observed encoded source, NOT every later draft's
-// pixels and NOT an atomic filesystem commit. Input identifies the source row
-// and revision observed by this save.
-struct SaveOutput {
-    InputVersion input;
-    QString destination;
-    SaveJob::Result result = SaveJob::Result::Failed;
-    bool replacingSource = false;
-    SaveJob::Receipt receipt;
-};
+struct SaveOutput;
 
 enum class ExecutionPhase {
     Queued,
@@ -106,11 +54,6 @@ enum class BindingState {
     Retired
 };
 
-bool mirrorMatchesStamp(const MirrorSnapshot &mirror, const DiskStamp &stamp);
-// one stat of the disk as it stands now: the stamp a binding captures, and
-// the one a delivery's freshness check re-takes
-DiskStamp diskStampFor(const QString &path);
-
 class SourceBinding {
   public:
     SourceBinding() = default;
@@ -121,7 +64,7 @@ class SourceBinding {
     const QString &path() const;
     const DiskStamp &stamp() const;
     quint64 contentRevision() const;
-    const std::optional<SaveJob::Receipt> &receipt() const;
+    const std::optional<SaveReceipt> &receipt() const;
     // Row lineage outlives one input version: a retired pixel snapshot does
     // not stop editing its still-live draft or reporting a save conflict.
     bool recognizes(EntryRef requested) const;
@@ -150,7 +93,7 @@ class SourceBinding {
     BindingState m_state = BindingState::Uncaptured;
     quint64 m_contentRevision = 0;
     DiskStamp m_stamp;
-    std::optional<SaveJob::Receipt> m_receipt;
+    std::optional<SaveReceipt> m_receipt;
 };
 
 } // namespace DocumentInput

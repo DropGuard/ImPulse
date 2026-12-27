@@ -1,12 +1,13 @@
+#include "utils/fileopresult.h"
 #include "savejob.h"
 
-#include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
 #include <utility>
 #include "utils/pngoutput.h"
-#include "editjob.h"
-#include "utils/fileoperations.h"
+
+import impulse.documents;
+import impulse.files;
 
 SaveJob::SaveJob(Request request) : m_request(std::move(request)) {
 }
@@ -45,10 +46,9 @@ void SaveJob::run() {
     // independent opens around encoding. No source handle spans preparation.
     FileOpResult readResult;
     const auto source = FileOperations::readShared(m_request.sourcePath, readResult);
-    const bool sourceMatches =
-        source && QCryptographicHash::hash(*source, QCryptographicHash::Sha256) == m_request.sourceDigest;
+    const bool sourceMatches = source && DocumentInput::digestOf(*source) == m_request.sourceDigest;
     const auto sourceUnchanged = [&] {
-        return EditJob::sourceDigest(m_request.sourcePath) == m_request.sourceDigest;
+        return DocumentInput::sourceDigest(m_request.sourcePath) == m_request.sourceDigest;
     };
     bool saved = false;
     if(m_request.replacingSource) {

@@ -1,13 +1,11 @@
+#include "sourcecontainers/documentsource.h"
+#include "animation/animationtypes.h"
 #include "components/loadpolicycapture.h"
 #include "pool_hold.h"
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
 #include "components/scriptmanager/scriptmanager.h"
-#include "utils/inputmap.h"
-#include "shortcutbuilder.h"
-#include "src/engine_adapters/utils/metaprobe.h"
 #include "components/thumbnailer/thumbnailerrunnable.h"
-#include "components/cache/thumbnailcache.h"
 #include "components/workerpool/workerpool.h"
 #include "components/loader/loader.h"
 
@@ -19,6 +17,7 @@
 #include <QFile>
 #include <QImage>
 #include <QImageReader>
+#include <QMimeDatabase>
 #include <QPainter>
 
 #ifdef USE_EXIV2
@@ -30,6 +29,11 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <time.h>
+
+import impulse.documents;
+import impulse.thumbnails;
+import impulse.media;
+import impulse.images;
 
 namespace {
 
@@ -189,9 +193,9 @@ TEST_F(TestMachinery, documentInfoClassifiesFormatsAndAnimation) {
     EXPECT_EQ(webpProbe->format, EngineMetaProbe::Format::WebP);
     EXPECT_TRUE(webpProbe->animated);
     write("anim.webp", webpAnimBytes);
-    DocumentInfo animatedWebp(m_fixtureDir + "/anim.webp", captureLoadPolicy());
-    EXPECT_EQ(animatedWebp.type(), DocumentType::ANIMATED);
-    EXPECT_EQ(animatedWebp.format(), QStringLiteral("webp"));
+    const auto animatedWebp = DocumentInput::inspect(m_fixtureDir + "/anim.webp", captureLoadPolicy());
+    EXPECT_EQ(animatedWebp.type, DocumentType::ANIMATED);
+    EXPECT_EQ(animatedWebp.format, QStringLiteral("webp"));
 
     QByteArray webpStaticBytes = webpAnimBytes;
     webpStaticBytes[webpStaticBytes.size() - 1] = '\x00';
@@ -200,8 +204,8 @@ TEST_F(TestMachinery, documentInfoClassifiesFormatsAndAnimation) {
     EXPECT_EQ(staticWebpProbe->format, EngineMetaProbe::Format::WebP);
     EXPECT_FALSE(staticWebpProbe->animated);
     write("still.webp", webpStaticBytes);
-    DocumentInfo staticWebp(m_fixtureDir + "/still.webp", captureLoadPolicy());
-    EXPECT_EQ(staticWebp.type(), DocumentType::STATIC);
+    const auto staticWebp = DocumentInput::inspect(m_fixtureDir + "/still.webp", captureLoadPolicy());
+    EXPECT_EQ(staticWebp.type, DocumentType::STATIC);
 
     // APNG: acTL inside the first 120 bytes. Whether the "apng" format is
     // produced depends on the deployed Qt imageformats plugin, so the
@@ -214,13 +218,13 @@ TEST_F(TestMachinery, documentInfoClassifiesFormatsAndAnimation) {
     EXPECT_EQ(apngProbe->format, EngineMetaProbe::Format::Png);
     EXPECT_TRUE(apngProbe->animated);
     write("maybe-apng.png", png);
-    DocumentInfo apng(m_fixtureDir + "/maybe-apng.png", captureLoadPolicy());
+    const auto apng = DocumentInput::inspect(m_fixtureDir + "/maybe-apng.png", captureLoadPolicy());
     if(QImageReader::supportedImageFormats().contains("apng")) {
-        EXPECT_EQ(apng.type(), DocumentType::ANIMATED);
-        EXPECT_EQ(apng.format(), QStringLiteral("apng"));
+        EXPECT_EQ(apng.type, DocumentType::ANIMATED);
+        EXPECT_EQ(apng.format, QStringLiteral("apng"));
     } else {
-        EXPECT_EQ(apng.type(), DocumentType::STATIC);
-        EXPECT_EQ(apng.format(), QStringLiteral("png"));
+        EXPECT_EQ(apng.type, DocumentType::STATIC);
+        EXPECT_EQ(apng.format, QStringLiteral("png"));
     }
 
     // AVIF animation lives in the ftyp brand; the mime database must know
@@ -228,19 +232,19 @@ TEST_F(TestMachinery, documentInfoClassifiesFormatsAndAnimation) {
     // a .jfif file falls through content detection to the suffix, which
     // the code maps onto jpg
     write("photo.jfif", "not really a jpeg");
-    DocumentInfo jfif(m_fixtureDir + "/photo.jfif", captureLoadPolicy());
-    EXPECT_EQ(jfif.format(), QStringLiteral("jpg"));
-    EXPECT_EQ(jfif.type(), DocumentType::STATIC);
+    const auto jfif = DocumentInput::inspect(m_fixtureDir + "/photo.jfif", captureLoadPolicy());
+    EXPECT_EQ(jfif.format, QStringLiteral("jpg"));
+    EXPECT_EQ(jfif.type, DocumentType::STATIC);
 
     write("frame.gif", "GIF89a-not-really");
-    DocumentInfo gif(m_fixtureDir + "/frame.gif", captureLoadPolicy());
-    EXPECT_EQ(gif.type(), DocumentType::ANIMATED);
-    EXPECT_EQ(gif.format(), QStringLiteral("gif"));
+    const auto gif = DocumentInput::inspect(m_fixtureDir + "/frame.gif", captureLoadPolicy());
+    EXPECT_EQ(gif.type, DocumentType::ANIMATED);
+    EXPECT_EQ(gif.format, QStringLiteral("gif"));
 
     write("pic.bmp", "BM-junk");
-    DocumentInfo bmp(m_fixtureDir + "/pic.bmp", captureLoadPolicy());
-    EXPECT_EQ(bmp.type(), DocumentType::STATIC);
-    EXPECT_EQ(bmp.format(), QStringLiteral("bmp"));
+    const auto bmp = DocumentInput::inspect(m_fixtureDir + "/pic.bmp", captureLoadPolicy());
+    EXPECT_EQ(bmp.type, DocumentType::STATIC);
+    EXPECT_EQ(bmp.format, QStringLiteral("bmp"));
 }
 
 TEST_F(TestMachinery, documentInfoKeepsItsNarrowApngWindowDespiteTheGeneralProbe) {
@@ -256,9 +260,9 @@ TEST_F(TestMachinery, documentInfoKeepsItsNarrowApngWindowDespiteTheGeneralProbe
     ASSERT_TRUE(file.open(QIODevice::WriteOnly));
     ASSERT_EQ(file.write(bytes), bytes.size());
     file.close();
-    DocumentInfo document(path, captureLoadPolicy());
-    EXPECT_EQ(document.format(), QStringLiteral("png"));
-    EXPECT_EQ(document.type(), DocumentType::STATIC);
+    const auto document = DocumentInput::inspect(path, captureLoadPolicy());
+    EXPECT_EQ(document.format, QStringLiteral("png"));
+    EXPECT_EQ(document.type, DocumentType::STATIC);
 }
 
 TEST_F(TestMachinery, documentInfoClassifiesAvifAnimationWhenMimeSupportsIt) {
@@ -291,14 +295,14 @@ TEST_F(TestMachinery, documentInfoClassifiesAvifAnimationWhenMimeSupportsIt) {
 
     QMimeDatabase mimeDb;
     if(mimeDb.mimeTypeForFile(animatedPath, QMimeDatabase::MatchContent).name() == QStringLiteral("image/avif")) {
-        DocumentInfo avifDoc(animatedPath, captureLoadPolicy());
-        EXPECT_EQ(avifDoc.type(), DocumentType::ANIMATED);
+        const auto avifDoc = DocumentInput::inspect(animatedPath, captureLoadPolicy());
+        EXPECT_EQ(avifDoc.type, DocumentType::ANIMATED);
     } else {
         GTEST_SKIP() << "this mime database does not identify ftypavis as image/avif";
     }
     if(mimeDb.mimeTypeForFile(stillPath, QMimeDatabase::MatchContent).name() == QStringLiteral("image/avif")) {
-        DocumentInfo avifDoc(stillPath, captureLoadPolicy());
-        EXPECT_EQ(avifDoc.type(), DocumentType::STATIC);
+        const auto avifDoc = DocumentInput::inspect(stillPath, captureLoadPolicy());
+        EXPECT_EQ(avifDoc.type, DocumentType::STATIC);
     }
 }
 
@@ -318,14 +322,14 @@ TEST_F(TestMachinery, documentInfoUsesCapturedBytesWhenTheSourcePathDisappears) 
         ASSERT_TRUE(file.open(QIODevice::WriteOnly));
         ASSERT_EQ(file.write(webp), webp.size());
     }
-    auto source = DocumentInfo::capture(path, captureLoadPolicy());
+    auto source = DocumentInput::capture(path, captureLoadPolicy());
     ASSERT_TRUE(source.has_value());
     ASSERT_EQ(source->bytes, webp);
     ASSERT_TRUE(QFile::remove(path));
 
-    DocumentInfo fromCapture(*source, captureLoadPolicy());
-    EXPECT_EQ(fromCapture.type(), DocumentType::ANIMATED);
-    EXPECT_EQ(fromCapture.format(), QStringLiteral("webp"));
+    const auto fromCapture = DocumentInput::inspect(*source, captureLoadPolicy());
+    EXPECT_EQ(fromCapture.type, DocumentType::ANIMATED);
+    EXPECT_EQ(fromCapture.format, QStringLiteral("webp"));
 }
 
 TEST_F(TestMachinery, rustByteProbeReturnsDimensionsAndRawExifOrientation) {
@@ -359,20 +363,20 @@ TEST_F(TestMachinery, documentInfoClassificationFollowsTheCarriedPolicy) {
     LoadPolicy videoOn;
     videoOn.videoPlayback = true;
     videoOn.videoFormats.insert("video/mp4", "mp4");
-    DocumentInfo videoed(m_fixtureDir + "/clip.mp4", videoOn);
-    EXPECT_EQ(videoed.type(), DocumentType::VIDEO);
-    EXPECT_EQ(videoed.format(), QStringLiteral("mp4"));
+    const auto videoed = DocumentInput::inspect(m_fixtureDir + "/clip.mp4", videoOn);
+    EXPECT_EQ(videoed.type, DocumentType::VIDEO);
+    EXPECT_EQ(videoed.format, QStringLiteral("mp4"));
 
     LoadPolicy videoOff;
     videoOff.videoPlayback = false;
-    DocumentInfo plain(m_fixtureDir + "/clip.mp4", videoOff);
-    EXPECT_EQ(plain.type(), DocumentType::STATIC);
-    EXPECT_EQ(plain.format(), QStringLiteral("mp4"));
+    const auto plain = DocumentInput::inspect(m_fixtureDir + "/clip.mp4", videoOff);
+    EXPECT_EQ(plain.type, DocumentType::STATIC);
+    EXPECT_EQ(plain.format, QStringLiteral("mp4"));
 }
 
 TEST_F(TestMachinery, documentInfoCaptureBoundsVideoHeadersRegardlessOfPlaybackPolicyOrSuffix) {
     resetFixture();
-    static_assert(DocumentInfo::ProbeBytes == 16 * 1024);
+    static_assert(DocumentInput::ProbeBytes == 16 * 1024);
     constexpr qint64 videoBytes = 2 * 1024 * 1024;
     const QByteArray mp4Header =
         QByteArray::fromHex("000000206674797069736f6d0000020069736f6d69736f32617663316d703431");
@@ -405,18 +409,18 @@ TEST_F(TestMachinery, documentInfoCaptureBoundsVideoHeadersRegardlessOfPlaybackP
         }
         for(const LoadPolicy &policy : policies) {
             SCOPED_TRACE(policy.videoPlayback ? "playback on" : "playback off");
-            auto source = DocumentInfo::capture(path, policy);
+            auto source = DocumentInput::capture(path, policy);
             ASSERT_TRUE(source.has_value());
             EXPECT_GT(source->bytes.size(), 0);
-            EXPECT_LE(source->bytes.size(), DocumentInfo::ProbeBytes);
+            EXPECT_LE(source->bytes.size(), DocumentInput::ProbeBytes);
             EXPECT_TRUE(source->bytes.startsWith(testCase.header));
             EXPECT_EQ(source->fileInfo.size(), videoBytes);
-            DocumentInfo info(*source, policy);
-            EXPECT_EQ(info.type(), policy.videoPlayback ? DocumentType::VIDEO : DocumentType::STATIC);
-            EXPECT_EQ(info.format(), policy.videoPlayback ? QStringLiteral("mp4") : QFileInfo(path).suffix());
-            EXPECT_EQ(info.fileSize(), videoBytes);
+            const auto info = DocumentInput::inspect(*source, policy);
+            EXPECT_EQ(info.type, policy.videoPlayback ? DocumentType::VIDEO : DocumentType::STATIC);
+            EXPECT_EQ(info.format, policy.videoPlayback ? QStringLiteral("mp4") : QFileInfo(path).suffix());
+            EXPECT_EQ(info.fileInfo.size(), videoBytes);
             if(testCase.hasVideoMime) {
-                EXPECT_EQ(info.mimeType().name().toUtf8(), videoMime);
+                EXPECT_EQ(info.mimeType.name().toUtf8(), videoMime);
             }
         }
     }
@@ -434,7 +438,7 @@ TEST_F(TestMachinery, documentInfoCapturePrefersImageContentOverAVideoSuffixAndR
         }
     ASSERT_TRUE(original.save(path, "PNG"));
     const qint64 encodedSize = QFileInfo(path).size();
-    ASSERT_GT(encodedSize, DocumentInfo::ProbeBytes) << "the fixture must distinguish a full capture from a probe";
+    ASSERT_GT(encodedSize, DocumentInput::ProbeBytes) << "the fixture must distinguish a full capture from a probe";
     LoadPolicy videoOn;
     videoOn.videoPlayback = true;
     videoOn.videoFormats.insert("video/mp4", "mp4");
@@ -443,13 +447,13 @@ TEST_F(TestMachinery, documentInfoCapturePrefersImageContentOverAVideoSuffixAndR
     const LoadPolicy policies[] = {videoOn, videoOff};
     for(const LoadPolicy &policy : policies) {
         SCOPED_TRACE(policy.videoPlayback ? "playback on" : "playback off");
-        auto source = DocumentInfo::capture(path, policy);
+        auto source = DocumentInput::capture(path, policy);
         ASSERT_TRUE(source.has_value());
         EXPECT_EQ(source->bytes.size(), encodedSize);
-        DocumentInfo info(*source, policy);
-        EXPECT_EQ(info.type(), DocumentType::STATIC);
-        EXPECT_EQ(info.format(), QStringLiteral("png"));
-        EXPECT_EQ(info.mimeType().name(), QStringLiteral("image/png"));
+        const auto info = DocumentInput::inspect(*source, policy);
+        EXPECT_EQ(info.type, DocumentType::STATIC);
+        EXPECT_EQ(info.format, QStringLiteral("png"));
+        EXPECT_EQ(info.mimeType.name(), QStringLiteral("image/png"));
         auto image = ImageFactory::createImage(std::move(*source), false, policy);
         source.reset();
         ASSERT_TRUE(image.has_value());
@@ -464,11 +468,11 @@ TEST_F(TestMachinery, documentInfoCaptureKeepsEmptyInputDistinctFromMissingAndUn
     resetFixture();
     const LoadPolicy policy = loadPolicy();
     const QString missing = m_fixtureDir + "/missing.png";
-    EXPECT_FALSE(DocumentInfo::capture(missing, policy).has_value());
+    EXPECT_FALSE(DocumentInput::capture(missing, policy).has_value());
     EXPECT_FALSE(ImageFactory::createImage(missing, false, policy).has_value());
     for(const QString &name : {QStringLiteral("subdir"), QStringLiteral("skip.txt")})
         EXPECT_FALSE(ImageFactory::createImage(m_fixtureDir + "/" + name, false, policy).has_value());
-    EXPECT_FALSE(DocumentInfo::capture(m_fixtureDir + "/subdir", policy).has_value());
+    EXPECT_FALSE(DocumentInput::capture(m_fixtureDir + "/subdir", policy).has_value());
     const QString brokenAnimation = m_fixtureDir + "/broken.gif";
     {
         QFile file(brokenAnimation);
@@ -487,7 +491,7 @@ TEST_F(TestMachinery, documentInfoCaptureKeepsEmptyInputDistinctFromMissingAndUn
             ASSERT_TRUE(file.open(QIODevice::WriteOnly));
             ASSERT_EQ(file.write(payloads[i]), payloads[i].size());
         }
-        auto source = DocumentInfo::capture(path, policy);
+        auto source = DocumentInput::capture(path, policy);
         ASSERT_TRUE(source.has_value()) << "an opened empty file is a successful capture, not an IO failure";
         EXPECT_EQ(source->bytes, payloads[i]);
         EXPECT_EQ(source->fileInfo.size(), payloads[i].size());
@@ -697,13 +701,14 @@ TEST_F(TestMachinery, imageAnimatedLoadsFramesFromAGif) {
     auto image = ImageFactory::createImage(path, false, loadPolicy());
     ASSERT_TRUE(image.has_value());
     EXPECT_EQ((*image)->type(), DocumentType::ANIMATED);
-    auto animated = std::dynamic_pointer_cast<ImageAnimated>(*image);
+    auto animated = *image;
     ASSERT_NE(animated, nullptr);
+    ASSERT_TRUE(animationSourceOf(animated.get()));
     EXPECT_EQ(animated->size(), QSize(2, 2));
-    EXPECT_EQ(animated->frameCount(), 2);
-    const auto source = animated->animationSource();
+    EXPECT_EQ(animationSourceOf(animated.get())->frameCount, 2);
+    const auto source = animationSourceOf(animated.get());
     ASSERT_NE(source, nullptr);
-    EXPECT_EQ(source, animated->animationSource());
+    EXPECT_EQ(source, animationSourceOf(animated.get()));
     EXPECT_EQ(source->bytes, gif);
     EXPECT_EQ(source->format.toLower(), QByteArray("gif"));
     EXPECT_EQ(source->frameCount, 2);
@@ -723,7 +728,7 @@ TEST_F(TestMachinery, imageAnimatedLoadsFramesFromAGif) {
     replacement.fill(Qt::green);
     ASSERT_TRUE(replacement.save(path, "PNG"));
     EXPECT_EQ(animated->getImage(), first);
-    EXPECT_EQ(animated->animationSource(), source);
+    EXPECT_EQ(animationSourceOf(animated.get()), source);
     EXPECT_EQ(source->bytes, gif);
     ASSERT_TRUE(QFile::remove(path));
     ASSERT_TRUE(QFile::remove(moved));
@@ -755,7 +760,7 @@ TEST_F(TestMachinery, capturedAnimationKeepsItsFramesWhenThePathChanges) {
         ASSERT_EQ(file.write(gif), gif.size());
         file.close();
         const QDateTime modified = QFileInfo(path).lastModified();
-        auto source = DocumentInfo::capture(path, policy);
+        auto source = DocumentInput::capture(path, policy);
         ASSERT_TRUE(source.has_value());
         ASSERT_TRUE(QFile::remove(path));
         if(replace) {
@@ -776,22 +781,23 @@ TEST_F(TestMachinery, capturedAnimationKeepsItsFramesWhenThePathChanges) {
         EXPECT_EQ((*image)->filePath(), path);
         EXPECT_EQ((*image)->fileSize(), gif.size());
         EXPECT_EQ((*image)->lastModified(), modified);
-        auto animated = std::dynamic_pointer_cast<ImageAnimated>(*image);
+        auto animated = *image;
         ASSERT_NE(animated, nullptr);
+        ASSERT_TRUE(animationSourceOf(animated.get()));
         EXPECT_EQ(animated->size(), QSize(2, 2));
-        EXPECT_EQ(animated->frameCount(), 2);
+        EXPECT_EQ(animationSourceOf(animated.get())->frameCount, 2);
         const auto first = animated->getImage();
         ASSERT_NE(first, nullptr);
         ASSERT_FALSE(first->isNull());
         EXPECT_EQ(first->pixelColor(0, 0), QColor(Qt::red));
-        const auto descriptor = animated->animationSource();
+        const auto descriptor = animationSourceOf(animated.get());
         ASSERT_NE(descriptor, nullptr);
         EXPECT_EQ(descriptor->bytes, gif);
         EXPECT_EQ(descriptor->format.toLower(), QByteArray("gif"));
         EXPECT_EQ(descriptor->frameCount, 2);
         EXPECT_EQ(descriptor->firstFrame, first);
         EXPECT_EQ(animated->getImage(), first);
-        EXPECT_EQ(descriptor, animated->animationSource());
+        EXPECT_EQ(descriptor, animationSourceOf(animated.get()));
         EXPECT_EQ(descriptor->firstDelayMs, 100);
         EXPECT_EQ(descriptor->loopCount, -1);
     }
@@ -813,13 +819,13 @@ TEST_F(TestMachinery, documentInfoReadsExifOrientationAndTags) {
     ASSERT_EQ(out.write(exifBytes), exifBytes.size());
     out.close();
 
-    DocumentInfo doc(m_fixtureDir + "/exif.jpg", captureLoadPolicy());
+    const auto doc = DocumentInput::inspect(m_fixtureDir + "/exif.jpg", captureLoadPolicy());
     // exifOrientation() returns QImageReader::transformation()'s flag
     // value, not the raw tag: orientation 6 lands as TransformationRotate90
-    EXPECT_EQ(doc.exifOrientation(), int(QImageIOHandler::TransformationRotate90));
-    const int readsAfterConstruction = DocumentInfo::guiThreadExifReads();
+    EXPECT_EQ(doc.exifOrientation, int(QImageIOHandler::TransformationRotate90));
+    const int readsAfterConstruction = DocumentInput::guiThreadExifReads();
     ASSERT_TRUE(QFile::remove(m_fixtureDir + "/exif.jpg"));
-    const auto tags = doc.getExifTags();
+    const auto tags = doc.exifTags;
     EXPECT_FALSE(tags.isEmpty());
     // the rational tags' exact strings are exiv2's formatting domain —
     // pinned here: the keys exist and the verbatim strings survive
@@ -830,8 +836,8 @@ TEST_F(TestMachinery, documentInfoReadsExifOrientationAndTags) {
     EXPECT_EQ(tags.value(QStringLiteral("Make")), QStringLiteral("TestMake"));
     EXPECT_EQ(tags.value(QStringLiteral("Model")), QStringLiteral("TestModel"));
     EXPECT_EQ(tags.value(QStringLiteral("Date/Time")), QStringLiteral("2024:01:02 03:04:05"));
-    EXPECT_EQ(doc.getExifTags(), tags);
-    EXPECT_EQ(DocumentInfo::guiThreadExifReads(), readsAfterConstruction);
+    EXPECT_EQ(doc.exifTags, tags);
+    EXPECT_EQ(DocumentInput::guiThreadExifReads(), readsAfterConstruction);
 }
 
 // EXIF orientation reaches the thumbnail in Qt's transformation vocabulary,
@@ -880,7 +886,7 @@ TEST_F(TestMachinery, thumbnailsApplyQtTransformationNotRawExifCodes) {
         QImageReader check(oriented);
         EXPECT_EQ(int(check.transformation()), int(QImageIOHandler::TransformationRotate90));
     }
-    auto thumb = ThumbnailerRunnable::generate(nullptr, oriented, 128, false, false, loadPolicy());
+    auto thumb = Thumbnails::generate(nullptr, oriented, 128, false, false, loadPolicy());
     ASSERT_TRUE(thumb);
     ASSERT_TRUE(thumb->image() && !thumb->image()->isNull());
     const QImage &rotated = *thumb->image();
@@ -894,7 +900,7 @@ TEST_F(TestMachinery, thumbnailsApplyQtTransformationNotRawExifCodes) {
 
     // No EXIF: raw code 1 must be "no transformation", not a horizontal flip.
     const QString plain = author("plain.jpg", false);
-    auto plainThumb = ThumbnailerRunnable::generate(nullptr, plain, 128, false, false, loadPolicy());
+    auto plainThumb = Thumbnails::generate(nullptr, plain, 128, false, false, loadPolicy());
     ASSERT_TRUE(plainThumb);
     ASSERT_TRUE(plainThumb->image() && !plainThumb->image()->isNull());
     const QImage &upright = *plainThumb->image();

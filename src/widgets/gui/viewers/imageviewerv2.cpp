@@ -1,9 +1,11 @@
 #include "imageviewerv2.h"
 #include "animationplayback.h"
 #include "components/animationsession.h"
-#include "utils/diagnostics.h"
-#include <limits>
 #include <QPointer>
+
+import impulse.painting;
+import impulse.diagnostics;
+import impulse.input;
 
 namespace {
 // Declare the lease first so that pixels are destroyed before their credit.
@@ -12,15 +14,7 @@ struct DisplayPixels {
     QPixmap pixmap;
 };
 
-qsizetype displayPixelBytes(int width, int height, int sourceDepth) {
-    const qint64 depth = qMax(32, qMax(sourceDepth, QPixmap::defaultDepth()));
-    const qint64 stride = ((static_cast<qint64>(width) * depth + 31) / 32) * 4;
-    if(width <= 0 || height <= 0 || stride > std::numeric_limits<qsizetype>::max() / height)
-        return -1;
-    return static_cast<qsizetype>(stride * height);
-}
 } // namespace
-#include "gui/customwidgets/wheelsource.h"
 
 ImageViewerV2::ImageViewerV2(QWidget *parent)
     : QGraphicsView(parent), m_pixmap(nullptr), m_pixmapScaled(nullptr), m_transparencyGrid(false),
@@ -120,7 +114,8 @@ void ImageViewerV2::onDPRChanged() {
         return;
     std::shared_ptr<void> lease;
     if(m_playback->hasAnimation() && m_pixmap) {
-        const qsizetype bytes = displayPixelBytes(m_pixmap->width(), m_pixmap->height(), m_pixmap->depth());
+        const qsizetype bytes = PixmapUtils::displayPixelBytes(m_pixmap->width(), m_pixmap->height(), m_pixmap->depth(),
+                                                               QPixmap::defaultDepth());
         lease = bytes >= 0 ? m_playback->session()->reserveDisplay(bytes) : nullptr;
         if(!lease) {
             m_playback->fail();
@@ -243,7 +238,8 @@ void ImageViewerV2::updatePixmap(std::unique_ptr<QPixmap> newPixmap, std::shared
 }
 
 bool ImageViewerV2::displayAnimatedImage(AnimationSession &session, const QImage &image) {
-    const qsizetype bytes = displayPixelBytes(image.width(), image.height(), image.depth());
+    const qsizetype bytes =
+        PixmapUtils::displayPixelBytes(image.width(), image.height(), image.depth(), QPixmap::defaultDepth());
     if(bytes < 0)
         return false;
     auto lease = session.reserveDisplay(qMax(bytes, image.sizeInBytes()));

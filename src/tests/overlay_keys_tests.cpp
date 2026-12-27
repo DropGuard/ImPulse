@@ -1,4 +1,5 @@
 #include "gtest_qt.h"
+#include "gui/overlays/floatingmessage.h"
 #include <utility>
 #include <QSignalSpy>
 #include <QApplication>
@@ -8,10 +9,8 @@
 #include "testhelpers.h"
 #include "core.h"
 #include "settings.h"
-#include "sharedresources.h"
 #include "components/actionmanager/actionmanager.h"
 #include "components/scriptmanager/scriptmanager.h"
-#include "utils/inputmap.h"
 #include "gui/dialogs/settingsdialog.h"
 
 #include "gui/overlayhost.h"
@@ -23,6 +22,10 @@
 #include "gui/overlays/renameoverlay.h"
 #include "gui/overlays/saveconfirmoverlay.h"
 #include "gui/crop/cropoverlay.h"
+
+import impulse.actions;
+import impulse.input;
+
 class TestOverlayKeys : public ::testing::Test {
   protected:
     IsolatedHome m_home;
@@ -161,7 +164,7 @@ TEST_F(TestOverlayKeys, overlayEscDismissesTheSurface) {
 
     // a bare Enter is no answer in a digits-answer menu: it must not
     // toggle the folder view behind the overlay
-    QKeyEvent enterKey(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, coretest::scanCodeFor(QStringLiteral("Enter")),
+    QKeyEvent enterKey(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, nativeKeyNames().key(QStringLiteral("Enter")),
                        0u, 0u);
     QApplication::sendEvent(copyOverlay, &enterKey);
     QSignalSpy toggle(actionManager->action("toggleFolderView"), &QAction::triggered);
@@ -257,7 +260,7 @@ TEST_F(TestOverlayKeys, saveConfirmOverlaySavingDisablesAnswersAndRestoresThem) 
     QSignalSpy saves(&overlay, &SaveConfirmOverlay::saveClicked);
     QSignalSpy saveAsRequests(&overlay, &SaveConfirmOverlay::saveAsClicked);
     QSignalSpy discards(&overlay, &SaveConfirmOverlay::discardClicked);
-    QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier, coretest::scanCodeFor(QStringLiteral("Esc")), 0u,
+    QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier, nativeKeyNames().key(QStringLiteral("Esc")), 0u,
                   0u);
 
     overlay.setSaving(true);
@@ -360,7 +363,7 @@ TEST_F(TestOverlayKeys, surfacesConsumeTheWalkButStillYieldDisplayKeys) {
     EXPECT_EQ(core.currentFilePath(), a);
 
     auto press = [](QWidget *w, Qt::Key key, const char *keyName, Qt::KeyboardModifiers mods = Qt::NoModifier) {
-        QKeyEvent ev(QEvent::KeyPress, key, mods, coretest::scanCodeFor(QLatin1String(keyName)), 0u, 0u);
+        QKeyEvent ev(QEvent::KeyPress, key, mods, nativeKeyNames().key(QLatin1String(keyName)), 0u, 0u);
         QApplication::sendEvent(w, &ev);
     };
 

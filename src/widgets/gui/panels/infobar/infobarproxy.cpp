@@ -17,9 +17,7 @@ void InfoBarProxy::setInfo(const QString &position, const QString &fileName, con
     if(m_infoBar) {
         m_infoBar->setInfo(position, fileName, info);
     } else {
-        m_stateBuf.position = position;
-        m_stateBuf.fileName = fileName;
-        m_stateBuf.info = info;
+        m_stateBuf = {position, fileName, info};
     }
 }
 

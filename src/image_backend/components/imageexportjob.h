@@ -1,6 +1,7 @@
 #pragma once
 
-#include "utils/pngoutput.h"
+#include "utils/imageartifact.h"
+#include <QImage>
 #include <QMetaType>
 #include <QObject>
 #include <QString>
@@ -14,7 +15,7 @@
 class ImageExportJob : public QObject, public PoolJob {
     Q_OBJECT
   public:
-    using Artifact = PngOutput::Artifact;
+    using Artifact = ImageArtifactPtr;
     enum class Output {
         TemporaryPng,
         NewPng

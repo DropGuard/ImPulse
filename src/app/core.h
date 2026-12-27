@@ -13,7 +13,6 @@
 #include <QTranslator>
 #include <QProperty>
 #include <QLocale>
-#include "appversion.h"
 #include "settings.h"
 #include "appstate.h"
 #include "components/workerpool/workerpool.h"
@@ -22,7 +21,7 @@
 #include "gui/icropsurface.h"
 #include "navigationcontroller.h"
 #include "fileopscontroller.h"
-#include "selectionquery.h"
+#include "selectioncontext.h"
 #include "transfercontroller.h"
 #include "editcontroller.h"
 #include "gui/dialoghost.h"
@@ -33,7 +32,6 @@
 #include "components/directorypresenter.h"
 #include "components/scriptmanager/scriptmanager.h"
 #include "gui/mainwindow.h"
-#include "utils/randomizer.h"
 #include "gui/dialogs/printdialog.h"
 
 #ifdef __GLIBC__
@@ -166,7 +164,7 @@ class Core : public QObject, public INavigationHost {
     }
     // "The selection" every command acts on. Public because every command that
     // acts on it is public and this is how a caller confirms what one acted on.
-    const SelectionQuery &selection() const {
+    const SelectionContext &selection() const {
         return m_selection;
     }
     // The file operations. A caller drives them here the way a key press or an
@@ -300,7 +298,7 @@ class Core : public QObject, public INavigationHost {
 
     DirectoryPresenter m_thumbPanelPresenter, m_folderViewPresenter;
     // reads State and the folder presenter; declared after both
-    SelectionQuery m_selection{m_state, m_folderViewPresenter};
+    SelectionContext m_selection{m_state};
 
     // Dependencies precede their borrowers. Destruction is automatically
     // editing -> transfer -> navigation -> fileOps (drain) -> window.
@@ -375,12 +373,6 @@ class Core : public QObject, public INavigationHost {
     void nextDirectory() {
         m_nav->nextDirectory();
     }
-    // The wallpaper command dispatch, as a pure function of (session, path):
-    // what the audit test pins. Public because it is the seam for that test and
-    // hiding it behind a friend declaration was the only thing making it
-    // private.
-    static QPair<QString, QStringList> wallpaperCommand(const QString &session, const QString &path);
-
   private slots:
     void readSettings();
     void close();

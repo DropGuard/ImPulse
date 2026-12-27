@@ -1,15 +1,21 @@
 #pragma once
 
-#include <QDebug>
 #include <QMap>
-#include "sourcecontainers/image.h"
-#include "components/cache/cacheitem.h"
-#include "utils/imagefactory.h"
+#include <QStringList>
+#include <memory>
+
+class Image;
+
+// Copies share one eviction pin. Its destruction never needs the cache.
+struct CachePin;
+using CacheLease = std::shared_ptr<const CachePin>;
 
 class Cache {
   public:
-    explicit Cache();
+    Cache();
     ~Cache();
+    Cache(const Cache &) = delete;
+    Cache &operator=(const Cache &) = delete;
     bool contains(const QString &path) const;
     void remove(const QString &path);
     void clear();
@@ -25,5 +31,6 @@ class Cache {
     const QList<QString> keys() const;
 
   private:
-    QMap<QString, CacheItem *> m_items;
+    struct Entry;
+    QMap<QString, Entry> m_items;
 };

@@ -1,6 +1,9 @@
+module;
 #include "callbackboundary.h"
-#include "fileprimitives.h"
+#include "fileprimitivevalue.h"
 #include "engineoperations.h"
+
+module impulse.fileprimitives;
 
 namespace {
 void receiveResult(void *user, const EngineSeam::FileResultView &view) noexcept {

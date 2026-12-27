@@ -1,4 +1,5 @@
 // Registry, action guards and default bindings without a live Core.
+#include <span>
 #include "gtest_qt.h"
 #include <iterator>
 #include <QSignalSpy>
@@ -7,8 +8,9 @@
 #include "testhelpers.h"
 #include "components/actionmanager/actionmanager.h"
 #include "components/scriptmanager/scriptmanager.h"
-#include "actions_table.h"
-#include "components/actionmanager/shortcutprojection.h"
+
+import impulse.actions;
+import impulse.input;
 
 class TestShortcutRegistry : public ::testing::Test {
   protected:
@@ -191,8 +193,8 @@ TEST_F(TestShortcutRegistry, pagingKeysHaveNamesAndDefaults) {
     // The scan codes come from the platform's own table (Windows pairs
     // PgUp with 329/57417, X11 with 112 — hardcoded values would pin one
     // platform), via the shared lookup helper.
-    EXPECT_NE(coretest::scanCodeFor(QStringLiteral("PgUp")), 0u);
-    EXPECT_NE(coretest::scanCodeFor(QStringLiteral("PgDown")), 0u);
+    EXPECT_NE(nativeKeyNames().key(QStringLiteral("PgUp")), 0u);
+    EXPECT_NE(nativeKeyNames().key(QStringLiteral("PgDown")), 0u);
     // PgUp/PgDown are the document view's binding — the token lookup has
     // to reach that table, not only the global one
     EXPECT_TRUE(actionManager->actionForKeySequence(QKeySequence(Qt::Key_PageUp)) == "prevImage");
@@ -297,7 +299,7 @@ TEST_F(TestShortcutRegistry, contextMenuHintsReadTheDocumentTable) {
 // checks also pin the display fields and scope vocabulary the editor needs.
 TEST_F(TestShortcutRegistry, theActionTableAgreesWithTheLiveRegistry) {
     // Descriptor fields used by the action editor must be populated.
-    for(const ActionDesc &row : ActionTable::kActions) {
+    for(const ActionDesc &row : ActionTable::actions()) {
         const QString name = QString::fromLatin1(row.name);
         EXPECT_TRUE(!name.isEmpty()) << "a table row has no name";
         EXPECT_TRUE(row.display && *row.display) << qPrintable(QStringLiteral("no display name: ") + name);
@@ -305,7 +307,7 @@ TEST_F(TestShortcutRegistry, theActionTableAgreesWithTheLiveRegistry) {
     }
 
     // The compiler rejects duplicate defaults. Check what reached each live scope.
-    for(const auto &binding : ActionTable::kDefaultBindings) {
+    for(const auto &binding : ActionTable::defaults()) {
         const auto &live = actionManager->tableForPublic(binding.scope);
         EXPECT_EQ(live.value(QString::fromLatin1(binding.token)), QString::fromLatin1(binding.action))
             << qPrintable(scopeTag(binding.scope)) << " " << binding.token;
@@ -313,9 +315,9 @@ TEST_F(TestShortcutRegistry, theActionTableAgreesWithTheLiveRegistry) {
     qsizetype liveCount = 0;
     for(Scope scope : kAllScopes)
         liveCount += actionManager->tableForPublic(scope).size();
-    EXPECT_EQ(liveCount, std::ssize(ActionTable::kDefaultBindings));
+    EXPECT_EQ(liveCount, std::ssize(ActionTable::defaults()));
 
-    for(const ActionDesc &row : ActionTable::kActions) {
+    for(const ActionDesc &row : ActionTable::actions()) {
         bool known = false;
         for(Scope scope : kAllScopes)
             known = known || scope == row.home;

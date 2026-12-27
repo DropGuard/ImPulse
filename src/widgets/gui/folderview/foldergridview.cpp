@@ -7,7 +7,8 @@
 #include <algorithm>
 
 #include "settings.h"
-#include "utils/directorytrace.h"
+
+import impulse.runtime;
 
 namespace {
 constexpr int PreloadBand = 2300; // px above and below the viewport

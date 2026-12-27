@@ -6,12 +6,12 @@
  */
 
 #include "core.h"
+#include <QProcess>
 #include "components/animationsession.h"
-#include "utils/stuff.h"
-#include "utils/diagnostics.h"
 #include <utility>
 
-#include "utils/folderend.h"
+#include "animation/animationtypes.h"
+#include "sourcecontainers/imagestatic.h"
 
 #include "gui/windowshell.h"
 #include "gui/overlayhost.h"
@@ -33,7 +33,14 @@
 
 #ifdef _WIN32
 #include <tchar.h>
+#include <windows.h>
 #endif
+
+import impulse.commands;
+import impulse.diagnostics;
+import impulse.selection;
+import impulse.images;
+import impulse.runtime;
 
 // the shared pool's size: decode, scale and thumbnails all run here, so the
 // pool follows the hardware. Never below 2, so a stuck mpv frame grab cannot
@@ -86,7 +93,7 @@ Core::Core(const Deps &deps)
     // it is constructed here, once — the listing arrives later, via attachModel
     m_ownedComponents->navigation = std::make_unique<NavigationController>(
         &m_state, this, m_view, m_overlays, m_thumbPanelPresenter, m_folderViewPresenter,
-        deps.scheduler ? *deps.scheduler : QtScheduler::instance(), this);
+        deps.scheduler ? *deps.scheduler : Scheduler::instance(), this);
     m_nav = m_ownedComponents->navigation.get();
     m_ownedComponents->fileOps = std::make_unique<FileOpsController>(m_state, m_selection, this, m_view, m_dialogs,
                                                                      m_ui, m_overlays, m_pool, this);
@@ -225,7 +232,7 @@ void Core::attachModel(DirectoryModel *_model) {
     bool showDirs = (settings->folderViewMode() == FV_EXT_FOLDERS);
     m_folderViewPresenter.setShowDirs(showDirs);
     m_nav->attachModel(_model);
-    m_selection.attachModel(_model);
+    m_selection.folder = _model ? &m_folderViewPresenter : nullptr;
     m_fileOps->attachModel(_model);
     m_transfer->attachModel(_model);
     m_editing->attachModel(_model);
@@ -507,36 +514,23 @@ void Core::runScript(const QString &scriptName) {
     if(m_model->listing().isEmpty())
         return;
     // a script needs the path, never the pixels: %file% is the only tag
-    scriptManager->runScript(scriptName, m_selection.selectedPath());
-}
-
-// Linux implementation is KDE Plasma only (plasma-apply-wallpaperimage /
-// qdbus) — deliberate fork scope, see the context menu entry.
-// Pure dispatch: session -> program + arguments. An empty program means the
-// session is unsupported. Arguments pass verbatim — QProcess takes them
-// without a shell, so filenames with spaces or quotes survive intact.
-QPair<QString, QStringList> Core::wallpaperCommand(const QString &session, const QString &path) {
-    if(session.contains("plasma"))
-        return {"plasma-apply-wallpaperimage", {path}};
-    if(session.contains("gnome"))
-        return {"gsettings", {"set", "org.gnome.desktop.background", "picture-uri", path}};
-    return {};
+    scriptManager->runScript(scriptName, Selection::path(m_selection));
 }
 
 void Core::setWallpaper() {
-    if(m_model->listing().isEmpty() || m_selection.selectedPath().isEmpty())
+    if(m_model->listing().isEmpty() || Selection::path(m_selection).isEmpty())
         return;
     // the type comes from what the model holds, never a decode: a file that
     // does not decode is held by nothing, which is "not a static image" —
     // getImage() here decoded a broken file on the UI thread and dereferenced
     // the null it got back.
-    auto img = m_model->cachedImage(m_selection.selectedPath());
+    auto img = m_model->cachedImage(Selection::path(m_selection));
     if(!img || img->type() != DocumentType::STATIC) {
         m_overlays->showMessage("Set wallpaper: file not supported");
         return;
     }
     if(m_applyWallpaper) {
-        m_applyWallpaper(m_selection.selectedPath());
+        m_applyWallpaper(Selection::path(m_selection));
         return;
     }
 #ifdef _WIN32
@@ -551,14 +545,14 @@ void Core::setWallpaper() {
         RegCloseKey(hKey);
     }
     // set wallpaper path
-    const std::wstring wall = m_selection.selectedPath().toStdWString();
+    const std::wstring wall = Selection::path(m_selection).toStdWString();
     SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, const_cast<LPWSTR>(wall.c_str()),
                           SPIF_UPDATEINIFILE | SPIF_SENDWININICHANGE);
 #else
     // detached: waiting for the command froze the UI thread for up to two
     // seconds on a value nobody reads
     const QString session = qgetenv("DESKTOP_SESSION").toLower();
-    auto [program, args] = wallpaperCommand(session, m_selection.selectedPath());
+    auto [program, args] = Commands::wallpaperCommand(session, Selection::path(m_selection));
     if(program.isEmpty()) {
         m_overlays->showMessage("Action is not supported in your desktop session (\"" + session + "\")", 3000);
         return;
@@ -570,7 +564,7 @@ void Core::setWallpaper() {
 void Core::print() {
     if(m_closing || m_printBusy || (!m_mw && !m_showPrint) || !m_model || m_model->listing().isEmpty())
         return;
-    const QString path = m_selection.selectedPath();
+    const QString path = Selection::path(m_selection);
     if(path.isEmpty())
         return;
     // Both identities belong to the command, not the selection when a worker
@@ -700,16 +694,14 @@ void Core::guiSetImage(std::shared_ptr<Image> img) {
         m_view->showImage(std::move(pixels));
         Diagnostics::record(Diagnostics::Metric::StaticPresentation, started, img->decodeJobId);
     } else if(type == ANIMATED) {
-        auto animated = dynamic_cast<ImageAnimated *>(img.get());
-        m_view->showAnimation(std::make_shared<AnimationSession>(m_pool, animated->animationSource()));
+        m_view->showAnimation(std::make_shared<AnimationSession>(m_pool, animationSourceOf(img.get())));
     } else if(type == VIDEO) {
-        auto video = dynamic_cast<Video *>(img.get());
         // workaround for mpv. If we play video while mainwindow is hidden we get black screen.
         // affects only initial startup (e.g. we open webm from file manager)
         showGui();
         if(!stillCurrent())
             return;
-        m_view->showVideo(video->filePath());
+        m_view->showVideo(img->filePath());
     }
     if(!stillCurrent())
         return;

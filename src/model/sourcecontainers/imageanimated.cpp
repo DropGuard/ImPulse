@@ -1,24 +1,43 @@
-#include "imageanimated.h"
+module;
+#include "image.h"
 #include "animationdecoder.h"
+#include "animation/animationtypes.h"
 #include <utility>
 
-ImageAnimated::ImageAnimated(std::unique_ptr<DocumentInfo> _info, QByteArray bytes) : Image(std::move(_info)) {
-    auto source = std::make_shared<AnimationSource>();
-    source->bytes = std::move(bytes);
-    source->format = m_docInfo->format().toLatin1();
-    m_source = std::move(source);
-    load();
+module impulse.images;
+
+namespace {
+class ImageAnimated final : public Image {
+  public:
+    ImageAnimated(DocumentInfo info, std::shared_ptr<const AnimationSource> source)
+        : Image(std::move(info)), animation(std::move(source)) {
+    }
+    std::shared_ptr<const QImage> getImage() override {
+        return animation->firstFrame;
+    }
+    int height() override {
+        return size().height();
+    }
+    int width() override {
+        return size().width();
+    }
+    QSize size() override {
+        return animation->firstFrame->size();
+    }
+    const std::shared_ptr<const AnimationSource> animation;
+};
 }
 
-ImageAnimated::~ImageAnimated() = default;
+std::shared_ptr<const AnimationSource> animationSourceOf(const Image *image) {
+    const auto *animated = dynamic_cast<const ImageAnimated *>(image);
+    return animated ? animated->animation : nullptr;
+}
 
-void ImageAnimated::load() {
-    if(m_loadAttempted)
-        return;
-    m_loadAttempted = true;
-    AnimationSource source = *m_source;
-    // No live codec survives loading, or follows the image to another thread.
-    // The descriptor is the sole first-frame cache used by every getImage().
+std::shared_ptr<Image> decodeAnimation(DocumentInfo info, QByteArray bytes) {
+    AnimationSource source;
+    source.bytes = std::move(bytes);
+    source.format = info.format.toLatin1();
+    // Only the immutable descriptor survives the worker's decoder.
     {
         AnimationDecoder decoder(source);
         const auto first = decoder.readNext();
@@ -29,29 +48,7 @@ void ImageAnimated::load() {
             source.firstDelayMs = first.frame->delayMs;
         }
     }
-    m_source = std::make_shared<const AnimationSource>(std::move(source));
-}
-
-int ImageAnimated::frameCount() const {
-    return m_source->frameCount;
-}
-
-std::shared_ptr<const QImage> ImageAnimated::getImage() {
-    return m_source->firstFrame;
-}
-
-std::shared_ptr<const AnimationSource> ImageAnimated::animationSource() const {
-    return m_source;
-}
-
-int ImageAnimated::height() {
-    return size().height();
-}
-
-int ImageAnimated::width() {
-    return size().width();
-}
-
-QSize ImageAnimated::size() {
-    return m_source->firstFrame ? m_source->firstFrame->size() : QSize(0, 0);
+    if(!source.firstFrame || source.firstFrame->isNull())
+        return {};
+    return std::make_shared<ImageAnimated>(std::move(info), std::make_shared<const AnimationSource>(std::move(source)));
 }

@@ -3,9 +3,8 @@
 #include <QDialog>
 #include <QComboBox>
 #include <QRadioButton>
-#include "shortcutbuilder.h"
-#include "components/actionmanager/actionmanager.h"
-#include "components/scriptmanager/scriptmanager.h"
+#include "components/actionmanager/keymap.h"
+#include "utils/script.h"
 namespace Ui {
 class ShortcutCreatorDialog;
 }

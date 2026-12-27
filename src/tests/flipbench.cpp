@@ -18,7 +18,8 @@
 #include "gui/mainwindow.h"
 #include "proxystyle.h"
 #include "testhelpers.h"
-#include "utils/buildoptions.h"
+
+import impulse.runtime;
 
 namespace {
 bool waitFor(const std::function<bool()> &ready, int timeout = 30000) {
@@ -177,8 +178,7 @@ int main(int argc, char **argv) {
     if(scenario == "capture") {
         settings->setFirstRun(false);
         settings->setPlacesPanel(false);
-        QVersionNumber version = appVersion;
-        settings->setLastVersion(version);
+        settings->setLastVersion(appVersion);
     }
     DeliveryView view;
     Core::Deps deps;

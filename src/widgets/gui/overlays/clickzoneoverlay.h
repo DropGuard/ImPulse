@@ -5,7 +5,6 @@
 #include <QPropertyAnimation>
 #include <QDebug>
 #include "gui/customwidgets/floatingwidget.h"
-#include "gui/pixmaputils.h"
 
 enum ActiveHighlightZone {
     HIGHLIGHT_NONE,
@@ -33,8 +32,6 @@ class ClickZoneOverlay : public FloatingWidget {
     QPixmap loadPixmap(QString path);
     QPixmap m_pixmapLeft, m_pixmapRight;
     QRect m_leftZone, m_rightZone;
-    qreal m_dpr, m_pixmapDrawScale;
-    bool m_hiResPixmaps = false;
     const int m_zoneSize = 110;
     bool m_isPressed = false;
     bool m_leftHovered = false, m_rightHovered = false;

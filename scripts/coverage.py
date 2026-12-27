@@ -1,11 +1,7 @@
 #!/usr/bin/env python3
-"""Line/branch coverage reports for the C++ suites and the Rust workspace.
+"""Report Rust workspace coverage using the Rust toolchain's llvm-tools.
 
-C++ uses the shared GCC coverage preset over all registered C++ GoogleTest
-suites. Rust uses rustc's instrument-coverage profile data with the matching
-LLVM tools from the Rust toolchain (install `llvm-tools`). Coverage is a
-priority-sorting report, not a percentage gate; output JSON lives under
-build/coverage/coverage-summary.json.
+Write line, function and region counts to build/coverage/coverage-summary.json.
 """
 import argparse
 import json
@@ -17,8 +13,6 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / 'build' / 'coverage'
-sys.path.insert(0, str(ROOT / 'scripts'))
-from check_resources import budget  # noqa: E402
 
 
 def run(command, cwd=ROOT, env=None, capture=True):
@@ -39,98 +33,6 @@ def require(result, what):
 
 def percent(covered, total):
     return round(100.0 * covered / total, 1) if total else 0.0
-
-
-def cpp_coverage(jobs):
-    result = run(['cmake', '--preset', 'coverage'])
-    require(result, 'coverage configure')
-    result = run(['cmake', '--build', '--preset', 'coverage', '--parallel', str(jobs)])
-    require(result, 'coverage build')
-    for gcda in BUILD.rglob('*.gcda'):
-        gcda.unlink()
-    env = dict(os.environ, QT_QPA_PLATFORM=os.environ.get('QT_QPA_PLATFORM', 'offscreen'))
-    result = run(['ctest', '--test-dir', str(BUILD), '--output-on-failure',
-                  '--no-tests=error', '-L', '^suite_', '-j', str(jobs)], env=env)
-    require(result, 'coverage C++ suite')
-
-    stats = {}
-    das = sorted(BUILD.rglob('*.gcda'))
-    if not das:
-        raise SystemExit('no .gcda files — the coverage build produced no test runs?')
-    for gcda in das:
-        result = run(['gcov', '--json-format', '-t', str(gcda)])
-        if result.returncode:
-            raise SystemExit(f'gcov failed on {gcda}: {result.stderr[-500:]}')
-        try:
-            blob = json.loads(result.stdout)
-            files = blob['files']
-        except (json.JSONDecodeError, KeyError) as error:
-            raise SystemExit(f'unexpected gcov JSON shape from {gcda}: {error}')
-        cwd_field = blob.get('current_working_directory', '')
-
-        def absolutize(path):
-            return path if os.path.isabs(path) else os.path.join(cwd_field, path)
-
-        for entry in files:
-            source = os.path.normpath(absolutize(entry['file']))
-            if not source.startswith(str(ROOT / 'src') + os.sep):
-                continue
-            if source.endswith('.moc') or '3rdparty' in source:
-                continue
-            relative = source[len(str(ROOT / 'src')) + 1:].replace(os.sep, '/')
-            slot = stats.setdefault(relative, {'lines': [0, 0], 'branches': [0, 0]})
-            for line in entry['lines']:
-                slot['lines'][0 if line['count'] > 0 else 1] += 1
-                for branch in line.get('branches', []):
-                    slot['branches'][0 if branch.get('count', 0) > 0 else 1] += 1
-
-    def is_gui(name):
-        return name.split('/', 1)[-1].startswith('gui/')
-
-    logic = {name: values for name, values in stats.items()
-             if not is_gui(name) and not name.startswith('tests/')}
-    gui = {name: values for name, values in stats.items() if is_gui(name)}
-
-    def totals(selection):
-        lines = [sum(v['lines'][i] for v in selection.values()) for i in (0, 1)]
-        branches = [sum(v['branches'][i] for v in selection.values()) for i in (0, 1)]
-        return {
-            'lines': {'covered': lines[0], 'total': lines[0] + lines[1],
-                      'percent': percent(lines[0], lines[0] + lines[1])},
-            'branches': {'covered': branches[0], 'total': branches[0] + branches[1],
-                         'percent': percent(branches[0], branches[0] + branches[1])},
-        }
-
-    def render(label, selection):
-        summary = totals(selection)
-        line_count = summary['lines']
-        branch_count = summary['branches']
-        print(f"{label}: {line_count['covered']}/{line_count['total']} lines = "
-              f"{line_count['percent']:.0f}% covered", end='')
-        if branch_count['total']:
-            print(f"; {branch_count['covered']}/{branch_count['total']} branches = "
-                  f"{branch_count['percent']:.0f}%")
-        else:
-            print()
-        print(f"\n{label}, most uncovered:")
-        for name, values in sorted(selection.items(),
-                                   key=lambda item: -(item[1]['lines'][1] / max(1, sum(item[1]['lines']))))[:15]:
-            covered, uncovered = values['lines']
-            total = covered + uncovered
-            if total:
-                print(f"  {uncovered:5d}/{total:5d} uncovered ({100 * covered / total:3.0f}%)  {name}")
-        print(f"\n{label} files at 100%: {sum(1 for c, u in (v['lines'] for v in selection.values()) if u == 0)}"
-              f" / {len(selection)}\n")
-
-    render('logic layer', logic)
-    render('gui layer', gui)
-    files = {}
-    for name, values in stats.items():
-        files[name] = {
-            'lines': {'covered': values['lines'][0], 'uncovered': values['lines'][1]},
-            'branches': {'covered': values['branches'][0], 'uncovered': values['branches'][1]},
-        }
-    return {'logic': totals(logic), 'gui': totals(gui), 'files': files}
 
 
 def rust_llvm_tool(name):
@@ -155,7 +57,7 @@ def rust_llvm_tool(name):
                      'rustup component add llvm-tools')
 
 
-def rust_coverage(jobs):
+def rust_coverage():
     target = BUILD / 'rust-target'
     profile_dir = BUILD / 'rust-profraw'
     if profile_dir.exists():
@@ -251,18 +153,11 @@ def rust_coverage(jobs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--cpp-only', action='store_true')
-    parser.add_argument('--rust-only', action='store_true')
-    args = parser.parse_args()
-    if args.cpp_only and args.rust_only:
-        parser.error('choose at most one of --cpp-only and --rust-only')
+    # Keep the existing standalone Rust invocation usable.
+    parser.add_argument('--rust-only', action='store_true', help=argparse.SUPPRESS)
+    parser.parse_args()
     BUILD.mkdir(parents=True, exist_ok=True)
-    jobs = budget()['jobs']
-    report = {}
-    if not args.rust_only:
-        report['cpp'] = cpp_coverage(jobs)
-    if not args.cpp_only:
-        report['rust'] = rust_coverage(jobs)
+    report = {'rust': rust_coverage()}
     output = BUILD / 'coverage-summary.json'
     output.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     print(f'coverage report: {output}')

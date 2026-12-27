@@ -15,6 +15,11 @@
 #include "settings.h"
 
 #include <QStandardPaths>
+#include <QApplication>
+#include <QFontMetrics>
+#include <QPalette>
+
+import impulse.theme;
 
 //------------------------------------------------------------------------------
 void Settings::loadStylesheet() {
@@ -170,7 +175,7 @@ void Settings::loadTheme() {
     } else {
         BaseColorScheme base;
         m_themeConf->beginGroup("Colors");
-        for(const ThemeColorDesc &row : kThemeColors) {
+        for(const ThemeColorDesc &row : themeColors()) {
             QColor c(m_themeConf->value(row.key, row.def).toString());
             if(!c.isValid())
                 c = QColor(row.def); // junk from a hand-edited theme file
@@ -178,14 +183,14 @@ void Settings::loadTheme() {
         }
         base.tid = m_themeConf->value("tid", "-1").toInt();
         m_themeConf->endGroup();
-        setColorScheme(ColorScheme(base));
+        setColorScheme(ThemeStore::fromBase(base));
     }
 }
 void Settings::saveTheme() {
     if(useSystemColorScheme())
         return;
     m_themeConf->beginGroup("Colors");
-    for(const ThemeColorDesc &row : kThemeColors)
+    for(const ThemeColorDesc &row : themeColors())
         m_themeConf->setValue(row.key, (m_colorScheme.*row.scheme).name());
     m_themeConf->setValue("tid", m_colorScheme.tid);
     m_themeConf->endGroup();

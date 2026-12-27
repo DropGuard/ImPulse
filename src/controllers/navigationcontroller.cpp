@@ -11,6 +11,8 @@
  * materializes on first load, so the model arrives via attachModel.
  */
 
+#include "animation/animationtypes.h"
+#include <QElapsedTimer>
 #include "navigationcontroller.h"
 
 #include "appstate.h"
@@ -25,13 +27,15 @@
 #include <utility>
 
 #include "navigationtrace.h"
-#include "utils/diagnostics.h"
-#include "utils/directorytrace.h"
-#include "utils/folderend.h"
 #include "utils/schedlog.h"
 
 #include <QTimer>
 #include <QFileInfo>
+
+import impulse.diagnostics;
+import impulse.images;
+import impulse.listing;
+import impulse.runtime;
 
 // How long a file must hold the view before its full-res upgrade starts. The
 // dwell is the structural fix for flight-time upgrade zombies (see
@@ -151,8 +155,8 @@ void NavigationController::onPlaybackFinished() {
         return;
     // Keep a known single-frame animation visible until the slideshow tick.
     const auto img = m_model->cachedImage(m_state->currentFilePath);
-    const auto *animation = dynamic_cast<const ImageAnimated *>(img.get());
-    if(animation && animation->frameCount() == 1)
+    const auto animation = animationSourceOf(img.get());
+    if(animation && animation->frameCount == 1)
         return;
     nextImageSlideshow();
 }
@@ -970,8 +974,8 @@ void NavigationController::startSlideshowTimer() {
     if(!img || img->type() == STATIC) {
         armSlideshowTick();
     } else if(img->type() == ANIMATED) {
-        auto anim = dynamic_cast<ImageAnimated *>(img.get());
-        if(anim && anim->frameCount() == 1)
+        const auto anim = animationSourceOf(img.get());
+        if(anim && anim->frameCount == 1)
             armSlideshowTick();
     }
 }

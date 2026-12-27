@@ -9,6 +9,7 @@
 // by one suite stays in that suite.
 #pragma once
 
+#include <QImageReader>
 #include <QCoreApplication>
 #include <QDir>
 #include <QEventLoop>
@@ -32,9 +33,6 @@
 #include "components/actionmanager/actionmanager.h"
 #include "components/scriptmanager/scriptmanager.h"
 #include "settings.h"
-#include "sharedresources.h"
-#include "utils/fileoperations.h"
-#include "utils/inputmap.h"
 
 namespace coretest {
 
@@ -66,7 +64,6 @@ namespace coretest {
 class AppSingletons {
   public:
     AppSingletons() {
-        inputMap = InputMap::getInstance();
         if(!settings) {
             settings = Settings::getInstance();
             // Mirror main's startup-only Qt decoder configuration.
@@ -74,7 +71,6 @@ class AppSingletons {
         }
         scriptManager = ScriptManager::getInstance();
         actionManager = ActionManager::getInstance();
-        shrRes = SharedResources::getInstance();
     }
 
     // Deliberately not a destructor that nuls the globals: the suites are
@@ -262,17 +258,7 @@ inline Capability modeBits() {
 // on the SOURCE's filesystem (top-level .Trash-<uid>, freedesktop spec), so
 // whether the success path is runnable depends on the mount topology. The
 // probe file is consumed by the probe itself — a success trashes it.
-inline Capability trashOnThisMount(const QString &baseDir) {
-    const QString probeFile = baseDir + QStringLiteral("/trash-capability-probe.txt");
-    if(!QFile(probeFile).open(QIODevice::WriteOnly))
-        return {false, QStringLiteral("could not stage the trash probe file in ") + baseDir};
-    FileOpResult result = FileOpResult::OTHER_ERROR;
-    FileOperations::moveToTrash(probeFile, result);
-    if(result != FileOpResult::SUCCESS)
-        return {false, QStringLiteral("moveToTrash unavailable on this filesystem topology (no writable top-level "
-                                      "trash for the fixture mount)")};
-    return {true, QString()};
-}
+Capability trashOnThisMount(const QString &baseDir);
 
 // Skip reasons stated once: four symlink skips lived in two binaries, two of
 // them byte-identical, and the strings drifted the way duplicated strings

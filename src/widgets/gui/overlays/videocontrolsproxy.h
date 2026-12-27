@@ -3,14 +3,6 @@
 #include <QPointer>
 #include "gui/overlays/videocontrols.h"
 
-struct VideoControlsStateBuffer {
-    int duration = 0;
-    int position = 0;
-    bool paused = true;
-    bool videoMuted = true;
-    PlaybackMode mode = PLAYBACK_ANIMATION;
-};
-
 class VideoControlsProxyWrapper : public QObject {
     Q_OBJECT
   public:
@@ -38,5 +30,13 @@ class VideoControlsProxyWrapper : public QObject {
   private:
     FloatingWidgetContainer *m_container;
     QPointer<VideoControls> m_videoControls;
-    VideoControlsStateBuffer m_stateBuf;
+    struct State {
+        int duration = 0;
+        int position = 0;
+        bool paused = true;
+        bool videoMuted = true;
+        PlaybackMode mode = PLAYBACK_ANIMATION;
+    };
+
+    State m_stateBuf;
 };

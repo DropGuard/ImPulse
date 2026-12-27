@@ -1,17 +1,17 @@
 #pragma once
 
 #include <QString>
-#include <QDebug>
-#include <QPixmap>
+#include <QDateTime>
+#include <QImage>
 #include <memory>
-#include "utils/imagelib.h"
-#include "utils/stuff.h"
 #include "sourcecontainers/documentinfo.h"
 
 class Image {
   public:
-    Image(std::unique_ptr<DocumentInfo>);
+    explicit Image(DocumentInfo info);
     virtual ~Image() = 0;
+    Image(const Image &) = delete;
+    Image &operator=(const Image &) = delete;
     // two-tier decode: true when the decoded image is a scaled (screen-res)
     // tier-1 result that still needs a full-res upgrade
     virtual bool isScaledResult() const {
@@ -35,17 +35,13 @@ class Image {
     bool isEdited() const;
     qint64 fileSize() const;
     QDateTime lastModified() const;
-    QMap<QString, QString> getExifTags();
+    const QMap<QString, QString> &getExifTags() const;
     // Set once before the loader publishes the image. Cache hits retain the
     // original job identity, even if a later request uses the same pixels.
     quint64 decodeJobId = 0;
 
   protected:
-    virtual void load() = 0;
-    std::unique_ptr<DocumentInfo> m_docInfo;
-    // "load() has run", NOT "we got pixels": a file we try to open and fail to
-    // decode still counts as attempted. The honest name matters because getImage()
-    // is the only question that distinguishes the two, and Core::guiSetImage asks it.
-    bool m_loadAttempted, m_edited;
+    DocumentInfo m_docInfo;
+    bool m_edited = false;
     QString m_path;
 };

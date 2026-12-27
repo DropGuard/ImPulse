@@ -12,6 +12,7 @@
 // Navigation is triggered by emitting ActionManager::nextImage() — the very
 // signal a bound key produces.
 
+#include "utils/fileopresult.h"
 #include "gtest_qt.h"
 #include "directorymanager_test_peer.h"
 #include <QtTest/QSignalSpy>
@@ -24,7 +25,6 @@
 #include <QQueue>
 #include <QPointer>
 #include <memory>
-#include "utils/imagefactory.h"
 #include "gui/overlays/imageinfooverlayproxy.h"
 #include "gui/crop/cropcontroller.h"
 #include "gui/overlayhost.h"
@@ -54,15 +54,12 @@
 
 #include "core.h"
 #include "settings.h"
-#include "utils/fileoperations.h"
-#include "sharedresources.h"
 #include "components/actionmanager/actionmanager.h"
 #include "components/directorymanager/enginebridge.h"
 #include "components/scriptmanager/scriptmanager.h"
 #include "gui/dialogs/settingsdialog.h"
 #include "gui/contextmenu.h"
 #include "gui/windowshell.h"
-#include "themestore.h"
 #include "core_test_helpers.h"
 #include "testhelpers.h"
 #include "manual_scheduler.h"
@@ -89,6 +86,11 @@
 #include "gui/customwidgets/iconwidget.h"
 #include <QCheckBox>
 #include <QSettings>
+
+import impulse.files;
+import impulse.selection;
+import impulse.documents;
+import impulse.images;
 
 // The settings bus's pool wait, measured rather than asserted as a duration:
 // the job releases itself at a deadline, so the narrow (owner-scoped) wait
@@ -224,7 +226,7 @@ TEST_F(TestCoreNav, everyRegisteredActionIsConnectedByCore) {
     for(const QString &name : names) {
         EXPECT_TRUE(actionManager->isConnected(name))
             << qPrintable(QStringLiteral("registered action is never connected: ") + name +
-                          QStringLiteral(" (add the connectAction in Core, or remove the row from actions_table.h)"));
+                          QStringLiteral(" (add the connectAction in Core, or remove the row from actions_table.cpp)"));
     }
 }
 
@@ -482,15 +484,15 @@ TEST_F(TestCoreNav, showingAnImageReadsNoExifOnTheUiThread) {
     const QString b = QDir(dir).filePath("b.png");
     writeImage(a);
     writeImage(b);
-    const int before = DocumentInfo::guiThreadExifReads();
+    const int before = DocumentInput::guiThreadExifReads();
     Core core;
     ASSERT_TRUE(core.loadPath(a));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     ASSERT_TRUE(core.directoryModel()->isLoaded(a));
-    EXPECT_EQ(DocumentInfo::guiThreadExifReads(), before) << "the cold open read EXIF on the UI thread";
+    EXPECT_EQ(DocumentInput::guiThreadExifReads(), before) << "the cold open read EXIF on the UI thread";
     ASSERT_TRUE(core.loadPath(b));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && core.currentFilePath() == b, 10000);
-    EXPECT_EQ(DocumentInfo::guiThreadExifReads(), before) << "the next open read EXIF on the UI thread";
+    EXPECT_EQ(DocumentInput::guiThreadExifReads(), before) << "the next open read EXIF on the UI thread";
 }
 
 // WindowShell's fullscreen and windowed switches and its pre-show resize each
@@ -841,7 +843,7 @@ TEST_F(TestCoreNav, setWallpaperDispatchesTheSelectedStaticPathToTheInjectedSink
     ASSERT_TRUE(core.loadPath(img));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     ASSERT_NE(core.directoryModel()->cachedImage(img), nullptr);
-    ASSERT_EQ(core.selection().selectedPath(), img);
+    ASSERT_EQ(Selection::path(core.selection()), img);
 
     const int uiDecodes = UiDecodePermit::unpermittedDecodes();
     core.setWallpaper();
@@ -877,7 +879,7 @@ TEST_F(TestCoreNav, setWallpaperOnAnUndecodableFileIsASafeRefusal) {
     Core core(deps);
     ASSERT_TRUE(core.loadPath(broken));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
-    ASSERT_EQ(core.selection().selectedPath(), broken);
+    ASSERT_EQ(Selection::path(core.selection()), broken);
 
     const int uiDecodes = UiDecodePermit::unpermittedDecodes();
     const int messages = overlays.messageCalls;
@@ -1137,12 +1139,12 @@ TEST_F(TestCoreNav, gridActionsDriveTheGridThroughTheFullChain) {
     EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     core.enableFolderView();
     core.folderPresenter().selectAndFocus(0);
-    EXPECT_TRY_TRUE_TIMEOUT(core.selection().currentSelection().count() == 1, 10000)
+    EXPECT_TRY_TRUE_TIMEOUT(Selection::paths(core.selection()).count() == 1, 10000)
         << "precondition broken: the folder view holds no selection";
 
     EXPECT_TRUE(actionManager->invokeAction(QStringLiteral("gridSelectNext")));
-    EXPECT_EQ(core.selection().currentSelection().count(), 1);
-    EXPECT_EQ(core.selection().currentSelection().constFirst(), QDir(dir).filePath("b.png"));
+    EXPECT_EQ(Selection::paths(core.selection()).count(), 1);
+    EXPECT_EQ(Selection::paths(core.selection()).constFirst(), QDir(dir).filePath("b.png"));
 
     EXPECT_TRUE(actionManager->invokeAction(QStringLiteral("gridOpen")));
     EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), QDir(dir).filePath("b.png"), 10000);
@@ -1163,9 +1165,9 @@ TEST_F(TestCoreNav, leavingTheFolderViewOpensTheCurrentRowNotTheFirstSelected) {
     core.enableFolderView();
     // a and c selected; select() makes its last row current, so c
     core.mainWindow()->getFolderView()->select(QList<int>{0, 2});
-    ASSERT_TRY_TRUE_TIMEOUT(core.selection().currentSelection().count() == 2, 10000)
+    ASSERT_TRY_TRUE_TIMEOUT(Selection::paths(core.selection()).count() == 2, 10000)
         << "precondition broken: the folder view holds no two-file selection";
-    ASSERT_EQ(core.selection().selectedPath(), QDir(dir).filePath("c.png"));
+    ASSERT_EQ(Selection::path(core.selection()), QDir(dir).filePath("c.png"));
 
     EXPECT_TRUE(actionManager->invokeAction(QStringLiteral("toggleFolderView")));
     EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), QDir(dir).filePath("c.png"), 10000);
@@ -1243,7 +1245,7 @@ TEST_F(TestCoreNav, batchTrashReportsHowManyFailed) {
 
     core.enableFolderView();
     core.mainWindow()->getFolderView()->select(QList<int>{0, 1});
-    EXPECT_TRY_TRUE_TIMEOUT(core.selection().currentSelection().count() == 2, 10000)
+    EXPECT_TRY_TRUE_TIMEOUT(Selection::paths(core.selection()).count() == 2, 10000)
         << "precondition broken: the folder view holds no two-file selection";
 
     core.fileOps().moveToTrash();
@@ -1284,7 +1286,7 @@ TEST_F(TestCoreNav, batchTrashAllSuccessStillReportsTheCount) {
 
     core.enableFolderView();
     core.mainWindow()->getFolderView()->select(QList<int>{0, 1});
-    EXPECT_TRY_TRUE_TIMEOUT(core.selection().currentSelection().count() == 2, 10000)
+    EXPECT_TRY_TRUE_TIMEOUT(Selection::paths(core.selection()).count() == 2, 10000)
         << "precondition broken: the folder view holds no two-file selection";
 
     core.fileOps().moveToTrash();
@@ -1640,7 +1642,7 @@ TEST_F(TestCoreNav, navigationControllerConstructsAndWalksStandalone) {
     coretest::FakeOverlayHost overlays;
 
     // no dwell is driven here: the production scheduler, as Core hands it
-    NavigationController nav(&state, &host, &view, &overlays, thumbPresenter, folderPresenter, QtScheduler::instance());
+    NavigationController nav(&state, &host, &view, &overlays, thumbPresenter, folderPresenter, Scheduler::instance());
     DirectoryModel model(pool, bridge);
     nav.attachModel(&model);
 
@@ -1712,7 +1714,7 @@ TEST_F(TestCoreNav, destroyingTheControllerDuringSiblingDispatchRetiresItsCallba
     coretest::RecordingView view;
     coretest::FakeOverlayHost overlays;
     auto nav = std::make_unique<NavigationController>(&state, &host, &view, &overlays, thumbPresenter, folderPresenter,
-                                                      QtScheduler::instance());
+                                                      Scheduler::instance());
     DirectoryModel model(pool, bridge);
     nav->attachModel(&model);
     const QString firstAlpha = QDir(m_alpha).filePath("a.png");
@@ -1760,7 +1762,7 @@ TEST_F(TestCoreNav, destroyingTheControllerDuringARowStepRetiresTheCommandLoop) 
     coretest::RecordingView view;
     coretest::FakeOverlayHost overlays;
     auto nav = std::make_unique<NavigationController>(&state, &host, &view, &overlays, thumbPresenter, folderPresenter,
-                                                      QtScheduler::instance());
+                                                      Scheduler::instance());
     DirectoryModel model(pool, bridge);
     nav->attachModel(&model);
     const QString first = QDir(m_alpha).filePath("a.png");
@@ -1922,7 +1924,7 @@ TEST_F(TestCoreNav, destroyingTheControllerDuringADirectoryLandingRetiresItsQueu
     coretest::RecordingView view;
     coretest::FakeOverlayHost overlays;
     auto nav = std::make_unique<NavigationController>(&state, &host, &view, &overlays, thumbPresenter, folderPresenter,
-                                                      QtScheduler::instance());
+                                                      Scheduler::instance());
     DirectoryModel model(pool, bridge);
     nav->attachModel(&model);
     const QString firstAlpha = QDir(m_alpha).filePath("a.png");
@@ -1959,7 +1961,7 @@ TEST_F(TestCoreNav, anExplicitOpenFromARefusedLandingKeepsItsOwnQueuedStep) {
     RecordingNavHost host;
     coretest::RecordingView view;
     coretest::FakeOverlayHost overlays;
-    NavigationController nav(&state, &host, &view, &overlays, thumbPresenter, folderPresenter, QtScheduler::instance());
+    NavigationController nav(&state, &host, &view, &overlays, thumbPresenter, folderPresenter, Scheduler::instance());
     DirectoryModel model(pool, bridge);
     nav.attachModel(&model);
     const QString refusedDir = uniqueDir("refusedlanding");

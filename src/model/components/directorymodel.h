@@ -13,10 +13,9 @@
 #include "directorymanager/directorymanager.h"
 #include "documentinput.h"
 #include "documentoperations.h"
-#include "savejob.h"
 #include "scaler/scaler.h"
 #include "loader/loader.h"
-#include "utils/fileoperations.h"
+#include "utils/fileopresult.h"
 
 class ImageStatic;
 

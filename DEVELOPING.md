@@ -9,7 +9,8 @@ Distro packages named `qimgv` install upstream, not this fork.
 
 ## Requirements and platforms
 
-Requirements: CMake ≥ 4.2, Ninja, a C++20 compiler, Qt ≥ 6.9, Python and Rust
+Requirements: CMake ≥ 4.2, Ninja ≥ 1.11, Clang ≥ 16 with matching
+`clang-scan-deps` for C++20 named modules, Qt ≥ 6.9, Python and Rust
 with rustfmt and Clippy. [Corrosion](https://github.com/corrosion-rs/corrosion)
 is fetched by CMake and runs Cargo inside the build. Native dependencies are
 exiv2, libmpv and GoogleTest/GoogleMock. Analysis also uses clang-tidy,
@@ -49,7 +50,8 @@ CI records package versions, compiler/resource paths and the ASan runtime hash
 with `record-linux-toolchain.sh`. Linux and MSYS2 Windows each use their native
 package ecosystem; they do not need the same Clang patch version. Another local
 compiler can be selected in ignored `CMakeUserPresets.json` or on the CMake
-command line. Coverage and AppImage retain their explicit GCC toolchains.
+command line. The shared Linux presets use Clang 21 with libstdc++ and the
+matching `clang-scan-deps` included in Ubuntu's `clang-21` package.
 The optional `install-llvm-release.sh` remains available for verified upstream
 release experiments; normal builds and CI do not download that full archive.
 
@@ -66,7 +68,8 @@ packages, including Qt, exiv2, libmpv and analysis tools, must come from
 CLANG64: mixing UCRT64, MINGW64 or MSVC libraries breaks the runtime ABI.
 The package list is maintained in [windows-ci.yml](.github/workflows/windows-ci.yml).
 Keep Clang and compiler-rt at the same upstream version in that repository;
-Windows CI records package, compiler and runtime evidence.
+Windows CI records package, compiler and runtime evidence. Check that
+`/clang64/bin/clang-scan-deps --version` matches the CLANG64 compiler.
 
 Rust uses `x86_64-pc-windows-gnullvm`, selected by `windows-clang64`.
 With rustup, point `-DRust_COMPILER=…/rustc.exe -DRust_CARGO=…/cargo.exe` at the
@@ -144,10 +147,10 @@ once at startup; the process sink remains alive for late destructor messages.
 CMake fetches SHA256-pinned spdlog with bundled fmt, header-only and private to the
 model; its MIT notices are installed with the application (no extra runtime DLL).
 
-At startup the composition root calls `Observability::install` (`src/app/
+At startup the composition root calls `Observability::installLogging` (`src/app/
 observability.cpp`), which installs `FileLog`, registers `FileLog::rustSink()`
-with the engine before the first engine starts, and then starts the diagnostics
-session. Rust workers pass borrowed UTF-8 module names and messages to the same
+with the engine before the first engine starts. The stack-owned `Diagnostics::Session`
+in `main` starts next and is destroyed after Core. Rust workers pass borrowed UTF-8 module names and messages to the same
 synchronous sink. The callback runs on the reporting thread, so release
 engine state locks before logging. Rust records carry their original targets
 such as `[qimgv_engine::scan]`. Text logs can contain full paths.
@@ -252,6 +255,80 @@ ORDER BY ts
 
 ## Architecture contracts
 
+**Named modules follow the static library graph.** Consumers import the
+contract they use. Implementation units share private declarations within the
+module. For example, only the input implementations see the modifier vocabulary
+and only the log implementations can install the platform crash marker.
+
+| Library | Module | Contract |
+| --- | --- | --- |
+| qimgv_base | `impulse.input` | Key and wheel events, binding tokens and sequences |
+| qimgv_base | `impulse.runtime` | Version, build options, startup clock, thread contracts, flags and timing |
+| qimgv_base | `impulse.theme` | Palette presets and persisted color roles |
+| qimgv_base | `impulse.preferences` | Scalar settings, defaults, conversion, shortcut deltas and script JSON |
+| qimgv_engine_adapters | `impulse.fileprimitives` | Synchronous Rust file transactions and timestamp restoration |
+| qimgv_engine_adapters | `impulse.media` | Captured-byte probes, resampling and PNG text |
+| qimgv_image_backend | `impulse.diagnostics` | Recording session, metrics, events and watches |
+| qimgv_image_backend | `impulse.pngoutput` (private) | PNG encoding, recovery descriptions and exclusive publication |
+| qimgv_model | `impulse.actions` | Registry, defaults, assignment, scope precedence and inspection keys |
+| qimgv_model | `impulse.commands` | Command parsing, file substitution and desktop wallpaper dispatch |
+| qimgv_model | `impulse.files` | Shared reads, transactions, output and path identity |
+| qimgv_model | `impulse.documents` | Capture, classification, EXIF, digest, disk observations and mirror checks |
+| qimgv_model | `impulse.images` | Still and animated decode, playback sources and UI decode permit |
+| qimgv_model | `impulse.pixels` | Pixel transforms, display conversion, resampling and recoloring |
+| qimgv_model | `impulse.playback` (private) | Serial animation job, frame mailbox, output budget and notification |
+| qimgv_model | `impulse.listing` | Row indexing, snapshot and view differences, folder boundaries |
+| qimgv_model | `impulse.logging` | Session log, rotation and engine log sink |
+| qimgv_model | `impulse.thumbnails` | Shared cache, cleanup, extraction and presentation |
+| qimgv_controllers | `impulse.selection` | Selected paths and clipboard source filtering |
+| qimgv_widgets | `impulse.painting` | Icon loading, placement, thumbnail layout and display allocation estimates |
+| qimgv_widgets | `impulse.titles` | Window title and information bar formatting from CurrentInfo |
+
+The image and thumbnail modules keep the concrete playback types, decode
+entry points and bucket table private. The signal payloads `Image` and
+`ImageStatic` retain global type identity for Qt and the draft store. The
+controller selection context borrows Core's state and attached presenter.
+Settings owns QSettings and thread checks. The preference codec applies legacy
+action removals before token deltas and calls the model's validation callback.
+The registry owns binding precedence. The dialog edits a Keymap copy, and
+ActionManager publishes it to the live shortcut projection. External commands
+are split before path substitution and launched by their original QObject host.
+
+Window and viewer hosts own unparented lazy proxies with `std::unique_ptr`.
+The widget tree owns the overlays, which their proxies observe through QPointer.
+Thumbnail delegates retain tinted pixmaps per theme and device ratio. The two
+source icons use the first device ratio and are released by a QApplication
+post routine before the platform integration shuts down.
+
+The image factory imports the document capture contract, which uses the file
+module. Include the value headers needed by the caller, e.g. `utils/fileopresult.h`
+for a concrete file result and `sourcecontainers/documentsource.h` for a captured source.
+QObject headers and by-value model members share those types with the global
+module. Keep Qt definitions out of the BMI where a forward declaration suffices.
+`BOUNDARY_COMPILE` checks public and private name lookup with a widget's module
+map. `LAYER_COMPILE` checks the compiler's dependency records against the same
+layer table as the include roots. An interface may only import layers visible
+to all its clients, since P1689 does not distinguish re-exports. Implementation
+units may use their target's private dependencies.
+
+Place traditional includes before imports in consumers, for example
+`#include <QString>` followed by `import impulse.input;` to call `canonicalToken()`.
+In module units put Qt and library headers in the global module fragment after
+`module;`. Keep MOC-facing types (including the action enums), platform macros,
+the engine C ABI and plugin interfaces in headers. Linux uses libstdc++ and
+CLANG64 uses libc++. Both builds use C++20.
+
+Register cross-target `*_module.cpp` interfaces as a public `FILE_SET CXX_MODULES`.
+Use a separately named `PRIVATE FILE_SET ... TYPE CXX_MODULES` for a contract
+used only by its own library. Keep global forward declarations in included
+headers. The global module fragment accepts preprocessing directives only. The
+`.cpp` extension keeps them in the format, architecture, changed-source and
+Cppcheck scans. Add each implementation unit and direct importer to the
+`CXX_SCAN_FOR_MODULES` source list in its CMake directory. Ninja builds the
+binary module interfaces (BMIs) before their consumers. Standalone analysis
+uses the same dependency graph to refresh module maps and BMIs after interface
+changes. Use a separate tree per toolchain.
+
 **The Rust engine is the listing's only writer.** It owns directory membership,
 metadata, order and file-header sniffing. The C++ mirror pulls versioned snapshots
 through `DirectoryManager`; row IDs, rather than paths or positions, bind UI state.
@@ -264,7 +341,7 @@ doctests reject both direct lock access and mutation through the read-only borro
 single-threaded access before an application exists; display-policy capture
 requires a live GUI application. Model service mutation and result delivery
 require the receiving QObject's owner thread, including without an application.
-`threadcontracts.h` provides always-on fail-fast checks for these programming
+`ThreadContract` in `impulse.runtime` provides always-on fail-fast checks for these programming
 errors; expected operation failures remain return values. Workers and the serial
 lane execute captured requests, not GUI state. A serial lane is not a GUI thread
 contract. `STARTUP_THREAD_CONTRACT` and `boundary_tests` exercise these boundaries.
@@ -279,11 +356,21 @@ borrowed-resource jobs before QObject teardown cancels late deliveries.
 jobs receive immutable pixels rather than a mutable/lazy Image model object.
 See `WorkerPool`, `Core` and `AnimationSession`.
 
+AnimationSession cancels and drains the previous generation before submitting
+the new job. Only the playback implementations include the mailbox layout.
+Seek invalidates obsolete decoder results by revision. Stop clears the receiver
+under the mailbox lock, then releases queued pixels and wakes waiters outside
+that lock. A queued notification references the state weakly. The last delivery
+guard releases the decoder to prefetch, and display pixels die before their
+budget lease. Add new worker implementations and interfaces to the R22 inventory
+when moving code out of a job.
+
 **Workers consume captured values.** GUI settings and display state are captured
 at dispatch and carried in requests; decode workers do not query GUI state.
-`DocumentInfo` probes and decodes the same full image capture; it first reads a
-bounded prefix for MIME/video classification. The Rust FFI exposes byte-based
-format, dimensions, animation and raw EXIF-orientation probes. `DocumentInfo`
+`DocumentInput::capture` checks a bounded prefix for MIME/video classification.
+`DocumentInput::inspect` and the decoder share the captured bytes. The resulting
+`DocumentInfo` carries file identity, format and metadata with the image. The Rust FFI exposes byte-based
+format, dimensions, animation and raw EXIF-orientation probes. The classifier
 uses Rust's shared animation checks where MIME admission agrees; Qt retains
 MIME/format selection, orientation transforms and codec-specific APNG/JXL
 decisions. `main` sets Qt's process-global image allocation limit before
@@ -300,7 +387,8 @@ sharing those types does not authorize business code to bypass the adapter.
 Rust does not depend on Qt. See `file_ops.rs`, `png_text.rs` and
 those adapters.
 
-**The scaler submits one frame at a time to the worker pool.** `ImageLib`
+**The scaler submits one frame at a time to the worker pool.** Its runnable
+imports only the pixel contract for image operations. `ImageLib`
 lends packed RGB32 or premultiplied ARGB32 buffers to Rust once per operation.
 `fast_image_resize` uses Lanczos3 for reduction and Catmull-Rom for enlargement.
 Qt handles pixel art, fast scaling, high bit depths and interactive previews.
@@ -319,7 +407,7 @@ Layer include/whole-archive checks and the architecture vocabulary rule prevent
 business code from bypassing the adapter.
 
 **`qimgv_engine_seam` is the no-exception file/PNG protocol boundary.** This
-production target uses PRIVATE `-fno-exceptions` on GCC/Clang (including Windows
+production target uses PRIVATE `-fno-exceptions` on Clang (including Windows
 CLANG64). It dispatches synchronous Rust operations, validates borrowed callback
 spans and exactly-one file-result delivery, and preserves ABI status, native
 errors and payloads. Its public API contains trivial borrowed views, typed
@@ -355,6 +443,13 @@ Qt Core/Gui and its own project include root. `LAYER_ROOTS` constrains project
 headers and `LAYER_COMPILE` rejects Settings, load-policy capture and Widgets
 headers there. Qt Gui remains necessary for `QImage`. See `src/CMakeLists.txt`
 and `src/tests/layer_roots.py` / `layer_compile.py`.
+
+PngOutput creates an ImageArtifact before releasing temporary-file cleanup to
+the receipt. The final consumer removes a temporary PNG. Permanent exports stage
+beside the destination, clear Description and publish by exclusive rename.
+EditDraftPersistence encodes recovery metadata outside the publication lock,
+then commits with QSaveFile under that lock. Readers close shared snapshots
+before decoding them.
 
 **Edits persist as drafts until saved or discarded.** Drafts bind to engine row
 IDs; save detects an observed source digest change and commits through
@@ -425,7 +520,7 @@ python3 scripts/checks.py feedback dev-linux
 ```
 
 On Windows use `python3 scripts/checks.py feedback dev-windows-clang64`.
-Feedback builds the application, enabled player and C++ test binaries. It
+Feedback builds the application, enabled player, C++ suites, startup probe and benchmark executable. It
 analyzes sources as Ninja recompiles them and runs no test cases.
 
 - After editing a **product or test `.cpp`**, run the affected `check-<suite>`
@@ -449,11 +544,20 @@ Clazy, configured clang-tidy checks and Cppcheck. Baseline mismatches, tool
 failures, malformed output and incomplete coverage fail the gate. The build
 enforces compiler warnings as errors independently of the analysis baseline.
 
-To run the same analysis on a locally built tree, use
+After configuring the preset, run the full analysis with either command
 
 ```bash
+cmake --build build/linux --target analysis-full --parallel 4
 python3 scripts/analysis_full.py build/linux
 ```
+
+Both entries use `analysis-inputs`. Ninja refreshes the compilation database,
+module scans, maps, BMIs and Qt generated files through their normal producers.
+A cold build can compile the application and test objects and link runtime
+dependencies. Preparation skips suite links, test discovery and test execution.
+An unchanged build reuses the objects. Every full request runs the analyzers
+again with caches bypassed. Use the regular preset for standalone analysis,
+since the dev presets also run inline checks on every recompiled object.
 
 `review` is a local shortcut. It does not certify the full bugprone profile.
 Missing or incompatible Clazy clang-tidy modules use the complete standalone
@@ -470,7 +574,12 @@ For a selected source and all its configurations, use the explicit local mode:
 
 ```bash
 python3 scripts/lint.py build/linux --profile full --show-sites --files src/model/components/savejob.cpp
+python3 scripts/lint.py build/linux --changed
 ```
+
+The driver refreshes the Ninja manifest before selecting sources and requests
+the matching object files with their transitive build dependencies. A build
+failure stops analysis and propagates to the caller.
 
 `--files` and `--changed` are local feedback only and cannot be combined with
 `--gate` or each other. `--changed` selects compilation-database sources changed
@@ -490,7 +599,9 @@ ctest --test-dir build/linux -R '^LINT$' -V
 ```
 
 The `analysis-full` build target and CTest `LINT` use the same fixed
-`analysis_full.py` entry. `LINT_TESTS=ON` rejects a review profile.
+`analysis_full.py` entry. Direct CTest runs prepare inputs automatically.
+When invoked through `check` or `analysis-full`, the enclosing build already
+provides the inputs. `LINT_TESTS=ON` rejects a review profile.
 CI requirements for merging still need GitHub required checks/rulesets; repository
 contracts do not configure remote branch protection.
 
@@ -503,10 +614,16 @@ entry groups invocation reports under `build/check-reports/incremental/` and wri
 its scope/budget/stage report to `build/check-reports/feedback-<preset>.json`;
 functional checks use `check-<preset>.json`. Counts for feedback describe invoked
 native edges, including a valid no-op build, and never certify whole-tree coverage.
-Running/failed/interrupted reports replace old success; a hard kill can leave
-`running`, which is incomplete. No process-tree peak memory is claimed.
+Before shared producers run, Ninja moves an existing successful full report to
+`analysis/previous-full.json` so a failed compile cannot leave a current pass.
+This also applies to ordinary builds that visit those producers, even when
+all objects are current. A hard kill can leave a `running` report, which is
+incomplete. No process-tree peak memory is claimed.
 Use the functional check for Rust/FFI contracts. Ninja relies on timestamps, so
 touch and rebuild sources restored with old modification times.
+If a generated Qt include was manually deleted while its autogen timestamp
+survived, remove the affected `<target>_autogen/timestamp` and rerun the same
+analysis command to let CMake recreate the missing include.
 
 Keep the process alive until CTest exits and inspect `Testing/Temporary/LastTest.log`
 when diagnosing a failure.
@@ -519,7 +636,7 @@ The Clang capability pilot covers the pool registry, retirement and observation
 counts through `PoolMutex`/`PoolLock`; condition-variable waits release and
 reacquire the same underlying mutex. Only the WorkerPool source enables
 `-Wthread-safety`, initially without promoting it to a global error. The contract
-probes use `-Werror=thread-safety`; GCC builds still exercise runtime behavior.
+probes use `-Werror=thread-safety`.
 This does not prove QObject affinity, Rust single-writer ownership or deadlock
 freedom. The same check compiles the real WorkerPool source with
 `-Werror=thread-safety`, in addition to its negative probes.
@@ -575,7 +692,7 @@ ctest --test-dir build/windows-asan --output-on-failure --no-tests=error \
   -L '^suite_(engine_contract_tests|boundary_tests|fileops_service_tests|core_fileops_tests)$'
 ```
 
-### Fuzzing, coverage and scheduled reports
+### Fuzzing and Rust coverage
 
 Install the pinned fuzz tool and the nightly toolchain with `rust-src`; the C++
 targets use the `fuzz` preset (Clang, ASan+UBSan, libFuzzer):
@@ -602,14 +719,12 @@ rustup component add llvm-tools
 python3 scripts/coverage.py
 ```
 
-`scripts/coverage.py` builds every C++ suite with the shared GCC `coverage`
-preset, runs the CTest suite labels, and reports line coverage for logic and GUI
-layers. It then instruments the Rust workspace tests with
-`-Cinstrument-coverage`, merges the profile with the toolchain's `llvm-profdata`
-and exports the summary with `llvm-cov`. Reports are written to
-`build/coverage/coverage-summary.json`; `--cpp-only` and `--rust-only` limit the
-work. The scheduled CI `coverage` and `fuzz` jobs publish the reports and run
-short bounded fuzz sessions.
+`scripts/coverage.py` instruments the Rust workspace tests with
+`-Cinstrument-coverage`, merges profiles with the Rust toolchain's `llvm-profdata`
+and exports the summary with `llvm-cov`. Scheduled and manual CI runs publish
+`build/coverage/coverage-summary.json` as `rust-coverage-report` from the
+`rust-coverage` job. The report covers Rust only. The separate `fuzz` job
+runs short bounded fuzz sessions.
 
 ## Performance and desktop validation
 
@@ -635,7 +750,9 @@ platform, source/package identity and each untested capability before release.
 
 The `appimage` job in [ci.yml](.github/workflows/ci.yml) bundles the engine,
 exiv2, libmpv and standalone mpv for thumbnails, with translations beside the
-executable. The workflow owns its container, Qt version and triggers. It runs
+executable. It builds inside Ubuntu 22.04 with LLVM's Jammy Clang 21 and
+scanner, the distro's GCC 12 libstdc++ headers and runtime, and CMake and Ninja
+from the Qt installer virtual environment. The workflow runs
 `python3 scripts/check_debug_symbols.py AppDir/usr/bin/impulse` after deployment
 so a stripped release binary fails unless a matching separate debug file is
 supplied; core-dump stacks stay readable.

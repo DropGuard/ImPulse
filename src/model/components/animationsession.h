@@ -5,6 +5,22 @@
 #include <memory>
 #include <optional>
 
+struct AnimationBufferStats {
+    qsizetype inputBytes = 0;
+    qsizetype firstFrameBytes = 0;
+    qsizetype queuedBytes = 0;
+    qsizetype reservedBytes = 0;
+    // Retained output pixels, including consumer-held images and displays.
+    // queuedBytes and displayBytes are subsets of liveBytes.
+    qsizetype liveBytes = 0;
+    qsizetype displayBytes = 0;
+    qsizetype byteLimit = 0;
+    bool waitingForCapacity = false;
+    int queuedFrames = 0;
+    quint64 notifications = 0;
+    bool decoding = false;
+};
+
 class WorkerPool;
 struct AnimationPlaybackState;
 
@@ -13,21 +29,7 @@ struct AnimationPlaybackState;
 class AnimationSession final : public QObject {
     Q_OBJECT
   public:
-    struct BufferStats {
-        qsizetype inputBytes = 0;
-        qsizetype firstFrameBytes = 0;
-        qsizetype queuedBytes = 0;
-        qsizetype reservedBytes = 0;
-        // Retained output pixels, including consumer-held images and displays.
-        // queuedBytes and displayBytes are subsets of liveBytes.
-        qsizetype liveBytes = 0;
-        qsizetype displayBytes = 0;
-        qsizetype byteLimit = 0;
-        bool waitingForCapacity = false;
-        int queuedFrames = 0;
-        quint64 notifications = 0;
-        bool decoding = false;
-    };
+    using BufferStats = AnimationBufferStats;
 
     explicit AnimationSession(WorkerPool &pool, std::shared_ptr<const AnimationSource> source,
                               qsizetype byteLimit = 64 * 1024 * 1024);

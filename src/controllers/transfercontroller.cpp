@@ -17,14 +17,12 @@
 #include "utils/pngoutput.h"
 #include <utility>
 
-#include "selectionquery.h"
 #include "navigationcontroller.h"
 #include "fileopscontroller.h"
 #include "components/directorymodel.h"
 #include "gui/ioverlayhost.h"
 #include "gui/dialoghost.h"
 #include "settings.h"
-#include "utils/fileoperations.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -34,6 +32,9 @@
 #include <QMimeData>
 #include <QPointer>
 #include <QUrl>
+
+import impulse.files;
+import impulse.selection;
 
 namespace {
 class ImageMimeData final : public QMimeData {
@@ -59,7 +60,7 @@ QMimeData *mimeDataForPixels(QString path, DocumentType type, const std::shared_
 }
 } // namespace
 
-TransferController::TransferController(const SelectionQuery &selection, NavigationController &nav,
+TransferController::TransferController(const SelectionContext &selection, NavigationController &nav,
                                        FileOpsController &fileOps, DialogHost *dialogs, IOverlayHost *overlays,
                                        QObject *parent)
     : QObject(parent), m_selection(selection), m_nav(nav), m_fileOps(fileOps), m_dialogs(dialogs),
@@ -92,7 +93,7 @@ void TransferController::copyFileClipboard() {
     if(m_model->listing().isEmpty())
         return;
     m_model->documents().requestFullPixels(
-        m_selection.selectedPath(), this, [this, ticket](const DocumentOperations::PixelResult &result) {
+        Selection::path(m_selection), this, [this, ticket](const DocumentOperations::PixelResult &result) {
             if(ticket != m_copyTicket || result.state == FullPixelsJob::State::Cancelled)
                 return;
             if(result.state != FullPixelsJob::State::Ready) {
@@ -131,7 +132,7 @@ void TransferController::copyPathClipboard() {
         return;
     const quint64 ticket = m_copyTicket;
     const QPointer<TransferController> guard(this);
-    QApplication::clipboard()->setText(m_selection.selectedPath());
+    QApplication::clipboard()->setText(Selection::path(m_selection));
     if(guard && ticket == guard->m_copyTicket)
         guard->m_overlays->showMessage(tr("Path copied"));
 }
@@ -159,17 +160,7 @@ void TransferController::pasteFilesToCurrentDirectory() {
     const QMimeData *mimeData = QApplication::clipboard()->mimeData();
     if(!mimeData || !mimeData->hasUrls())
         return;
-    QList<QString> paths;
-    const QDir dest(destDir);
-    const QList<QUrl> urls = mimeData->urls(); // a temp QList in the range-for detaches per iteration
-    for(const QUrl &url : urls) {
-        const QString path = url.toLocalFile();
-        if(path.isEmpty())
-            continue; // remote: not this application's kind of file
-        if(QFileInfo(path).absolutePath() == dest.absolutePath())
-            continue; // already here
-        paths << path;
-    }
+    const auto paths = Selection::pasteSources(mimeData->urls(), destDir);
     if(paths.isEmpty())
         return;
     m_fileOps.interactiveCopy(paths, destDir);
@@ -230,7 +221,7 @@ void TransferController::onDropIn(const QMimeData *mimeData, QObject *source) {
 // drag'n'drop
 // drag image out of the program
 void TransferController::onDraggedOut() {
-    onDraggedOut(m_selection.currentSelection());
+    onDraggedOut(Selection::paths(m_selection));
 }
 
 QMimeData *TransferController::mimeDataForPaths(const QList<QString> &paths) {

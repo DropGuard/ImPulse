@@ -1,34 +1,19 @@
 #include "animationsession.h"
-#include "animationjob.h"
-#include "animationruntime.h"
 #include "components/workerpool/workerpool.h"
-
-#include <atomic>
 #include <utility>
 
-namespace {
-std::atomic<quint64> nextGeneration{0};
-} // namespace
+import impulse.playback;
 
 AnimationSession::AnimationSession(WorkerPool &pool, std::shared_ptr<const AnimationSource> source, qsizetype byteLimit)
-    : m_state(std::make_shared<AnimationPlaybackState>()), m_source(std::move(source)) {
+    : m_source(std::move(source)) {
     // One visible playback owns the serial lane. Unstarted superseded sessions
     // are returned before submitting the replacement, keeping the queue bounded.
     pool.cancel(PoolOwner::Animation);
     const auto abandoned = pool.drain(PoolOwner::Animation);
     Q_UNUSED(abandoned);
-    m_state->budget = std::make_shared<AnimationOutputBudget>(byteLimit);
-    m_state->source = m_source;
-    m_state->receiver = this;
-    m_state->generation = ++nextGeneration;
-    m_state->ended = m_source && m_source->frameCount == 1;
-    if(!m_source || !m_source->firstFrame || m_source->firstFrame->isNull()) {
-        m_state->error = QStringLiteral("Animation source has no first frame");
-        m_state->stopped = true;
-        m_state->budget->stopped.store(true, std::memory_order_release);
-        return;
-    }
-    pool.submitSerial(PoolOwner::Animation, std::make_unique<AnimationJob>(m_state));
+    m_state = Playback::create(*this, m_source, byteLimit);
+    if(auto job = Playback::makeJob(m_state))
+        pool.submitSerial(PoolOwner::Animation, std::move(job));
 }
 
 AnimationSession::~AnimationSession() {
@@ -40,12 +25,11 @@ const std::shared_ptr<const AnimationSource> &AnimationSession::source() const {
 }
 
 quint64 AnimationSession::generation() const {
-    return m_state->generation;
+    return Playback::generation(m_state);
 }
 
 quint64 AnimationSession::revision() const {
-    std::lock_guard<std::mutex> lock(m_state->mutex);
-    return m_state->revision;
+    return Playback::revision(m_state);
 }
 
 int AnimationSession::frameCount() const {
@@ -53,89 +37,33 @@ int AnimationSession::frameCount() const {
 }
 
 void AnimationSession::requestNext() {
-    {
-        std::lock_guard<std::mutex> lock(m_state->mutex);
-        if(m_state->stopped)
-            return;
-        m_state->demand = true;
-    }
-    m_state->changed.notify_one();
+    Playback::requestNext(m_state);
 }
 
 bool AnimationSession::seek(int index) {
-    std::optional<AnimationFrame> discardedFrame;
-    {
-        std::lock_guard<std::mutex> lock(m_state->mutex);
-        if(m_state->stopped || index < 0 || (frameCount() > 0 && index >= frameCount()))
-            return false;
-        ++m_state->revision;
-        m_state->budget->revision.store(m_state->revision, std::memory_order_release);
-        m_state->seekIndex = index;
-        discardedFrame.swap(m_state->frame);
-        m_state->ended = false;
-        m_state->error.clear();
-        m_state->demand = false;
-    }
-    discardedFrame.reset();
-    notifyBudget(m_state->budget);
-    m_state->changed.notify_one();
-    return true;
+    return Playback::seek(m_state, index, frameCount());
 }
 
 std::optional<AnimationFrame> AnimationSession::takeFrame(std::shared_ptr<void> *deliveryGuard) {
-    // Releasing a previous delivery may lock this state, so do it before locking.
-    if(deliveryGuard)
-        deliveryGuard->reset();
-    std::optional<AnimationFrame> frame;
-    {
-        std::lock_guard<std::mutex> lock(m_state->mutex);
-        if(m_state->stopped || !m_state->frame)
-            return std::nullopt;
-        if(deliveryGuard) {
-            *deliveryGuard = std::make_shared<FrameDeliveryGuard>(m_state);
-            ++m_state->deliveryHolds;
-        }
-        frame = std::move(m_state->frame);
-        m_state->frame.reset();
-    }
-    // Taking a frame creates no demand. Pending work resumes after display
-    // admission when a delivery guard was requested, or immediately otherwise.
-    m_state->changed.notify_one();
-    return frame;
+    return Playback::takeFrame(m_state, deliveryGuard);
 }
 
 std::shared_ptr<void> AnimationSession::reserveDisplay(qsizetype bytes) {
-    return reserveDisplayOutput(m_state->budget, bytes);
+    return Playback::reserveDisplay(m_state, bytes);
 }
 
 bool AnimationSession::atEnd() const {
-    std::lock_guard<std::mutex> lock(m_state->mutex);
-    return m_state->ended;
+    return Playback::atEnd(m_state);
 }
 
 QString AnimationSession::error() const {
-    std::lock_guard<std::mutex> lock(m_state->mutex);
-    return m_state->error;
+    return Playback::error(m_state);
 }
 
 AnimationSession::BufferStats AnimationSession::bufferStats() const {
-    std::lock_guard<std::mutex> stateLock(m_state->mutex);
-    std::lock_guard<std::mutex> budgetLock(m_state->budget->mutex);
-    BufferStats stats;
-    stats.inputBytes = m_source ? m_source->bytes.size() : 0;
-    stats.firstFrameBytes = m_source && m_source->firstFrame ? m_source->firstFrame->sizeInBytes() : 0;
-    stats.queuedBytes = m_state->frame && m_state->frame->image ? m_state->frame->image->sizeInBytes() : 0;
-    stats.reservedBytes = m_state->budget->reservedBytes;
-    stats.liveBytes = m_state->budget->liveBytes;
-    stats.displayBytes = m_state->budget->displayBytes;
-    stats.byteLimit = m_state->budget->byteLimit;
-    stats.waitingForCapacity = m_state->budget->waitingForCapacity;
-    stats.queuedFrames = m_state->frame ? 1 : 0;
-    stats.notifications = m_state->notifications;
-    stats.decoding = m_state->decoding;
-    return stats;
+    return Playback::bufferStats(m_state, m_source);
 }
 
 void AnimationSession::stop() {
-    m_state->stop();
+    Playback::stop(m_state);
 }

@@ -1,18 +1,13 @@
 #pragma once
 
 #include <QtPlugin>
+#include "directoryviewrow.h"
 #include <QList>
 #include <QString>
 #include <memory>
 
 class Thumbnail;
 class QMimeData;
-
-struct DirectoryViewRow {
-    int previousIndex = -1;
-    QString newName = {};
-    bool contentChanged = false;
-};
 
 class IDirectoryView {
   public:

@@ -81,15 +81,23 @@ qt_add_lrelease(qimgv
 
 add_library(qimgv_base STATIC
     base/appversion.cpp
+    base/colorscheme.cpp
+    base/preferencecodec.cpp
+    base/preferences.cpp
     base/settings.cpp
     base/settings_serialization.cpp
     base/settings_theme.cpp
-    base/sharedresources.cpp
+    base/runtime.cpp
     base/shortcutbuilder.cpp
+    base/shortcuttokens.cpp
     base/themestore.cpp
     base/utils/inputmap.cpp
-    base/utils/script.cpp
 )
+target_sources(qimgv_base PUBLIC FILE_SET CXX_MODULES FILES
+    base/input_module.cpp
+    base/preferences_module.cpp
+    base/runtime_module.cpp
+    base/theme_module.cpp)
 target_include_directories(qimgv_base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/base)
 # Qt usage requirements remain on the base; third-party codecs are private
 # dependencies of qimgv_codec_adapter.
@@ -130,11 +138,7 @@ target_include_directories(qimgv_engine_seam
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/engine_seam_api ${CMAKE_CURRENT_SOURCE_DIR}/engine_seam_api/types
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/engine_seam ${CMAKE_CURRENT_SOURCE_DIR}/../engine/qimgv-engine-ffi/include)
 target_link_libraries(qimgv_engine_seam PRIVATE qimgv_engine_ffi qimgv_sanitizers)
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(qimgv_engine_seam PRIVATE -fno-exceptions)
-else()
-    message(FATAL_ERROR "engine_seam requires the supported GCC/Clang toolchain")
-endif()
+target_compile_options(qimgv_engine_seam PRIVATE -fno-exceptions)
 
 # Stateless adapters keep utility calls out of the QObject bridge. Their public
 # headers use QtCore value types only; both the C header and Rust archive remain
@@ -145,6 +149,9 @@ add_library(qimgv_engine_adapters STATIC
     engine_adapters/utils/pngtext.cpp
     engine_adapters/utils/pngdecode.cpp
     engine_adapters/utils/fileprimitives.cpp)
+target_sources(qimgv_engine_adapters PUBLIC FILE_SET CXX_MODULES FILES
+    engine_adapters/utils/fileprimitives_module.cpp
+    engine_adapters/utils/media_module.cpp)
 target_include_directories(qimgv_engine_adapters
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../engine/qimgv-engine-ffi/include
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/engine_adapters ${CMAKE_CURRENT_SOURCE_DIR}/engine_seam_api/types)
@@ -167,9 +174,14 @@ add_library(qimgv_image_backend STATIC
     image_backend/components/editdraftpersistence.cpp
     image_backend/components/workerpool/workerpool.cpp
     image_backend/utils/diagnostics.cpp
+    image_backend/utils/pngencoding.cpp
     image_backend/utils/pngoutput.cpp
     image_backend/utils/schedlog.cpp
 )
+target_sources(qimgv_image_backend PUBLIC FILE_SET CXX_MODULES FILES
+    image_backend/utils/diagnostics_module.cpp)
+target_sources(qimgv_image_backend PRIVATE FILE_SET png_modules TYPE CXX_MODULES FILES
+    image_backend/utils/pngoutput_module.cpp)
 target_include_directories(qimgv_image_backend PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/image_backend)
 target_link_libraries(qimgv_image_backend PUBLIC Qt6::Core Qt6::Gui qimgv_sanitizers)
 # Pilot only: annotate WorkerPool's registry; unrelated targets keep their policy.
@@ -193,6 +205,18 @@ add_library(qimgv_model STATIC
     model/components/fullpixelsjob.cpp
     model/gui/idirectoryview.cpp
 )
+target_sources(qimgv_model PUBLIC FILE_SET CXX_MODULES FILES
+    model/components/actionmanager/actions_module.cpp
+    model/components/directorymanager/listing_module.cpp
+    model/components/documents_module.cpp
+    model/components/scriptmanager/commands_module.cpp
+    model/components/thumbnailer/thumbnails_module.cpp
+    model/utils/files_module.cpp
+    model/utils/images_module.cpp
+    model/utils/pixels_module.cpp
+    model/utils/logging_module.cpp)
+target_sources(qimgv_model PRIVATE FILE_SET playback_modules TYPE CXX_MODULES FILES
+    model/components/playback_module.cpp)
 target_include_directories(qimgv_model PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/model)
 # PRIVATE: see above. The archive still reaches every link line (a static
 # library's private links are carried link-only).
@@ -208,11 +232,16 @@ target_include_directories(qimgv_widgets_api INTERFACE ${CMAKE_CURRENT_SOURCE_DI
 target_link_libraries(qimgv_widgets_api INTERFACE qimgv_base)
 
 add_library(qimgv_widgets STATIC
+    widgets/gui/customwidgets/thumbnaillayout.cpp
+    widgets/gui/titles.cpp
     widgets/gui/windowshell.cpp
     widgets/gui/overlayhost.cpp
     widgets/gui/dialoghost.cpp
     widgets/gui/crop/cropcontroller.cpp
 )
+target_sources(qimgv_widgets PUBLIC FILE_SET CXX_MODULES FILES
+    widgets/gui/painting_module.cpp
+    widgets/gui/titles_module.cpp)
 target_include_directories(qimgv_widgets PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/widgets)
 # widgets_api's two Qt objects (IOverlayHost, DialogHost) are compiled here,
 # with the widget tree: their definitions live in it (widgets/gui/CMakeLists.txt)
@@ -225,7 +254,10 @@ add_library(qimgv_controllers STATIC
     controllers/selectionquery.cpp
     controllers/editcontroller.cpp
     controllers/transfercontroller.cpp
+    controllers/utils/scheduler.cpp
 )
+target_sources(qimgv_controllers PUBLIC FILE_SET CXX_MODULES FILES
+    controllers/selection_module.cpp)
 target_include_directories(qimgv_controllers PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/controllers)
 target_link_libraries(qimgv_controllers
     PUBLIC qimgv_model qimgv_widgets_api
@@ -249,6 +281,113 @@ if(KDE_SUPPORT)
         target_compile_definitions(${layer} PRIVATE USE_KDE_BLUR)
     endforeach()
 endif()
+
+# Module interfaces are scanned automatically. Only their implementation units
+# and direct importers need additional scans, including across static libraries.
+set_source_files_properties(
+    app/core.cpp
+    app/observability.cpp
+    base/appversion.cpp
+    base/colorscheme.cpp
+    base/preferencecodec.cpp
+    base/preferences.cpp
+    base/runtime.cpp
+    base/settings.cpp
+    base/settings_serialization.cpp
+    base/settings_theme.cpp
+    base/shortcutbuilder.cpp
+    base/shortcuttokens.cpp
+    base/themestore.cpp
+    base/utils/inputmap.cpp
+    controllers/editcontroller.cpp
+    controllers/fileopscontroller.cpp
+    controllers/navigationcontroller.cpp
+    controllers/navigationtrace.cpp
+    controllers/selectionquery.cpp
+    controllers/transfercontroller.cpp
+    engine_access/components/directorymanager/enginebridge.cpp
+    engine_adapters/utils/fileprimitives.cpp
+    engine_adapters/utils/metaprobe.cpp
+    engine_adapters/utils/pngtext.cpp
+    engine_adapters/utils/resample.cpp
+    image_backend/components/editdraftpersistence.cpp
+    image_backend/components/workerpool/workerpool.cpp
+    image_backend/utils/diagnostics.cpp
+    image_backend/utils/pngencoding.cpp
+    image_backend/utils/pngoutput.cpp
+    main.cpp
+    model/components/actionmanager/actionmanager.cpp
+    model/components/actionmanager/actions_table.cpp
+    model/components/actionmanager/bindingpolicy.cpp
+    model/components/actionmanager/shortcutprojection.cpp
+    model/components/animationjob.cpp
+    model/components/animationruntime.cpp
+    model/components/animationsession.cpp
+    model/components/cache/thumbnailcache.cpp
+    model/components/directorymanager/directorymanager.cpp
+    model/components/directorymanager/listing.cpp
+    model/components/directorymodel.cpp
+    model/components/directorypresenter.cpp
+    model/components/documentcapture.cpp
+    model/components/documentidentity.cpp
+    model/components/documentinput.cpp
+    model/components/documentoperations.cpp
+    model/components/editjob.cpp
+    model/components/fileops/fileoperationpaths.cpp
+    model/components/fileops/fileoperationrunner.cpp
+    model/components/fileopsservice.cpp
+    model/components/fullpixelscoordinator.cpp
+    model/components/fullpixelsjob.cpp
+    model/components/loader/loader.cpp
+    model/components/loader/loaderrunnable.cpp
+    model/components/savejob.cpp
+    model/components/scaler/scaler.cpp
+    model/components/scaler/scalerrunnable.cpp
+    model/components/scriptmanager/commands.cpp
+    model/components/scriptmanager/scriptmanager.cpp
+    model/components/thumbnailer/thumbnailer.cpp
+    model/components/thumbnailer/thumbnailerrunnable.cpp
+    model/components/thumbnailer/thumbnailworker.cpp
+    model/sourcecontainers/documentinfo.cpp
+    model/sourcecontainers/imageanimated.cpp
+    model/sourcecontainers/imagestatic.cpp
+    model/sourcecontainers/stilldecode.cpp
+    model/utils/fatalsignal.cpp
+    model/utils/filelog.cpp
+    model/utils/fileoperations.cpp
+    model/utils/folderend.cpp
+    model/utils/imagefactory.cpp
+    model/utils/imagelib.cpp
+    model/utils/stallwatch.cpp
+    widgets/gui/contextmenu.cpp
+    widgets/gui/crop/cropoverlay.cpp
+    widgets/gui/crop/croppanel.cpp
+    widgets/gui/customwidgets/iconwidget.cpp
+    widgets/gui/customwidgets/keysequenceedit.cpp
+    widgets/gui/customwidgets/spinboxinputfix.cpp
+    widgets/gui/customwidgets/styledcombobox.cpp
+    widgets/gui/customwidgets/thumbnaildelegate.cpp
+    widgets/gui/customwidgets/thumbnaillayout.cpp
+    widgets/gui/customwidgets/thumbnaillistview.cpp
+    widgets/gui/dialogs/filereplacedialog.cpp
+    widgets/gui/dialogs/resizedialog.cpp
+    widgets/gui/dialogs/settingsdialog.cpp
+    widgets/gui/dialogs/settingsdialog_editors.cpp
+    widgets/gui/dialogs/shortcutcreatordialog.cpp
+    widgets/gui/folderview/filesystemmodelcustom.cpp
+    widgets/gui/folderview/foldergridview.cpp
+    widgets/gui/folderview/fvoptionspopup.cpp
+    widgets/gui/folderview/treeviewcustom.cpp
+    widgets/gui/mainwindow.cpp
+    widgets/gui/overlays/clickzoneoverlay.cpp
+    widgets/gui/overlays/copyoverlay.cpp
+    widgets/gui/overlays/renameoverlay.cpp
+    widgets/gui/overlays/saveconfirmoverlay.cpp
+    widgets/gui/pixmaputils.cpp
+    widgets/gui/titles.cpp
+    widgets/gui/viewers/imageviewerv2.cpp
+    widgets/gui/viewers/viewerwidget.cpp
+    PROPERTIES CXX_SCAN_FOR_MODULES ON)
 
 add_subdirectory(model/components)
 add_subdirectory(model/sourcecontainers)
@@ -284,14 +423,12 @@ if(WIN32) # Check if we are on Windows
     if(MSVC) # Check if we are using the Visual Studio compiler
         set_target_properties(qimgv PROPERTIES WIN32_EXECUTABLE ON)
         target_link_options(qimgv PRIVATE "/ENTRY:mainCRTStartup")
-    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        target_link_options(qimgv PRIVATE "-mwindows")
-    elseif(CMAKE_CXX_COMPILER_ID MATCHES ".*Clang")
-        set(CMAKE_CXX_FLAGS "$ENV{CMAKE_CXX_FLAGS} -Wno-shift-negative-value")
-        set(CMAKE_EXE_LINKER_FLAGS "$ENV{CMAKE_EXE_LINKER_FLAGS} -fuse-ld=lld")
-        target_link_options(qimgv PRIVATE "-mwindows")
     else()
-        message(SEND_ERROR "You are using an unsupported Windows compiler! (Not MSVC or GCC)")
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            set(CMAKE_CXX_FLAGS "$ENV{CMAKE_CXX_FLAGS} -Wno-shift-negative-value")
+            set(CMAKE_EXE_LINKER_FLAGS "$ENV{CMAKE_EXE_LINKER_FLAGS} -fuse-ld=lld")
+        endif()
+        target_link_options(qimgv PRIVATE "-mwindows")
     endif(MSVC)
 elseif(NOT UNIX)
     message(SEND_ERROR "You are on an unsupported platform! (Not Win32 or Unix)")

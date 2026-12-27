@@ -90,18 +90,6 @@ class CropOverlay : public FloatingWidget {
     void updateHoverCursor(const QPoint &pos);
     void resizeSelectionAR(QPoint d);
     void resizeSelectionFree(QPoint d);
-    // which corner of the selection an AR resize keeps in place: the corner
-    // opposite the dragged edge, or none (the size grows from the top-left)
-    enum class ArAnchor {
-        None,
-        BottomRight,
-        BottomLeft,
-        TopRight
-    };
-    // the ratio-apply, the scale and the size write every AR case shares:
-    // fit the ratio-adjusted size into maxSz with the dragged dimension
-    // (clamped by `sign` and the room it has), then hold the anchor corner
-    void applyArSize(QSizeF maxSz, const QPoint &delta, bool drivesHeight, qreal sign, ArAnchor anchor);
     void recalculateGeometry() override;
     QPoint mapPointToImage(QPoint p);
     void updateSelectionDrawRect();

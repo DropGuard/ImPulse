@@ -1,4 +1,6 @@
 #include "gui/overlayhost.h"
+#include "gui/overlays/imageinfooverlayproxy.h"
+#include "gui/overlays/floatingmessageproxy.h"
 
 #include "gui/mainwindow.h"
 #include "gui/crop/cropcontroller.h"
@@ -12,15 +14,12 @@
 
 OverlayHost::OverlayHost(MW *containerArg, ViewerWidget *viewerArg, DocumentWidget *docWidgetArg)
     : IOverlayHost(containerArg), m_container(containerArg), m_viewer(viewerArg), m_docWidget(docWidgetArg) {
-    m_floatingMessage = new FloatingMessageProxy(m_viewer); // todo: use additional one for folderview?
-    m_imageInfoOverlay = new ImageInfoOverlayProxy(m_viewer);
+    m_floatingMessage = std::make_unique<FloatingMessageProxy>(m_viewer); // todo: use additional one for folderview?
+    m_imageInfoOverlay = std::make_unique<ImageInfoOverlayProxy>(m_viewer);
     m_controlsOverlay = new ControlsOverlay(m_docWidget);
 }
 
-OverlayHost::~OverlayHost() {
-    delete m_floatingMessage;
-    delete m_imageInfoOverlay;
-}
+OverlayHost::~OverlayHost() = default;
 
 void OverlayHost::setupCopyOverlay() {
     m_copyOverlay = new CopyOverlay(m_viewer);

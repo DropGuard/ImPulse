@@ -1,6 +1,8 @@
+#include <QKeyEvent>
 #include "resizedialog.h"
 #include "ui_resizedialog.h"
-#include "shortcutbuilder.h"
+
+import impulse.input;
 
 ResizeDialog::ResizeDialog(QSize initialSize, QWidget *parent)
     : QDialog(parent), m_ui(new Ui::ResizeDialog), m_lastEdited(0) {

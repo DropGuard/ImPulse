@@ -1,10 +1,11 @@
-#include "threadcontracts.h"
 #include "loader.h"
-#include "utils/diagnostics.h"
 #include "utils/schedlog.h"
 
 #include <vector>
 #include <utility>
+
+import impulse.diagnostics;
+import impulse.runtime;
 
 Loader::Loader(WorkerPool &_pool) : m_pool(_pool) {
 }

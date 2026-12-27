@@ -1,36 +1,35 @@
-#include "components/animationruntime.h"
-
+module;
+#include "animationruntime.h"
 #include "animationsession.h"
-#include "animationdecoder.h"
-#include "components/workerpool/workerpool.h"
-
 #include <QColorSpace>
 #include <QMetaObject>
 #include <algorithm>
-#include <atomic>
-#include <condition_variable>
-#include <mutex>
 #include <utility>
 
-AnimationOutputBudget::AnimationOutputBudget(qsizetype limit) : byteLimit(qMax<qsizetype>(0, limit)) {
-}
+module impulse.playback;
 
-void AnimationPlaybackState::stop() {
-    std::optional<AnimationFrame> discardedFrame;
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        receiver = nullptr;
-        stopped = true;
-        budget->stopped.store(true, std::memory_order_release);
-        discardedFrame.swap(frame);
-        source.reset();
-        seekIndex.reset();
-        demand = false;
-    }
-    discardedFrame.reset();
-    releaseReservation(budget);
-    changed.notify_all();
-}
+namespace Playback {
+struct FrameDeliveryGuard {
+    explicit FrameDeliveryGuard(std::shared_ptr<AnimationPlaybackState> owner);
+    ~FrameDeliveryGuard();
+
+    std::shared_ptr<AnimationPlaybackState> state;
+};
+
+struct BudgetCredit {
+    explicit BudgetCredit(std::shared_ptr<AnimationOutputBudget> owner, bool isDisplay = false);
+    ~BudgetCredit();
+
+    std::shared_ptr<AnimationOutputBudget> budget;
+    qsizetype bytes = 0; // Zero until a reservation is committed.
+    bool display = false;
+};
+
+enum class CommitResult {
+    committed,
+    interrupted,
+    invalid
+};
 
 std::shared_ptr<void> reserveDisplayOutput(const std::shared_ptr<AnimationOutputBudget> &budget, qsizetype bytes) {
     if(bytes <= 0 || budget->stopped.load(std::memory_order_acquire))
@@ -233,3 +232,147 @@ void wakeGuiLocked(const std::shared_ptr<AnimationPlaybackState> &state) {
         },
         Qt::QueuedConnection);
 }
+
+bool accountPixels(const std::shared_ptr<AnimationOutputBudget> &budget, std::shared_ptr<const QImage> &image,
+                   quint64 revision, QString &accountingError) {
+    const qsizetype actualBytes = image->sizeInBytes();
+    auto credit = std::make_shared<BudgetCredit>(budget);
+    auto tracked = trackedImage(image, credit);
+    if(!tracked) {
+        releaseReservation(budget);
+        accountingError = QStringLiteral("Cannot retain animation frame output buffer");
+        return false;
+    }
+    image = std::move(tracked);
+    const CommitResult committed = commitReservation(budget, actualBytes, revision, credit);
+    if(committed == CommitResult::invalid)
+        accountingError = QStringLiteral("Animation frame exceeds its reserved playback buffer budget");
+    return committed == CommitResult::committed;
+}
+
+State create(AnimationSession &receiver, const std::shared_ptr<const AnimationSource> &source, qsizetype byteLimit) {
+    static std::atomic<quint64> nextGeneration{0};
+    auto state = std::make_shared<AnimationPlaybackState>();
+    state->budget = std::make_shared<AnimationOutputBudget>(byteLimit);
+    state->source = source;
+    state->receiver = &receiver;
+    state->generation = ++nextGeneration;
+    state->ended = source && source->frameCount == 1;
+    if(!source || !source->firstFrame || source->firstFrame->isNull()) {
+        state->error = QStringLiteral("Animation source has no first frame");
+        state->stopped = true;
+        state->budget->stopped.store(true, std::memory_order_release);
+    }
+    return state;
+}
+
+quint64 generation(const State &state) {
+    return state->generation;
+}
+
+quint64 revision(const State &state) {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return state->revision;
+}
+
+void requestNext(const State &state) {
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if(state->stopped)
+            return;
+        state->demand = true;
+    }
+    state->changed.notify_one();
+}
+
+bool seek(const State &state, int index, int frameCount) {
+    std::optional<AnimationFrame> discardedFrame;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if(state->stopped || index < 0 || (frameCount > 0 && index >= frameCount))
+            return false;
+        ++state->revision;
+        state->budget->revision.store(state->revision, std::memory_order_release);
+        state->seekIndex = index;
+        discardedFrame.swap(state->frame);
+        state->ended = false;
+        state->error.clear();
+        state->demand = false;
+    }
+    discardedFrame.reset();
+    notifyBudget(state->budget);
+    state->changed.notify_one();
+    return true;
+}
+
+std::optional<AnimationFrame> takeFrame(const State &state, std::shared_ptr<void> *deliveryGuard) {
+    // Releasing a previous delivery may lock this state, so do it before locking.
+    if(deliveryGuard)
+        deliveryGuard->reset();
+    std::optional<AnimationFrame> frame;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if(state->stopped || !state->frame)
+            return std::nullopt;
+        if(deliveryGuard) {
+            *deliveryGuard = std::make_shared<FrameDeliveryGuard>(state);
+            ++state->deliveryHolds;
+        }
+        frame = std::move(state->frame);
+        state->frame.reset();
+    }
+    // Taking a frame creates no demand. Pending work resumes after display
+    // admission when a delivery guard was requested, or immediately otherwise.
+    state->changed.notify_one();
+    return frame;
+}
+
+std::shared_ptr<void> reserveDisplay(const State &state, qsizetype bytes) {
+    return reserveDisplayOutput(state->budget, bytes);
+}
+
+bool atEnd(const State &state) {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return state->ended;
+}
+
+QString error(const State &state) {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return state->error;
+}
+
+AnimationBufferStats bufferStats(const State &state, const std::shared_ptr<const AnimationSource> &source) {
+    std::lock_guard<std::mutex> stateLock(state->mutex);
+    std::lock_guard<std::mutex> budgetLock(state->budget->mutex);
+    AnimationBufferStats stats;
+    stats.inputBytes = source ? source->bytes.size() : 0;
+    stats.firstFrameBytes = source && source->firstFrame ? source->firstFrame->sizeInBytes() : 0;
+    stats.queuedBytes = state->frame && state->frame->image ? state->frame->image->sizeInBytes() : 0;
+    stats.reservedBytes = state->budget->reservedBytes;
+    stats.liveBytes = state->budget->liveBytes;
+    stats.displayBytes = state->budget->displayBytes;
+    stats.byteLimit = state->budget->byteLimit;
+    stats.waitingForCapacity = state->budget->waitingForCapacity;
+    stats.queuedFrames = state->frame ? 1 : 0;
+    stats.notifications = state->notifications;
+    stats.decoding = state->decoding;
+    return stats;
+}
+
+void stop(const State &state) {
+    std::optional<AnimationFrame> discardedFrame;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->receiver = nullptr;
+        state->stopped = true;
+        state->budget->stopped.store(true, std::memory_order_release);
+        discardedFrame.swap(state->frame);
+        state->source.reset();
+        state->seekIndex.reset();
+        state->demand = false;
+    }
+    discardedFrame.reset();
+    releaseReservation(state->budget);
+    state->changed.notify_all();
+}
+} // namespace Playback

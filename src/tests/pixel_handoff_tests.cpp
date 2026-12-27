@@ -18,7 +18,6 @@
 #include <atomic>
 #include "components/workerpool/workerpool.h"
 #include "components/loader/loader.h"
-#include "utils/imagefactory.h"
 #include <QSignalSpy>
 #include <QSignalBlocker>
 #include <QDateTime>
@@ -30,6 +29,8 @@
 #include "components/directorymanager/enginebridge.h"
 #include "components/directorymodel.h"
 #include "components/fileopsservice.h"
+
+import impulse.images;
 
 class TestPixelHandoff : public ::testing::Test, protected EngineStackFixture {
   protected:

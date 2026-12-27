@@ -1,7 +1,7 @@
 #pragma once
 
 #include <QByteArray>
-#include <QDateTime>
+#include "documentidentity.h"
 #include <QImage>
 #include <QObject>
 #include <QString>
@@ -24,13 +24,7 @@ class SaveJob : public QObject, public PoolJob {
     };
     Q_ENUM(Result)
 
-    // An observed post-save stamp. Not an atomic filesystem identity: a
-    // consumer reads the disk like any other read, and stamps and rows decide.
-    struct Receipt {
-        QString path;
-        QDateTime modified;
-        qint64 size = -1;
-    };
+    using Receipt = DocumentInput::SaveReceipt;
 
     struct Request {
         QString sourcePath;

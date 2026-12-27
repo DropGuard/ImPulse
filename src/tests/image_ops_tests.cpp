@@ -1,8 +1,10 @@
+#include "sourcecontainers/documentsource.h"
+#include "utils/fileopresult.h"
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
 #include "sourcecontainers/imagestatic.h"
-#include "utils/stuff.h"
 #include <QBuffer>
+#include <QImageWriter>
 #include <QDataStream>
 #include <utility>
 #include <fcntl.h>
@@ -13,6 +15,11 @@
 #ifdef USE_EXIV2
 #include <exiv2/exiv2.hpp>
 #endif
+
+import impulse.pixels;
+import impulse.files;
+import impulse.documents;
+import impulse.images;
 
 // The save path, and ImageLib's transforms
 class TestImageOps : public ::testing::Test, protected EngineStackFixture {
@@ -144,7 +151,7 @@ TEST_F(TestImageOps, capturedStaticImageKeepsItsPixelsAndIdentityAfterPathRemova
         ASSERT_EQ(QFileInfo(path).lastModified(), originalModified);
         const QString relativePath = QDir::current().relativeFilePath(path);
         const QString capturedPath = QFileInfo(relativePath).absoluteFilePath();
-        auto source = DocumentInfo::capture(relativePath, policy);
+        auto source = DocumentInput::capture(relativePath, policy);
         ASSERT_TRUE(source.has_value());
 
         ASSERT_TRUE(QFile::rename(path, moved));
@@ -168,14 +175,14 @@ TEST_F(TestImageOps, capturedStaticImageKeepsItsPixelsAndIdentityAfterPathRemova
         EXPECT_EQ(source->fileInfo.size(), originalBytes);
         EXPECT_EQ(source->fileInfo.lastModified(), originalModified);
         EXPECT_EQ(source->bytes.size(), originalBytes);
-        DocumentInfo info(*source, policy);
-        EXPECT_EQ(info.type(), DocumentType::STATIC);
-        EXPECT_EQ(info.format(), QStringLiteral("png"));
-        EXPECT_EQ(info.mimeType().name(), QStringLiteral("image/png"));
-        EXPECT_EQ(info.exifOrientation(), int(QImageIOHandler::TransformationNone));
-        EXPECT_EQ(info.filePath(), capturedPath);
-        EXPECT_EQ(info.fileSize(), originalBytes);
-        EXPECT_EQ(info.lastModified(), originalModified);
+        const auto info = DocumentInput::inspect(*source, policy);
+        EXPECT_EQ(info.type, DocumentType::STATIC);
+        EXPECT_EQ(info.format, QStringLiteral("png"));
+        EXPECT_EQ(info.mimeType.name(), QStringLiteral("image/png"));
+        EXPECT_EQ(info.exifOrientation, int(QImageIOHandler::TransformationNone));
+        EXPECT_EQ(info.fileInfo.absoluteFilePath(), capturedPath);
+        EXPECT_EQ(info.fileInfo.size(), originalBytes);
+        EXPECT_EQ(info.fileInfo.lastModified(), originalModified);
 
         QByteArray retained = source->bytes;
         ASSERT_FALSE(retained.isDetached());
@@ -544,12 +551,12 @@ TEST_F(TestImageOps, imageStaticLoadsCapturedIcoLayersByWidthAndKeepsTheFirstTie
             ASSERT_TRUE(file.open(QIODevice::WriteOnly));
             ASSERT_EQ(file.write(*ico), ico->size());
         }
-        auto source = DocumentInfo::capture(path, policy);
+        auto source = DocumentInput::capture(path, policy);
         ASSERT_TRUE(source.has_value());
         ASSERT_TRUE(QFile::remove(path));
-        DocumentInfo info(*source, policy);
-        EXPECT_EQ(info.type(), DocumentType::STATIC);
-        EXPECT_EQ(info.format(), QStringLiteral("ico"));
+        const auto info = DocumentInput::inspect(*source, policy);
+        EXPECT_EQ(info.type, DocumentType::STATIC);
+        EXPECT_EQ(info.format, QStringLiteral("ico"));
         QByteArray retained = source->bytes;
         ASSERT_FALSE(retained.isDetached());
         auto image = ImageFactory::createImage(std::move(*source), false, policy);
@@ -710,7 +717,7 @@ TEST_F(TestImageOps, capturedExifAndPixelsIgnoreAReplacementAndTagsStayCached) {
     }
     ASSERT_EQ(decodedOriginal.size(), original.size());
     const QImage expected = decodedOriginal.transformed(QTransform().rotate(90), Qt::SmoothTransformation);
-    auto source = DocumentInfo::capture(path, policy);
+    auto source = DocumentInput::capture(path, policy);
     ASSERT_TRUE(source.has_value());
     ASSERT_TRUE(QFile::rename(path, moved));
     ASSERT_TRUE(QFile::remove(moved));
@@ -739,21 +746,21 @@ TEST_F(TestImageOps, capturedExifAndPixelsIgnoreAReplacementAndTagsStayCached) {
     ASSERT_EQ(QImageReader::imageFormat(path), QByteArrayLiteral("png"));
     ASSERT_NE(QFileInfo(path).size(), originalBytes);
 
-    DocumentInfo info(*source, policy);
-    EXPECT_EQ(info.type(), DocumentType::STATIC);
-    EXPECT_EQ(info.format(), QStringLiteral("jpg"));
-    EXPECT_EQ(info.mimeType().name(), QStringLiteral("image/jpeg"));
-    EXPECT_EQ(info.exifOrientation(), int(QImageIOHandler::TransformationRotate90));
-    EXPECT_EQ(info.filePath(), path);
-    EXPECT_EQ(info.fileSize(), originalBytes);
-    EXPECT_EQ(info.lastModified(), originalModified);
-    const int readsAfterConstruction = DocumentInfo::guiThreadExifReads();
-    const auto tags = info.getExifTags();
+    const auto info = DocumentInput::inspect(*source, policy);
+    EXPECT_EQ(info.type, DocumentType::STATIC);
+    EXPECT_EQ(info.format, QStringLiteral("jpg"));
+    EXPECT_EQ(info.mimeType.name(), QStringLiteral("image/jpeg"));
+    EXPECT_EQ(info.exifOrientation, int(QImageIOHandler::TransformationRotate90));
+    EXPECT_EQ(info.fileInfo.absoluteFilePath(), path);
+    EXPECT_EQ(info.fileInfo.size(), originalBytes);
+    EXPECT_EQ(info.fileInfo.lastModified(), originalModified);
+    const int readsAfterConstruction = DocumentInput::guiThreadExifReads();
+    const auto tags = info.exifTags;
     EXPECT_EQ(tags.value(QStringLiteral("Make")), QStringLiteral("Snapshot Camera"));
     EXPECT_EQ(tags.value(QStringLiteral("Model")), QStringLiteral("Original Model"));
     EXPECT_EQ(tags.value(QStringLiteral("Date/Time")), QStringLiteral("2024:01:02 03:04:05"));
     EXPECT_EQ(tags.value(QStringLiteral("ISO Speed ratings")), QStringLiteral("125"));
-    EXPECT_EQ(DocumentInfo::guiThreadExifReads(), readsAfterConstruction);
+    EXPECT_EQ(DocumentInput::guiThreadExifReads(), readsAfterConstruction);
 
     QByteArray retained = source->bytes;
     ASSERT_FALSE(retained.isDetached());
@@ -772,11 +779,11 @@ TEST_F(TestImageOps, capturedExifAndPixelsIgnoreAReplacementAndTagsStayCached) {
     EXPECT_TRUE(retained.isDetached()) << "cached EXIF must not keep the encoded JPEG alive";
 
     ASSERT_TRUE(QFile::remove(path));
-    const int readsAfterDecode = DocumentInfo::guiThreadExifReads();
+    const int readsAfterDecode = DocumentInput::guiThreadExifReads();
     EXPECT_EQ((*image)->getExifTags(), tags);
     EXPECT_EQ((*image)->getExifTags(), tags);
-    EXPECT_EQ(info.getExifTags(), tags);
-    EXPECT_EQ(DocumentInfo::guiThreadExifReads(), readsAfterDecode) << "a cached tag getter performed metadata IO";
+    EXPECT_EQ(info.exifTags, tags);
+    EXPECT_EQ(DocumentInput::guiThreadExifReads(), readsAfterDecode) << "a cached tag getter performed metadata IO";
     EXPECT_TRUE(retained.isDetached());
 #endif
 }

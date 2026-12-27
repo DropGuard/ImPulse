@@ -1,6 +1,9 @@
 #include "clickzoneoverlay.h"
 
 #include "settings.h"
+#include <utility>
+
+import impulse.painting;
 
 ClickZoneOverlay::ClickZoneOverlay(FloatingWidgetContainer *parent) : FloatingWidget(parent) {
     // this is just for painting, we are handling mouse events elsewhere
@@ -8,7 +11,6 @@ ClickZoneOverlay::ClickZoneOverlay(FloatingWidgetContainer *parent) : FloatingWi
     if(parent)
         setContainerSize(parent->size());
 
-    m_dpr = this->devicePixelRatioF();
     m_pixmapLeft = loadPixmap(":/res/icons/common/overlay/arrow_left_50.png");
     m_pixmapRight = loadPixmap(":/res/icons/common/overlay/arrow_right_50.png");
 
@@ -26,24 +28,9 @@ void ClickZoneOverlay::readSettings() {
 }
 
 QPixmap ClickZoneOverlay::loadPixmap(QString path) {
-    QPixmap pixmap;
-    if(m_dpr >= (1.0 + 0.001)) {
-        path.replace(".", "@2x.");
-        m_hiResPixmaps = true;
-        pixmap = QPixmap(path);
-        if(m_dpr >= (2.0 - 0.001))
-            m_pixmapDrawScale = m_dpr;
-        else
-            m_pixmapDrawScale = 2.0;
-        pixmap.setDevicePixelRatio(m_pixmapDrawScale);
-    } else {
-        m_hiResPixmaps = false;
-        pixmap = QPixmap(path);
-        m_pixmapDrawScale = m_dpr;
-    }
-    PixmapUtils::recolor(pixmap, QColor(255, 255, 255));
-    if(pixmap.isNull())
-        return QPixmap();
+    QPixmap pixmap = PixmapUtils::loadIcon(std::move(path), devicePixelRatioF());
+    if(!pixmap.isNull())
+        PixmapUtils::recolor(pixmap, QColor(255, 255, 255));
     return pixmap;
 }
 
@@ -124,13 +111,5 @@ void ClickZoneOverlay::drawPixmap(QPainter &p, const QPixmap &pixmap, QRect rect
     else
         p.setOpacity(0.5f);
     p.setRenderHint(QPainter::SmoothPixmapTransform);
-    QPointF pos;
-    if(m_hiResPixmaps) {
-        pos = QPointF(rect.left() + rect.width() / 2 - pixmap.width() / (2 * m_pixmapDrawScale),
-                      rect.top() + rect.height() / 2 - pixmap.height() / (2 * m_pixmapDrawScale));
-    } else {
-        pos = QPointF(rect.left() + rect.width() / 2 - pixmap.width() / 2,
-                      rect.top() + rect.height() / 2 - pixmap.height() / 2);
-    }
-    p.drawPixmap(pos, pixmap);
+    p.drawPixmap(PixmapUtils::centeredPosition(pixmap, rect), pixmap);
 }

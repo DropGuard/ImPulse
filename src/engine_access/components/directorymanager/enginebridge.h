@@ -5,7 +5,7 @@
 #include <QSize>
 #include <QString>
 
-#include "settings.h" // SortingMode
+#include "viewmodes.h" // SortingMode
 
 #include <cstddef>
 #include <cstdint>

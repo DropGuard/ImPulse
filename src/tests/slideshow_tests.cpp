@@ -9,16 +9,15 @@
 #include "testhelpers.h"
 #include "core.h"
 #include "settings.h"
-#include "sharedresources.h"
 #include "components/actionmanager/actionmanager.h"
 #include "components/animationsession.h"
 #include "components/scriptmanager/scriptmanager.h"
 #include "components/workerpool/workerpool.h"
-#include "sourcecontainers/imageanimated.h"
-#include "utils/inputmap.h"
-#include "utils/imagefactory.h"
+#include "animation/animationtypes.h"
 #include "gui/dialogs/settingsdialog.h"
 #include "gui/viewers/imageviewerv2.h"
+
+import impulse.images;
 
 namespace {
 QByteArray twoFrameGif() {
@@ -213,11 +212,13 @@ TEST_F(TestSlideshow, animatedSlideshowWaitsForPlaybackFinishedAndThenLoadsTheNe
     ASSERT_TRUE(c.loadPath(animationPath));
     ASSERT_TRUE(waitSettled(c));
     ASSERT_TRUE(viewer->hasAnimation());
-    const auto image = std::dynamic_pointer_cast<ImageAnimated>(c.directoryModel()->cachedImage(animationPath));
+    const auto image = c.directoryModel()->cachedImage(animationPath);
     ASSERT_NE(image, nullptr);
-    ASSERT_EQ(image->frameCount(), 2);
-    ASSERT_NE(image->animationSource()->firstFrame, nullptr);
-    EXPECT_EQ(image->animationSource()->firstFrame->pixelColor(0, 0), QColor(Qt::red));
+    const auto animation = animationSourceOf(image.get());
+    ASSERT_TRUE(animation);
+    ASSERT_EQ(animation->frameCount, 2);
+    ASSERT_NE(animation->firstFrame, nullptr);
+    EXPECT_EQ(animation->firstFrame->pixelColor(0, 0), QColor(Qt::red));
 
     c.startSlideshow();
     ASSERT_TRUE(c.viewState().slideshow);
@@ -232,7 +233,7 @@ TEST_F(TestSlideshow, animatedSlideshowWaitsForPlaybackFinishedAndThenLoadsTheNe
     EXPECT_EQ(frames.at(0).at(0).toInt(), 0);
     EXPECT_EQ(frames.at(1).at(0).toInt(), 1);
     EXPECT_EQ(displayedColor(*viewer), QColor(Qt::blue));
-    EXPECT_EQ(image->getImage(), image->animationSource()->firstFrame);
+    EXPECT_EQ(image->getImage(), animation->firstFrame);
     EXPECT_EQ(image->getImage()->pixelColor(0, 0), QColor(Qt::red));
     EXPECT_EQ(finished.count(), 0);
     EXPECT_EQ(forwarded.count(), 0);
@@ -287,10 +288,12 @@ TEST_F(TestSlideshow, singleFrameAnimationKeepsTheSlideshowIntervalAfterViewerCo
     QSignalSpy forwarded(c.mainWindow(), &MW::playbackFinished);
     ASSERT_TRUE(c.loadPath(animationPath));
     ASSERT_TRUE(waitSettled(c));
-    const auto image = std::dynamic_pointer_cast<ImageAnimated>(c.directoryModel()->cachedImage(animationPath));
+    const auto image = c.directoryModel()->cachedImage(animationPath);
     ASSERT_NE(image, nullptr);
-    ASSERT_EQ(image->frameCount(), 1);
-    EXPECT_LT(image->animationSource()->firstDelayMs, intervalMs);
+    const auto animation = animationSourceOf(image.get());
+    ASSERT_TRUE(animation);
+    ASSERT_EQ(animation->frameCount, 1);
+    EXPECT_LT(animation->firstDelayMs, intervalMs);
 
     c.startSlideshow();
     ASSERT_TRUE(c.viewState().slideshow);
@@ -350,9 +353,11 @@ TEST_F(TestSlideshow, animationDecodeFailureAdvancesTheSlideshowExactlyOnce) {
     ASSERT_NE(viewer, nullptr);
     ASSERT_TRUE(c.loadPath(animationPath));
     ASSERT_TRUE(waitSettled(c));
-    const auto image = std::dynamic_pointer_cast<ImageAnimated>(c.directoryModel()->cachedImage(animationPath));
+    const auto image = c.directoryModel()->cachedImage(animationPath);
     ASSERT_NE(image, nullptr);
-    ASSERT_EQ(image->frameCount(), 2);
+    const auto animation = animationSourceOf(image.get());
+    ASSERT_TRUE(animation);
+    ASSERT_EQ(animation->frameCount, 2);
     c.startSlideshow();
     ASSERT_TRUE(c.viewState().slideshow);
     EXPECT_FALSE(c.slideshowTickArmed());
@@ -360,7 +365,7 @@ TEST_F(TestSlideshow, animationDecodeFailureAdvancesTheSlideshowExactlyOnce) {
     // Preserve the valid first-frame value while forcing a deterministic error
     // in the worker's next decode. No codec-dependent corrupt-GIF tolerance is
     // involved, and completion still has to cross the entire real GUI chain.
-    auto source = std::make_shared<AnimationSource>(*image->animationSource());
+    auto source = std::make_shared<AnimationSource>(*animation);
     source->bytes = QByteArray("invalid captured animation");
     auto session = std::make_shared<AnimationSession>(pool, source);
     QSignalSpy finished(viewer, &ImageViewerV2::playbackFinished);

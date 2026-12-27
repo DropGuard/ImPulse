@@ -1,4 +1,7 @@
-#include "folderend.h"
+module;
+#include "folderendaction.h"
+
+module impulse.listing;
 
 namespace FolderEnd {
 

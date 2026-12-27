@@ -1,6 +1,9 @@
+#include <QKeyEvent>
 #include "saveconfirmoverlay.h"
 #include "ui_saveconfirmoverlay.h"
 #include "components/actionmanager/actionmanager.h"
+
+import impulse.input;
 
 SaveConfirmOverlay::SaveConfirmOverlay(FloatingWidgetContainer *parent)
     : OverlayWidget(parent), m_ui(new Ui::SaveConfirmOverlay) {

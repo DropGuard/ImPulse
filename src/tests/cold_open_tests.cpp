@@ -21,13 +21,14 @@
 #include <QThread>
 
 #include "core.h"
-#include "utils/diagnostics.h"
 #include "components/actionmanager/actionmanager.h"
-#include "utils/imagefactory.h" // UiDecodePermit: the decode guard the opens answer to
 #include "gui/crop/croppanel.h" // CropPanel: the shownOnce probe
 #include "core_test_helpers.h"
 #include "manual_scheduler.h"
 #include "testhelpers.h"
+
+import impulse.diagnostics;
+import impulse.images;
 
 class TestColdOpen : public ::testing::Test {
   protected:

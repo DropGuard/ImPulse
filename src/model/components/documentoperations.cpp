@@ -1,5 +1,5 @@
 #include "documentoperations.h"
-#include "threadcontracts.h"
+#include "components/saveoutput.h"
 
 #include "components/loadpolicycapture.h"
 #include "components/workerpool/workerpool.h"
@@ -7,12 +7,14 @@
 #include "directorymanager/directorymanager.h"
 #include "settings.h"
 #include "sourcecontainers/imagestatic.h"
-#include "sourcecontainers/image.h"
 
 #include <QFileInfo>
 #include <QPointer>
 #include <algorithm>
 #include <utility>
+
+import impulse.runtime;
+import impulse.documents;
 
 using DocumentInput::diskStampFor;
 

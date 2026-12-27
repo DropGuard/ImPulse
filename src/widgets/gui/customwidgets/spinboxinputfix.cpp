@@ -1,8 +1,9 @@
+#include <QMap>
 #include "spinboxinputfix.h"
 
-#include "components/actionmanager/actionmanager.h"
-
 #include <utility>
+
+import impulse.input;
 
 SpinBoxInputFix::SpinBoxInputFix(QWidget *parent) : QSpinBox(parent) {
     // one source of truth: each entry is {logical key, scancode-table name}.
@@ -46,7 +47,7 @@ bool SpinBoxInputFix::event(QEvent *event) {
 
 void SpinBoxInputFix::keyPressEvent(QKeyEvent *event) {
     quint32 nativeScanCode = event->nativeScanCode();
-    QString key = actionManager->keyForNativeScancode(nativeScanCode);
+    QString key = nativeKeyNames().value(nativeScanCode);
     if(m_allowedKeys.contains(key)) {
         QSpinBox::keyPressEvent(event);
     } else {

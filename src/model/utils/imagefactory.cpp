@@ -1,4 +1,9 @@
-#include "imagefactory.h"
+module;
+#include "sourcecontainers/documentinfo.h"
+#include "sourcecontainers/documentsource.h"
+#include "sourcecontainers/image.h"
+#include <QDebug>
+#include "sourcecontainers/loadpolicy.h"
 
 #include <QCoreApplication>
 #include <QThread>
@@ -7,9 +12,30 @@
 #include <atomic>
 #include <utility>
 
+module impulse.images;
+import impulse.documents;
+
 Q_LOGGING_CATEGORY(lcImagePerf, "qimgv.perf.image", QtInfoMsg)
 
 namespace {
+// The streaming backend obtains video frames from the path at playback.
+class Video final : public Image {
+  public:
+    using Image::Image;
+    std::shared_ptr<const QImage> getImage() override {
+        return {};
+    }
+    int height() override {
+        return 0;
+    }
+    int width() override {
+        return 0;
+    }
+    QSize size() override {
+        return {0, 0};
+    }
+};
+
 thread_local int t_permits = 0;
 std::atomic<int> s_unpermitted{0};
 
@@ -44,41 +70,26 @@ int UiDecodePermit::unpermittedDecodes() {
 }
 
 namespace {
-std::optional<std::shared_ptr<Image>> createCapturedImage(DocumentInfo::Source source, bool scaled,
+std::optional<std::shared_ptr<Image>> createCapturedImage(DocumentSource source, bool scaled,
                                                           const LoadPolicy &policy) {
     QElapsedTimer timer;
     if(lcImagePerf().isDebugEnabled())
         timer.start();
-    std::unique_ptr<DocumentInfo> docInfo(new DocumentInfo(source, policy));
+    auto docInfo = DocumentInput::inspect(source, policy);
     if(timer.isValid())
-        qCDebug(lcImagePerf) << "path" << docInfo->filePath() << "metadata_ms" << double(timer.nsecsElapsed()) / 1e6;
-    auto type = docInfo->type();
+        qCDebug(lcImagePerf) << "path" << docInfo.fileInfo.absoluteFilePath() << "metadata_ms"
+                             << double(timer.nsecsElapsed()) / 1e6;
+    auto type = docInfo.type;
     if(type == NONE) {
-        qDebug() << "ImageFactory: cannot load " << docInfo->filePath();
+        qDebug() << "ImageFactory: cannot load " << docInfo.fileInfo.absoluteFilePath();
         return std::nullopt;
     }
-    if(type == ANIMATED) {
-        auto image = std::make_shared<ImageAnimated>(std::move(docInfo), std::move(source.bytes));
-        const auto firstFrame = image->getImage();
-        if(!firstFrame || firstFrame->isNull())
-            return std::nullopt;
-        return image;
-    }
     if(type == VIDEO)
-        // frames arrive from the player at playback; a null here is by design
         return std::make_shared<Video>(std::move(docInfo));
-    // forward the tier request: dropping it here silently disabled the
-    // whole two-tier pipeline (every load decoded full and reported
-    // [full]; ImageStatic::loadGeneric never scaled anything)
-    const QString imagePath = docInfo->filePath();
-    auto image = std::make_shared<ImageStatic>(std::move(docInfo), std::move(source.bytes), scaled, policy);
-    // an undecodable file used to arrive as a "loaded" object holding a null
-    // image — the view showed nothing, the cache cached it, and only a
-    // null-check on the pixels could tell. Absence is the case the loader
-    // already speaks: the decode simply failed.
-    const auto firstFrame = image->getImage();
-    if(!firstFrame || firstFrame->isNull()) {
-        qDebug() << "ImageFactory: decode produced no pixels for" << imagePath;
+    auto image = type == ANIMATED ? decodeAnimation(std::move(docInfo), std::move(source.bytes))
+                                  : decodeStill(std::move(docInfo), source.bytes, scaled, policy);
+    if(!image) {
+        qDebug() << "ImageFactory: decode produced no pixels for" << source.fileInfo.absoluteFilePath();
         return std::nullopt;
     }
     return image;
@@ -91,7 +102,7 @@ std::optional<std::shared_ptr<Image>> ImageFactory::createImage(const QString &p
     QElapsedTimer timer;
     if(lcImagePerf().isDebugEnabled())
         timer.start();
-    auto source = DocumentInfo::capture(path, policy);
+    auto source = DocumentInput::capture(path, policy);
     if(timer.isValid())
         qCDebug(lcImagePerf) << "path" << path << "capture_ms" << double(timer.nsecsElapsed()) / 1e6;
     if(!source) {
@@ -101,7 +112,7 @@ std::optional<std::shared_ptr<Image>> ImageFactory::createImage(const QString &p
     return createCapturedImage(std::move(*source), scaled, policy);
 }
 
-std::optional<std::shared_ptr<Image>> ImageFactory::createImage(DocumentInfo::Source source, bool scaled,
+std::optional<std::shared_ptr<Image>> ImageFactory::createImage(DocumentSource source, bool scaled,
                                                                 const LoadPolicy &policy) {
     guardUiDecode(source.fileInfo.absoluteFilePath());
     return createCapturedImage(std::move(source), scaled, policy);

@@ -1,8 +1,19 @@
-#include "components/fileops/fileoperationpaths.h"
+module;
+#include "utils/fileopresult.h"
+#include <QFileInfo>
+#include <filesystem>
 
 #include <QDir>
 
+module impulse.files;
+
 namespace FileOperationPaths {
+EntryKind conflictKind(bool symlink, bool directory) {
+    if(symlink)
+        return Symlink;
+    return directory ? Directory : RegularFile;
+}
+
 EntryKind entryKind(const QFileInfo &info) {
     if(info.isSymLink())
         return Symlink;
@@ -13,6 +24,7 @@ EntryKind entryKind(const QFileInfo &info) {
     return info.isFile() ? RegularFile : Unsupported;
 }
 
+namespace {
 std::filesystem::path nativePath(const QString &path) {
 #ifdef Q_OS_WIN
     return std::filesystem::path(path.toStdWString());
@@ -35,6 +47,18 @@ FileOpResult filesystemError(const std::error_code &error) {
 #else
     return FileOpResult::fromErrno(error.value());
 #endif
+}
+
+} // namespace
+
+bool isFile(const QString &path) {
+    const auto native = nativePath(path);
+    return std::filesystem::exists(native) && std::filesystem::is_regular_file(native);
+}
+
+bool isDir(const QString &path) {
+    const auto native = nativePath(path);
+    return std::filesystem::exists(native) && std::filesystem::is_directory(native);
 }
 
 // weakly_canonical resolves the existing prefix before normalizing the missing

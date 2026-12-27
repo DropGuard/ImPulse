@@ -152,7 +152,7 @@ one binding, including combinations such as Ctrl+Enter.
 Rebinding Space or Up/Down in the image view changes both uses of that
 key. Folder navigation has separate bindings.
 
-The declarations in `src/model/actions_table.h` define the defaults. Upstream
+The tables in `src/model/components/actionmanager/actions_table.cpp` define the defaults. Upstream
 qimgv shortcut configurations are not imported.
 
 ## Formats and playback

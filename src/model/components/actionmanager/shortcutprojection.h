@@ -11,9 +11,6 @@ class QObject;
 class QShortcut;
 class QWidget;
 
-// These gestures are dispatched from mouse events outside QShortcutMap.
-bool isPointerToken(const QString &token);
-
 // The Qt-side keyboard projection. ActionManager owns the keymap tables, the
 // scope law and resolution; this class owns the widgets and QShortcuts that
 // realize those tables in QShortcutMap. Surfaces are passed on every rebuild

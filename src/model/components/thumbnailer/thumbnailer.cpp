@@ -1,12 +1,17 @@
-#include "threadcontracts.h"
+#include <QElapsedTimer>
+#include "thumbnailerrunnable.h"
+#include "components/cache/thumbnailcache.h"
+#include "settings.h"
 #include "components/loadpolicycapture.h"
 #include "thumbnailer.h"
-#include "utils/directorytrace.h"
 
 #include <atomic>
 #include <utility>
 
 #include <QTimer>
+
+import impulse.runtime;
+import impulse.thumbnails;
 
 namespace {
 
@@ -23,7 +28,7 @@ class CacheSweepJob : public PoolJob {
         if(m_beforePurge)
             m_beforePurge(m_cache);
         if(!cancelRequested())
-            m_cache->purgeOlderThan(m_idleDays, m_byteCap);
+            Thumbnails::purgeOlderThan(*m_cache, m_idleDays, m_byteCap);
     }
 
   private:
@@ -44,6 +49,9 @@ class CacheSweepJob : public PoolJob {
 // suites run each case in its own process, and none builds two.
 static std::atomic<int> s_liveThumbnailers{0};
 
+Thumbnailer::Thumbnailer(WorkerPool &pool) : Thumbnailer(pool, Thumbnails::rootDir()) {
+}
+
 Thumbnailer::Thumbnailer(WorkerPool &_pool, const QString &cacheRoot) : m_pool(_pool) {
     if(s_liveThumbnailers.fetch_add(1) != 0)
         qFatal("Thumbnailer: a second instance while one is alive; the process has one, "
@@ -55,7 +63,7 @@ Thumbnailer::Thumbnailer(WorkerPool &_pool, const QString &cacheRoot) : m_pool(_
     // the UI thread: telling our entries from another program's means reading
     // each PNG's text chunks, measured at ~40x the cost of the stat walk.
     QTimer::singleShot(3000, this, [this]() {
-        scheduleSweep(ThumbnailCache::cacheMaxIdleDays, ThumbnailCache::cacheMaxBytes);
+        scheduleSweep(Thumbnails::cacheMaxIdleDays, Thumbnails::cacheMaxBytes);
     });
 }
 

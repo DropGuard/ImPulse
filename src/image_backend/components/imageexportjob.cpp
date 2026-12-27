@@ -1,4 +1,5 @@
 #include "imageexportjob.h"
+#include "utils/pngoutput.h"
 
 #include <utility>
 

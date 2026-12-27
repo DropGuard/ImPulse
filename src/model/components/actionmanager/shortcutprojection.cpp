@@ -1,23 +1,13 @@
 #include "shortcutprojection.h"
 
-#include "actionmanager.h"
-
 #include <QAction>
 #include <QKeySequence>
 #include <QObject>
 #include <QShortcut>
 #include <QWidget>
+#include <utility>
 
-bool isPointerToken(const QString &sequence) {
-    auto token = QStringView(sequence).mid(sequence.lastIndexOf(QLatin1Char('+')) + 1);
-    if(token == QLatin1String("WheelUp") || token == QLatin1String("WheelDown"))
-        return true;
-    constexpr auto doubleClick = QLatin1String("_DoubleClick");
-    if(token.endsWith(doubleClick))
-        token.chop(doubleClick.size());
-    return token == QLatin1String("LMB") || token == QLatin1String("RMB") || token == QLatin1String("MiddleButton") ||
-           token == QLatin1String("XButton1") || token == QLatin1String("XButton2");
-}
+import impulse.input;
 
 ShortcutProjection::ShortcutProjection(QObject *context, std::function<void(const QString &)> invoke)
     : m_context(context), m_invoke(std::move(invoke)) {
@@ -35,7 +25,7 @@ void ShortcutProjection::reproject(QWidget *window, const QMap<QString, QString>
     for(auto it = globalTable.constBegin(); it != globalTable.constEnd(); ++it) {
         if(isPointerToken(it.key()))
             continue; // pointer tokens never ride QShortcutMap
-        projected[it.value()].append(ActionManager::sequencesForToken(it.key()));
+        projected[it.value()].append(sequencesForToken(it.key()));
     }
     for(auto it = actions.constBegin(); it != actions.constEnd(); ++it)
         it.value()->setShortcuts(projected.take(it.key()));
@@ -63,7 +53,7 @@ void ShortcutProjection::rebuildGrid(QWidget *surface, const QMap<QString, QStri
     for(auto it = gridTable.constBegin(); it != gridTable.constEnd(); ++it) {
         if(isPointerToken(it.key()))
             continue; // pointer tokens never ride QShortcutMap
-        const QList<QKeySequence> seqs = ActionManager::sequencesForToken(it.key());
+        const QList<QKeySequence> seqs = sequencesForToken(it.key());
         for(const QKeySequence &seq : seqs) {
             auto *sc = new QShortcut(seq, surface);
             sc->setContext(Qt::WidgetWithChildrenShortcut);
@@ -101,7 +91,7 @@ void ShortcutProjection::rebuildDocument(QWidget *surface, const QMap<QString, Q
         for(auto it = table.constBegin(); it != table.constEnd(); ++it) {
             if(isPointerToken(it.key()))
                 continue; // pointer tokens never ride QShortcutMap
-            const QList<QKeySequence> seqs = ActionManager::sequencesForToken(it.key());
+            const QList<QKeySequence> seqs = sequencesForToken(it.key());
             for(const QKeySequence &seq : seqs) {
                 auto *sc = new QShortcut(seq, surface);
                 sc->setContext(Qt::WidgetWithChildrenShortcut);

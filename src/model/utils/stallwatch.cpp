@@ -1,10 +1,11 @@
 #include "stallwatch.h"
-#include "utils/diagnostics.h"
-#include "utils/envflags.h"
 
 #include <QDebug>
 #include <QMetaEnum>
 #include <QThread>
+
+import impulse.diagnostics;
+import impulse.runtime;
 
 StallWatch::StallWatch(qint64 thresholdMs) : m_threshold(thresholdMs) {
     report = [](const Stall &s) {
@@ -17,16 +18,6 @@ StallWatch::StallWatch(qint64 thresholdMs) : m_threshold(thresholdMs) {
                                       name ? QString::fromLatin1(name) : QString::number(int(s.type)), s.receiverClass,
                                       QString::number(s.depth));
     };
-}
-
-qint64 StallWatch::thresholdFromEnvironment() {
-    bool ok = false;
-    const qint64 explicitMs = qEnvironmentVariableIntValue("QIMGV_STALL_MS", &ok);
-    if(ok)
-        return explicitMs;
-    if(environmentFlag("QIMGV_DEBUG"))
-        return 30;
-    return environmentFlag("QIMGV_DIAGNOSTICS") ? 100 : 0;
 }
 
 bool StallWatch::measure(const QObject *receiver, const QEvent *event, const std::function<bool()> &deliver) {
@@ -50,10 +41,9 @@ bool StallWatch::measure(const QObject *receiver, const QEvent *event, const std
     return handled;
 }
 
-ImpulseApplication::ImpulseApplication(int &argc, char **argv)
-    : QApplication(argc, argv), m_watch(StallWatch::thresholdFromEnvironment()) {
+ImpulseApplication::ImpulseApplication(int &argc, char **argv) : QApplication(argc, argv), m_watch(stallThresholdMs()) {
     if(m_watch.armed())
-        qInfo() << "[stall] watchdog armed:" << StallWatch::thresholdFromEnvironment() << "ms";
+        qInfo() << "[stall] watchdog armed:" << stallThresholdMs() << "ms";
 }
 
 bool ImpulseApplication::notify(QObject *receiver, QEvent *event) {

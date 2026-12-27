@@ -7,6 +7,7 @@ runtime_package=$(dpkg-query -W -f='${Version}' libclang-rt-21-dev)
 test "$clang_package" = "$runtime_package"
 printf 'Compiler: %s\n' "$(realpath "$compiler")"
 "$compiler" --version
+/usr/lib/llvm-21/bin/clang-scan-deps --version
 resource=$("$compiler" -print-resource-dir)
 runtime=$("$compiler" -print-file-name=libclang_rt.asan-x86_64.a)
 test -f "$runtime"

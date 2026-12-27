@@ -1,10 +1,11 @@
 #include "gtest_qt.h"
 #include "components/directorymanager/enginebridge.h"
 #include "engine_stack_fixture.h"
-#include "utils/imagefactory.h"
 #include <QColorSpace>
 #include <QDir>
 #include <QFile>
+
+import impulse.images;
 
 class TestFuzzSeeds : public ::testing::Test, protected EngineStackFixture {
   protected:

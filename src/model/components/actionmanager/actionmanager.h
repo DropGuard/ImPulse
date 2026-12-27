@@ -2,19 +2,15 @@
 
 #include <QObject>
 #include <QKeyEvent>
-#include <QMouseEvent>
-#include <QWheelEvent>
 #include <QMap>
 #include <QSet>
 #include <QDebug>
 #include <QStringList>
 #include <QAction>
 #include <QPointer>
-#include <array>
 #include <functional>
 #include <memory>
-#include "shortcutbuilder.h"
-#include "components/scriptmanager/scriptmanager.h"
+#include "keymap.h"
 #include "settings.h"
 
 class QWidget;
@@ -24,56 +20,6 @@ enum ActionType {
     ACTION_INVALID,
     ACTION_NORMAL,
     ACTION_SCRIPT
-};
-
-// Panels claim their own keys and commands that would change the file
-// underneath them before Qt's shortcut map dispatches the event.
-bool isSubjectChangingAction(const QString &actionName);
-
-// Document and Grid inherit Global. Inspect overrides Document while zoomed.
-enum class Scope {
-    Global,
-    Document,
-    Grid,
-    Inspect
-};
-constexpr Scope kAllScopes[] = {Scope::Global, Scope::Document, Scope::Grid, Scope::Inspect};
-struct ShortcutBinding {
-    Scope scope = Scope::Document;
-    QString token;
-};
-
-// A dialog edits a copy, including reset and conflict resolution. Only Apply
-// publishes all scopes together to the live keyboard projection.
-class Keymap {
-  public:
-    using Table = QMap<QString, QString>; // token -> action
-    Table &operator[](Scope scope) {
-        return m_tables[static_cast<size_t>(scope)];
-    }
-    const Table &operator[](Scope scope) const {
-        return m_tables[static_cast<size_t>(scope)];
-    }
-    static QString canonicalToken(const QString &token);
-    static bool isReserved(Scope scope, const QString &token);
-    static bool canAssign(Scope scope, const QString &token, const QString &action);
-    static Scope preferredScope(const QString &action, const QString &token);
-    QList<ShortcutBinding> bindingsFor(const QString &action) const;
-    Table local(Scope scope) const;
-    Table globalsFor(bool folder) const;
-    Table effective(Scope scope) const;
-    bool operator==(const Keymap &) const = default;
-
-  private:
-    std::array<Table, std::size(kAllScopes)> m_tables;
-};
-
-QString scopeTag(Scope scope);
-
-enum class ActionRequirement {
-    Unrestricted,
-    ImageView,
-    DocumentEdit
 };
 
 class RegisteredAction final : public QAction {
@@ -95,12 +41,6 @@ class ActionManager : public QObject {
     static ActionManager *getInstance();
     ~ActionManager() override;
     bool processEvent(QInputEvent *);
-    // The one token->QKeySequence expansion, shared by the projection, the
-    // veto predicates and every surface that reads sequences from tokens.
-    // "Enter" claims both Returns (Qt reads the main-row Enter as Return and
-    // keeps Enter for the keypad); a token that is not a Qt name expands to
-    // nothing — the vocabulary sweep keeps that branch empty.
-    static QList<QKeySequence> sequencesForToken(const QString &token);
     bool invokeActionForShortcut(const QString &shortcut);
     // In original size or free zoom, inspect keys override document keys.
     void setInspectMode(bool inspect);
@@ -135,7 +75,6 @@ class ActionManager : public QObject {
     void removeShortcut(const QString &keys);
     void removeAllShortcuts();
     void removeAllShortcuts(const QString &actionName);
-    QString keyForNativeScancode(quint32 scanCode);
     const QMap<QString, QString> &tableForPublic(Scope scope) const;
     void insertShortcut(Scope scope, const QString &keys, const QString &action);
     void removeAllShortcuts(Scope scope);
@@ -199,7 +138,7 @@ class ActionManager : public QObject {
     static void eraseAction(Keymap::Table &table, const QString &actionName);
 
     // the registry's single registration point: one parented QAction per
-    // name, every one of them a row of actions_table.h.
+    // name, every one of them a row of actions_table.cpp.
     QAction *addAction(const QString &name, ActionRequirement requirement);
     void initActions();
     bool allowAction(const RegisteredAction *action);

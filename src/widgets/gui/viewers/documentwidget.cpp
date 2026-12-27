@@ -1,4 +1,5 @@
 #include "documentwidget.h"
+#include "gui/panels/infobar/infobarproxy.h"
 
 DocumentWidget::DocumentWidget(ViewerWidget *viewWidget, InfoBarProxy *infoBar, QWidget *parent)
     : FloatingWidgetContainer(parent), m_mainPanel(nullptr), m_panelPinned(false), m_panelEnabled(false),

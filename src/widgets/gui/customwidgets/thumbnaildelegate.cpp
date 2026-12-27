@@ -1,4 +1,5 @@
 #include "thumbnaildelegate.h"
+#include <memory>
 
 #include <QApplication>
 #include <QPainter>
@@ -6,38 +7,34 @@
 
 #include "gui/customwidgets/thumbnailmodel.h"
 #include "settings.h"
-#include "sharedresources.h"
-#include "gui/pixmaputils.h"
+
+import impulse.painting;
 
 namespace {
-constexpr int LabelSpacing = 9;
+// The two sources share the first request's ratio across delegates and screens.
+// QApplication runs post routines before shutting down the platform integration.
+struct IconSources {
+    explicit IconSources(qreal dpr)
+        : icons{PixmapUtils::loadIcon(QStringLiteral(":/res/icons/common/other/loading72.png"), dpr),
+                PixmapUtils::loadIcon(QStringLiteral(":/res/icons/common/other/loading-error72.png"), dpr)} {
+    }
+    QPixmap icons[2];
+};
+
+const IconSources &iconSources(qreal dpr) {
+    static std::unique_ptr<IconSources> sources;
+    if(!sources) {
+        sources = std::make_unique<IconSources>(dpr);
+        qAddPostRoutine([] {
+            sources.reset();
+        });
+    }
+    return *sources;
+}
+
 constexpr int LoadingIcon = 0;
 constexpr int ErrorIcon = 1;
 
-QRect thumbnailDrawRect(const ThumbnailModel::Row &entry, const CellConfig &c, const QFontMetrics &metrics, int w,
-                        int h) {
-    if(!entry.thumbnail || entry.pixmap.isNull())
-        return {};
-    const QSize size = entry.pixmap.size() / qApp->devicePixelRatio();
-    const bool verticalFit = size.height() >= size.width();
-    int top;
-    if(c.style == CellStyle::Simple)
-        top = (h - size.height()) / 2;
-    else if(c.style == CellStyle::NormalCentered && !verticalFit)
-        top = (h - size.height()) / 2 - metrics.height();
-    else
-        top = c.padding + c.marginY + c.thumbnailSize - size.height();
-    return QRect(QPoint((w - size.width()) / 2, top), size);
-}
-
-QRectF thumbnailBackground(const CellConfig &c, int w, int h, bool hasPixels, const QRect &drawRect) {
-    QRectF background = QRectF(0, 0, w, h).adjusted(c.marginX, c.marginY, -c.marginX, -c.marginY);
-    // a wide thumbnail on its label: the background starts as far above the
-    // thumbnail as it reaches beside it
-    if(c.style == CellStyle::Normal && hasPixels && drawRect.height() < drawRect.width())
-        background.setTop(qMax(drawRect.top() - drawRect.left() + c.marginX, c.marginY));
-    return background;
-}
 } // namespace
 
 ThumbnailDelegate::ThumbnailDelegate(QObject *parent) : QAbstractItemDelegate(parent), m_metrics(m_font) {
@@ -52,11 +49,7 @@ const CellConfig &ThumbnailDelegate::config() const {
 }
 
 QSize ThumbnailDelegate::cellSize() const {
-    const CellConfig &c = m_config;
-    int height = c.thumbnailSize + (c.padding + c.marginY) * 2;
-    if(c.style != CellStyle::Simple)
-        height += LabelSpacing + m_metrics.height() * 2;
-    return QSize(c.thumbnailSize + (c.padding + c.marginX) * 2, height);
+    return ThumbnailLayout::cellSize(m_config, m_metrics.height());
 }
 
 void ThumbnailDelegate::setDropHoverRow(int rowIndex) {
@@ -81,9 +74,9 @@ QSize ThumbnailDelegate::sizeHint(const QStyleOptionViewItem &option, const QMod
 const QPixmap &ThumbnailDelegate::icon(int which, bool highlighted, qreal dpr) const {
     if(m_iconDpr != dpr) {
         const auto &colors = settings->colorScheme();
-        const ShrIcon ids[2] = {ShrIcon::SHR_ICON_LOADING, ShrIcon::SHR_ICON_ERROR};
+        const auto &sources = iconSources(dpr);
         for(int i = 0; i < 2; ++i) {
-            const QPixmap base(*shrRes->getPixmap(ids[i], dpr));
+            const auto &base = sources.icons[i];
             m_icons[i][0] = base;
             PixmapUtils::recolor(m_icons[i][0], colors.folderview_hc2);
             m_icons[i][1] = base;
@@ -119,8 +112,10 @@ void ThumbnailDelegate::paint(QPainter *painter, const QStyleOptionViewItem &opt
 
     // where the pixels go: centered, or standing on the label
     const bool hasPixels = entry.thumbnail && !entry.pixmap.isNull();
-    const QRect drawRect = thumbnailDrawRect(entry, c, m_metrics, w, h);
-    const QRectF background = thumbnailBackground(c, w, h, hasPixels, drawRect);
+    const QRect drawRect = hasPixels ? ThumbnailLayout::drawRect(entry.pixmap.size() / qApp->devicePixelRatio(), c,
+                                                                 m_metrics.height(), w, h)
+                                     : QRect{};
+    const QRectF background = ThumbnailLayout::background(c, w, h, hasPixels, drawRect);
 
     if(hovered && !highlighted)
         painter->fillRect(background, colors.folderview_hc);
@@ -158,7 +153,8 @@ void ThumbnailDelegate::paint(QPainter *painter, const QStyleOptionViewItem &opt
         }
         if(c.style != CellStyle::Simple) {
             const int textHeight = m_metrics.height();
-            const QRect nameRect(c.padding + c.marginX, c.padding + c.marginY + c.thumbnailSize + LabelSpacing,
+            const QRect nameRect(c.padding + c.marginX,
+                                 c.padding + c.marginY + c.thumbnailSize + ThumbnailLayout::LabelSpacing,
                                  c.thumbnailSize, textHeight);
             painter->setFont(m_font);
             painter->setPen(colors.text_hc2);

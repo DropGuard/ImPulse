@@ -3,25 +3,21 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QImageReader>
 #include <QLoggingCategory>
 #include <QStandardPaths>
 #include <QStyleFactory>
 #include <QEvent>
 
-#include "appversion.h"
 #include "observability.h"
 #include "settings.h"
 #include "components/actionmanager/actionmanager.h"
-#include "utils/inputmap.h"
-#include "utils/buildoptions.h"
-#include "sharedresources.h"
 #include "proxystyle.h"
 #include "core.h"
-#include "utils/stuff.h"
-#include "utils/directorytrace.h"
-#include "utils/envflags.h"
-#include "utils/diagnostics.h"
 #include "utils/stallwatch.h"
+
+import impulse.diagnostics;
+import impulse.runtime;
 
 //------------------------------------------------------------------------------
 void saveSettings() {
@@ -113,7 +109,9 @@ int main(int argc, char *argv[]) {
     // reached only stderr and never landed in the session log
     const auto styleReady = Diagnostics::startupCheckpointUs();
     const QString cache = Settings::resolveCacheDir();
-    [[maybe_unused]] const auto observability = Observability::install(cache);
+    Observability::installLogging(cache);
+    // Stop recording only after Core and its workers have shut down.
+    Diagnostics::Session diagnostics(cache + "/diagnostics");
     using Diagnostics::Metric;
     Diagnostics::record(Metric::ApplicationInit, entered, 0, applicationReady);
     Diagnostics::record(Metric::CommandLine, applicationReady, 0, argumentsReady);
@@ -122,10 +120,9 @@ int main(int argc, char *argv[]) {
     if(DirectoryTrace::enabled() || environmentFlag("QIMGV_DEBUG"))
         qDebug() << "[session] version" << appVersion.toString() << "executable"
                  << QCoreApplication::applicationFilePath() << "directory-trace" << DirectoryTrace::enabled()
-                 << "stall-ms" << StallWatch::thresholdFromEnvironment();
+                 << "stall-ms" << stallThresholdMs();
     // globals
     const auto settingsStart = Diagnostics::nowUs();
-    inputMap = InputMap::getInstance();
     settings = Settings::getInstance();
     // Qt stores this in a plain process-global int, even when called through
     // a reader instance. Set it before any decode workers start; settings
@@ -141,7 +138,6 @@ int main(int argc, char *argv[]) {
     Settings::retirePrivateThumbnailStores(QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation));
     scriptManager = ScriptManager::getInstance();
     actionManager = ActionManager::getInstance();
-    shrRes = SharedResources::getInstance();
 
     atexit(saveSettings);
     Diagnostics::record(Metric::ServicesInit, servicesStart);

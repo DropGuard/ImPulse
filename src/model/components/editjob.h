@@ -33,9 +33,6 @@ class EditJob : public QObject, public PoolJob {
             const LoadPolicy &policy, Transform transform);
     void run() override;
 
-    // SHA-256 through a closed-before-return shared read; empty on failure
-    static QByteArray sourceDigest(const QString &path);
-
   signals:
     // base: the image the transform was applied to (the draft's base on a
     // first edit); digest: what a first edit was pinned to, else empty;

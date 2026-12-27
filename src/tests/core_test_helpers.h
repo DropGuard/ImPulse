@@ -34,16 +34,12 @@
 #include "components/actionmanager/actionmanager.h"
 #include "components/scriptmanager/scriptmanager.h"
 #include "settings.h"
-#include "sharedresources.h"
-#include "utils/fileoperations.h"
 #include "gui/iuserinteractions.h"
 #include "gui/ioverlayhost.h"
 #include "gui/icoreview.h"
 #include "gui/icropsurface.h"
 #include "gui/folderview/foldergridview.h"
 #include "gui/panels/mainpanel/thumbnailstrip.h"
-#include "shortcutbuilder.h"
-#include "utils/inputmap.h"
 #include <QPainter>
 
 namespace coretest {
@@ -74,17 +70,6 @@ class FakeInteractions : public IUserInteractions {
         return replaceAnswers.isEmpty() ? DialogResult{} : replaceAnswers.dequeue();
     }
 };
-
-// The scancode the platform's own table pairs with a key name — looked up, not
-// hardcoded, so a sweep survives table edits and stays honest about the
-// platform it runs on.
-inline quint32 scanCodeFor(const QString &keyName) {
-    const QMap<quint32, QString> keyTable = inputMap->keys();
-    for(auto it = keyTable.constBegin(); it != keyTable.constEnd(); ++it)
-        if(it.value() == keyName)
-            return it.key();
-    return 0;
-}
 
 // Window-path delivery: the only route that traverses QShortcutMap. The
 // widget-level sendEvent/notify routes bypass shortcut dispatch entirely

@@ -1,11 +1,13 @@
 #include "loaderrunnable.h"
-#include "utils/diagnostics.h"
 
 #include <QLoggingCategory>
 Q_LOGGING_CATEGORY(lcLoaderPerf, "qimgv.perf.loader", QtInfoMsg)
 
 #include <QElapsedTimer>
 #include <utility>
+
+import impulse.diagnostics;
+import impulse.images;
 
 LoaderRunnable::LoaderRunnable(QString _path, bool _scaled, const LoadPolicy &_policy, quint64 _generation)
     : m_path(_path), m_scaled(_scaled), m_policy(_policy), m_generation(_generation) {
@@ -28,12 +30,6 @@ void LoaderRunnable::run() {
     Diagnostics::record(Diagnostics::Metric::Decode, started, jobId());
     if(image)
         (*image)->decodeJobId = jobId();
-    // the metadata rides with the pixels: an Exiv2 open and parse of the file
-    // is disk work like the decode, and read lazily it ran on the UI thread
-    // the first time the info overlay asked (every image shown). The future
-    // publishes the pixels and metadata before the UI thread reads them.
-    if(image && (*image)->type() != DocumentType::VIDEO)
-        (*image)->getExifTags();
     // the RESULT decides the tier: only formats with native scaled decode
     // (JPEG) produce a tier-1 image; everything else decodes full here
     bool resultScaled = m_scaled && image.has_value() && (*image)->isScaledResult();

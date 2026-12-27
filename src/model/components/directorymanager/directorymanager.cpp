@@ -1,3 +1,4 @@
+#include <QElapsedTimer>
 #include "directorymanager.h"
 
 #include <QDir>
@@ -6,12 +7,45 @@
 #include <QScopedValueRollback>
 
 #include "components/directorymanager/enginebridge.h"
-#include "utils/directorytrace.h"
-#include "utils/diagnostics.h"
-#include "utils/stuff.h"
 
 #include <algorithm>
 #include <utility>
+
+import impulse.diagnostics;
+import impulse.files;
+import impulse.listing;
+import impulse.runtime;
+
+namespace {
+// Anchor the file clock against the system clock.
+// Used only for mirror entries — change detection compares engine metadata,
+// not these values.
+std::filesystem::file_time_type fileTimeFromMs(qint64 ms) {
+    using namespace std::chrono;
+    using FileClock = std::filesystem::file_time_type::clock;
+    const auto sysNow = system_clock::now();
+    const auto target = system_clock::time_point(milliseconds(ms));
+    return std::filesystem::file_time_type{FileClock::now() + (target - sysNow)};
+}
+
+std::vector<FSEntry> makeEntries(std::vector<EngineBridge::EngineEntry> rows) {
+    std::vector<FSEntry> entries;
+    entries.reserve(rows.size());
+    for(auto &row : rows) {
+        FSEntry entry(std::move(row.path), std::move(row.name), row.isDir);
+        entry.id = row.id;
+        entry.contentRevision = row.contentRevision;
+        entry.metadataKnown = row.metadataKnown;
+        if(row.metadataKnown) {
+            entry.size = row.size;
+            entry.mtimeMs = row.mtimeMs;
+            entry.modifyTime = fileTimeFromMs(row.mtimeMs);
+        }
+        entries.push_back(std::move(entry));
+    }
+    return entries;
+}
+} // namespace
 
 DirectoryManager::DirectoryManager(EngineBridge &bridge) : m_bridge(bridge), m_sortingMode(SORT_NAME) {
     m_regex.setPatternOptions(QRegularExpression::CaseInsensitiveOption);
@@ -84,14 +118,6 @@ QString DirectoryManager::adjacentDirectory(bool forward) const {
 
 const QString &DirectoryManager::directoryPath() const {
     return m_directoryPath;
-}
-
-QHash<QString, int> DirectoryManager::indexOf(const std::vector<FSEntry> &entries) {
-    QHash<QString, int> index;
-    index.reserve(qsizetype(entries.size()));
-    for(int i = 0; i < int(entries.size()); ++i)
-        index.tryEmplace(entries[i].path, i); // first occurrence wins
-    return index;
 }
 
 int DirectoryManager::indexOfFile(const QString &filePath) const {
@@ -193,19 +219,11 @@ inline bool DirectoryManager::isSupportedFile(const QString &path) const {
 }
 
 bool DirectoryManager::isFile(const QString &path) const {
-    if(!std::filesystem::exists(toStdString(path)))
-        return false;
-    if(!std::filesystem::is_regular_file(toStdString(path)))
-        return false;
-    return true;
+    return FileOperationPaths::isFile(path);
 }
 
 bool DirectoryManager::isDir(const QString &path) const {
-    if(!std::filesystem::exists(toStdString(path)))
-        return false;
-    if(!std::filesystem::is_directory(toStdString(path)))
-        return false;
-    return true;
+    return FileOperationPaths::isDir(path);
 }
 
 bool DirectoryManager::isEmpty() const {
@@ -248,17 +266,6 @@ bool DirectoryManager::isSettled() const {
         });
     return !awaitingSiblings && !m_snapshotDirty &&
            (m_requestedSession == 0 || (m_requestedSession == m_appliedSession && m_appliedSort == m_sortingMode));
-}
-
-// C++17 has no clock_cast; anchor the file clock against the system clock.
-// Used only for mirror entries — change detection compares engine metadata,
-// not these values.
-std::filesystem::file_time_type DirectoryManager::fileTimeFromMs(qint64 ms) {
-    using namespace std::chrono;
-    using FileClock = std::filesystem::file_time_type::clock;
-    const auto sysNow = system_clock::now();
-    const auto target = system_clock::time_point(milliseconds(ms));
-    return std::filesystem::file_time_type{FileClock::now() + (target - sysNow)};
 }
 
 void DirectoryManager::onEngineListingChanged() {
@@ -334,52 +341,6 @@ void DirectoryManager::onEngineOpenFailed(const QString &dirPath, int code) {
     emit loadingFailed(dirPath);
 }
 
-std::vector<FSEntry> DirectoryManager::makeEntries(std::vector<EngineBridge::EngineEntry> rows) {
-    std::vector<FSEntry> entries;
-    entries.reserve(rows.size());
-    for(auto &row : rows) {
-        FSEntry entry(std::move(row.path), std::move(row.name), row.isDir);
-        entry.id = row.id;
-        entry.contentRevision = row.contentRevision;
-        entry.metadataKnown = row.metadataKnown;
-        if(row.metadataKnown) {
-            entry.size = row.size;
-            entry.mtimeMs = row.mtimeMs;
-            entry.modifyTime = fileTimeFromMs(row.mtimeMs);
-        }
-        entries.push_back(std::move(entry));
-    }
-    return entries;
-}
-
-ListingFileChanges DirectoryManager::changesBetween(const std::vector<FSEntry> &previousFiles,
-                                                    const std::vector<FSEntry> &currentFiles) {
-    ListingFileChanges changes;
-    QHash<quint64, int> oldIndices;
-    oldIndices.reserve(qsizetype(previousFiles.size()));
-    for(int index = 0; index < int(previousFiles.size()); ++index)
-        oldIndices.insert(previousFiles[index].id, index);
-    for(const auto &entry : currentFiles) {
-        const auto previous = oldIndices.find(entry.id);
-        if(previous == oldIndices.end()) {
-            changes.hasAdditions = true;
-            continue;
-        }
-        const int oldIndex = previous.value();
-        const auto &old = previousFiles[oldIndex];
-        if(old.path != entry.path)
-            changes.displaced.append(ListingFileChanges::Displacement{entry.id, old.path, entry.path, oldIndex});
-        if(old.contentRevision != entry.contentRevision)
-            changes.contentChanged.append(entry.path);
-        oldIndices.erase(previous);
-    }
-    for(const int oldIndex : std::as_const(oldIndices)) {
-        const auto &old = previousFiles[oldIndex];
-        changes.displaced.append(ListingFileChanges::Displacement{old.id, old.path, {}, oldIndex});
-    }
-    return changes;
-}
-
 QVector<DirectoryManager::PendingListed> DirectoryManager::takeDuePending(bool opened) {
     QVector<PendingListed> due;
     for(auto it = m_pendingOnListed.begin(); it != m_pendingOnListed.end();) {
@@ -407,8 +368,8 @@ void DirectoryManager::applySnapshot(EngineBridge::Snapshot snapshot) {
     const bool resorted = sort != m_appliedSort;
     const auto previousFiles = std::exchange(m_fileEntryVec, makeEntries(std::move(snapshot.files)));
     m_dirEntryVec = makeEntries(std::move(snapshot.dirs));
-    m_fileIndex = indexOf(m_fileEntryVec);
-    m_dirIndex = indexOf(m_dirEntryVec);
+    m_fileIndex = Listing::indexOf(m_fileEntryVec);
+    m_dirIndex = Listing::indexOf(m_dirEntryVec);
     m_mirroredDir = std::move(snapshot.directory);
     m_appliedSession = snapshot.session;
     m_appliedRevision = snapshot.revision;
@@ -417,7 +378,8 @@ void DirectoryManager::applySnapshot(EngineBridge::Snapshot snapshot) {
     m_prevDir = std::move(snapshot.prevDir);
     m_nextDir = std::move(snapshot.nextDir);
 
-    const ListingFileChanges changes = opened ? ListingFileChanges{} : changesBetween(previousFiles, m_fileEntryVec);
+    const ListingFileChanges changes =
+        opened ? ListingFileChanges{} : Listing::changesBetween(previousFiles, m_fileEntryVec);
 
     const qint64 prepareMs = timer.isValid() ? timer.restart() : 0;
     emit listingChanged();

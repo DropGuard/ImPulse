@@ -13,7 +13,8 @@
 class AnimationSession;
 
 struct AnimationOutputBudget {
-    explicit AnimationOutputBudget(qsizetype limit);
+    explicit AnimationOutputBudget(qsizetype limit) : byteLimit(qMax<qsizetype>(0, limit)) {
+    }
 
     std::mutex mutex;
     std::condition_variable changed;
@@ -29,10 +30,6 @@ struct AnimationOutputBudget {
 };
 
 struct AnimationPlaybackState {
-    // Stops publication and wakes both mailbox and capacity waiters. Frames
-    // are released after unlocking because their cleanup takes the budget lock.
-    void stop();
-
     std::mutex mutex;
     std::condition_variable changed;
     std::shared_ptr<const AnimationSource> source;
@@ -51,36 +48,3 @@ struct AnimationPlaybackState {
     bool notificationPending = false;
     QString error;
 };
-
-struct FrameDeliveryGuard {
-    explicit FrameDeliveryGuard(std::shared_ptr<AnimationPlaybackState> owner);
-    ~FrameDeliveryGuard();
-
-    std::shared_ptr<AnimationPlaybackState> state;
-};
-
-struct BudgetCredit {
-    explicit BudgetCredit(std::shared_ptr<AnimationOutputBudget> owner, bool isDisplay = false);
-    ~BudgetCredit();
-
-    std::shared_ptr<AnimationOutputBudget> budget;
-    qsizetype bytes = 0; // Zero until a reservation is committed.
-    bool display = false;
-};
-
-enum class CommitResult {
-    committed,
-    interrupted,
-    invalid
-};
-
-std::shared_ptr<const QImage> trackedImage(const std::shared_ptr<const QImage> &image,
-                                           const std::shared_ptr<BudgetCredit> &credit);
-bool interrupted(const std::shared_ptr<AnimationOutputBudget> &budget, quint64 revision);
-bool reserveOutput(const std::shared_ptr<AnimationOutputBudget> &budget, qsizetype bytes, quint64 revision);
-std::shared_ptr<void> reserveDisplayOutput(const std::shared_ptr<AnimationOutputBudget> &budget, qsizetype bytes);
-void releaseReservation(const std::shared_ptr<AnimationOutputBudget> &budget);
-CommitResult commitReservation(const std::shared_ptr<AnimationOutputBudget> &budget, qsizetype actualBytes,
-                               quint64 revision, const std::shared_ptr<BudgetCredit> &credit);
-void notifyBudget(const std::shared_ptr<AnimationOutputBudget> &budget);
-void wakeGuiLocked(const std::shared_ptr<AnimationPlaybackState> &state);

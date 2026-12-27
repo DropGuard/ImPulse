@@ -1,3 +1,5 @@
+#include <QMap>
+#include <QKeyEvent>
 #include <QPalette>
 // The pure components: the script manager, the shortcut builder and the input
 // map, the theme store, and the scaler. Split out of machinery_tests.cpp,
@@ -8,19 +10,20 @@
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
 #include "components/scriptmanager/scriptmanager.h"
-#include "components/cache/thumbnailcache.h"
 #include "components/workerpool/workerpool.h"
 #include "components/scaler/scaler.h"
 #include "components/scaler/scalerrequest.h"
-#include "utils/inputmap.h"
-#include "shortcutbuilder.h"
-#include "themestore.h"
 
 #include <QElapsedTimer>
 #include <QImage>
 #include <QKeySequence>
 #include <QSignalSpy>
 #include <QStandardPaths>
+
+import impulse.commands;
+import impulse.images;
+import impulse.input;
+import impulse.theme;
 
 class TestComponents : public ::testing::Test, protected EngineStackFixture {
   protected:
@@ -68,7 +71,7 @@ TEST_F(TestComponents, scriptRunReturnsWithoutWaitingForTheProgram) {
 }
 
 TEST_F(TestComponents, splitCommandLineKeepsQuotedArguments) {
-    auto parts = ScriptManager::splitCommandLine(QString::fromUtf8(R"(cmd "two words" tail)"));
+    auto parts = Commands::splitCommandLine(QString::fromUtf8(R"(cmd "two words" tail)"));
     EXPECT_EQ(parts.size(), 3);
     EXPECT_EQ(parts.at(1), QStringLiteral("two words"));
     EXPECT_EQ(parts.at(2), QStringLiteral("tail"));
@@ -78,7 +81,7 @@ TEST_F(TestComponents, processArgumentsSubstitutesTheFileTag) {
     resetFixture();
     EXPECT_TRUE(writeBigImage(m_fixtureDir + "/tagged.png", "png", QSize(8, 8)));
     QStringList cmd = {"tool", "%file%"};
-    ScriptManager::processArguments(cmd, m_fixtureDir + "/tagged.png");
+    Commands::processArguments(cmd, m_fixtureDir + "/tagged.png");
     // the substitution hands the file to a foreign tool, so the path
     // arrives in the platform's native separators; the comparison
     // normalizes them instead of pinning one spelling
@@ -89,7 +92,6 @@ TEST_F(TestComponents, processArgumentsSubstitutesTheFileTag) {
 // mapping against the hardcoded default input map (Ctrl, WheelUp/Down,
 // the button names, and the double-click / RMB-release quirks).
 TEST_F(TestComponents, shortcutBuilderMapsLettersAndModifiers) {
-    inputMap = InputMap::getInstance();
     QKeyEvent xKey(QEvent::KeyPress, Qt::Key_X, Qt::NoModifier, QString("x"));
     EXPECT_EQ(ShortcutBuilder::fromEvent(&xKey), QStringLiteral("X"));
     QKeyEvent ctrlX(QEvent::KeyPress, Qt::Key_X, Qt::ControlModifier, QString("x"));
@@ -100,7 +102,6 @@ TEST_F(TestComponents, shortcutBuilderMapsLettersAndModifiers) {
 }
 
 TEST_F(TestComponents, shortcutBuilderMapsWheelDirection) {
-    inputMap = InputMap::getInstance();
     QWheelEvent down(QPointF(8, 8), QPointF(8, 8), QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier,
                      Qt::NoScrollPhase, false);
     EXPECT_EQ(ShortcutBuilder::fromEvent(&down), QStringLiteral("WheelDown"));
@@ -110,7 +111,6 @@ TEST_F(TestComponents, shortcutBuilderMapsWheelDirection) {
 }
 
 TEST_F(TestComponents, shortcutBuilderMapsMouseButtonsWithTheirQuirks) {
-    inputMap = InputMap::getInstance();
     QMouseEvent lmb(QEvent::MouseButtonPress, QPointF(1, 1), QPointF(1, 1), Qt::LeftButton, Qt::LeftButton,
                     Qt::NoModifier);
     EXPECT_EQ(ShortcutBuilder::fromEvent(&lmb), QStringLiteral("LMB"));
@@ -132,8 +132,7 @@ TEST_F(TestComponents, shortcutBuilderMapsMouseButtonsWithTheirQuirks) {
 // nothing. This sweep keeps the vocabulary inside Qt's: every keyboard
 // name the platform's scancode table can produce must parse.
 TEST_F(TestComponents, everyInputMapNameIsQtParseable) {
-    inputMap = InputMap::getInstance();
-    const QMap<quint32, QString> keyTable = inputMap->keys();
+    const QMap<quint32, QString> keyTable = nativeKeyNames();
     ASSERT_FALSE(keyTable.isEmpty()) << "the scancode table is empty, the sweep proves nothing";
 
     QStringList unparseable;
@@ -143,7 +142,7 @@ TEST_F(TestComponents, everyInputMapNameIsQtParseable) {
             unparseable << name;
     }
     EXPECT_TRUE(unparseable.isEmpty()) << qPrintable(
-        QStringLiteral("InputMap names outside Qt's vocabulary (") + QString::number(keyTable.size()) +
+        QStringLiteral("Native key names outside Qt's vocabulary (") + QString::number(keyTable.size()) +
         QStringLiteral(" names checked):\n  ") + unparseable.join(QStringLiteral("\n  ")));
 }
 
@@ -154,7 +153,7 @@ TEST_F(TestComponents, paletteBackedSchemesMapTheQtRoles) {
     for(const ColorSchemes id : {COLORS_SYSTEM, COLORS_CUSTOMIZED}) {
         const auto scheme = ThemeStore::colorScheme(id);
         EXPECT_EQ(scheme.tid, static_cast<int>(id));
-        for(const auto &role : kThemeColors)
+        for(const auto &role : themeColors())
             EXPECT_TRUE((scheme.*role.scheme).isValid()) << role.key;
         EXPECT_EQ(scheme.folderview_topbar, palette.window().color());
         EXPECT_EQ(scheme.widget, palette.window().color());

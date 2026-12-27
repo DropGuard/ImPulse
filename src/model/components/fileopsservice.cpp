@@ -1,23 +1,34 @@
-#include "threadcontracts.h"
 #include "fileopsservice.h"
+#include <QDebug>
 
 #include "components/fileops/fileoperationrunner.h"
 #include "components/workerpool/workerpool.h"
 
-#include <QDirIterator>
 #include <QMetaObject>
 #include <QPointer>
 #include <QThread>
 #include <algorithm>
 #include <atomic>
 #include <deque>
-#include <filesystem>
 #include <map>
 #include <optional>
 #include <utility>
 #include <vector>
 
+import impulse.files;
+import impulse.runtime;
+
 using Report = FileOperationRunner::Report;
+
+namespace {
+using ConflictKey = std::pair<FileOperationPaths::EntryKind, FileOperationPaths::EntryKind>;
+
+ConflictKey policyKey(const FileOpsService::Conflict &conflict) {
+    using FileOperationPaths::conflictKind;
+    return {conflictKind(conflict.sourceSymlink, conflict.sourceDirectory),
+            conflictKind(conflict.destinationSymlink, conflict.destinationDirectory)};
+}
+} // namespace
 
 struct FileOpsService::Operation {
     OperationId id = 0;
@@ -31,7 +42,7 @@ struct FileOpsService::Operation {
     QString newName;
     std::shared_ptr<FileOperationRunner::Report> pendingReport;
     std::shared_ptr<FileOperationRunner::Report> deliveringReport;
-    std::map<int, Resolution> policies;
+    std::map<ConflictKey, Resolution> policies;
 };
 
 class FileOpsJob final : public PoolJob {
@@ -180,10 +191,10 @@ void FileOpsService::resolve(OperationId operationId, quint64 conflictId, Resolu
     if(!m_operation || m_operation->id != operationId || !m_operation->waiting ||
        m_operation->waiting->id != conflictId || m_operation->cancelled)
         return;
-    if(resolution == Resolution::Rename && !FileOperationRunner::safeBasename(newName))
+    if(resolution == Resolution::Rename && !FileOperationPaths::safeBasename(newName))
         return;
     if(all && resolution != Resolution::Rename)
-        m_operation->policies[FileOperationRunner::conflictKind(*m_operation->waiting)] = resolution;
+        m_operation->policies[policyKey(*m_operation->waiting)] = resolution;
     m_operation->waiting.reset();
     m_operation->answer = resolution;
     m_operation->newName = resolution == Resolution::Rename ? newName : QString();
@@ -237,7 +248,7 @@ void FileOpsService::acceptReport() {
         Conflict conflict = *report->conflict;
         conflict.id = ++m_nextConflictId;
         m_operation->waiting = conflict;
-        const auto policy = m_operation->policies.find(FileOperationRunner::conflictKind(conflict));
+        const auto policy = m_operation->policies.find(policyKey(conflict));
         if(policy != m_operation->policies.end())
             resolve(id, conflict.id, policy->second);
         else

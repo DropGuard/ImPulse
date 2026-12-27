@@ -112,6 +112,56 @@ def entries():
     return result
 
 
+def build_inputs(*targets):
+    command = ['cmake', '--build', BUILD, '--parallel', str(budget()['jobs']), '--target']
+    status = subprocess.call([*command, *targets])
+    if status:
+        REPORT['build_exit_status'] = status
+        print(f'lint: building analysis inputs failed (exit {status})', file=sys.stderr)
+        sys.exit(status)
+
+
+def cache_value(key):
+    cache = os.path.join(BUILD, 'CMakeCache.txt')
+    if os.path.isfile(cache):
+        with open(cache, encoding='utf-8') as stream:
+            for line in stream:
+                if line.startswith(key + '='):
+                    return line.partition('=')[2].strip()
+    return None
+
+
+def prepare_database():
+    # Only the enclosing graph for this exact tree has already built the
+    # inputs. CTest children can also invoke lint on independent fixtures.
+    ready = os.environ.get('QIMGV_ANALYSIS_READY')
+    if ready and os.path.normcase(os.path.realpath(ready)) == os.path.normcase(os.path.realpath(BUILD)):
+        return True, None
+    target = cache_value('QIMGV_ANALYSIS_TARGET:INTERNAL')
+    if (SELECTED or not target) and os.path.isfile(os.path.join(BUILD, 'build.ninja')):
+        # Regenerate before resolving changed files or looking up object names,
+        # including on trees configured before analysis-inputs existed.
+        build_inputs('build.ninja')
+        target = cache_value('QIMGV_ANALYSIS_TARGET:INTERNAL')
+    if target and not SELECTED:
+        build_inputs(target)
+        return True, target
+    return False, target
+
+
+def build_objects(srcs, target):
+    # Ninja's object edge includes Qt autogen and all transitive BMI producers.
+    # Standalone compilation databases without modules need no native build.
+    objects = []
+    for entry in srcs:
+        if target or any(arg.endswith('.modmap') for arg in entry['argv']):
+            output = os.path.join(entry['directory'], entry['output'])
+            objects.append(os.path.relpath(os.path.realpath(output), os.path.realpath(BUILD)))
+    # Keep long --changed requests below the Windows command line limit.
+    for start in range(0, len(objects), 64):
+        build_inputs(*objects[start:start + 64])
+
+
 DEFAULT_CHANGED_BASE = 'origin/rustcore'
 HEADER_SUFFIXES = ('.h', '.hh', '.hpp', '.hxx', '.inl')
 SOURCE_SUFFIXES = ('.c', '.cc', '.cpp', '.cxx')
@@ -221,13 +271,8 @@ def clang_module():
         return None
     plugin = ARGS.clazy_plugin
     explicit = plugin is not None
-    cache = os.path.join(BUILD, 'CMakeCache.txt')
-    if not explicit and os.path.isfile(cache):
-        with open(cache, encoding='utf-8') as stream:
-            for line in stream:
-                if line.startswith('QIMGV_CLAZY_TIDY_PLUGIN:FILEPATH='):
-                    plugin = line.partition('=')[2].strip()
-                    break
+    if not explicit:
+        plugin = cache_value('QIMGV_CLAZY_TIDY_PLUGIN:FILEPATH')
     if not explicit and (not plugin or plugin.endswith('-NOTFOUND')):
         return None
     try:
@@ -490,6 +535,7 @@ def main():
     sys.stdout.reconfigure(encoding='utf-8', line_buffering=True)
     sys.stderr.reconfigure(encoding='utf-8', line_buffering=True)
     with phase('initialization'):
+        ready, target = prepare_database()
         srcs = entries()
         if ARGS.files:
             requested = {os.path.normcase(os.path.realpath(path)) for path in ARGS.files}
@@ -531,6 +577,8 @@ def main():
                 print('note: changed headers are analyzed only through the selected translation units: ' +
                       ', '.join(sorted(headers)), file=sys.stderr, flush=True)
             srcs = [e for e in srcs if os.path.normcase(os.path.realpath(e['file'])) in requested]
+        if not ready:
+            build_objects(srcs, target)
         versions = dict(instrument_versions(srcs))
         module = clang_module()
         if module:

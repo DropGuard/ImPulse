@@ -8,11 +8,8 @@
 #include "gui/idirectoryview.h"
 #include "components/thumbnailer/thumbnailer.h"
 #include "directorymodel.h"
-#include "sharedresources.h"
+#include "directorymanager/listingchanges.h"
 #include <QMimeData>
-
-//tmp
-#include <QtSvg/QSvgRenderer>
 
 class DirectoryPresenter : public QObject {
     Q_OBJECT
@@ -107,12 +104,7 @@ class DirectoryPresenter : public QObject {
     // made the broadcast ThumbNext run the same decode twice and hand two mpv
     // writers one frame file
     Thumbnailer &m_thumbnailer;
-    struct ViewEntry {
-        quint64 id = 0;
-        QString name, path;
-        quint64 contentRevision = 0;
-    };
-    QList<ViewEntry> m_rows;
+    QList<ListingViewEntry> m_rows;
     // Rows keep their own Thumbnail metadata while sharing one rendered icon.
     std::shared_ptr<QImage> m_directoryIcon;
     int m_directoryIconSize = 0;

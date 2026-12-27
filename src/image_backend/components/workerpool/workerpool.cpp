@@ -3,7 +3,8 @@
 #include <QRunnable>
 #include <QThread>
 #include "utils/schedlog.h"
-#include "utils/diagnostics.h"
+
+import impulse.diagnostics;
 
 namespace {
 class PoolLockCallbackScope;

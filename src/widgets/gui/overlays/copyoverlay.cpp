@@ -2,7 +2,8 @@
 #include "ui_copyoverlay.h"
 
 #include "components/actionmanager/actionmanager.h"
-#include "shortcutbuilder.h"
+
+import impulse.input;
 
 CopyOverlay::CopyOverlay(FloatingWidgetContainer *parent) : OverlayWidget(parent), m_ui(new Ui::CopyOverlay) {
     m_ui->setupUi(this);
@@ -179,7 +180,7 @@ void CopyOverlay::keyPressEvent(QKeyEvent *event) {
         hide();
     if(answer != DialogKey::Other)
         return;
-    const QString key = actionManager->keyForNativeScancode(event->nativeScanCode());
+    const QString key = nativeKeyNames().value(event->nativeScanCode());
     if(m_shortcuts.contains(key))
         requestFileOperation(m_pathWidgets.at(m_shortcuts[key])->directory());
 }

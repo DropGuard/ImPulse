@@ -30,9 +30,6 @@ class StallWatch {
     };
     // threshold <= 0 means disarmed: measure() runs the handler and records nothing
     explicit StallWatch(qint64 thresholdMs);
-    // the threshold the environment asks for: QIMGV_STALL_MS wins, then
-    // QIMGV_DEBUG (30), else 0
-    static qint64 thresholdFromEnvironment();
     bool armed() const {
         return m_threshold > 0;
     }

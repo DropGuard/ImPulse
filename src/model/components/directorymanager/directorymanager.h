@@ -13,17 +13,7 @@
 #include "settings.h"
 #include "sourcecontainers/fsentry.h"
 
-struct ListingFileChanges {
-    struct Displacement {
-        quint64 id = 0;
-        QString oldPath;
-        QString newPath;
-        int oldIndex = 0;
-    };
-    QList<Displacement> displaced;
-    QStringList contentChanged;
-    bool hasAdditions = false;
-};
+#include "listingchanges.h"
 
 class DirectoryManager : public QObject {
     Q_OBJECT
@@ -107,7 +97,6 @@ class DirectoryManager : public QObject {
     // each at 15k entries, a dozen of them per navigation key. First occurrence
     // wins, exactly as the find_if it replaces.
     QHash<QString, int> m_fileIndex, m_dirIndex;
-    static QHash<QString, int> indexOf(const std::vector<FSEntry> &entries);
     const FSEntry m_defaultEntry;
     QString m_directoryPath;
 
@@ -133,10 +122,7 @@ class DirectoryManager : public QObject {
 
     void pullSnapshot();
     void applySnapshot(EngineBridge::Snapshot snapshot);
-    static std::vector<FSEntry> makeEntries(std::vector<EngineBridge::EngineEntry> rows);
-    static ListingFileChanges changesBetween(const std::vector<FSEntry> &previous, const std::vector<FSEntry> &current);
     QVector<PendingListed> takeDuePending(bool opened);
-    static std::filesystem::file_time_type fileTimeFromMs(qint64 ms);
 
     void readSettings();
     // synced from the settings in readSettings(); the three scan/filter sites

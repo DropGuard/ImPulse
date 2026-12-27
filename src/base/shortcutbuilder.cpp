@@ -1,5 +1,25 @@
-#include "shortcutbuilder.h"
+module;
+#include <QKeyEvent>
 #include <QKeySequence>
+#include <QMap>
+#include <QVariant>
+
+module impulse.input;
+
+// What sent a wheel event, read from what the event carries, the same way on
+// every platform. A scroll phase (Wayland, macOS) means a touchpad. Without
+// one, whole wheel notches (multiples of 120) are a mouse wheel and anything
+// finer (precision touchpads on Windows, smooth scrolling on X11) a touchpad.
+// The pixel delta decides only when there is no angle at all: a mouse wheel
+// under libinput >= 1.19 carries a pixel delta too.
+bool isTouchpadScroll(const QWheelEvent &event) {
+    if(event.phase() != Qt::NoScrollPhase)
+        return true;
+    const QPoint angle = event.angleDelta();
+    if(angle.isNull())
+        return !event.pixelDelta().isNull();
+    return angle.x() % 120 != 0 || angle.y() % 120 != 0;
+}
 
 QKeyCombination normalizedKey(QKeyCombination key) {
     const auto logical = key.key() == Qt::Key_Return ? Qt::Key_Enter : key.key();
@@ -17,21 +37,19 @@ DialogKey dialogKey(const QKeyEvent *event) {
     return key.key() == Qt::Key_Enter ? DialogKey::Confirm : DialogKey::Cancel;
 }
 
-QString ShortcutBuilder::fromEvent(QInputEvent *event) {
-    QKeyEvent *keyEvent = dynamic_cast<QKeyEvent *>(event);
-    QWheelEvent *wheelEvent = dynamic_cast<QWheelEvent *>(event);
-    QMouseEvent *mouseEvent = dynamic_cast<QMouseEvent *>(event);
-    if(keyEvent) {
-        return processKeyEvent(keyEvent);
-    } else if(wheelEvent) {
-        return processWheelEvent(wheelEvent);
-    } else if(mouseEvent) {
-        return processMouseEvent(mouseEvent);
+namespace {
+QString modifierKeys(QInputEvent *event) {
+    QString mods;
+    QMapIterator<QString, Qt::KeyboardModifier> i(modifierNames());
+    while(i.hasNext()) {
+        i.next();
+        if(event->modifiers().testFlag(i.value()))
+            mods.append(i.key() + "+");
     }
-    return "";
+    return mods;
 }
-//------------------------------------------------------------------------------
-QString ShortcutBuilder::processWheelEvent(QWheelEvent *event) {
+
+QString processWheelEvent(QWheelEvent *event) {
     QString sequence;
     if(event->angleDelta() == QPoint(0, 0))
         return "";
@@ -46,9 +64,9 @@ QString ShortcutBuilder::processWheelEvent(QWheelEvent *event) {
     sequence.prepend(modifierKeys(event));
     return sequence;
 }
-//------------------------------------------------------------------------------
+
 // Detects mouse button clicks only
-QString ShortcutBuilder::processMouseEvent(QMouseEvent *event) {
+QString processMouseEvent(QMouseEvent *event) {
     QString sequence;
     if(event->button() == Qt::LeftButton)
         sequence = "LMB";
@@ -76,46 +94,24 @@ QString ShortcutBuilder::processMouseEvent(QMouseEvent *event) {
 
     return "";
 }
-//------------------------------------------------------------------------------
-QString ShortcutBuilder::processKeyEvent(QKeyEvent *event) {
-    if(event->type() != QEvent::KeyPress || isModifier(Qt::Key(event->key())))
-        return "";
-    if(dialogKey(event) != DialogKey::Other)
-        return QKeySequence(normalizedKey(event->keyCombination())).toString(QKeySequence::PortableText);
-#if defined(__linux__) || defined(__FreeBSD__) || defined(_WIN32)
-    return fromEventNativeScanCode(event);
-#else
-    return fromEventText(event);
-#endif
-}
-//------------------------------------------------------------------------------
-QString ShortcutBuilder::modifierKeys(QInputEvent *event) {
-    QString mods;
-    QMapIterator<QString, Qt::KeyboardModifier> i(inputMap->modifiers());
-    while(i.hasNext()) {
-        i.next();
-        if(event->modifiers().testFlag(i.value()))
-            mods.append(i.key() + "+");
-    }
-    return mods;
-}
-//------------------------------------------------------------------------------
-bool ShortcutBuilder::isModifier(Qt::Key key) {
+
+bool isModifier(Qt::Key key) {
     if(key == Qt::Key_Control || key == Qt::Key_Super_L || key == Qt::Key_Super_R || key == Qt::Key_AltGr ||
        key == Qt::Key_Shift || key == Qt::Key_Meta || key == Qt::Key_Alt) {
         return true;
     }
     return false;
 }
-//------------------------------------------------------------------------------
-QString ShortcutBuilder::fromEventNativeScanCode(QKeyEvent *event) {
+
+#if defined(__linux__) || defined(__FreeBSD__) || defined(_WIN32)
+QString fromEventNativeScanCode(QKeyEvent *event) {
     // layout-independent method (mostly)
     // -------------------------
     // Still has some issues like when you use two layouts
     // where on the same button you have a letter on one layout and some symbol on the other.
     // I'm leaving this as-is because trying to fix all layouts will turn into a mess real quick.
     // You can always just add the same keybind using your alt. layout if it doesnt work.
-    QString sequence = inputMap->keys().value(event->nativeScanCode());
+    QString sequence = nativeKeyNames().value(event->nativeScanCode());
 
     // layout-aware letters
     int key = event->key();
@@ -139,11 +135,10 @@ QString ShortcutBuilder::fromEventNativeScanCode(QKeyEvent *event) {
         sequence.prepend(modifierKeys(event));
     }
 
-    //qDebug() << "RESULT:" << sequence;
     return sequence;
 }
-//------------------------------------------------------------------------------
-QString ShortcutBuilder::fromEventText(QKeyEvent *event) {
+#else
+QString fromEventText(QKeyEvent *event) {
     // layout-dependent method
     // -------------------------
     // Works on platforms for which there is no native scancode support from Qt.
@@ -160,4 +155,32 @@ QString ShortcutBuilder::fromEventText(QKeyEvent *event) {
     if(!sequence.isEmpty())
         sequence.prepend(modifierKeys(event));
     return sequence;
+}
+#endif
+
+QString processKeyEvent(QKeyEvent *event) {
+    if(event->type() != QEvent::KeyPress || isModifier(Qt::Key(event->key())))
+        return "";
+    if(dialogKey(event) != DialogKey::Other)
+        return QKeySequence(normalizedKey(event->keyCombination())).toString(QKeySequence::PortableText);
+#if defined(__linux__) || defined(__FreeBSD__) || defined(_WIN32)
+    return fromEventNativeScanCode(event);
+#else
+    return fromEventText(event);
+#endif
+}
+} // namespace
+
+QString ShortcutBuilder::fromEvent(QInputEvent *event) {
+    QKeyEvent *keyEvent = dynamic_cast<QKeyEvent *>(event);
+    QWheelEvent *wheelEvent = dynamic_cast<QWheelEvent *>(event);
+    QMouseEvent *mouseEvent = dynamic_cast<QMouseEvent *>(event);
+    if(keyEvent) {
+        return processKeyEvent(keyEvent);
+    } else if(wheelEvent) {
+        return processWheelEvent(wheelEvent);
+    } else if(mouseEvent) {
+        return processMouseEvent(mouseEvent);
+    }
+    return "";
 }

@@ -7,6 +7,8 @@ target_sources(qimgv_model PRIVATE
     loadpolicycapture.cpp
     directorymodel.cpp
     documentexportqueue.cpp
+    documentcapture.cpp
+    documentidentity.cpp
     documentdrafts.cpp
     documentoperations.cpp
     directorypresenter.cpp
@@ -18,12 +20,14 @@ target_sources(qimgv_model PRIVATE
     fileops/fileoperationpaths.cpp
     savejob.cpp
 
+    scriptmanager/commands.cpp
     scriptmanager/scriptmanager.cpp
     actionmanager/actionmanager.cpp
+    actionmanager/actions_table.cpp
+    actionmanager/bindingpolicy.cpp
     actionmanager/shortcutprojection.cpp
 
     cache/cache.cpp
-    cache/cacheitem.cpp
     cache/thumbnailcache.cpp
 
     loader/loader.cpp
@@ -34,7 +38,9 @@ target_sources(qimgv_model PRIVATE
 
     thumbnailer/thumbnailer.cpp
     thumbnailer/thumbnailerrunnable.cpp
+    thumbnailer/thumbnailworker.cpp
 
 
+    directorymanager/listing.cpp
     directorymanager/directorymanager.cpp
 )

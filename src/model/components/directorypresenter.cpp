@@ -1,11 +1,15 @@
-﻿#include "directorypresenter.h"
+﻿#include <QPainter>
+#include "sourcecontainers/thumbnail.h"
+#include <QElapsedTimer>
+#include "directorypresenter.h"
 
-#include "utils/directorytrace.h"
-
-#include <QHash>
+#include <QtSvg/QSvgRenderer>
 #include <QScopeGuard>
-#include <QSet>
 #include <utility>
+
+import impulse.listing;
+import impulse.pixels;
+import impulse.runtime;
 
 DirectoryPresenter::DirectoryPresenter(Thumbnailer &_thumbnailer, QObject *parent)
     : QObject(parent), m_thumbnailer(_thumbnailer), m_showDirs(false) {
@@ -90,37 +94,15 @@ void DirectoryPresenter::syncRows() {
         return;
     const auto &listing = m_model->listing();
     auto timer = DirectoryTrace::timer();
-    QHash<quint64, int> previous;
-    QSet<QString> previousPaths;
-    previous.reserve(m_rows.size());
-    previousPaths.reserve(m_rows.size());
-    for(int index = 0; index < m_rows.size(); ++index) {
-        const auto &row = m_rows[index];
-        previous.insert(row.id, index);
-        previousPaths.insert(row.path);
-    }
-    QList<ViewEntry> next;
-    QList<DirectoryViewRow> plan;
+    QList<ListingViewEntry> next;
     const int dirs = m_showDirs ? int(listing.dirCount()) : 0;
     const int count = dirs + int(listing.fileCount());
     next.reserve(count);
-    plan.reserve(count);
     for(int index = 0; index < count; ++index) {
         const auto &entry = isDirRow(index) ? listing.dirEntryAt(index) : listing.fileEntryAt(rowToFileIndex(index));
-        const int oldIndex = previous.value(entry.id, -1);
-        DirectoryViewRow row;
-        row.previousIndex = oldIndex;
-        if(oldIndex >= 0) {
-            const auto &old = m_rows[oldIndex];
-            if(old.name != entry.name)
-                row.newName = entry.name;
-            row.contentChanged = old.contentRevision != entry.contentRevision;
-        } else {
-            row.contentChanged = !entry.isDirectory && previousPaths.contains(entry.path);
-        }
-        plan.append(std::move(row));
-        next.append(ViewEntry{entry.id, entry.name, entry.path, entry.contentRevision});
+        next.append({entry.id, entry.name, entry.path, entry.contentRevision, entry.isDirectory});
     }
+    const auto plan = Listing::viewChanges(m_rows, next);
     const bool firstRows = m_rows.isEmpty() && !next.isEmpty();
     m_rows = std::move(next);
     const qint64 planMs = timer.isValid() ? timer.restart() : 0;

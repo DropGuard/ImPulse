@@ -1,7 +1,10 @@
+#include <QKeyEvent>
 #include "croppanel.h"
 #include "ui_croppanel.h"
 
 #include "components/actionmanager/actionmanager.h"
+
+import impulse.input;
 
 CropPanel::CropPanel(CropOverlay *_overlay, QWidget *parent)
     : SidePanelWidget(parent), m_ui(new Ui::CropPanel), m_overlay(_overlay) {

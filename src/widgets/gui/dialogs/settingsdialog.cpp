@@ -1,11 +1,15 @@
+#include "settingdesc.h"
+#include "components/scriptmanager/scriptmanager.h"
 #include "settingsdialog.h"
-
-#include "appversion.h"
 
 #include <initializer_list>
 
 #include <utility>
 #include "ui_settingsdialog.h"
+
+import impulse.runtime;
+import impulse.preferences;
+import impulse.theme;
 
 // the about text's single home: the version line is dynamic, and a second
 // copy living in the .ui would be the next change-one-miss-the-rest drift

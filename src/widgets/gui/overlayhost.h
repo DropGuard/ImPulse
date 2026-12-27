@@ -8,13 +8,13 @@
 // this host directly.
 
 #include <QObject>
+#include <memory>
 
 #include "gui/ioverlayhost.h"
 #include "gui/ipendingsurface.h"
 
-#include "gui/overlays/floatingmessageproxy.h"
-#include "gui/overlays/imageinfooverlayproxy.h"
-
+class FloatingMessageProxy;
+class ImageInfoOverlayProxy;
 class MW;
 class ViewerWidget;
 class DocumentWidget;
@@ -66,8 +66,8 @@ class OverlayHost : public IOverlayHost {
     ViewerWidget *m_viewer;
     DocumentWidget *m_docWidget;
     // non-QObject proxies: this host is their owner
-    FloatingMessageProxy *m_floatingMessage = nullptr;
-    ImageInfoOverlayProxy *m_imageInfoOverlay = nullptr;
+    std::unique_ptr<FloatingMessageProxy> m_floatingMessage;
+    std::unique_ptr<ImageInfoOverlayProxy> m_imageInfoOverlay;
     // QObject widgets: the parent tree owns them, these pointers observe
     CopyOverlay *m_copyOverlay = nullptr;
     SaveConfirmOverlay *m_saveOverlay = nullptr;

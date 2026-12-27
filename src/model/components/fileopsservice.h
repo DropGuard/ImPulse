@@ -1,6 +1,6 @@
 #pragma once
 
-#include "utils/fileoperations.h"
+#include "utils/fileopresult.h"
 
 #include <QObject>
 #include <QStringList>

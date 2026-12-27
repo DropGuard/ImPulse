@@ -7,5 +7,5 @@ target_sources(qimgv_model PRIVATE
     imageanimated.cpp
     imagestatic.cpp
     thumbnail.cpp
-    video.cpp
+    stilldecode.cpp
 )

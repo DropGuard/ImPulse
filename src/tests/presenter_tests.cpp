@@ -1,4 +1,5 @@
 #include "components/loadpolicycapture.h"
+#include "components/thumbnailer/thumbnailerrunnable.h"
 #include "gtest_qt.h"
 #include <cmath>
 #include <utility>
@@ -14,11 +15,9 @@
 #include "testhelpers.h"
 #include "core.h"
 #include "settings.h"
-#include "sharedresources.h"
 #include "components/actionmanager/actionmanager.h"
 #include "components/directorymanager/enginebridge.h"
 #include "components/scriptmanager/scriptmanager.h"
-#include "utils/inputmap.h"
 #include "gui/dialogs/settingsdialog.h"
 
 class TestPresenter : public ::testing::Test {

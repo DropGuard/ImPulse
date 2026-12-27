@@ -12,7 +12,7 @@
 class QMimeData;
 class Image;
 class DirectoryModel;
-class SelectionQuery;
+struct SelectionContext;
 class NavigationController;
 class FileOpsController;
 class IOverlayHost;
@@ -25,7 +25,7 @@ class TransferController : public QObject {
     // construction (Core::setOverlayHost), so it has a setter Core forwards to.
     // A paste places files through the file operations and a drop opens one
     // through navigation: this object adds no file or navigation machinery.
-    TransferController(const SelectionQuery &selection, NavigationController &nav, FileOpsController &fileOps,
+    TransferController(const SelectionContext &selection, NavigationController &nav, FileOpsController &fileOps,
                        DialogHost *dialogs, IOverlayHost *overlays, QObject *parent = nullptr);
     // the listing materializes on first load — the model arrives then
     void attachModel(DirectoryModel *model);
@@ -57,7 +57,7 @@ class TransferController : public QObject {
     void onDraggedOut(const QList<QString> &paths);
 
   private:
-    const SelectionQuery &m_selection;
+    const SelectionContext &m_selection;
     NavigationController &m_nav;
     FileOpsController &m_fileOps;
     DialogHost *m_dialogs;

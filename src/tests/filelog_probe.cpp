@@ -1,11 +1,12 @@
 #include "expectedcrash.h"
 #include "components/directorymanager/enginebridge.h"
-#include "utils/filelog.h"
 #include <QCoreApplication>
 #include <QTimer>
 #include <csignal>
 #include <thread>
 #include <vector>
+
+import impulse.logging;
 
 // Separate process: leave the test framework's Qt handler untouched, and let
 // the parent clean the directory only after the process-lifetime sink closes.

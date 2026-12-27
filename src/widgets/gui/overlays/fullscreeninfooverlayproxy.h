@@ -1,14 +1,8 @@
 #pragma once
 
 #include <QPointer>
+#include "gui/infotext.h"
 #include "gui/overlays/fullscreeninfooverlay.h"
-
-struct InfoOverlayStateBuffer {
-    QString position;
-    QString fileName;
-    QString info;
-    bool showImmediately = false;
-};
 
 class FullscreenInfoOverlayProxy {
   public:
@@ -23,5 +17,6 @@ class FullscreenInfoOverlayProxy {
   private:
     FloatingWidgetContainer *m_container;
     QPointer<FullscreenInfoOverlay> m_infoOverlay;
-    InfoOverlayStateBuffer m_stateBuf;
+    InfoText m_stateBuf;
+    bool m_showImmediately = false;
 };

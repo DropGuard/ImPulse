@@ -1,5 +1,6 @@
-#include "threadcontracts.h"
 #include "scaler.h"
+
+import impulse.runtime;
 
 /* What this should do in theory:
  * 1 request comes
@@ -33,7 +34,7 @@ void Scaler::requestScaled(const ScalerRequest &req) {
         return;
     }
     // Acquire before replacing the previous buffer, including for the same
-    // image. CacheItem shares its live token with the in-flight request.
+    // image. The cache entry shares its live token with the in-flight request.
     auto lease = m_cache->lease(req.image->filePath());
     m_bufferedRequest = req;
     m_bufferedLease = std::move(lease);

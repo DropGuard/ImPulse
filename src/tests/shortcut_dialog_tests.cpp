@@ -19,6 +19,8 @@
 #include "components/scriptmanager/scriptmanager.h"
 #include "gui/dialogs/settingsdialog.h"
 
+import impulse.actions;
+
 class TestShortcutDialog : public ::testing::Test {
   protected:
     IsolatedHome m_home;
@@ -138,7 +140,7 @@ TEST_F(TestShortcutDialog, externalCommandCanStartMenuOnlyAndGainAKeyOnApply) {
     });
     ASSERT_TRUE(QMetaObject::invokeMethod(&dialog, "removeShortcut"));
     dialog.saveSettings();
-    EXPECT_TRUE(actionManager->keymap().bindingsFor("s:Preview").isEmpty());
+    EXPECT_TRUE(ActionTable::bindingsFor(actionManager->keymap(), "s:Preview").isEmpty());
     EXPECT_TRUE(scriptManager->scriptExists("Preview"));
     scriptManager->removeScript("Preview");
 }

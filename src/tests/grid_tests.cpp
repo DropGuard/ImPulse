@@ -15,10 +15,8 @@
 #include "view_thumbnail_test_helpers.h"
 #include "core.h"
 #include "settings.h"
-#include "sharedresources.h"
 #include "components/actionmanager/actionmanager.h"
 #include "components/scriptmanager/scriptmanager.h"
-#include "utils/inputmap.h"
 #include "gui/dialogs/settingsdialog.h"
 
 class TestGrid : public ::testing::Test {

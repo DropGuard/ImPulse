@@ -5,6 +5,7 @@
 // These are the tests that exercise the shared WorkerPool, so they construct
 // their own pool rather than reaching for Core's.
 #include "gtest_qt.h"
+#include "components/cache/thumbnailcache.h"
 #include "engine_stack_fixture.h"
 #include "components/thumbnailer/thumbnailer.h"
 #include "components/thumbnailer/thumbnailerrunnable.h"
@@ -25,6 +26,8 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+
+import impulse.thumbnails;
 
 // Occupies a worker until released, so a test can put the thumbnailer's job in
 // a state the scheduler would otherwise make racy: queued behind a running job.
@@ -79,8 +82,8 @@ TEST_F(TestThumbnailer, canceledThumbnailJobStillProducesAWellFormedReport) {
     LoadPolicy policy = loadPolicy();
     CancelToken token;
     token.request();
-    auto thumbnail = ThumbnailerRunnable::generate(nullptr, m_fixtureDir + "/canceled.png", 64, /*crop=*/false,
-                                                   /*force=*/true, policy, &token);
+    auto thumbnail = Thumbnails::generate(nullptr, m_fixtureDir + "/canceled.png", 64, /*crop=*/false,
+                                          /*force=*/true, policy, &token);
     EXPECT_TRUE(thumbnail != nullptr);
     EXPECT_EQ(thumbnail->size(), 64);
     EXPECT_TRUE(thumbnail->info() == QStringLiteral("error"))
@@ -106,7 +109,7 @@ TEST_F(TestThumbnailer, waitForProcessKillsARealProcessOnTheMark) {
     EXPECT_TRUE(process.waitForStarted(2000));
     QElapsedTimer t;
     t.start();
-    ThumbnailerRunnable::waitForProcess(process, &token, 8000);
+    Thumbnails::waitForProcess(process, &token, 8000);
     EXPECT_TRUE(t.elapsed() < 4000) << "a marked wait held the worker for the full timeout";
     EXPECT_EQ(process.state(), QProcess::NotRunning)
         << "after the reap nothing is left running — an orphan here is the leak the slice-poll exists to prevent";
@@ -120,7 +123,7 @@ TEST_F(TestThumbnailer, waitForProcessWithoutATokenWaitsInTheOneCall) {
     if(!process.waitForStarted(2000))
         process.start("cmd", {"/c", "exit", "0"});
     EXPECT_TRUE(process.waitForStarted(2000));
-    ThumbnailerRunnable::waitForProcess(process, nullptr, 8000);
+    Thumbnails::waitForProcess(process, nullptr, 8000);
     EXPECT_EQ(process.state(), QProcess::NotRunning);
 }
 
@@ -132,12 +135,12 @@ TEST_F(TestThumbnailer, videoFrameTempPathSeparatesConcurrentExtractions) {
     EXPECT_TRUE(own.isValid());
     const QString dir = own.filePath("tmp") + "/";
     const QString clip = "/some/where/clip.mp4";
-    const QString base = ThumbnailerRunnable::videoFrameTempPath(dir, clip, 120, false);
-    EXPECT_NE(base, ThumbnailerRunnable::videoFrameTempPath(dir, clip, 120, false));
-    EXPECT_TRUE(base != ThumbnailerRunnable::videoFrameTempPath(dir, clip, 240, false));
-    EXPECT_TRUE(base != ThumbnailerRunnable::videoFrameTempPath(dir, clip, 120, true));
-    EXPECT_TRUE(base != ThumbnailerRunnable::videoFrameTempPath(dir, "/other/clip.mp4", 120, false));
-    EXPECT_TRUE(base != ThumbnailerRunnable::videoFrameTempPath(dir, "/some/where/clip.mkv", 120, false));
+    const QString base = Thumbnails::videoFrameTempPath(dir, clip, 120, false);
+    EXPECT_NE(base, Thumbnails::videoFrameTempPath(dir, clip, 120, false));
+    EXPECT_TRUE(base != Thumbnails::videoFrameTempPath(dir, clip, 240, false));
+    EXPECT_TRUE(base != Thumbnails::videoFrameTempPath(dir, clip, 120, true));
+    EXPECT_TRUE(base != Thumbnails::videoFrameTempPath(dir, "/other/clip.mp4", 120, false));
+    EXPECT_TRUE(base != Thumbnails::videoFrameTempPath(dir, "/some/where/clip.mkv", 120, false));
     EXPECT_TRUE(base.startsWith(dir));
     EXPECT_TRUE(base.contains(QStringLiteral("clip.mp4-")));
     EXPECT_TRUE(base.contains(QString::number(QCoreApplication::applicationPid())))
@@ -154,11 +157,11 @@ TEST_F(TestThumbnailer, aRunningStoreSweepOwnsItsCachePastThumbnailerTeardown) {
     QTemporaryDir cacheDir;
     ASSERT_TRUE(cacheDir.isValid());
     const ThumbnailCache seed(cacheDir.path());
-    const QString cached = seed.thumbnailPath(source, 128);
+    const QString cached = Thumbnails::thumbnailPath(seed, source, 128);
     ASSERT_TRUE(QDir().mkpath(QFileInfo(cached).absolutePath()));
     QImage orphan(16, 16, QImage::Format_ARGB32);
     orphan.fill(Qt::red);
-    orphan.setText(QStringLiteral("Thumb::URI"), ThumbnailCache::uriFor(source));
+    orphan.setText(QStringLiteral("Thumb::URI"), Thumbnails::uriFor(source));
     orphan.setText(QStringLiteral("Thumb::MTime"), QStringLiteral("1"));
     orphan.setText(QStringLiteral("Software"), QStringLiteral("ImPulse"));
     ASSERT_TRUE(orphan.save(cached, "png"));
@@ -188,7 +191,7 @@ TEST_F(TestThumbnailer, aRunningStoreSweepOwnsItsCachePastThumbnailerTeardown) {
         }
     } release{pool, observed};
     const Qt::HANDLE caller = QThread::currentThreadId();
-    thumb->scheduleSweep(15, ThumbnailCache::cacheMaxBytes, [observed](std::weak_ptr<const ThumbnailCache> cache) {
+    thumb->scheduleSweep(15, Thumbnails::cacheMaxBytes, [observed](std::weak_ptr<const ThumbnailCache> cache) {
         std::unique_lock<std::mutex> lock(observed->mutex);
         observed->cache = std::move(cache);
         observed->ranOn = QThread::currentThreadId();

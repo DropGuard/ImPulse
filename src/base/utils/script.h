@@ -4,7 +4,8 @@
 
 class Script {
   public:
-    Script();
-    explicit Script(const QString &cmd);
+    Script() = default;
+    explicit Script(const QString &cmd) : command(cmd) {
+    }
     QString command;
 };

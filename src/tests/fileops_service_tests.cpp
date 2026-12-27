@@ -27,6 +27,8 @@
 #include <unistd.h>
 #endif
 
+import impulse.files;
+
 namespace {
 class FunctionJob final : public PoolJob {
   public:

@@ -13,6 +13,8 @@
 #include "components/scriptmanager/scriptmanager.h"
 #include "gui/dialogs/settingsdialog.h"
 
+import impulse.runtime;
+
 class TestShortcutPersistence : public ::testing::Test {
   protected:
     IsolatedHome m_home;

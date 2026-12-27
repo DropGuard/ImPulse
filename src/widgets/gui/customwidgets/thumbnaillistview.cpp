@@ -10,7 +10,8 @@
 #include <utility>
 
 #include "settings.h"
-#include "wheelsource.h"
+
+import impulse.input;
 
 namespace {
 constexpr int ScrollDuration = 120;       // ms per wheel notch
@@ -322,7 +323,7 @@ void ThumbnailListView::scrollRowIntoView(int row, int margin) {
         bar->setValue(bar->value() + end + margin - extent);
 }
 
-// A touchpad (wheelsource.h) is followed 1:1; a mouse wheel is animated.
+// A touchpad is followed 1:1; a mouse wheel is animated.
 void ThumbnailListView::wheelEvent(QWheelEvent *event) {
     event->accept();
     const int angle = event->angleDelta().y() ? event->angleDelta().y() : event->angleDelta().x();

@@ -1,11 +1,10 @@
 #include "filesystemmodelcustom.h"
 
+import impulse.painting;
+
 FileSystemModelCustom::FileSystemModelCustom(QObject *parent) : QFileSystemModel(parent) {
     qreal dpr = qApp->devicePixelRatio();
-    QString iconPath = ":/res/icons/common/menuitem/folder16.png";
-    if(dpr >= (1.0 + 0.001))
-        iconPath.replace(".", "@2x.");
-    m_folderIcon.load(iconPath);
+    m_folderIcon.load(PixmapUtils::iconPath(":/res/icons/common/menuitem/folder16.png", dpr));
     PixmapUtils::recolor(this->m_folderIcon, settings->colorScheme().icons);
 
     // `settings` outlives every object, so bind the connection to this one

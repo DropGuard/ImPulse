@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <utility>
 
+import impulse.documents;
+
 using DocumentInput::diskStampFor;
 
 FullPixelsCoordinator::FullPixelsCoordinator(WorkerPool &pool, DocumentDrafts &drafts, Deps deps)

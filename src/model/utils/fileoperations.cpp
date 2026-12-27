@@ -1,22 +1,10 @@
-#include "fileoperations.h"
-
-#include "utils/stuff.h"
-#include "utils/fileprimitives.h"
-
-static_assert(int(FileOpResult::SUCCESS) == int(EngineFilePrimitives::ResultCode::Success));
-static_assert(int(FileOpResult::DESTINATION_FILE_EXISTS) ==
-              int(EngineFilePrimitives::ResultCode::DestinationFileExists));
-static_assert(int(FileOpResult::DESTINATION_DIR_EXISTS) == int(EngineFilePrimitives::ResultCode::DestinationDirExists));
-static_assert(int(FileOpResult::SOURCE_NOT_WRITABLE) == int(EngineFilePrimitives::ResultCode::SourceNotWritable));
-static_assert(int(FileOpResult::DESTINATION_NOT_WRITABLE) ==
-              int(EngineFilePrimitives::ResultCode::DestinationNotWritable));
-static_assert(int(FileOpResult::SOURCE_DOES_NOT_EXIST) == int(EngineFilePrimitives::ResultCode::SourceDoesNotExist));
-static_assert(int(FileOpResult::DESTINATION_DOES_NOT_EXIST) ==
-              int(EngineFilePrimitives::ResultCode::DestinationDoesNotExist));
-static_assert(int(FileOpResult::DIRECTORY_NOT_EMPTY) == int(EngineFilePrimitives::ResultCode::DirectoryNotEmpty));
-static_assert(int(FileOpResult::NOTHING_TO_DO) == int(EngineFilePrimitives::ResultCode::NothingToDo));
-static_assert(int(FileOpResult::SOURCE_NOT_REMOVED) == int(EngineFilePrimitives::ResultCode::SourceNotRemoved));
-static_assert(int(FileOpResult::OTHER_ERROR) == int(EngineFilePrimitives::ResultCode::OtherError));
+module;
+#include "fileopresult.h"
+#include <QDateTime>
+#include <QStandardPaths>
+#include <optional>
+#include <functional>
+#include "utils/fileprimitivevalue.h"
 
 #include <QBuffer>
 #include <QDir>
@@ -44,6 +32,24 @@ static_assert(int(FileOpResult::OTHER_ERROR) == int(EngineFilePrimitives::Result
 #include <limits>
 #include <utility>
 
+module impulse.files;
+import impulse.fileprimitives;
+
+static_assert(int(FileOpResult::SUCCESS) == int(EngineFilePrimitives::ResultCode::Success));
+static_assert(int(FileOpResult::DESTINATION_FILE_EXISTS) ==
+              int(EngineFilePrimitives::ResultCode::DestinationFileExists));
+static_assert(int(FileOpResult::DESTINATION_DIR_EXISTS) == int(EngineFilePrimitives::ResultCode::DestinationDirExists));
+static_assert(int(FileOpResult::SOURCE_NOT_WRITABLE) == int(EngineFilePrimitives::ResultCode::SourceNotWritable));
+static_assert(int(FileOpResult::DESTINATION_NOT_WRITABLE) ==
+              int(EngineFilePrimitives::ResultCode::DestinationNotWritable));
+static_assert(int(FileOpResult::SOURCE_DOES_NOT_EXIST) == int(EngineFilePrimitives::ResultCode::SourceDoesNotExist));
+static_assert(int(FileOpResult::DESTINATION_DOES_NOT_EXIST) ==
+              int(EngineFilePrimitives::ResultCode::DestinationDoesNotExist));
+static_assert(int(FileOpResult::DIRECTORY_NOT_EMPTY) == int(EngineFilePrimitives::ResultCode::DirectoryNotEmpty));
+static_assert(int(FileOpResult::NOTHING_TO_DO) == int(EngineFilePrimitives::ResultCode::NothingToDo));
+static_assert(int(FileOpResult::SOURCE_NOT_REMOVED) == int(EngineFilePrimitives::ResultCode::SourceNotRemoved));
+static_assert(int(FileOpResult::OTHER_ERROR) == int(EngineFilePrimitives::ResultCode::OtherError));
+
 namespace {
 FileOpResult transactionResult(const EngineFilePrimitives::Result &native, bool *sourceRemoved = nullptr,
                                QString *resultPath = nullptr) {
@@ -61,39 +67,6 @@ FileOpResult transactionResult(const EngineFilePrimitives::Result &native, bool 
 FileOpResult renameNoReplace(const QString &source, const QString &destination) {
     return transactionResult(
         EngineFilePrimitives::displace(EngineFilePrimitives::DisplaceOperation::RenameNoReplace, source, destination));
-}
-
-FileOpResult FileOpResult::fromErrno(int error) {
-    FileOpResult result(OTHER_ERROR);
-    result.nativeError = error;
-    result.detail = QStringLiteral("errno %1: %2").arg(error).arg(qt_error_string(error));
-    return result;
-}
-
-// FormatMessageW rather than qt_error_string: the latter maps a few small
-// numbers through its errno table first, and Win32 13 is not EACCES.
-FileOpResult FileOpResult::fromWin32(unsigned long error) {
-    FileOpResult result(OTHER_ERROR);
-    result.nativeError = int(error);
-    QString text;
-#ifdef Q_OS_WIN32
-    wchar_t *buffer = nullptr;
-    const DWORD length =
-        FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-                       nullptr, error, 0, reinterpret_cast<LPWSTR>(&buffer), 0, nullptr);
-    if(length && buffer)
-        text = QString::fromWCharArray(buffer, int(length)).trimmed();
-    LocalFree(buffer);
-#endif
-    result.detail =
-        text.isEmpty() ? QStringLiteral("Win32 %1").arg(error) : QStringLiteral("Win32 %1: %2").arg(error).arg(text);
-    return result;
-}
-
-FileOpResult FileOpResult::fromQt(const QFileDevice &file) {
-    FileOpResult result(OTHER_ERROR);
-    result.detail = file.errorString();
-    return result;
 }
 
 bool FileOperations::openShared(QFile &file, const QString &path, FileOpResult &result) {
@@ -237,12 +210,8 @@ QString FileOperations::nextFreeVariantPath(const QString &filePath) {
     return filePath; // a thousand variants: let the user type
 }
 
-QString FileOperations::decodeResult(const FileOpResult &result) {
-    const QString what = describe(result.code);
-    return result.detail.isEmpty() ? what : what + QStringLiteral(" (") + result.detail + QLatin1Char(')');
-}
-
-QString FileOperations::describe(FileOpResult::Code code) {
+namespace {
+QString describe(FileOpResult::Code code) {
     switch(code) {
     case FileOpResult::SUCCESS: return QObject::tr("Operation completed succesfully.");
     case FileOpResult::DESTINATION_FILE_EXISTS: return QObject::tr("Destination file exists.");
@@ -260,6 +229,12 @@ QString FileOperations::describe(FileOpResult::Code code) {
     // value say so at compile time. {} rather than nullptr: the return type is
     // QString, and a null QString is a different object from an empty one.
     return {};
+}
+} // namespace
+
+QString FileOperations::decodeResult(const FileOpResult &result) {
+    const QString what = describe(result.code);
+    return result.detail.isEmpty() ? what : what + QStringLiteral(" (") + result.detail + QLatin1Char(')');
 }
 
 FileOpResult FileOperations::restoreEntryTimestamps(const QString &path, const QDateTime &modified,
@@ -291,7 +266,7 @@ void FileOperations::moveFileTo(const QString &srcFilePath, const QString &destD
 }
 
 FileOpResult FileOperations::backupEntry(const QString &path, QString &backupPath) {
-    const auto native = EngineFilePrimitives::displace(EngineFilePrimitives::DisplaceOperation::Backup, path);
+    const auto native = EngineFilePrimitives::displace(EngineFilePrimitives::DisplaceOperation::Backup, path, {});
     return transactionResult(native, nullptr, &backupPath);
 }
 
@@ -386,6 +361,10 @@ void FileOperations::moveToTrash(const QString &filePath, FileOpResult &result) 
 
 // Prepare the complete image before the one commit. The captured metadata
 // input remains valid even when the destination is the original source path.
+bool FileOperations::saveWithBackup(const QImage &image, const QString &destPath, int jpegQuality) {
+    return saveWithBackup(image, destPath, jpegQuality, {});
+}
+
 bool FileOperations::saveWithBackup(const QImage &image, const QString &destPath, int jpegQuality,
                                     const QByteArray &metadataSource, const std::function<bool()> &canCommit) {
     const QString ext = QFileInfo(destPath).suffix();

@@ -1,12 +1,16 @@
+#include <span>
+#include "components/scriptmanager/scriptmanager.h"
 #include "actionmanager.h"
 
-#include "actions_table.h"
 #include "shortcutprojection.h"
 
 #include <functional>
 #include <utility>
 #include <QApplication>
 #include <QWidget>
+
+import impulse.actions;
+import impulse.input;
 
 ActionManager *actionManager = nullptr;
 
@@ -34,7 +38,7 @@ ActionManager *ActionManager::getInstance() {
 // connectAction in core.cpp is an action the keymap can bind and invoke that
 // does nothing — exactly the silence R12 reads the table against the connects.
 void ActionManager::initActions() {
-    for(const ActionDesc &row : ActionTable::kActions)
+    for(const ActionDesc &row : ActionTable::actions())
         addAction(QString::fromLatin1(row.name), row.requirement);
 }
 
@@ -162,112 +166,8 @@ void ActionManager::commit(Scope scope, const TableMutator &mutate) {
     applyKeymap(std::move(next));
 }
 
-// Canonicalize before storing or comparing. Qt accepts alternate modifier
-// orders and key names, and Return and keypad Enter share one binding.
-QString Keymap::canonicalToken(const QString &token) {
-    if(isPointerToken(token)) {
-        auto parts = token.split(QLatin1Char('+'));
-        const auto button = parts.takeLast();
-        for(const auto &part : std::as_const(parts)) {
-            if(!inputMap->modifiers().contains(part))
-                return {};
-        }
-        parts.removeDuplicates();
-        parts.sort(); // same order as ShortcutBuilder::modifierKeys
-        parts.append(button);
-        return parts.join(QLatin1Char('+'));
-    }
-    const auto seq = QKeySequence::fromString(token);
-    if(seq.isEmpty() || seq[0].key() == Qt::Key_unknown)
-        return {};
-    if(seq.count() == 1)
-        return QKeySequence(normalizedKey(seq[0])).toString(QKeySequence::PortableText);
-    return seq.toString(QKeySequence::PortableText);
-}
-
-bool Keymap::isReserved(Scope scope, const QString &token) {
-    if(token.isEmpty() || isPointerToken(token))
-        return false;
-    const auto seq = QKeySequence::fromString(token);
-    for(int i = 0; i < seq.count(); ++i) {
-        const auto key = normalizedKey(seq[i]);
-        if(key.keyboardModifiers() & ~Qt::KeypadModifier)
-            continue;
-        const auto bare = QKeySequence(key.key()).toString(QKeySequence::PortableText);
-        for(const auto &binding : ActionTable::kFixedBindings) {
-            if(bare == QLatin1String(binding.token) &&
-               (scope == Scope::Global || binding.scope == Scope::Global || binding.scope == scope ||
-                (scope == Scope::Inspect && binding.scope == Scope::Document)))
-                return true;
-        }
-    }
-    return false;
-}
-
-Keymap::Table Keymap::local(Scope scope) const {
-    auto result = (*this)[scope];
-    for(const auto &binding : ActionTable::kFixedBindings) {
-        if(binding.scope == scope)
-            result.insert(QString::fromLatin1(binding.token), QString::fromLatin1(binding.action));
-    }
-    return result;
-}
-
-Keymap::Table Keymap::globalsFor(bool folder) const {
-    auto result = local(Scope::Global);
-    if(folder) {
-        result.removeIf([](auto it) {
-            const auto *row = ActionTable::descFor(it.value());
-            return row && row->requirement != ActionRequirement::Unrestricted;
-        });
-    }
-    return result;
-}
-
-Keymap::Table Keymap::effective(Scope scope) const {
-    auto result = globalsFor(scope == Scope::Grid);
-    if(scope == Scope::Inspect)
-        result.insert(local(Scope::Document));
-    if(scope != Scope::Global)
-        result.insert(local(scope));
-    return result;
-}
-
-QList<ShortcutBinding> Keymap::bindingsFor(const QString &action) const {
-    QList<ShortcutBinding> result;
-    for(auto scope : kAllScopes) {
-        const auto &table = (*this)[scope];
-        for(auto it = table.cbegin(); it != table.cend(); ++it) {
-            if(it.value() == action)
-                result.append({scope, it.key()});
-        }
-    }
-    return result;
-}
-
-Scope Keymap::preferredScope(const QString &action, const QString &token) {
-    // Restore a shipped binding in its original place (e.g. Menu and RMB).
-    for(const auto &binding : ActionTable::kDefaultBindings) {
-        if(action == QLatin1String(binding.action) && token == QLatin1String(binding.token))
-            return binding.scope;
-    }
-    if(const auto *row = ActionTable::descFor(action))
-        return row->home;
-    return Scope::Global; // external commands use the current image or folder selection
-}
-
-bool Keymap::canAssign(Scope scope, const QString &token, const QString &action) {
-    if(canonicalToken(token).isEmpty() || isReserved(scope, token))
-        return false;
-    if(scope == Scope::Grid && isPointerToken(token))
-        return false; // the grid owns its mouse, wheel and drag interactions
-    if(const auto *row = ActionTable::descFor(action))
-        return row->bindableIn(scope);
-    return action.startsWith(QLatin1String("s:")) && action.size() > 2;
-}
-
 bool ActionManager::canBind(Scope scope, const QString &token, const QString &action) {
-    return Keymap::canAssign(scope, token, action) && validateAction(action) != ACTION_INVALID;
+    return ActionTable::canAssign(scope, token, action) && validateAction(action) != ACTION_INVALID;
 }
 
 void ActionManager::applyKeymap(Keymap bindings) {
@@ -276,7 +176,7 @@ void ActionManager::applyKeymap(Keymap bindings) {
         const auto entries = std::exchange(table, {});
         for(auto it = entries.cbegin(); it != entries.cend(); ++it) {
             if(canBind(scope, it.key(), it.value()))
-                table.insert(Keymap::canonicalToken(it.key()), it.value());
+                table.insert(canonicalToken(it.key()), it.value());
         }
     }
     if(m_keymap == bindings)
@@ -285,34 +185,10 @@ void ActionManager::applyKeymap(Keymap bindings) {
     applyKeyboardProjection();
 }
 
-QList<QKeySequence> ActionManager::sequencesForToken(const QString &token) {
-    const auto seq = QKeySequence::fromString(token);
-    if(seq.isEmpty())
-        return {};
-    if(seq.count() == 1) {
-        const auto key = normalizedKey(seq[0]);
-        if(key.key() == Qt::Key_Enter)
-            return {QKeySequence(key.keyboardModifiers() | Qt::Key_Return), QKeySequence(key)};
-        if(key.key() == Qt::Key_Escape)
-            return {QKeySequence(key)};
-    }
-    return {seq};
-}
-
-QString scopeTag(Scope scope) {
-    switch(scope) {
-    case Scope::Global: return QStringLiteral("all");
-    case Scope::Document: return QStringLiteral("document");
-    case Scope::Grid: return QStringLiteral("grid");
-    case Scope::Inspect: return QStringLiteral("inspect");
-    }
-    return QString();
-}
-
 void ActionManager::applyKeyboardProjection() {
-    m_projection->rebuildGrid(m_gridSurface, m_keymap.local(Scope::Grid));
-    m_projection->rebuildDocument(m_documentSurface, m_keymap.local(Scope::Document), m_keymap[Scope::Inspect],
-                                  m_inspectMode);
+    m_projection->rebuildGrid(m_gridSurface, ActionTable::local(m_keymap, Scope::Grid));
+    m_projection->rebuildDocument(m_documentSurface, ActionTable::local(m_keymap, Scope::Document),
+                                  m_keymap[Scope::Inspect], m_inspectMode);
     refreshGlobalShortcuts();
 }
 
@@ -322,7 +198,7 @@ void ActionManager::applyKeyboardProjection() {
 // must not revert to trash while the crop editor owns the keyboard).
 void ActionManager::refreshGlobalShortcuts() {
     const bool grid = gridHasFocus();
-    auto globals = m_keymap.globalsFor(!m_documentActive || grid);
+    auto globals = ActionTable::globalsFor(m_keymap, !m_documentActive || grid);
     const bool document = m_documentActive && m_documentSurface && !grid;
     globals.removeIf([&](auto it) {
         return (grid && m_keymap[Scope::Grid].contains(it.key())) ||
@@ -337,7 +213,7 @@ void ActionManager::refreshGlobalShortcuts() {
 
 //------------------------------------------------------------------------------
 void ActionManager::initDefaults() {
-    for(const DefaultBinding &binding : ActionTable::kDefaultBindings)
+    for(const DefaultBinding &binding : ActionTable::defaults())
         m_defaults[binding.scope].insert(QString::fromLatin1(binding.token), QString::fromLatin1(binding.action));
 }
 
@@ -348,7 +224,7 @@ void ActionManager::addShortcut(const QString &keys, const QString &action) {
 //------------------------------------------------------------------------------
 void ActionManager::removeShortcut(const QString &keys) {
     commit(Scope::Global, [&](QMap<QString, QString> &t) {
-        t.remove(Keymap::canonicalToken(keys));
+        t.remove(canonicalToken(keys));
     });
 }
 //------------------------------------------------------------------------------
@@ -379,13 +255,6 @@ void ActionManager::removeAllShortcuts(const QString &actionName) {
     });
 }
 //------------------------------------------------------------------------------
-QString ActionManager::keyForNativeScancode(quint32 scanCode) {
-    if(inputMap->keys().contains(scanCode)) {
-        return inputMap->keys()[scanCode];
-    }
-    return "";
-}
-//------------------------------------------------------------------------------
 void ActionManager::resetDefaults() {
     applyKeymap(m_defaults);
 }
@@ -414,7 +283,7 @@ void ActionManager::insertShortcut(Scope scope, const QString &keys, const QStri
     if(!canBind(scope, keys, action))
         return;
     commit(scope, [&](QMap<QString, QString> &t) {
-        t.insert(Keymap::canonicalToken(keys), action);
+        t.insert(canonicalToken(keys), action);
     });
 }
 
@@ -437,23 +306,8 @@ void ActionManager::saveScope(Scope scope) {
 }
 
 //------------------------------------------------------------------------------
-//------------------------------------------------------------------------------
-//------------------------------------------------------------------------------
-//------------------------------------------------------------------------------
-bool isSubjectChangingAction(const QString &actionName) {
-    // everything whose effect is "the file under the user's attention is now a
-    // different one". A floating surface that yields these to the action system
-    // stops being able to say what it is acting on. The list is a property of
-    // what each action DOES, so it lives on the action's row (actions_table.h)
-    // next to its name — one place an action is described, not four.
-    for(const ActionDesc &row : ActionTable::kActions)
-        if(actionName == QLatin1String(row.name))
-            return row.subjectChanging;
-    return false;
-}
-//------------------------------------------------------------------------------
 QMap<QString, QString> ActionManager::documentShortcutView() const {
-    return m_keymap.effective(m_inspectMode ? Scope::Inspect : Scope::Document);
+    return ActionTable::effective(m_keymap, m_inspectMode ? Scope::Inspect : Scope::Document);
 }
 
 QString ActionManager::actionForKeySequence(const QKeySequence &sequence) const {
@@ -461,12 +315,12 @@ QString ActionManager::actionForKeySequence(const QKeySequence &sequence) const 
 }
 
 QString ActionManager::actionForToken(const QString &token) const {
-    const auto key = Keymap::canonicalToken(token);
+    const auto key = canonicalToken(token);
     if(gridHasFocus() && !isPointerToken(key))
-        return m_keymap.effective(Scope::Grid).value(key);
+        return ActionTable::effective(m_keymap, Scope::Grid).value(key);
     if(m_documentActive)
         return documentShortcutView().value(key);
-    return m_keymap.globalsFor(true).value(key);
+    return ActionTable::globalsFor(m_keymap, true).value(key);
 }
 
 bool ActionManager::panelOwnsKey(const QKeyEvent *event) const {

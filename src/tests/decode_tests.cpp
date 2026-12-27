@@ -1,3 +1,4 @@
+#include "sourcecontainers/documentsource.h"
 #include "expectedcrash.h"
 #include "components/loadpolicycapture.h"
 #include "gtest_qt.h"
@@ -8,7 +9,6 @@
 #include "components/workerpool/workerpool.h"
 #include "components/loader/loader.h"
 #include "components/thumbnailer/thumbnailerrunnable.h"
-#include "utils/imagefactory.h"
 #include <QByteArrayView>
 #include <QColor>
 #include <QSignalSpy>
@@ -24,6 +24,10 @@
 #include <thread>
 #include "components/directorymanager/enginebridge.h"
 #include "components/directorymodel.h"
+
+import impulse.documents;
+import impulse.thumbnails;
+import impulse.images;
 
 // Occupies the pool's only worker so Loader jobs stay deterministically
 // queued: the flight window's drop-and-promote is a queue operation, and a
@@ -99,7 +103,7 @@ TEST_F(TestDecode, concurrentDecodesUseCapturedDisplayPolicyAndKeepTheStartupAll
         void run() override {
             if(auto image = ImageFactory::createImage(m_path, true, m_policy))
                 m_result.decodedSize = (*image)->size();
-            m_result.thumbnail = ThumbnailerRunnable::generate(nullptr, m_path, 64, false, true, m_policy);
+            m_result.thumbnail = Thumbnails::generate(nullptr, m_path, 64, false, true, m_policy);
         }
 
       private:
@@ -318,7 +322,7 @@ TEST_F(TestDecode, theCapturedSourceFactoryCountsExactlyOneUnpermittedGuiThreadD
     ASSERT_TRUE(original.save(path, "PNG"));
     const LoadPolicy policy = loadPolicy();
     const int start = UiDecodePermit::unpermittedDecodes();
-    auto permittedSource = DocumentInfo::capture(path, policy);
+    auto permittedSource = DocumentInput::capture(path, policy);
     ASSERT_TRUE(permittedSource.has_value());
     {
         UiDecodePermit permit("test: the captured-source permitted leg");
@@ -329,7 +333,7 @@ TEST_F(TestDecode, theCapturedSourceFactoryCountsExactlyOneUnpermittedGuiThreadD
 
     class CapturedDecodeJob : public PoolJob {
       public:
-        CapturedDecodeJob(DocumentInfo::Source source, const LoadPolicy &carriedPolicy, std::atomic_bool &decoded)
+        CapturedDecodeJob(DocumentSource source, const LoadPolicy &carriedPolicy, std::atomic_bool &decoded)
             : m_source(std::move(source)), m_policy(carriedPolicy), m_decoded(decoded) {
         }
         void run() override {
@@ -337,11 +341,11 @@ TEST_F(TestDecode, theCapturedSourceFactoryCountsExactlyOneUnpermittedGuiThreadD
         }
 
       private:
-        DocumentInfo::Source m_source;
+        DocumentSource m_source;
         LoadPolicy m_policy;
         std::atomic_bool &m_decoded;
     };
-    auto workerSource = DocumentInfo::capture(path, policy);
+    auto workerSource = DocumentInput::capture(path, policy);
     ASSERT_TRUE(workerSource.has_value());
     std::atomic_bool workerDecoded{false};
     WorkerPool pool(1);
@@ -353,7 +357,7 @@ TEST_F(TestDecode, theCapturedSourceFactoryCountsExactlyOneUnpermittedGuiThreadD
 
     if(qEnvironmentVariableIsSet("QT_FATAL_WARNINGS"))
         GTEST_SKIP() << "the unpermitted leg warns, and fatal warnings abort on it by design";
-    auto unpermittedSource = DocumentInfo::capture(path, policy);
+    auto unpermittedSource = DocumentInput::capture(path, policy);
     ASSERT_TRUE(unpermittedSource.has_value());
     static QStringList warned;
     warned.clear();

@@ -1,6 +1,9 @@
 #include "gtest_qt.h"
+#include "components/saveoutput.h"
 #include "components/documentinput.h"
 #include <array>
+
+import impulse.documents;
 
 namespace {
 using namespace DocumentInput;

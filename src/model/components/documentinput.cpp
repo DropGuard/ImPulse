@@ -1,30 +1,19 @@
 #include "documentinput.h"
+#include "components/saveoutput.h"
 
-#include <QFileInfo>
 #include <utility>
+
+import impulse.documents;
 
 namespace DocumentInput {
 
 namespace {
 bool isSourceSave(const SaveOutput &output, ExecutionPhase phase, EntryRef entry, const QString &path) {
-    const auto &receipt = output.receipt;
     return phase == ExecutionPhase::Queued && entry.entryId != 0 && output.input.entry == entry &&
            output.input.path == path && output.result == SaveJob::Result::Saved && output.replacingSource &&
-           receipt.path == output.destination && receipt.modified.isValid() && receipt.size >= 0;
+           matchesDestination(output.receipt, output.destination);
 }
 } // namespace
-
-DiskStamp diskStampFor(const QString &path) {
-    QFileInfo info(path);
-    info.refresh();
-    return {info.isFile(), info.lastModified(), info.isFile() ? info.size() : -1};
-}
-
-bool mirrorMatchesStamp(const MirrorSnapshot &mirror, const DiskStamp &stamp) {
-    return mirror.entry.entryId != 0 && stamp.isFile && stamp.modified.isValid() && stamp.size >= 0 &&
-           mirror.metadata && mirror.metadata->size == stamp.size &&
-           mirror.metadata->modifiedMs == stamp.modified.toMSecsSinceEpoch();
-}
 
 SourceBinding::SourceBinding(EntryRef requested, QString path) : m_entry(requested), m_path(std::move(path)) {
 }
@@ -49,7 +38,7 @@ quint64 SourceBinding::contentRevision() const {
     return m_contentRevision;
 }
 
-const std::optional<SaveJob::Receipt> &SourceBinding::receipt() const {
+const std::optional<SaveReceipt> &SourceBinding::receipt() const {
     return m_receipt;
 }
 

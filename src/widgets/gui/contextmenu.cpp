@@ -1,9 +1,12 @@
+#include <QKeyEvent>
 #include "contextmenu.h"
 #include "ui_contextmenu.h"
 
 #include <QStyle>
 
 #include "components/actionmanager/actionmanager.h"
+
+import impulse.input;
 
 ContextMenu::ContextMenu(QWidget *parent) : QWidget(parent), m_ui(new Ui::ContextMenu) {
     m_ui->setupUi(this);

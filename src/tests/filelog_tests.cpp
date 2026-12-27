@@ -13,6 +13,8 @@
 #include <QSet>
 #include <QProcess>
 
+import impulse.logging;
+
 // the file logging machinery in utils/filelog
 class TestFileLog : public ::testing::Test, protected EngineStackFixture {
   protected:

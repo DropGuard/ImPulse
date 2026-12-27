@@ -9,16 +9,17 @@
 #include "testhelpers.h"
 #include "core.h"
 #include "settings.h"
-#include "sharedresources.h"
 #include "components/actionmanager/actionmanager.h"
 #include "components/scriptmanager/scriptmanager.h"
-#include "utils/inputmap.h"
 #include "gui/dialogs/settingsdialog.h"
 
 #include "gui/crop/cropcontroller.h"
 #include "gui/crop/cropoverlay.h"
 #include "gui/crop/croppanel.h"
 #include "gui/overlays/saveconfirmoverlay.h"
+
+import impulse.input;
+
 class TestCrop : public ::testing::Test {
   protected:
     IsolatedHome m_home;
@@ -65,7 +66,7 @@ namespace coretest {
 // because a synthesized event's default 0 yields an empty shortcut name and
 // would silently resolve to nothing.
 inline QKeyEvent keyPressFor(Qt::Key key, const QString &keyName, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
-    return QKeyEvent(QEvent::KeyPress, key, modifiers, scanCodeFor(keyName), 0u, 0u, QString(), false, 0);
+    return QKeyEvent(QEvent::KeyPress, key, modifiers, nativeKeyNames().key(keyName), 0u, 0u, QString(), false, 0);
 }
 
 // a grid-targeted key press over keyPressFor: this suite drives its surface
@@ -134,7 +135,7 @@ TEST_F(TestCrop, explicitSelectionEditorsKeepTheirKeysUntilCropCloses) {
     ASSERT_TRUE(height->hasFocus());
     // SpinBoxInputFix needs a native scan code to pass a digit to QSpinBox.
     height->selectAll();
-    QKeyEvent digit(QEvent::KeyPress, Qt::Key_3, Qt::NoModifier, coretest::scanCodeFor("3"), 0u, 0u, "3");
+    QKeyEvent digit(QEvent::KeyPress, Qt::Key_3, Qt::NoModifier, nativeKeyNames().key("3"), 0u, 0u, "3");
     QApplication::sendEvent(height, &digit);
     QTest::mouseClick(width, Qt::LeftButton);
     ASSERT_TRUE(width->hasFocus());
@@ -236,7 +237,7 @@ TEST_F(TestCrop, enterCommitsTypedWidthBeforeThePromptCanSave) {
     width->clear();
     ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_Return));
     ASSERT_TRUE(window->crop()->isActive());
-    QKeyEvent digit(QEvent::KeyPress, Qt::Key_6, Qt::NoModifier, coretest::scanCodeFor("6"), 0u, 0u, "6");
+    QKeyEvent digit(QEvent::KeyPress, Qt::Key_6, Qt::NoModifier, nativeKeyNames().key("6"), 0u, 0u, "6");
     QApplication::sendEvent(width, &digit);
     ASSERT_TRUE(coretest::deliverWindowKey(window, Qt::Key_S, Qt::ControlModifier));
     ASSERT_TRUE(window->crop()->isActive());
@@ -268,7 +269,7 @@ TEST_F(TestCrop, cropButtonAppliesTypedPositionBeforeSaveAsCanOpen) {
     auto *left = panel->findChild<QSpinBox *>("posX");
     left->setFocus();
     left->selectAll();
-    QKeyEvent digit(QEvent::KeyPress, Qt::Key_9, Qt::NoModifier, coretest::scanCodeFor("9"), 0u, 0u, "9");
+    QKeyEvent digit(QEvent::KeyPress, Qt::Key_9, Qt::NoModifier, nativeKeyNames().key("9"), 0u, 0u, "9");
     QApplication::sendEvent(left, &digit);
     bool sawDialog = false;
     QTimer cancel;

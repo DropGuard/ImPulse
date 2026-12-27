@@ -1,6 +1,9 @@
+#include <QKeyEvent>
 #include "treeviewcustom.h"
 
 #include "components/actionmanager/actionmanager.h"
+
+import impulse.input;
 
 TreeViewCustom::TreeViewCustom(QWidget *parent) : QTreeView(parent) {
     setAcceptDrops(true);

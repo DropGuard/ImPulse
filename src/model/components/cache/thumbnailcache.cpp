@@ -1,7 +1,11 @@
+module;
 #include "thumbnailcache.h"
+#include "components/cache/cachedthumbnail.h"
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDateTime>
+#include <QFileInfo>
 #include <QFile>
 #include <QHash>
 #include <QImageReader>
@@ -13,11 +17,14 @@
 
 #include <algorithm>
 
-#include "utils/pngtext.h"
-
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <time.h>
+
+module impulse.thumbnails;
+import impulse.media;
+
+namespace Thumbnails {
 
 namespace {
 
@@ -93,8 +100,8 @@ struct OwnedThumbnail {
     QDateTime mtime;
 };
 
-void scanThumbnailBucket(const QDir &dir, const QDateTime &cutoff, ThumbnailCache::PurgeReport &report,
-                         QVector<OwnedThumbnail> &ours, qint64 &totalBytes) {
+void scanThumbnailBucket(const QDir &dir, const QDateTime &cutoff, PurgeReport &report, QVector<OwnedThumbnail> &ours,
+                         qint64 &totalBytes) {
     const QStringList entries = dir.entryList(QStringList() << QStringLiteral("*.png"), QDir::Files);
     for(const QString &name : entries) {
         const QString path = dir.filePath(name);
@@ -125,7 +132,7 @@ void scanThumbnailBucket(const QDir &dir, const QDateTime &cutoff, ThumbnailCach
     }
 }
 
-void evictThumbnailsToCap(QVector<OwnedThumbnail> &ours, qint64 byteCap, ThumbnailCache::PurgeReport &report) {
+void evictThumbnailsToCap(QVector<OwnedThumbnail> &ours, qint64 byteCap, PurgeReport &report) {
     // The fuse runs only on what the idle sweep left, and only against our own
     // entries: another program's thumbnail is not this app's to sacrifice.
     if(report.bytesAfter <= byteCap)
@@ -147,11 +154,11 @@ void evictThumbnailsToCap(QVector<OwnedThumbnail> &ours, qint64 byteCap, Thumbna
 
 } // namespace
 
-QString ThumbnailCache::rootDir() {
+QString rootDir() {
     return QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + QStringLiteral("/thumbnails");
 }
 
-QString ThumbnailCache::uriFor(const QString &localPath) {
+QString uriFor(const QString &localPath) {
     // FullyEncoded, because that is the canonical minimally-encoded form the
     // spec requires writers and readers to agree on. Checked byte for byte
     // against a live store: KIO stores percent-escaped UTF-8 with spaces as
@@ -159,7 +166,7 @@ QString ThumbnailCache::uriFor(const QString &localPath) {
     return QUrl::fromLocalFile(localPath).toString(QUrl::FullyEncoded);
 }
 
-QString ThumbnailCache::bucketName(int bucket) {
+QString bucketName(int bucket) {
     switch(bucket) {
     case 128: return QStringLiteral("normal");
     case 256: return QStringLiteral("large");
@@ -168,7 +175,7 @@ QString ThumbnailCache::bucketName(int bucket) {
     }
 }
 
-int ThumbnailCache::bucketForRequest(int requestedPixels, bool crop, const QSize &sourceSize) {
+int bucketForRequest(int requestedPixels, bool crop, const QSize &sourceSize) {
     // normal/ is the spec's floor: a smaller request has no bucket of its own,
     // and the spec's answer for one is "read the 128x128 thumbnail and scale it
     // down", so the request is clamped up into the smallest bucket.
@@ -191,21 +198,19 @@ int ThumbnailCache::bucketForRequest(int requestedPixels, bool crop, const QSize
     return bucketSizes[bucketCount - 1];
 }
 
-ThumbnailCache::ThumbnailCache(const QString &_rootPath) : m_rootPath(_rootPath) {
-}
-
-QString ThumbnailCache::thumbnailPath(const QString &sourcePath, int bucket) const {
+QString thumbnailPath(const ThumbnailCache &cache, const QString &sourcePath, int bucket) {
     const QByteArray digest = QCryptographicHash::hash(uriFor(sourcePath).toUtf8(), QCryptographicHash::Md5).toHex();
-    return QDir(m_rootPath)
+    return QDir(cache.rootPath)
         .filePath(bucketName(bucket) + QLatin1Char('/') + QString::fromLatin1(digest) + QStringLiteral(".png"));
 }
 
-bool ThumbnailCache::exists(const QString &sourcePath, int bucket) const {
-    const QFileInfo file(thumbnailPath(sourcePath, bucket));
+bool exists(const ThumbnailCache &cache, const QString &sourcePath, int bucket) {
+    const QFileInfo file(thumbnailPath(cache, sourcePath, bucket));
     return file.exists() && file.isReadable();
 }
 
-std::optional<CachedThumbnail> ThumbnailCache::read(const QString &sourcePath, int bucket, const QFileInfo &source) {
+std::optional<CachedThumbnail> read(const ThumbnailCache &cache, const QString &sourcePath, int bucket,
+                                    const QFileInfo &source) {
     // Spec 6.1: an unreadable original is neither looked up nor written. Reading
     // a cached thumbnail for it would defeat the point of the permission —
     // thumbnailing must start working again when the permission is restored.
@@ -223,7 +228,7 @@ std::optional<CachedThumbnail> ThumbnailCache::read(const QString &sourcePath, i
     }
 #endif
 
-    const QString filePath = thumbnailPath(sourcePath, bucket);
+    const QString filePath = thumbnailPath(cache, sourcePath, bucket);
     QFileInfo file(filePath);
     if(!file.exists() || !file.isReadable())
         return std::nullopt;
@@ -275,8 +280,8 @@ std::optional<CachedThumbnail> ThumbnailCache::read(const QString &sourcePath, i
     return hit;
 }
 
-bool ThumbnailCache::save(QImage &image, const QString &sourcePath, int bucket, const QFileInfo &source,
-                          const QSize &originalSize, bool animated, bool video) {
+bool save(const ThumbnailCache &cache, QImage &image, const QString &sourcePath, int bucket, const QFileInfo &source,
+          const QSize &originalSize, bool animated, bool video) {
     if(image.isNull() || !source.isReadable())
         return false;
 #ifdef Q_OS_WIN
@@ -289,7 +294,7 @@ bool ThumbnailCache::save(QImage &image, const QString &sourcePath, int bucket, 
     }
 #endif
 
-    const QString filePath = thumbnailPath(sourcePath, bucket);
+    const QString filePath = thumbnailPath(cache, sourcePath, bucket);
     if(!ensureDir(QFileInfo(filePath).absolutePath()))
         return false;
 
@@ -331,13 +336,13 @@ bool ThumbnailCache::save(QImage &image, const QString &sourcePath, int bucket, 
     return out.commit();
 }
 
-ThumbnailCache::PurgeReport ThumbnailCache::purgeOlderThan(int days, qint64 byteCap) {
+PurgeReport purgeOlderThan(const ThumbnailCache &cache, int days, qint64 byteCap) {
     const QDateTime cutoff = QDateTime::currentDateTime().addDays(-days);
     PurgeReport report;
     QVector<OwnedThumbnail> ours;
     qint64 totalBytes = 0;
     for(int i = 0; i < bucketCount; ++i) {
-        const QDir dir(QDir(m_rootPath).filePath(bucketName(bucketSizes[i])));
+        const QDir dir(QDir(cache.rootPath).filePath(bucketName(bucketSizes[i])));
         scanThumbnailBucket(dir, cutoff, report, ours, totalBytes);
     }
     report.bytesAfter = totalBytes;
@@ -350,3 +355,5 @@ ThumbnailCache::PurgeReport ThumbnailCache::purgeOlderThan(int days, qint64 byte
         qDebug() << "[ThumbnailCache] purged" << report.idleDropped << "entries idle for more than" << days << "days";
     return report;
 }
+
+} // namespace Thumbnails

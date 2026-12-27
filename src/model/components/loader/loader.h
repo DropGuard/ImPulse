@@ -4,7 +4,6 @@
 #include <optional>
 #include <QHash>
 #include <QSet>
-#include "components/cache/thumbnailcache.h"
 #include "components/workerpool/workerpool.h"
 #include "loaderrunnable.h"
 

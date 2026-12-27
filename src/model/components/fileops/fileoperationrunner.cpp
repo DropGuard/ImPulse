@@ -1,6 +1,6 @@
+#include "utils/fileopresult.h"
 #include "components/fileops/fileoperationrunner.h"
 
-#include "components/fileops/fileoperationpaths.h"
 #include "components/workerpool/workerpool.h"
 
 #include <QDirIterator>
@@ -13,16 +13,9 @@
 #include <utility>
 #include <vector>
 
-namespace {
-using namespace FileOperationPaths;
+import impulse.files;
 
-int conflictKey(const FileOpsService::Conflict &conflict) {
-    const int source = conflict.sourceSymlink ? Symlink : (conflict.sourceDirectory ? Directory : RegularFile);
-    const int destination =
-        conflict.destinationSymlink ? Symlink : (conflict.destinationDirectory ? Directory : RegularFile);
-    return source * 8 + destination;
-}
-} // namespace
+using namespace FileOperationPaths;
 
 // One worker-owned operation, from incremental scan through commits and cleanup.
 // These phases mutate the same task graph; keeping their state private here
@@ -706,14 +699,6 @@ std::shared_ptr<FileOperationRunner> FileOperationRunner::rename(const QString &
     runner->m_impl->renameName = newName;
     runner->m_impl->mode = FileOpsService::Mode::Rename;
     return runner;
-}
-
-bool FileOperationRunner::safeBasename(const QString &name) {
-    return FileOperationPaths::safeBasename(name);
-}
-
-int FileOperationRunner::conflictKind(const FileOpsService::Conflict &conflict) {
-    return conflictKey(conflict);
 }
 
 bool FileOperationRunner::hasSources() const {

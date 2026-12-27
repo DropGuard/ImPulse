@@ -14,8 +14,11 @@ include(cmake/CheckResources.cmake)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-# All sources use headers; do not require a C++ module dependency scanner.
+# Enable scanning only for named module units and their importers in src/.
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT EXISTS "${CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS}")
+    message(FATAL_ERROR "C++20 modules require clang-scan-deps matching ${CMAKE_CXX_COMPILER}")
+endif()
 
 # AUTOMOC
 set(CMAKE_AUTOMOC ON)
@@ -119,12 +122,6 @@ include(cmake/StaticAnalysis.cmake)
 add_compile_options(-Werror=sign-compare)
 add_compile_options(-Werror=unused-parameter)
 add_compile_options(-Wshadow -Werror=shadow)
-# -Wuse-after-free is a GCC check; the clang driver that clazy wraps accepts the
-# flag only by warning that it does not know it, so asking for it there would
-# print two lines per TU and enforce nothing.
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU")
-    add_compile_options(-Wuse-after-free -Werror=use-after-free)
-endif()
 
 # Diagnostic configurations live in CMakePresets.json.
 if(QIMGV_SANITIZERS)
@@ -276,20 +273,16 @@ endif()
 if(LINT_TESTS AND NOT LINT_PROFILE STREQUAL "full")
     message(FATAL_ERROR "LINT_TESTS is a formal full gate; review is feedback only")
 endif()
+set(_analysis_targets impulse-runtime startup_contract_probe flipbench)
 if(QIMGV_INCREMENTAL_ANALYSIS)
     add_custom_target(feedback
         COMMAND ${CMAKE_COMMAND} -E echo "LOCAL INCREMENTAL FEEDBACK: native dependency graph; no full gate verdict"
-        DEPENDS qimgv USES_TERMINAL VERBATIM)
-    # coverage_suites builds the C++ test binaries in every preset without running them.
-    add_dependencies(feedback coverage_suites)
-    if(TARGET player_mpv)
-        add_dependencies(feedback player_mpv)
-    endif()
+        USES_TERMINAL VERBATIM)
+    add_dependencies(feedback feedback-suites ${_analysis_targets})
 endif()
-add_custom_target(analysis-full
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/analysis_full.py ${CMAKE_BINARY_DIR}
-    DEPENDS ${CPP_TEST_TARGETS} qimgv USES_TERMINAL VERBATIM)
+qimgv_add_analysis_targets(analysis-suite-objects ${_analysis_targets})
 if(LINT_TESTS)
+    add_dependencies(check analysis-inputs)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     # --show-sites: a red LINT in CI has to name the file:line it is about.
     # Without it the log says "9 strict-iterators" and the only way to learn

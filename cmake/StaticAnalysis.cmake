@@ -11,6 +11,42 @@ if(QIMGV_CLAZY_STANDALONE)
 endif()
 mark_as_advanced(QIMGV_CLAZY_STANDALONE QIMGV_CLAZY_TIDY_PLUGIN)
 
+# Only commands downstream of analysis-inputs may skip native preparation.
+# Pass the tree as well, since CTest also analyzes isolated fixture builds.
+set(QIMGV_ANALYSIS_ENV "${CMAKE_COMMAND}" -E env "QIMGV_ANALYSIS_READY=${CMAKE_BINARY_DIR}")
+
+# A sibling cleanup can be skipped when a producer fails first (e.g. -j1).
+# Order it before the build edges, including autogen and custom producers.
+function(_qimgv_order_analysis_reset directory)
+    get_property(_targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(_target IN LISTS _targets)
+        if(NOT _target STREQUAL "analysis-reset")
+            add_dependencies("${_target}" analysis-reset)
+        endif()
+    endforeach()
+    get_property(_dirs DIRECTORY "${directory}" PROPERTY SUBDIRECTORIES)
+    foreach(_dir IN LISTS _dirs)
+        cmake_path(IS_PREFIX CMAKE_SOURCE_DIR "${_dir}" NORMALIZE _owned)
+        if(_owned AND NOT _dir MATCHES "/_deps/")
+            _qimgv_order_analysis_reset("${_dir}")
+        endif()
+    endforeach()
+endfunction()
+
+function(qimgv_add_analysis_targets)
+    set(QIMGV_ANALYSIS_TARGET analysis-inputs CACHE INTERNAL "Build target for standalone analyzers")
+    add_custom_target(analysis-reset
+        COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/InvalidateAnalysis.cmake"
+        VERBATIM)
+    _qimgv_order_analysis_reset("${CMAKE_SOURCE_DIR}")
+    add_custom_target(analysis-inputs DEPENDS ${ARGN})
+    add_custom_target(analysis-full
+        COMMAND ${QIMGV_ANALYSIS_ENV} "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../scripts/analysis_full.py" "${CMAKE_BINARY_DIR}"
+        DEPENDS analysis-inputs
+        USES_TERMINAL VERBATIM)
+endfunction()
+
 if(QIMGV_INCREMENTAL_ANALYSIS)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     find_program(QIMGV_CLANG_TIDY NAMES clang-tidy REQUIRED)
@@ -78,10 +114,17 @@ class Derived : public Sender { Q_OBJECT signals: void changed(); };
         function(_qimgv_enable_clazy_sources directory)
             get_property(_targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)
             foreach(_target IN LISTS _targets)
-                get_target_property(_sources "${_target}" SOURCES)
+                get_property(_sources TARGET "${_target}" PROPERTY SOURCES)
+                list(FILTER _sources INCLUDE REGEX "\\.(cc|cpp|cxx)$")
+                # PUBLIC and PRIVATE module file sets are separate from SOURCES.
+                get_property(_module_sets TARGET "${_target}" PROPERTY CXX_MODULE_SETS)
+                foreach(_set IN LISTS _module_sets)
+                    get_target_property(_modules "${_target}" "CXX_MODULE_SET_${_set}")
+                    list(APPEND _sources ${_modules})
+                endforeach()
                 get_target_property(_source_dir "${_target}" SOURCE_DIR)
                 foreach(_source IN LISTS _sources)
-                    if(NOT _source MATCHES "\\.(cc|cpp|cxx)$" OR _source MATCHES "\\$<")
+                    if(_source MATCHES "\\$<")
                         continue()
                     endif()
                     cmake_path(ABSOLUTE_PATH _source BASE_DIRECTORY "${_source_dir}" NORMALIZE)

@@ -1,11 +1,15 @@
+#include <span>
+#include "components/scriptmanager/scriptmanager.h"
 #include "settingsdialog.h"
-#include "actions_table.h"
 #include "ui_settingsdialog.h"
 
 #include <QMessageBox>
 #include <QPushButton>
 #include <algorithm>
 #include <utility>
+
+import impulse.actions;
+import impulse.theme;
 
 void SettingsDialog::setColorScheme(ColorScheme colors) {
     // A fresh theme has no stored ID, and older custom edits kept the
@@ -14,7 +18,7 @@ void SettingsDialog::setColorScheme(ColorScheme colors) {
     themes->setCurrentIndex(-1);
     for(int i = 0; i < themes->count(); ++i) {
         const auto preset = ThemeStore::colorScheme(static_cast<ColorSchemes>(themes->itemData(i).toInt()));
-        if(std::all_of(std::begin(kThemeColors), std::end(kThemeColors), [&](const auto &role) {
+        if(std::all_of(themeColors().begin(), themeColors().end(), [&](const auto &role) {
                return colors.*role.scheme == preset.*role.scheme;
            })) {
             themes->setCurrentIndex(i);
@@ -56,19 +60,19 @@ void SettingsDialog::saveColorScheme() {
     base.scrollbar = m_ui->colorSelectorScrollbar->color();
     const auto *themes = m_ui->themeSelectorComboBox;
     base.tid = themes->currentIndex() < 0 ? COLORS_CUSTOMIZED : themes->currentData().toInt();
-    settings->setColorScheme(ColorScheme(base));
+    settings->setColorScheme(ThemeStore::fromBase(base));
 }
 //------------------------------------------------------------------------------
 namespace {
 QString bindingText(const QString &action, const ShortcutBinding &binding) {
-    if(binding.scope == Keymap::preferredScope(action, binding.token))
+    if(binding.scope == ActionTable::preferredScope(action, binding.token))
         return binding.token;
     return SettingsDialog::tr("%1 (%2)").arg(binding.token, ShortcutCreatorDialog::situation(binding.scope));
 }
 
 QString shortcutText(const Keymap &map, const QString &action) {
     QStringList keys;
-    const auto bindings = map.bindingsFor(action);
+    const auto bindings = ActionTable::bindingsFor(map, action);
     for(const auto &binding : bindings)
         keys << bindingText(action, binding);
     return keys.join(QStringLiteral("  ·  "));
@@ -82,7 +86,7 @@ void SettingsDialog::renderShortcuts(const QString &focusAction) {
     const auto query = m_ui->shortcutFilter->text().trimmed();
     const auto &defaults = actionManager->defaultKeymap();
     QMap<QString, QStringList> groups;
-    for(const auto &entry : ActionTable::kActions) {
+    for(const auto &entry : ActionTable::actions()) {
         if(entry.policy != ActionDesc::Policy::Reserved)
             groups[ShortcutCreatorDialog::tr(entry.category)].append(QString::fromLatin1(entry.name));
     }
@@ -174,7 +178,7 @@ QString SettingsDialog::rowAction(int row) const {
 
 ShortcutBinding SettingsDialog::chooseShortcut(int row, bool removing) {
     const auto action = rowAction(row);
-    const auto keys = m_shortcuts.bindingsFor(action);
+    const auto keys = ActionTable::bindingsFor(m_shortcuts, action);
     const bool canDelete = removing && action.startsWith(QLatin1String("s:"));
     if(keys.size() < 2 && !canDelete)
         return keys.value(0);
@@ -221,13 +225,14 @@ void SettingsDialog::updateCommand(const QString &previous, const QString &name,
 // its stored binding. Compare the outcome in each view as well as the entry.
 bool SettingsDialog::stageShortcuts(Keymap next) {
     QStringList affected;
-    for(const auto &row : ActionTable::kActions) {
+    for(const auto &row : ActionTable::actions()) {
         if(row.policy != ActionDesc::Policy::System)
             continue;
         const auto name = QString::fromLatin1(row.name);
         for(auto scope : kAllScopes) {
             if(m_shortcuts[scope].keys(name) != next[scope].keys(name) ||
-               m_shortcuts.effective(scope).keys(name) != next.effective(scope).keys(name)) {
+               ActionTable::effective(m_shortcuts, scope).keys(name) !=
+                   ActionTable::effective(next, scope).keys(name)) {
                 affected << tr(row.display);
                 break;
             }
@@ -247,7 +252,7 @@ void SettingsDialog::changeShortcut(int row, bool adding) {
     if(!adding && action.isEmpty())
         return;
     const auto old = adding ? ShortcutBinding{} : chooseShortcut(row);
-    if(!adding && old.token.isEmpty() && !m_shortcuts.bindingsFor(action).isEmpty())
+    if(!adding && old.token.isEmpty() && !ActionTable::bindingsFor(m_shortcuts, action).isEmpty())
         return;
     ShortcutCreatorDialog editor(m_shortcuts, m_commands, this, old);
     editor.setWindowTitle(adding ? tr("Add shortcut") : tr("Edit shortcut"));
@@ -258,7 +263,7 @@ void SettingsDialog::changeShortcut(int row, bool adding) {
     const auto [scope, key] = editor.selectedBinding();
     const auto target = editor.selectedAction();
     const bool menuOnly = target.startsWith(QLatin1String("s:")) && editor.selectedShortcut().isEmpty();
-    if(!menuOnly && !Keymap::canAssign(scope, key, target))
+    if(!menuOnly && !ActionTable::canAssign(scope, key, target))
         return;
     auto next = m_shortcuts;
     if(!old.token.isEmpty())

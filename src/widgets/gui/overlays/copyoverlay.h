@@ -4,11 +4,11 @@
 #include <QPushButton>
 #include <QLineEdit>
 #include <QKeyEvent>
+#include <QMap>
 #include "gui/customwidgets/overlaywidget.h"
 #include "gui/ipendingsurface.h"
 #include "gui/customwidgets/pathselectormenuitem.h"
 #include "settings.h"
-#include "components/actionmanager/actionmanager.h"
 
 enum CopyOverlayMode {
     OVERLAY_COPY,

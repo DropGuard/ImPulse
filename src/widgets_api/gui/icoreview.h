@@ -13,7 +13,7 @@
 #include <QString>
 #include <memory>
 
-#include "settings.h" // SortingMode, ViewMode
+#include "viewmodes.h" // SortingMode, ViewMode
 
 class AnimationSession;
 

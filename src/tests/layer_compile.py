@@ -31,13 +31,13 @@ HEADERS = {
     'src/codec_adapter': ('codecimplementation.h',),
     'src/codec_adapter_api': ('codecadapter.h',),
     'src/image_backend': ('components/imageexportjob.h',),
-    'src/base': ('appversion.h',),
+    'src/base': ('scalingfilter.h',),
     'src/engine_access': ('components/directorymanager/enginebridge.h',),
-    'src/engine_adapters': ('utils/fileprimitives.h',),
-    'src/model': ('utils/folderend.h',),
+    'src/engine_adapters': ('utils/fileprimitivevalue.h',),
+    'src/model': ('sourcecontainers/fsentry.h',),
     'src/widgets_api': ('gui/icropsurface.h',),
     'src/widgets': ('gui/ipendingsurface.h',),
-    'src/controllers': ('selectionquery.h',),
+    'src/controllers': ('selectioncontext.h',),
     'src/app': ('proxystyle.h',),
     FFI: ('qimgv_engine.h',),
     'src/animation_decode_api': ('animationdecoder.h',),
@@ -170,6 +170,8 @@ def object_output(entry, argv, directory):
 def representatives(database, build, configuration):
     """Accept only this checkout's handwritten source and this build's object."""
     found = {layer: {} for layer in ALLOWED}
+    providers = {}
+    imports = []
     for entry in database:
         directory = absolute(entry['directory'], build)
         source = absolute(entry['file'], directory)
@@ -200,6 +202,17 @@ def representatives(database, build, configuration):
         # object paths even when CTest passes $<CONFIG> as e.g. RelWithDebInfo.
         if config is None or (configuration and config and key(config) != key(configuration)):
             continue
+        # Include roots cannot constrain named imports. Read the compiler's
+        # P1689 records for active module maps, including implicit imports
+        # from implementation units. Ignore stale files from earlier builds.
+        if '.modmap' in entry.get('command', '') or any(
+                arg.endswith('.modmap') for arg in entry.get('arguments', [])):
+            with open(output + '.ddi', encoding='utf-8') as stream:
+                for rule in json.load(stream)['rules']:
+                    for item in rule.get('provides', []):
+                        providers[item['logical-name']] = 'src/' + layer
+                    for item in rule.get('requires', []):
+                        imports.append((layer, source_relative, item['logical-name'], bool(rule.get('provides'))))
         candidate = (source, directory, syntax_command(argv, source, directory))
         previous = found[layer].get(config)
         if previous is None or key(source) < key(previous[0]):
@@ -212,6 +225,19 @@ def representatives(database, build, configuration):
                for config in sorted(configs) if config not in candidates]
     if missing:
         raise ValueError('missing production target/configuration commands: ' + ', '.join(missing))
+    if not imports:
+        raise ValueError('no production module imports in the configured build')
+    for layer, source, name, interface in imports:
+        if providers.get(name) not in ALLOWED[layer]:
+            raise ValueError(f'{source} imports {name} from forbidden or missing layer: {providers.get(name)}')
+        # P1689 records a dependency but does not distinguish export import.
+        # A public interface can only depend on layers visible to every client.
+        # Private implementation units keep the owning target's full access.
+        if interface:
+            for client, roots in ALLOWED.items():
+                if 'src/' + layer in roots and providers[name] not in roots:
+                    raise ValueError(f'{source} could re-export {name} to forbidden layer {client}')
+    print(f'module direction OK: {len(providers)} modules, {len(imports)} production imports')
     return [(layer, config, *found[layer][config]) for layer in sorted(found) for config in sorted(configs)]
 
 

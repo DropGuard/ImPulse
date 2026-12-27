@@ -1,7 +1,10 @@
 #include "appstate.h"
+#include "gui/panels/infobar/infobarproxy.h"
+#include "gui/overlays/fullscreeninfooverlayproxy.h"
+#include "gui/titles.h"
+#include <utility>
 #include "mainwindow.h"
 #include "components/animationsession.h"
-#include "utils/diagnostics.h"
 #include "gui/windowshell.h"
 #include "gui/overlayhost.h"
 #include "gui/dialoghost.h"
@@ -14,6 +17,10 @@
 #include <QLabel>
 #include <QProgressDialog>
 #include <QPushButton>
+
+import impulse.titles;
+import impulse.diagnostics;
+import impulse.input;
 
 namespace {
 // QProgressDialog normally hides and resets as soon as Cancel is pressed.
@@ -57,8 +64,20 @@ class FileOperationProgressDialog : public QProgressDialog {
 };
 } // namespace
 
-MW::MW(State *state, QWidget *parent)
-    : FloatingWidgetContainer(parent), m_appState(state), m_infoBarFullscreen(nullptr) {
+// Keep this aggregate without default initializers so -Wmissing-field-initializers
+// catches omissions in createUi(). The constructor checks for explicit nulls.
+struct MW::Ui {
+    ViewerWidget *viewer;
+    InfoBarProxy *infoBarWindowed;
+    DocumentWidget *doc;
+    DialogHost *dialog;
+    FolderView *folderView;
+    CentralWidget *central;
+    std::unique_ptr<FullscreenInfoOverlayProxy> infoBarFullscreen;
+    SidePanel *sidePanel;
+};
+
+MW::MW(State *state, QWidget *parent) : FloatingWidgetContainer(parent), m_appState(state) {
     setAttribute(Qt::WA_TranslucentBackground, true);
     m_layout.setContentsMargins(0, 0, 0, 0);
     m_layout.setSpacing(0);
@@ -78,8 +97,7 @@ MW::MW(State *state, QWidget *parent)
     this->setAcceptDrops(true);
     this->setAccessibleName("mainwindow");
     m_windowShell = new WindowShell(this);
-    Ui ui = createUi();
-    adoptUi(ui);
+    adoptUi(createUi());
     // The viewer has already applied the configured fit mode at construction.
     const auto syncInspectMode = [this] {
         actionManager->setInspectMode(m_viewerWidget->inspecting());
@@ -167,12 +185,6 @@ MW::~MW() {
     // Drop the controller callback before the QObject tree destroys the dialog.
     dismissFileReplacement();
     hideFileOperationProgress();
-    // infoBarFullscreen is a non-QObject proxy and ordinary C++ member of MW:
-    // nothing else deletes it, and its deleteLater dtor only matters while an
-    // event loop is alive — the inner overlays themselves are Qt-parented and
-    // go with the tree sweep right after this. The message/info proxies live
-    // in OverlayHost now.
-    delete m_infoBarFullscreen;
 }
 
 MW::Ui MW::createUi() {
@@ -193,7 +205,7 @@ MW::Ui MW::createUi() {
     auto *uiDialog = new DialogHost(this, uiDoc);
     auto *uiFolderView = new FolderView(this);
     auto *uiCentral = new CentralWidget(uiDoc, uiFolderView, this);
-    auto *uiInfoBarFullscreen = new FullscreenInfoOverlayProxy(uiViewer);
+    auto uiInfoBarFullscreen = std::make_unique<FullscreenInfoOverlayProxy>(uiViewer);
     auto *uiSidePanel = new SidePanel(this);
 
     // the wires that only need what this function built. The ones that
@@ -212,10 +224,11 @@ MW::Ui MW::createUi() {
     // runs after the show and layout pass have completed
     connect(this, &MW::shownOnce, this, &MW::setupFullUi, Qt::QueuedConnection);
     // every field named at one site, in dependency order
-    return Ui{uiViewer, uiInfoBarWindowed, uiDoc, uiDialog, uiFolderView, uiCentral, uiInfoBarFullscreen, uiSidePanel};
+    return Ui{uiViewer,   uiInfoBarWindowed, uiDoc, uiDialog, uiFolderView, uiCentral, std::move(uiInfoBarFullscreen),
+              uiSidePanel};
 }
 
-void MW::adoptUi(const Ui &ui) {
+void MW::adoptUi(Ui ui) {
     // the single place the members are filled. The parent tree owns every
     // widget; these observe (see the rule comment in the header).
     m_viewerWidget = ui.viewer;
@@ -224,7 +237,7 @@ void MW::adoptUi(const Ui &ui) {
     m_dialogHost = ui.dialog;
     m_folderView = ui.folderView;
     m_centralWidget = ui.central;
-    m_infoBarFullscreen = ui.infoBarFullscreen;
+    m_infoBarFullscreen = std::move(ui.infoBarFullscreen);
     m_sidePanel = ui.sidePanel;
 
     m_layout.addWidget(m_centralWidget);
@@ -626,8 +639,7 @@ void MW::refreshInfoViews() {
         m_infoBarFullscreen->setInfo("", tr("No file opened."), "");
         m_infoBarWindowed->setInfo("", tr("No file opened."), "");
     } else {
-        QString pos, res, size;
-        titleSegments(info, &pos, &res, &size);
+        const auto [pos, res, size] = titleSegments(info);
         m_infoBarFullscreen->setInfo(pos, info.fileName + (info.edited ? "  *" : ""), res + "  " + size);
         m_infoBarWindowed->setInfo(pos, info.fileName + (info.edited ? "  *" : ""), res + "  " + size + states);
     }

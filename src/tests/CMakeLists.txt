@@ -1,3 +1,43 @@
+# Module interfaces are scanned automatically. Only their implementation units
+# and direct importers need additional scans, including across static libraries.
+set_source_files_properties(
+    boundary_tests.cpp
+    clipboard_tests.cpp
+    cold_open_tests.cpp
+    components_tests.cpp
+    core_delivery_tests.cpp
+    core_fileops_tests.cpp
+    core_nav_tests.cpp
+    crop_tests.cpp
+    decode_tests.cpp
+    document_input_tests.cpp
+    edit_save_tests.cpp
+    filelog_probe.cpp
+    filelog_tests.cpp
+    fileops_service_tests.cpp
+    fileops_tests.cpp
+    flipbench.cpp
+    folder_boundary_tests.cpp
+    fuzz_seed_tests.cpp
+    gui_widget_tests.cpp
+    image_ops_tests.cpp
+    machinery_tests.cpp
+    overlay_keys_tests.cpp
+    pixel_handoff_tests.cpp
+    print_tests.cpp
+    settings_tests.cpp
+    shortcut_delivery_tests.cpp
+    shortcut_dialog_tests.cpp
+    shortcut_persistence_tests.cpp
+    shortcut_registry_tests.cpp
+    shortcut_resolver_tests.cpp
+    slideshow_tests.cpp
+    startup_contract_probe.cpp
+    thumbnail_store_tests.cpp
+    thumbnailer_tests.cpp
+    trashprobe.cpp
+    PROPERTIES CXX_SCAN_FOR_MODULES ON)
+
 find_package(Qt6 REQUIRED COMPONENTS Test Widgets)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 # GoogleTest is a build dependency like Qt Test and Python3 above: the suites
@@ -102,6 +142,10 @@ set_tests_properties(ENGINE_CONTRACT PROPERTIES LABELS suite_engine_contract_tes
 # Links qimgv_model (and the layers below it) — the same objects the executable
 # is built from — so a test
 # that touches another component costs nothing to add.
+# Compile the shared trash capability probe once. Only its four consumers need it.
+add_library(trashprobe OBJECT trashprobe.cpp)
+target_link_libraries(trashprobe PRIVATE qimgv_model)
+
 # One class per domain, one binary. 49 slots in a single 1371-line TU meant every
 # edit recompiled the whole suite, and the fifteen "layer" comments in it were
 # file boundaries that never became files.
@@ -130,7 +174,7 @@ add_executable(engine_stack_tests
 # to "is Exiv2 available" for every target, instead of each restating it.
 # qimgv_engine_access by name: the model links it PRIVATE (src/CMakeLists.txt),
 # and these suites drive EngineBridge and DirectoryManager directly
-target_link_libraries(engine_stack_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_model qimgv_engine_access)
+target_link_libraries(engine_stack_tests PRIVATE trashprobe ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_model qimgv_engine_access qimgv_engine_adapters)
 # engine_stack_fixture.h audits the C ABI directly, so these suites name the
 # FFI include directory themselves: no layer hands it out any more.
 target_include_directories(engine_stack_tests PRIVATE ${CMAKE_SOURCE_DIR}/engine/qimgv-engine-ffi/include)
@@ -146,7 +190,7 @@ qimgv_gtest_discover(engine_stack_tests)
 # and driven under the offscreen platform. OBJECT libraries do not re-export each
 # other's objects, so both are listed — the same pair the executable links.
 add_executable(core_nav_tests core_nav_tests.cpp core_test_helpers.h)
-target_link_libraries(core_nav_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
+target_link_libraries(core_nav_tests PRIVATE trashprobe ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
 qimgv_gtest_discover(core_nav_tests TEST_FILTER "-TestCoreNav.theFullResUpgradeWaitsForTheDwell")
 
 # Verify that the shared main enables scheduling logs in a real navigation case.
@@ -184,12 +228,13 @@ set(CPP_TEST_TARGETS
     shortcut_persistence_tests shortcut_registry_tests shortcut_dialog_tests
     harness_sanity_tests boundary_tests)
 
-# Coverage builds all C++ suites without coupling to the Python/compiler gates.
-add_custom_target(coverage_suites DEPENDS ${CPP_TEST_TARGETS})
+if(QIMGV_INCREMENTAL_ANALYSIS)
+    add_custom_target(feedback-suites DEPENDS ${CPP_TEST_TARGETS})
+endif()
 
 set(QIMGV_TEST_JOBS ${QIMGV_CHECK_JOBS})
 add_custom_target(check
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/run_ctest.py
+    COMMAND ${QIMGV_ANALYSIS_ENV} ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/run_ctest.py
             ${CMAKE_BINARY_DIR} "$<CONFIG>"
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
     DEPENDS ${CPP_TEST_TARGETS} qimgv
@@ -200,6 +245,7 @@ endforeach()
 
 # Single-suite checks use the same CTest registrations as the complete check.
 foreach(t IN LISTS CPP_TEST_TARGETS)
+    list(APPEND _suite_objects "$<TARGET_OBJECTS:${t}>")
     add_custom_target(check-${t}
         COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure --no-tests=error
                 -C "$<CONFIG>" -j${QIMGV_TEST_JOBS} -L "^suite_${t}$"
@@ -208,6 +254,9 @@ foreach(t IN LISTS CPP_TEST_TARGETS)
         USES_TERMINAL
         VERBATIM)
 endforeach()
+# Build importer objects and their generated inputs without linking or running
+# GoogleTest discovery. The shared trash probe imports a module itself.
+add_custom_target(analysis-suite-objects DEPENDS ${_suite_objects} trashprobe)
 
 # The shortcut suites are one concern each: the resolver's tables, the
 # window-delivery legs, the config's round trip, the registry and its law,
@@ -250,14 +299,14 @@ qimgv_gtest_discover(animation_viewer_tests)
 # split the boundary its header claims holds: no engine listing is read, so it
 # runs as its own binary with its own fixture domain.
 add_executable(core_fileops_tests core_fileops_tests.cpp core_test_helpers.h)
-target_link_libraries(core_fileops_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
+target_link_libraries(core_fileops_tests PRIVATE trashprobe ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
 target_include_directories(core_fileops_tests PRIVATE ${CMAKE_SOURCE_DIR}/engine/qimgv-engine-ffi/include)
 qimgv_gtest_discover(core_fileops_tests)
 
 # The asynchronous file-operation plan/executor: model-layer tests keep pool,
 # scan, conflict parking and cancellation independent of the widget tree.
 add_executable(fileops_service_tests fileops_service_tests.cpp)
-target_link_libraries(fileops_service_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_model)
+target_link_libraries(fileops_service_tests PRIVATE trashprobe ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_model)
 qimgv_gtest_discover(fileops_service_tests)
 
 # What Core delivers, when, and what it retires: the display pipeline, the
@@ -429,7 +478,6 @@ endif()
 add_executable(boundary_tests boundary_tests.cpp)
 target_link_libraries(boundary_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_model qimgv_engine_adapters qimgv_engine_seam)
 qimgv_gtest_discover(boundary_tests)
-add_dependencies(check boundary_tests)
 add_test(NAME BOUNDARY_COMPILE COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_SOURCE_DIR}/src/tests/boundary_compile.py ${CMAKE_BINARY_DIR})
 set_tests_properties(BOUNDARY_COMPILE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}"

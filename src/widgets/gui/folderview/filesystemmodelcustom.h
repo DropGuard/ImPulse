@@ -5,7 +5,6 @@
 #include <QFileSystemModel>
 #include <QPainter>
 #include "settings.h"
-#include "gui/pixmaputils.h"
 
 class FileSystemModelCustom : public QFileSystemModel {
   public:

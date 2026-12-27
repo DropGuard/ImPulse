@@ -1,4 +1,4 @@
-#include "threadcontracts.h"
+#include <QElapsedTimer>
 #include "enginebridge.h"
 
 #include <QDebug>
@@ -10,7 +10,8 @@
 
 #include "qimgv_engine.h"
 #include "settings.h"
-#include "utils/directorytrace.h"
+
+import impulse.runtime;
 
 namespace {
 // Unknown metadata is one FFI sentinel; C++ rows carry an explicit flag and

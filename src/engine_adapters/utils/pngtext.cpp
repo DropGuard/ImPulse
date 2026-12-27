@@ -1,6 +1,10 @@
+module;
 #include "callbackboundary.h"
-#include "pngtext.h"
+#include <QHash>
+#include <QString>
 #include "engineoperations.h"
+
+module impulse.media;
 
 namespace {
 void collectPngText(void *opaque, EngineSeam::Bytes key, EngineSeam::Bytes value) noexcept {

@@ -1,8 +1,10 @@
 #include "styledcombobox.h"
 
-#include "components/actionmanager/actionmanager.h"
+#include <utility>
 
-StyledComboBox::StyledComboBox(QWidget *parent) : QComboBox(parent), m_hiResPixmap(false) {
+import impulse.painting;
+
+StyledComboBox::StyledComboBox(QWidget *parent) : QComboBox(parent) {
     m_dpr = this->devicePixelRatioF();
     // `settings` outlives every widget, so the connection has to be bound to
     // this widget: the four-argument form disconnects it when `this` dies.
@@ -12,20 +14,7 @@ StyledComboBox::StyledComboBox(QWidget *parent) : QComboBox(parent), m_hiResPixm
 }
 
 void StyledComboBox::setIconPath(QString path) {
-    if(m_dpr >= (1.0 + 0.001)) {
-        path.replace(".", "@2x.");
-        m_hiResPixmap = true;
-        m_downArrow.load(path);
-        if(m_dpr >= (2.0 - 0.001))
-            m_pixmapDrawScale = m_dpr;
-        else
-            m_pixmapDrawScale = 2.0;
-        m_downArrow.setDevicePixelRatio(m_pixmapDrawScale);
-    } else {
-        m_hiResPixmap = false;
-        m_downArrow.load(path);
-        m_pixmapDrawScale = m_dpr;
-    }
+    m_downArrow = PixmapUtils::loadIcon(std::move(path), m_dpr);
     PixmapUtils::recolor(m_downArrow, settings->colorScheme().icons);
     update();
 }
@@ -35,9 +24,9 @@ void StyledComboBox::paintEvent(QPaintEvent *e) {
     QPainter p(this);
     QPointF pos(0, 0);
 
-    if(m_hiResPixmap) {
-        pos = QPointF(width() - 8 - m_downArrow.width() / m_pixmapDrawScale,
-                      height() / 2 - m_downArrow.height() / (2 * m_pixmapDrawScale));
+    const qreal ratio = m_downArrow.devicePixelRatioF();
+    if(ratio != 1.0) {
+        pos = QPointF(width() - 8 - m_downArrow.width() / ratio, height() / 2 - m_downArrow.height() / (2 * ratio));
     } else {
         pos = QPointF(width() - m_downArrow.width() - 8, (height() - m_downArrow.height()) / 2);
     }

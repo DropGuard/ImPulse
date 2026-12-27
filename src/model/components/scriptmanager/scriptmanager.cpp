@@ -1,6 +1,9 @@
 #include "scriptmanager.h"
 
-#include <QDir>
+#include "settings.h"
+#include <QProcess>
+
+import impulse.commands;
 
 ScriptManager *scriptManager = nullptr;
 
@@ -22,26 +25,16 @@ ScriptManager *ScriptManager::getInstance() {
 // Scripts start detached; file changes reach the view through the engine's
 // watcher without waiting for the process to exit.
 void ScriptManager::runScript(const QString &scriptName, const QString &filePath) {
-    auto arguments = splitCommandLine(m_scripts.value(scriptName).command);
+    auto arguments = Commands::splitCommandLine(m_scripts.value(scriptName).command);
     if(arguments.isEmpty())
         return;
-    processArguments(arguments, filePath);
+    Commands::processArguments(arguments, filePath);
     const QString program = arguments.takeFirst();
     if(!QProcess::startDetached(program, arguments)) {
         const auto message = tr("Could not start %1. Check the command in Controls.").arg(program);
         emit error(message);
         qWarning() << message;
     }
-}
-
-void ScriptManager::processArguments(QStringList &cmd, const QString &filePath) {
-    const auto path = QDir::toNativeSeparators(filePath);
-    for(auto &arg : cmd)
-        arg.replace(QStringLiteral("%file%"), path);
-}
-
-QStringList ScriptManager::splitCommandLine(const QString &cmdLine) {
-    return QProcess::splitCommand(cmdLine);
 }
 
 bool ScriptManager::scriptExists(const QString &scriptName) {

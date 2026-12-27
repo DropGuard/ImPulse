@@ -1,14 +1,11 @@
 #include "iconwidget.h"
 
-IconWidget::IconWidget(QWidget *parent) : QWidget(parent), m_hiResPixmap(false), m_pixmap(nullptr) {
+import impulse.painting;
+
+IconWidget::IconWidget(QWidget *parent) : QWidget(parent) {
     m_dpr = this->devicePixelRatioF();
     m_color = settings->colorScheme().icons;
     connect(settings, &Settings::settingsChanged, this, &IconWidget::onSettingsChanged);
-}
-
-IconWidget::~IconWidget() {
-    if(m_pixmap)
-        delete m_pixmap;
 }
 
 void IconWidget::onSettingsChanged() {
@@ -26,34 +23,14 @@ void IconWidget::setIconPath(const QString &path) {
 }
 
 void IconWidget::loadIcon() {
-    auto path = m_iconPath;
-    if(m_pixmap)
-        delete m_pixmap;
-    if(m_dpr >= (1.0 + 0.001)) {
-        path.replace(".", "@2x.");
-        m_hiResPixmap = true;
-        m_pixmap = new QPixmap(path);
-        if(m_dpr >= (2.0 - 0.001))
-            m_pixmapDrawScale = m_dpr;
-        else
-            m_pixmapDrawScale = 2.0;
-        m_pixmap->setDevicePixelRatio(m_pixmapDrawScale);
-    } else {
-        m_hiResPixmap = false;
-        m_pixmap = new QPixmap(path);
-        m_pixmapDrawScale = m_dpr;
-    }
+    m_pixmap = PixmapUtils::loadIcon(m_iconPath, m_dpr);
     applyColor();
-    if(m_pixmap->isNull()) {
-        delete m_pixmap;
-        m_pixmap = nullptr;
-    }
     update();
 }
 
 QSize IconWidget::minimumSizeHint() const {
-    if(m_pixmap && !m_pixmap->isNull())
-        return m_pixmap->size() / m_dpr;
+    if(!m_pixmap.isNull())
+        return m_pixmap.size() / m_dpr;
     else
         return QWidget::minimumSizeHint();
 }
@@ -82,9 +59,9 @@ void IconWidget::setColor(QColor _color) {
 }
 
 void IconWidget::applyColor() {
-    if(!m_pixmap || m_pixmap->isNull() || m_colorMode == ICON_COLOR_SOURCE)
+    if(m_pixmap.isNull() || m_colorMode == ICON_COLOR_SOURCE)
         return;
-    PixmapUtils::recolor(*m_pixmap, m_color);
+    PixmapUtils::recolor(m_pixmap, m_color);
 }
 
 void IconWidget::paintEvent(QPaintEvent *event) {
@@ -95,15 +72,8 @@ void IconWidget::paintEvent(QPaintEvent *event) {
     QStyleOption opt;
     opt.initFrom(this);
     style()->drawPrimitive(QStyle::PE_Widget, &opt, &p, this);
-    if(m_pixmap) {
+    if(!m_pixmap.isNull()) {
         p.setRenderHint(QPainter::SmoothPixmapTransform);
-        QPointF pos;
-        if(m_hiResPixmap) {
-            pos = QPointF(width() / 2 - m_pixmap->width() / (2 * m_pixmapDrawScale),
-                          height() / 2 - m_pixmap->height() / (2 * m_pixmapDrawScale));
-        } else {
-            pos = QPointF(width() / 2 - m_pixmap->width() / 2, height() / 2 - m_pixmap->height() / 2);
-        }
-        p.drawPixmap(pos + m_iconOffset, *m_pixmap);
+        p.drawPixmap(PixmapUtils::centeredPosition(m_pixmap, rect()) + m_iconOffset, m_pixmap);
     }
 }

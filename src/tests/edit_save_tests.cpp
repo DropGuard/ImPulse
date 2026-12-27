@@ -1,3 +1,4 @@
+#include "sourcecontainers/imagestatic.h"
 #include "components/loadpolicycapture.h"
 #include "gtest_qt.h"
 #include <utility>
@@ -18,14 +19,14 @@
 #include "testhelpers.h"
 #include "core.h"
 #include "settings.h"
-#include "sharedresources.h"
 #include "components/actionmanager/actionmanager.h"
 #include "components/directorymanager/enginebridge.h"
 #include "components/editdraftstore.h"
 #include "components/scriptmanager/scriptmanager.h"
-#include "utils/inputmap.h"
-#include "utils/imagefactory.h"
 #include "gui/dialogs/settingsdialog.h"
+
+import impulse.images;
+import impulse.selection;
 
 class TestEditSave : public ::testing::Test, protected HeadlessCore {
   protected:
@@ -362,7 +363,7 @@ TEST_F(TestEditSave, folderViewSelectionIsNeverEdited) {
     ASSERT_EQ(core.viewState().viewMode.value(), MODE_FOLDERVIEW);
     core.folderPresenter().selectAndFocus(0);
     ASSERT_TRUE(actionManager->invokeAction(QStringLiteral("gridSelectAll")));
-    ASSERT_TRY_EQ_TIMEOUT(core.selection().currentSelection().count(), 2, 10000);
+    ASSERT_TRY_EQ_TIMEOUT(Selection::paths(core.selection()).count(), 2, 10000);
 
     QSignalSpy refused(actionManager, &ActionManager::documentEditRefused);
     EXPECT_FALSE(actionManager->invokeAction(QStringLiteral("flipH")));

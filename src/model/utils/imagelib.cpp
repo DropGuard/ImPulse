@@ -1,10 +1,17 @@
-#include "imagelib.h"
-#include "utils/diagnostics.h"
-#include "utils/resample.h"
+module;
+#include <span>
+#include <QImage>
+#include <QPainter>
+#include "scalingfilter.h"
 #include <QColorSpace>
 #include <QImageIOHandler>
 #include <algorithm>
 #include <utility>
+
+module impulse.pixels;
+import impulse.media;
+
+import impulse.diagnostics;
 
 void ImageLib::recolor(QImage &image, QColor color) {
     QPainter p(&image);

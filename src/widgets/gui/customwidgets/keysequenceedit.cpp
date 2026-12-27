@@ -1,4 +1,7 @@
+#include <QKeyEvent>
 #include "keysequenceedit.h"
+
+import impulse.input;
 
 KeySequenceEdit::KeySequenceEdit(QWidget *parent) : QPushButton(parent), m_sequence("") {
     setFocusPolicy(Qt::StrongFocus); // the capture device must be focusable on every style

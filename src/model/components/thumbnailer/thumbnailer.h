@@ -1,13 +1,15 @@
 #pragma once
 
-#include "components/thumbnailer/thumbnailerrunnable.h"
-#include "components/cache/thumbnailcache.h"
-#include "components/workerpool/workerpool.h"
-#include "settings.h"
-
 #include <QElapsedTimer>
+#include <QObject>
+#include <QString>
 #include <functional>
 #include <memory>
+
+class WorkerPool;
+class Thumbnail;
+class ThumbnailerRunnable;
+struct ThumbnailCache;
 
 class Thumbnailer : public QObject {
     Q_OBJECT
@@ -15,7 +17,8 @@ class Thumbnailer : public QObject {
     // The pool is required, not defaulted: production names the shared pool at
     // the construction site, tests name their isolated ones. A default lets
     // every call site keep the hidden choice (00cf517e's rule).
-    explicit Thumbnailer(WorkerPool &_pool, const QString &cacheRoot = ThumbnailCache::rootDir());
+    explicit Thumbnailer(WorkerPool &_pool);
+    Thumbnailer(WorkerPool &_pool, const QString &cacheRoot);
     ~Thumbnailer() override;
     void clearTasks();
     quint64 batch() const {

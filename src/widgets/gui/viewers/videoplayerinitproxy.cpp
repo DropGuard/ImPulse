@@ -1,3 +1,9 @@
+#include <QApplication>
+#include "settings.h"
+#include <QDir>
+#include <QFileInfo>
+#include <QLabel>
+#include <utility>
 #include "videoplayerinitproxy.h"
 
 #ifdef _QIMGV_PLAYER_PLUGIN
@@ -6,13 +12,9 @@
 #define QIMGV_PLAYER_PLUGIN ""
 #endif
 
-VideoPlayerInitProxy::VideoPlayerInitProxy(QWidget *parent) : VideoPlayer(parent), m_player(nullptr) {
-    setAccessibleName("VideoPlayerInitProxy");
-    setMouseTracking(true);
-    m_layout.setContentsMargins(0, 0, 0, 0);
-    setLayout(&m_layout);
-    connect(settings, &Settings::settingsChanged, this, &VideoPlayerInitProxy::onSettingsChanged);
-    m_libFile = QIMGV_PLAYER_PLUGIN;
+namespace {
+QStringList pluginDirectories(const QString &applicationDir) {
+    QStringList directories;
     // The app-relative plugins dir serves both platforms: the AppImage packs
     // the player at usr/bin/plugins, and the Windows install tree uses the
     // same layout next to the exe. The search then fans out to the Linux
@@ -20,11 +22,32 @@ VideoPlayerInitProxy::VideoPlayerInitProxy(QWidget *parent) : VideoPlayer(parent
     // lib/qimgv variants stay as fallbacks so installs that predate the
     // rename keep playing video. The Unix-ish entries are dead weight on
     // Windows and cost one failed stat each.
-    m_libDirs << QApplication::applicationDirPath() + "/plugins";
-    QDir impulseLib(QApplication::applicationDirPath() + "/../lib/impulse");
-    QDir legacyLib(QApplication::applicationDirPath() + "/../lib/qimgv");
-    m_libDirs << (impulseLib.makeAbsolute() ? impulseLib.path() : ".") << "/usr/lib/impulse" << "/usr/lib64/impulse"
-              << (legacyLib.makeAbsolute() ? legacyLib.path() : ".") << "/usr/lib/qimgv" << "/usr/lib64/qimgv";
+    directories << applicationDir + "/plugins";
+    QDir impulseLib(applicationDir + "/../lib/impulse");
+    QDir legacyLib(applicationDir + "/../lib/qimgv");
+    directories << (impulseLib.makeAbsolute() ? impulseLib.path() : ".") << "/usr/lib/impulse" << "/usr/lib64/impulse"
+                << (legacyLib.makeAbsolute() ? legacyLib.path() : ".") << "/usr/lib/qimgv" << "/usr/lib64/qimgv";
+    return directories;
+}
+
+QString playerLibrary(const QStringList &directories, const QString &fileName) {
+    for(const auto &directory : directories) {
+        const QFileInfo candidate(directory + "/" + fileName);
+        if(candidate.isFile() && candidate.isReadable())
+            return candidate.absoluteFilePath();
+    }
+    return {};
+}
+} // namespace
+
+VideoPlayerInitProxy::VideoPlayerInitProxy(QWidget *parent) : VideoPlayer(parent), m_player(nullptr) {
+    setAccessibleName("VideoPlayerInitProxy");
+    setMouseTracking(true);
+    m_layout.setContentsMargins(0, 0, 0, 0);
+    setLayout(&m_layout);
+    connect(settings, &Settings::settingsChanged, this, &VideoPlayerInitProxy::onSettingsChanged);
+    m_libFile = QIMGV_PLAYER_PLUGIN;
+    m_libDirs = pluginDirectories(QApplication::applicationDirPath());
 }
 
 VideoPlayerInitProxy::~VideoPlayerInitProxy() {
@@ -52,14 +75,9 @@ inline bool VideoPlayerInitProxy::initPlayer() {
     if(m_player)
         return true;
 
-    QFileInfo pluginFile;
-    for(const auto &dir : std::as_const(m_libDirs)) {
-        pluginFile.setFile(dir + "/" + m_libFile);
-        if(pluginFile.isFile() && pluginFile.isReadable()) {
-            m_playerLib.setFileName(pluginFile.absoluteFilePath());
-            break;
-        }
-    }
+    const QString library = playerLibrary(m_libDirs, m_libFile);
+    if(!library.isEmpty())
+        m_playerLib.setFileName(library);
     if(m_playerLib.fileName().isEmpty()) {
         qDebug() << "Could not find" << m_libFile << "in the following directories:" << m_libDirs;
         return false;

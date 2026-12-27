@@ -1,7 +1,8 @@
 #include "expectedcrash.h"
-#include "threadcontracts.h"
 #include <QCoreApplication>
 #include <cstring>
+
+import impulse.runtime;
 
 int main(int argc, char **argv) {
     const bool requireApp = argc > 1 && std::strcmp(argv[1], "require") == 0;

@@ -11,7 +11,7 @@
 
 #include "components/fileopsservice.h"
 #include "gui/dialogs/dialogresult.h"
-#include "utils/fileoperations.h" // FileOpResult
+#include "utils/fileopresult.h" // FileOpResult
 #include <functional>
 #include <memory>
 #include <optional>
@@ -20,7 +20,7 @@
 
 struct State;
 class DirectoryModel;
-class SelectionQuery;
+struct SelectionContext;
 class INavigationHost;
 class ICoreView;
 class IOverlayHost;
@@ -35,7 +35,7 @@ class FileOpsController : public QObject {
     // after construction (Core::setUserInteractions / setOverlayHost), so the
     // controller takes them by setter too and Core forwards each replacement:
     // a copy taken once at construction would keep answering to the old one.
-    FileOpsController(const State &state, const SelectionQuery &selection, INavigationHost *host, ICoreView *view,
+    FileOpsController(const State &state, const SelectionContext &selection, INavigationHost *host, ICoreView *view,
                       DialogHost *dialogs, IUserInteractions *ui, IOverlayHost *overlays, WorkerPool &pool,
                       QObject *parent = nullptr);
     // the listing materializes on first load — the model arrives then
@@ -123,7 +123,7 @@ class FileOpsController : public QObject {
     void onFileOperationFinished(FileOpsService::OperationId operationId, const FileOpsService::Summary &summary);
 
     const State &m_state;
-    const SelectionQuery &m_selection;
+    const SelectionContext &m_selection;
     INavigationHost *m_host;
     ICoreView *m_view;
     DialogHost *m_dialogs;

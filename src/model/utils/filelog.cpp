@@ -1,7 +1,4 @@
-#include "filelog.h"
-#include "fatalsignal.h"
-#include "utils/envflags.h"
-
+module;
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -13,6 +10,9 @@
 #include <mutex>
 #include <spdlog/logger.h>
 #include <spdlog/sinks/rotating_file_sink.h>
+
+module impulse.logging;
+import impulse.runtime;
 
 namespace FileLog {
 

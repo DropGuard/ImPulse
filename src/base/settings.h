@@ -1,35 +1,17 @@
 #pragma once
 
 #include <QObject>
+#include "viewmodes.h"
 #include <QSettings>
-#include <QApplication>
-#include <QStandardPaths>
-#include <QDebug>
-#include <QImageReader>
 #include <QStringList>
-#include <QColor>
-#include <QPalette>
 #include <QDir>
-#include <QKeySequence>
 #include <QMap>
-#include <QFont>
-#include <QFontMetrics>
 #include <QVersionNumber>
-#include <QThread>
 #include <functional>
 #include "utils/script.h"
-#include "themestore.h"
-#include "settings_table.h"
+#include "colorscheme.h"
 #include "scalingfilter.h"
-
-enum SortingMode {
-    SORT_NAME,
-    SORT_NAME_DESC,
-    SORT_SIZE,
-    SORT_SIZE_DESC,
-    SORT_TIME,
-    SORT_TIME_DESC
-};
+#include "folderendaction.h"
 
 enum ImageFitMode {
     FIT_WINDOW = 0,
@@ -65,17 +47,6 @@ enum ImageScrolling {
     SCROLL_BY_TRACKPAD_AND_WHEEL
 };
 
-enum ViewMode {
-    MODE_DOCUMENT,
-    MODE_FOLDERVIEW
-};
-
-enum FolderEndAction {
-    FOLDER_END_NO_ACTION,
-    FOLDER_END_LOOP,
-    FOLDER_END_GOTO_ADJACENT
-};
-
 enum FolderViewMode {
     FV_SIMPLE,
     FV_EXTENDED,
@@ -87,13 +58,15 @@ enum ThumbPanelStyle {
     TH_PANEL_EXTENDED
 };
 
+struct SettingDesc;
+
 class Settings : public QObject {
     Q_OBJECT
   public:
     static Settings *getInstance();
     // re-reads the theme from themeConf; public for tests and theme reloads
     void loadTheme();
-    // Typed access to the declarative table (settings_table.h): read with
+    // Typed access to the declarative table (preferences_module.cpp): read with
     // default + conversion + clamp semantics, write raw. Public because the
     // table is the typed API; the named accessors are one-line wrappers.
     template <class T> T load(const SettingDesc &d) const;
@@ -178,7 +151,7 @@ class Settings : public QObject {
     bool panelFullscreenOnly();
     void setPanelFullscreenOnly(bool mode);
     QVersionNumber lastVersion();
-    void setLastVersion(QVersionNumber &ver);
+    void setLastVersion(const QVersionNumber &ver);
     qreal backgroundOpacity();
     void setBackgroundOpacity(qreal value);
     bool blurBackground();

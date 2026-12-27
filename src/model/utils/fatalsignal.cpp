@@ -1,4 +1,5 @@
-#include "fatalsignal.h"
+module;
+#include <QString>
 
 #include <QtGlobal>
 
@@ -23,6 +24,8 @@
 #include <windows.h>
 #include <string>
 #endif
+
+module impulse.logging;
 
 namespace {
 

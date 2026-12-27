@@ -11,20 +11,20 @@
 
 #include "pool_hold.h"
 #include "sourcecontainers/imagestatic.h"
-#include "utils/imagefactory.h"
 
 #include "core_test_helpers.h"
 #include "testhelpers.h"
 #include "core.h"
 #include "navigationcontroller.h"
 #include "settings.h"
-#include "sharedresources.h"
 #include "components/actionmanager/actionmanager.h"
 #include "components/scriptmanager/scriptmanager.h"
-#include "utils/inputmap.h"
 #include "gui/dialogs/settingsdialog.h"
 #include "gui/idirectoryview.h"
-#include "utils/imagelib.h"
+
+import impulse.pixels;
+import impulse.images;
+import impulse.selection;
 
 class ClipboardDirectoryView final : public QObject, public IDirectoryView {
     Q_OBJECT
@@ -664,7 +664,7 @@ TEST_F(TestClipboard, copyAfterSaveUsesLaterDraftAndCapturedFileAfterFolderSelec
     core.enableFolderView();
     ASSERT_EQ(core.viewState().viewMode.value(), MODE_FOLDERVIEW);
     core.folderPresenter().selectAndFocus(a);
-    ASSERT_EQ(core.selection().selectedPath(), a);
+    ASSERT_EQ(Selection::path(core.selection()), a);
 
     testpool::PoolHold hold(pool);
     ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
@@ -688,7 +688,7 @@ TEST_F(TestClipboard, copyAfterSaveUsesLaterDraftAndCapturedFileAfterFolderSelec
     // DirectoryPresenter selection instead; the transfer controller reads it
     // synchronously, without cancelling the queued A save/edit/copy sequence.
     core.folderPresenter().selectAndFocus(b);
-    ASSERT_EQ(core.selection().selectedPath(), b);
+    ASSERT_EQ(Selection::path(core.selection()), b);
     QCoreApplication::processEvents();
     EXPECT_FALSE(saveFinished);
     EXPECT_EQ(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
@@ -699,7 +699,7 @@ TEST_F(TestClipboard, copyAfterSaveUsesLaterDraftAndCapturedFileAfterFolderSelec
     ASSERT_TRUE(saveFinished);
     EXPECT_EQ(saveResult, DocumentOperations::SaveResult::Saved);
     EXPECT_TRUE(model->documents().hasEdit(a)) << "the post-save edit was lost";
-    EXPECT_EQ(core.selection().selectedPath(), b);
+    EXPECT_EQ(Selection::path(core.selection()), b);
     const QImage saved(a);
     ASSERT_EQ(saved.size(), QSize(16, 8));
     EXPECT_EQ(saved.pixelColor(0, 0), QColor(Qt::blue));

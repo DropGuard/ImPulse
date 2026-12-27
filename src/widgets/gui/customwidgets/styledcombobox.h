@@ -5,7 +5,6 @@
 #include <QPainter>
 #include <QKeyEvent>
 #include "settings.h"
-#include "gui/pixmaputils.h"
 
 class StyledComboBox : public QComboBox {
   public:
@@ -18,9 +17,8 @@ class StyledComboBox : public QComboBox {
     void keyPressEvent(QKeyEvent *event) override;
 
   private:
-    bool m_hiResPixmap;
     QPixmap m_downArrow;
-    qreal m_dpr, m_pixmapDrawScale;
+    qreal m_dpr;
 };
 
 #endif // STYLEDCOMBOBOX_H

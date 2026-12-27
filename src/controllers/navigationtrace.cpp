@@ -2,7 +2,10 @@
 
 #include <utility>
 
-NavigationTrace::NavigationTrace(Metric metric, qint64 start) : delivery(metric), startUs(start) {
+import impulse.diagnostics;
+
+NavigationTrace::NavigationTrace(Metric metric, qint64 start)
+    : delivery(metric), startUs(start), id(Diagnostics::nextId()) {
     Diagnostics::mark(delivery == Metric::OpenDelivery ? Event::OpenSubmitted : Event::NavigationSubmitted, id);
 }
 

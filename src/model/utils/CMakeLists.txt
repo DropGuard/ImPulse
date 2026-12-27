@@ -1,7 +1,6 @@
 ## SOURCES FOR QIMGV UTILITY CLASSES
 
 target_sources(qimgv_model PRIVATE
-    buildoptions.cpp
     fatalsignal.cpp
     filelog.cpp
     folderend.cpp
@@ -10,6 +9,6 @@ target_sources(qimgv_model PRIVATE
     randomizer.cpp
     sleep.cpp
     stallwatch.cpp
-    stuff.cpp
+    fileopresult.cpp
     fileoperations.cpp
 )

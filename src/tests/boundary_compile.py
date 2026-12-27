@@ -31,6 +31,17 @@ def require(condition, message, output=''):
 
 with tempfile.TemporaryDirectory(prefix='impulse-boundary-') as temporary:
     path = os.path.join(temporary, 'probe.cpp')
+    # A legal base dependency must still hide the input implementations'
+    # shared vocabulary. Compile both lookups with a real widget's module map.
+    argv, directory = command('/widgets/gui/customwidgets/keysequenceedit.cpp')
+    for name, public in [('nativeKeyNames', True), ('modifierNames', False)]:
+        with open(path, 'w', encoding='utf-8') as stream:
+            stream.write(f'import impulse.input;\nauto lookup = &{name};\n')
+        result = compile_probe(argv, directory, path)
+        output = result.stdout + result.stderr
+        require((result.returncode == 0) == public and (public or name in output),
+                'input module visibility: ' + name, output)
+
     argv, directory = command('/image_backend/components/workerpool/workerpool.cpp')
     version = subprocess.run([argv[0], '--version'], capture_output=True, text=True, encoding='utf-8', errors='replace', check=True).stdout
     if 'clang' in version.lower():

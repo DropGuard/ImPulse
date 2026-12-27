@@ -89,6 +89,7 @@ def _r22_code(text):
 # new jobs/workers are scanned automatically and printed too. Missing inventory
 # entries fail, so a move/rename cannot silently shrink the existing coverage.
 R22_WORKER_STEMS = (
+    'model/components/animationruntime',
     'model/components/editjob',
     'model/components/fullpixelsjob',
     'image_backend/components/imageexportjob',
@@ -99,6 +100,34 @@ R22_WORKER_STEMS = (
     'image_backend/components/workerpool/workerpool',
 )
 R22_REQUIRED_WORKERS = {stem + ext for stem in R22_WORKER_STEMS for ext in ('.cpp', '.h')}
+R22_REQUIRED_WORKERS.update({'model/components/thumbnailer/thumbnailworker.cpp',
+                             'model/components/thumbnailer/thumbnails_module.cpp',
+                             'model/components/animationjob.cpp',
+                             'model/components/playback_module.cpp',
+                             'animation_decode/animationdecoder.cpp',
+                             'engine_adapters/utils/fileprimitives.cpp',
+                             'engine_adapters/utils/fileprimitives_module.cpp',
+                             'image_backend/components/editdraftpersistence.cpp',
+                             'image_backend/utils/imageartifact.h',
+                             'image_backend/utils/pngencoding.cpp',
+                             'image_backend/utils/pngoutput.cpp',
+                             'image_backend/utils/pngoutput_module.cpp',
+                             'model/components/fileops/fileoperationpaths.cpp',
+                             'model/components/fileops/fileoperationrunner.cpp',
+                             'model/sourcecontainers/imagestatic.cpp',
+                             'model/utils/fileoperations.cpp',
+                             'model/utils/files_module.cpp',
+                             'model/components/cache/thumbnailcache.cpp',
+                             'model/sourcecontainers/stilldecode.cpp',
+                             'model/sourcecontainers/imageanimated.cpp',
+                             'model/sourcecontainers/documentinfo.cpp',
+                             'model/components/documentcapture.cpp',
+                             'model/components/documentidentity.cpp',
+                             'model/components/documents_module.cpp',
+                             'model/utils/imagefactory.cpp',
+                             'model/utils/imagelib.cpp',
+                             'model/utils/pixels_module.cpp',
+                             'model/utils/images_module.cpp'})
 WORKER_CAPTURE_FILES = re.compile(r'(?:runnable|job|worker|workerpool)\.(?:cpp|h|hpp)$')
 R22_CAPTURE_OWNERS = {
     'model/components/loadpolicycapture.h',
@@ -291,7 +320,7 @@ except OSError as error:
 # set is the review, and the review has to be read.
 TABLE_KEYS = set()
 table_valid = False
-table_path = os.path.join(SRC, 'base/settings_table.h')
+table_path = os.path.join(SRC, 'base/preferences_module.cpp')
 if os.path.exists(table_path):
     table = text_of(table_path)
     # Independently count declarations, parsed factory rows and the runtime
@@ -321,7 +350,7 @@ if os.path.exists(table_path):
     table_valid = parsed_all and listed_all and unique_keys
     TABLE_KEYS = set(keys)
 else:
-    failures.append('R8 cannot run: settings_table.h is missing')
+    failures.append('R8 cannot run: preferences_module.cpp is missing')
 RAW_BYPASS = re.compile(r'(?:settingsConf|stateConf|themeConf)->(?:value|setValue)\(\s*"([^"]+)"')
 MAPPING_EXEMPT = {
     'panelPosition',  # maps a string to an enum member, else-branch is the default
@@ -388,7 +417,7 @@ for path, rel in sources():
 
 # R12 action registration is checked by Core tests and connectAction's runtime
 # guard. Default binding names and scope collisions are compile-time assertions
-# beside the tables in actions_table.h.
+# beside the tables in actions_table.cpp.
 
 # Rule 13 rejects tests that spawn their own executable and recursively
 # re-enter the suite. gtest_discover_tests gives each case a private process;
@@ -431,7 +460,7 @@ for path, rel in sources():
 # the coordinator through the seams it hands them. The include half (no chain
 # of includes reaches core.h or gui/mainwindow.h) is the build's: the
 # controllers compile against widgets_api and no root above it. The
-# set is every src/*controller.{h,cpp} plus selectionquery.*, globbed so a new
+# set is every src/*controller.{h,cpp} plus selection*, globbed so a new
 # controller is covered the day it lands; the floor is the "rule went blind"
 # alarm.
 import glob as _glob
@@ -446,9 +475,9 @@ def _r17_code(text):
     return re.sub(r'//[^\n]*', '', text)
 
 
-R17_FLOOR = 10  # 10 today: four controllers and the selection query, .h and .cpp
+R17_FLOOR = 11  # Four controllers plus the selection context, module and implementation
 r17_files = sorted(set(_glob.glob(os.path.join(SRC, 'controllers', '*controller.h')) + _glob.glob(os.path.join(SRC, 'controllers', '*controller.cpp')) +
-                       _glob.glob(os.path.join(SRC, 'controllers', 'selectionquery.*'))))
+                       _glob.glob(os.path.join(SRC, 'controllers', 'selection*'))))
 if len(r17_files) < R17_FLOOR:
     failures.append(f"R17 cannot run: {len(r17_files)} controller files found (floor {R17_FLOOR}) — a controller "
                     "was renamed or moved; fix the glob before trusting the tree")

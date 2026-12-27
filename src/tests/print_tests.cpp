@@ -17,7 +17,9 @@
 #include "core_test_helpers.h"
 #include "pool_hold.h"
 #include "testhelpers.h"
-#include "utils/imagefactory.h"
+
+import impulse.images;
+import impulse.selection;
 
 class TestPrint : public ::testing::Test {
   protected:
@@ -176,12 +178,12 @@ TEST_F(TestPrint, printingAFolderDoesNotBlockPrintingTheNextImage) {
     core.enableFolderView();
     core.folderPresenter().setShowDirs(true);
     core.folderPresenter().selectAndFocus(folder);
-    ASSERT_EQ(core.selection().selectedPath(), folder);
+    ASSERT_EQ(Selection::path(core.selection()), folder);
     ASSERT_TRUE(requestPrint(core));
     EXPECT_TRUE(m_shown.isEmpty());
 
     core.folderPresenter().selectAndFocus(file);
-    ASSERT_EQ(core.selection().selectedPath(), file);
+    ASSERT_EQ(Selection::path(core.selection()), file);
     ASSERT_TRUE(requestPrint(core));
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     ASSERT_EQ(m_shown.size(), 1);

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "utils/diagnostics.h"
+#include "utils/diagnostictypes.h"
 
 #include <utility>
 
@@ -24,7 +24,7 @@ class NavigationTrace {
 
     const Metric delivery;
     const qint64 startUs;
-    const quint64 id = Diagnostics::nextId();
+    const quint64 id;
     bool executed = false;
     bool watchingDelivery = false;
     bool waitingForDirectory = false;

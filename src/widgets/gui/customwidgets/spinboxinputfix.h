@@ -4,8 +4,8 @@
 
 #include <QSpinBox>
 #include <QKeyEvent>
-#include <QDebug>
-#include "components/actionmanager/actionmanager.h"
+#include <QSet>
+#include <QStringList>
 
 class SpinBoxInputFix : public QSpinBox {
     Q_OBJECT

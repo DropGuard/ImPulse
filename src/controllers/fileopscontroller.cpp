@@ -15,7 +15,6 @@
 #include "fileopscontroller.h"
 
 #include "appstate.h"
-#include "selectionquery.h"
 #include "navigationcontroller.h" // INavigationHost
 #include "components/directorymodel.h"
 #include "components/workerpool/workerpool.h"
@@ -40,30 +39,20 @@
 #include <limits>
 #include <utility>
 
+import impulse.files;
+import impulse.selection;
+
 namespace {
-#ifdef Q_OS_WIN
-constexpr auto pathSensitivity = Qt::CaseInsensitive;
-#else
-constexpr auto pathSensitivity = Qt::CaseSensitive;
-#endif
-
-QString cleanPath(const QString &path) {
-    return QDir::cleanPath(path);
-}
-
 bool samePath(const QString &left, const QString &right) {
-    return cleanPath(left).compare(cleanPath(right), pathSensitivity) == 0;
+    return FileOperationPaths::equalPath(QDir::cleanPath(left), QDir::cleanPath(right));
 }
 
 bool sameOrBelow(const QString &path, const QString &directory) {
-    const QString candidate = cleanPath(path);
-    const QString root = cleanPath(directory);
-    const QString prefix = root.endsWith(QLatin1Char('/')) ? root : root + QLatin1Char('/');
-    return samePath(candidate, root) || candidate.startsWith(prefix, pathSensitivity);
+    return FileOperationPaths::sameOrBelow(QDir::cleanPath(path), QDir::cleanPath(directory));
 }
 } // namespace
 
-FileOpsController::FileOpsController(const State &state, const SelectionQuery &selection, INavigationHost *host,
+FileOpsController::FileOpsController(const State &state, const SelectionContext &selection, INavigationHost *host,
                                      ICoreView *view, DialogHost *dialogs, IUserInteractions *ui,
                                      IOverlayHost *overlays, WorkerPool &pool, QObject *parent)
     : QObject(parent), m_state(state), m_selection(selection), m_host(host), m_view(view), m_dialogs(dialogs), m_ui(ui),
@@ -91,7 +80,7 @@ void FileOpsController::removePermanent() {
         m_overlays->showMessage(tr("Another file operation is already running."));
         return;
     }
-    const auto paths = m_selection.currentSelection();
+    const auto paths = Selection::paths(m_selection);
     if(!paths.count())
         return;
     // unconditional: the confirmDelete setting is gone — an unrecoverable
@@ -111,7 +100,7 @@ void FileOpsController::moveToTrash() {
         m_overlays->showMessage(tr("Another file operation is already running."));
         return;
     }
-    const auto paths = m_selection.currentSelection();
+    const auto paths = Selection::paths(m_selection);
     if(!paths.count())
         return;
     if(settings->confirmTrash()) {
@@ -127,7 +116,7 @@ void FileOpsController::moveToTrash() {
 }
 
 void FileOpsController::reloadImage() {
-    reloadImage(m_selection.selectedPath());
+    reloadImage(Selection::path(m_selection));
 }
 
 void FileOpsController::reloadImage(const QString &filePath) {
@@ -137,7 +126,7 @@ void FileOpsController::reloadImage(const QString &filePath) {
 }
 
 void FileOpsController::renameCurrentSelection(const QString &newName) {
-    const QString oldPath = m_selection.selectedPath();
+    const QString oldPath = Selection::path(m_selection);
     if(!m_model->listing().fileCount() || newName.isEmpty() || oldPath.isEmpty())
         return;
     // The watcher follows successful renames just as it follows external moves.
@@ -227,7 +216,7 @@ void FileOpsController::showInDirectory() {
     // parent); a session without the contract gets a message, not a list
     // of guessed binaries.
     QString reveal =
-        m_selection.selectedPath().isEmpty() ? m_model->listing().directoryPath() : m_selection.selectedPath();
+        Selection::path(m_selection).isEmpty() ? m_model->listing().directoryPath() : Selection::path(m_selection);
     QDBusMessage msg = QDBusMessage::createMethodCall(
         QStringLiteral("org.freedesktop.FileManager1"), QStringLiteral("/org/freedesktop/FileManager1"),
         QStringLiteral("org.freedesktop.FileManager1"), QStringLiteral("ShowItems"));
@@ -246,7 +235,7 @@ void FileOpsController::showInDirectory() {
     // this branch never compiled and every platform fell through to the
     // QDesktopServices fallback below.
     QStringList args;
-    args << "/select," << QDir::toNativeSeparators(m_selection.selectedPath());
+    args << "/select," << QDir::toNativeSeparators(Selection::path(m_selection));
     QProcess::startDetached("explorer", args);
 #else
     QDesktopServices::openUrl(QUrl::fromLocalFile(m_model->listing().directoryPath()));
@@ -257,7 +246,7 @@ void FileOpsController::showInDirectory() {
 // keypress copies the current file into the configured folder — no dialog,
 // no clobbering. Unconfigured, it says so instead of guessing.
 void FileOpsController::quickCopyToFixedDirectory() {
-    const QString source = m_selection.selectedPath();
+    const QString source = Selection::path(m_selection);
     if(source.isEmpty())
         return;
     const QString destDir = settings->quickCopyDirectory();
@@ -281,14 +270,14 @@ void FileOpsController::interactiveMove(const QList<QString> &paths, const QStri
 }
 
 void FileOpsController::moveCurrentFile(const QString &destDirectory) {
-    const QString source = m_selection.selectedPath();
+    const QString source = Selection::path(m_selection);
     if(source.isEmpty())
         return;
     startFileOperation({source}, destDirectory, {FileOpsService::Mode::Move}, {}, true);
 }
 
 void FileOpsController::copyCurrentFile(const QString &destDirectory) {
-    const QString source = m_selection.selectedPath();
+    const QString source = Selection::path(m_selection);
     if(source.isEmpty())
         return;
     startFileOperation({source}, destDirectory, {FileOpsService::Mode::Copy});
@@ -500,6 +489,6 @@ void FileOpsController::showRenameDialog() {
     }
     if(m_model->listing().isEmpty())
         return;
-    QFileInfo fi(m_selection.selectedPath());
+    QFileInfo fi(Selection::path(m_selection));
     m_overlays->toggleRenameOverlay(fi.fileName());
 }

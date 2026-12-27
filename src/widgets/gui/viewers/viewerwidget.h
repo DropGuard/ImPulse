@@ -1,16 +1,17 @@
 #pragma once
 
 #include "gui/customwidgets/floatingwidgetcontainer.h"
+#include <memory>
 #include <QVBoxLayout>
 #include <QProperty>
 #include <functional>
 #include "gui/viewers/imageviewerv2.h"
-#include "gui/viewers/videoplayerinitproxy.h"
-#include "gui/overlays/videocontrolsproxy.h"
-#include "gui/overlays/zoomindicatoroverlayproxy.h"
 #include "gui/overlays/clickzoneoverlay.h"
 #include "gui/contextmenu.h"
 
+class VideoPlayerInitProxy;
+class VideoControlsProxyWrapper;
+class ZoomIndicatorOverlayProxy;
 class FloatingMessage;
 
 enum CurrentWidget {
@@ -63,8 +64,8 @@ class ViewerWidget : public FloatingWidgetContainer {
     std::unique_ptr<ImageViewerV2> m_imageViewer;
     std::unique_ptr<VideoPlayerInitProxy> m_videoPlayer;
     std::unique_ptr<ContextMenu> m_contextMenu;
-    VideoControlsProxyWrapper *m_videoControls;
-    ZoomIndicatorOverlayProxy *m_zoomIndicator;
+    std::unique_ptr<VideoControlsProxyWrapper> m_videoControls;
+    std::unique_ptr<ZoomIndicatorOverlayProxy> m_zoomIndicator;
     FloatingMessage *m_inspectHint = nullptr;
     ClickZoneOverlay *m_clickZoneOverlay;
 

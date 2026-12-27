@@ -1,14 +1,7 @@
 #include "filereplacedialog.h"
 #include "ui_filereplacedialog.h"
-#include <QDir>
 
-namespace {
-bool safeBasename(const QString &name) {
-    return !name.isEmpty() && name != QLatin1String(".") && name != QLatin1String("..") &&
-           !name.contains(QLatin1Char('/')) && !name.contains(QLatin1Char('\\')) && !name.contains(QLatin1Char(':')) &&
-           !name.contains(QChar::Null) && !QDir::isAbsolutePath(name);
-}
-} // namespace
+import impulse.files;
 
 FileReplaceDialog::FileReplaceDialog(QWidget *parent) : QDialog(parent), m_ui(new Ui::FileReplaceDialog) {
     m_ui->setupUi(this);
@@ -98,12 +91,12 @@ void FileReplaceDialog::reject() {
 
 void FileReplaceDialog::onRenameClicked() {
     const QString name = m_ui->renameEdit->text();
-    if(!m_allowRename || !safeBasename(name))
+    if(!m_allowRename || !FileOperationPaths::safeBasename(name))
         return;
     m_result = {false, false, false, name};
     accept();
 }
 
 void FileReplaceDialog::updateRenameButton() {
-    m_ui->renameButton->setEnabled(m_allowRename && safeBasename(m_ui->renameEdit->text()));
+    m_ui->renameButton->setEnabled(m_allowRename && FileOperationPaths::safeBasename(m_ui->renameEdit->text()));
 }

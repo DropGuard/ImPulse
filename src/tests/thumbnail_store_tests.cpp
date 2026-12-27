@@ -6,6 +6,8 @@
 // store: the sweep deletes files, and a test that ran against ~/.cache/thumbnails
 // would be trimming the user's library.
 #include "gtest_qt.h"
+#include "sourcecontainers/thumbnail.h"
+#include "components/cache/cachedthumbnail.h"
 #include "engine_stack_fixture.h"
 #include "components/cache/thumbnailcache.h"
 
@@ -23,6 +25,8 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <time.h>
+
+import impulse.thumbnails;
 
 // The mtime the cache's clocks read, set to whole-second epochs through ONE
 // portable path: Qt's setFileTime over a write-capable open. futimens accepts
@@ -62,18 +66,18 @@ TEST_F(TestThumbnailStore, thumbnailStoreKeysOnTheUriAlone) {
         QCryptographicHash::hash(QUrl::fromLocalFile(source).toString(QUrl::FullyEncoded).toUtf8(),
                                  QCryptographicHash::Md5)
             .toHex();
-    EXPECT_EQ(cache.thumbnailPath(source, 128),
+    EXPECT_EQ(Thumbnails::thumbnailPath(cache, source, 128),
               QDir(own.filePath("store"))
                   .filePath(QStringLiteral("normal/") + QString::fromLatin1(digest) + QStringLiteral(".png")));
     // and the bucket is a directory, not part of the name: one source has
     // one identity per bucket and only the box differs
-    EXPECT_EQ(QFileInfo(cache.thumbnailPath(source, 256)).fileName(),
-              QFileInfo(cache.thumbnailPath(source, 128)).fileName());
-    EXPECT_TRUE(cache.thumbnailPath(source, 256).contains("/large/"));
+    EXPECT_EQ(QFileInfo(Thumbnails::thumbnailPath(cache, source, 256)).fileName(),
+              QFileInfo(Thumbnails::thumbnailPath(cache, source, 128)).fileName());
+    EXPECT_TRUE(Thumbnails::thumbnailPath(cache, source, 256).contains("/large/"));
 
     // percent-encoding is the part a hand-rolled encoder would get wrong:
     // space and non-ASCII are the bytes a live KIO store contains
-    EXPECT_EQ(ThumbnailCache::uriFor(QStringLiteral("/tmp/a b/日本語.png")),
+    EXPECT_EQ(Thumbnails::uriFor(QStringLiteral("/tmp/a b/日本語.png")),
               QStringLiteral("file:///tmp/a%20b/%E6%97%A5%E6%9C%AC%E8%AA%9E.png"));
 }
 
@@ -88,16 +92,17 @@ TEST_F(TestThumbnailStore, thumbnailStoreValidityFollowsTheSpecKeys) {
     QImage picture(128, 128, QImage::Format_ARGB32);
     picture.fill(Qt::black);
     const QSize original(640, 480);
-    EXPECT_TRUE(cache.save(picture, source, 128, QFileInfo(source), original, /*animated=*/true, /*video=*/false));
+    EXPECT_TRUE(
+        Thumbnails::save(cache, picture, source, 128, QFileInfo(source), original, /*animated=*/true, /*video=*/false));
 
-    auto hit = cache.read(source, 128, QFileInfo(source));
+    auto hit = Thumbnails::read(cache, source, 128, QFileInfo(source));
     EXPECT_TRUE(hit.has_value()) << "a freshly written thumbnail must be a hit";
     EXPECT_EQ(hit->originalSize, original);
     EXPECT_TRUE(hit->animated);
     EXPECT_TRUE(!hit->video);
     // the spec's mandatory keys are on disk, with whole-second mtime
-    QImage storedImage(QFileInfo(cache.thumbnailPath(source, 128)).filePath());
-    EXPECT_EQ(storedImage.text(QStringLiteral("Thumb::URI")), ThumbnailCache::uriFor(source));
+    QImage storedImage(QFileInfo(Thumbnails::thumbnailPath(cache, source, 128)).filePath());
+    EXPECT_EQ(storedImage.text(QStringLiteral("Thumb::URI")), Thumbnails::uriFor(source));
     EXPECT_EQ(storedImage.text(QStringLiteral("Thumb::MTime")),
               QString::number(QFileInfo(source).lastModified().toSecsSinceEpoch()));
     EXPECT_EQ(storedImage.text(QStringLiteral("Thumb::Size")), QString::number(QFileInfo(source).size()));
@@ -109,16 +114,16 @@ TEST_F(TestThumbnailStore, thumbnailStoreValidityFollowsTheSpecKeys) {
     // design, invisible to Thumb::MTime (see ThumbnailCache's header).
     const QDateTime future = QDateTime::currentDateTime().addSecs(120);
     EXPECT_TRUE(setMTimeSecs(source, future.toSecsSinceEpoch()));
-    EXPECT_TRUE(!cache.read(source, 128, QFileInfo(source)).has_value())
+    EXPECT_TRUE(!Thumbnails::read(cache, source, 128, QFileInfo(source)).has_value())
         << "a source whose mtime moved past Thumb::MTime must be a miss";
 
     // a thumbnail without Thumb::MTime is not trustworthy at all
-    const QString noMTime = cache.thumbnailPath(source, 128);
+    const QString noMTime = Thumbnails::thumbnailPath(cache, source, 128);
     QImage stripped(128, 128, QImage::Format_ARGB32);
     stripped.fill(Qt::black);
-    stripped.setText(QStringLiteral("Thumb::URI"), ThumbnailCache::uriFor(source));
+    stripped.setText(QStringLiteral("Thumb::URI"), Thumbnails::uriFor(source));
     EXPECT_TRUE(stripped.save(noMTime, "png"));
-    EXPECT_TRUE(!cache.read(source, 128, QFileInfo(source)).has_value());
+    EXPECT_TRUE(!Thumbnails::read(cache, source, 128, QFileInfo(source)).has_value());
 }
 
 // The spec's second key, and the reason it exists: a copy or a swap can
@@ -139,18 +144,18 @@ TEST_F(TestThumbnailStore, thumbnailStoreComparesTheSizeKeyWhenTheClockCannot) {
     EXPECT_TRUE(writeBigImage(source, "png", QSize(64, 64)));
     QImage picture(128, 128, QImage::Format_ARGB32);
     picture.fill(Qt::black);
-    EXPECT_TRUE(cache.save(picture, source, 128, QFileInfo(source), QSize(64, 64), false, false));
-    EXPECT_TRUE(cache.read(source, 128, QFileInfo(source)).has_value());
+    EXPECT_TRUE(Thumbnails::save(cache, picture, source, 128, QFileInfo(source), QSize(64, 64), false, false));
+    EXPECT_TRUE(Thumbnails::read(cache, source, 128, QFileInfo(source)).has_value());
 
     // replace the content under an unchanged mtime — the shape a swap or a
     // copied-over file leaves behind
     const qint64 stamp = QFileInfo(source).lastModified().toSecsSinceEpoch();
     EXPECT_TRUE(writeBigImage(source, "png", QSize(1024, 1024)));
     EXPECT_TRUE(setMTimeSecs(source, stamp));
-    const QImage storedImage(cache.thumbnailPath(source, 128));
+    const QImage storedImage(Thumbnails::thumbnailPath(cache, source, 128));
     EXPECT_TRUE(storedImage.text(QStringLiteral("Thumb::Size")) != QString::number(QFileInfo(source).size()))
         << "fixture degenerate: the replacement must differ in size for this test to mean anything";
-    EXPECT_TRUE(!cache.read(source, 128, QFileInfo(source)).has_value())
+    EXPECT_TRUE(!Thumbnails::read(cache, source, 128, QFileInfo(source)).has_value())
         << "a same-mtime file of a different size must not be served the old thumbnail";
 }
 
@@ -170,8 +175,8 @@ TEST_F(TestThumbnailStore, anUnreadableSourceIsNeitherReadNorWritten) {
     EXPECT_TRUE(writeBigImage(source, "png", QSize(64, 64)));
     QImage picture(128, 128, QImage::Format_ARGB32);
     picture.fill(Qt::black);
-    EXPECT_TRUE(cache.save(picture, source, 128, QFileInfo(source), QSize(64, 64), false, false));
-    EXPECT_TRUE(cache.exists(source, 128));
+    EXPECT_TRUE(Thumbnails::save(cache, picture, source, 128, QFileInfo(source), QSize(64, 64), false, false));
+    EXPECT_TRUE(Thumbnails::exists(cache, source, 128));
 
     QFileInfo locked(source);
     // The refusal channel is the host's choice, so it is probed. POSIX
@@ -193,9 +198,9 @@ TEST_F(TestThumbnailStore, anUnreadableSourceIsNeitherReadNorWritten) {
 #else
     EXPECT_TRUE(bitsRefused) << "the mode-bit refusal did not hold on a POSIX host";
 #endif
-    EXPECT_TRUE(!cache.read(source, 128, locked).has_value())
+    EXPECT_TRUE(!Thumbnails::read(cache, source, 128, locked).has_value())
         << "an unreadable original must not be served from the cache";
-    EXPECT_TRUE(!cache.save(picture, source, 128, locked, QSize(64, 64), false, false))
+    EXPECT_TRUE(!Thumbnails::save(cache, picture, source, 128, locked, QSize(64, 64), false, false))
         << "nothing may be written for an unreadable original, the failure marker included";
 #ifdef Q_OS_WIN
     if(held != INVALID_HANDLE_VALUE)
@@ -221,7 +226,7 @@ TEST_F(TestThumbnailStore, theSweepNeverDeletesAnotherProgramsThumbnails) {
     EXPECT_TRUE(writeBigImage(source, "png", QSize(64, 64)));
     QImage picture(128, 128, QImage::Format_ARGB32);
     picture.fill(Qt::black);
-    EXPECT_TRUE(cache.save(picture, source, 128, QFileInfo(source), QSize(64, 64), false, false));
+    EXPECT_TRUE(Thumbnails::save(cache, picture, source, 128, QFileInfo(source), QSize(64, 64), false, false));
 
     // a foreign entry in the same bucket, written the way KIO writes: the
     // same keys, a different Software
@@ -240,11 +245,11 @@ TEST_F(TestThumbnailStore, theSweepNeverDeletesAnotherProgramsThumbnails) {
         return setMTimeSecs(path, now.addDays(-days).toSecsSinceEpoch());
     };
     EXPECT_TRUE(age(foreign, 40));
-    EXPECT_TRUE(age(cache.thumbnailPath(source, 128), 40));
+    EXPECT_TRUE(age(Thumbnails::thumbnailPath(cache, source, 128), 40));
 
-    auto report = cache.purgeOlderThan(15, ThumbnailCache::cacheMaxBytes);
+    auto report = Thumbnails::purgeOlderThan(cache, 15, Thumbnails::cacheMaxBytes);
     EXPECT_EQ(report.idleDropped, 1); // ours, and only ours
-    EXPECT_TRUE(!cache.exists(source, 128));
+    EXPECT_TRUE(!Thumbnails::exists(cache, source, 128));
     EXPECT_TRUE(QFile::exists(foreign)) << "another program's thumbnail is not this app's to expire";
 }
 
@@ -274,11 +279,11 @@ TEST_F(TestThumbnailStore, aThumbnailAnotherProgramWroteIsACacheHit) {
 
     // exactly what KIO writes: the spec keys, its Software, and the value
     // lengths that make libpng pick zTXt
-    const QString path = cache.thumbnailPath(source, 256);
+    const QString path = Thumbnails::thumbnailPath(cache, source, 256);
     EXPECT_TRUE(QDir().mkpath(QFileInfo(path).absolutePath()));
     QImage theirs(256, 192, QImage::Format_ARGB32);
     theirs.fill(Qt::red);
-    theirs.setText(QStringLiteral("Thumb::URI"), ThumbnailCache::uriFor(source));
+    theirs.setText(QStringLiteral("Thumb::URI"), Thumbnails::uriFor(source));
     theirs.setText(QStringLiteral("Thumb::MTime"), QString::number(info.lastModified().toSecsSinceEpoch()));
     theirs.setText(QStringLiteral("Thumb::Size"), QString::number(info.size()));
     theirs.setText(QStringLiteral("Thumb::Image::Width"), QStringLiteral("800"));
@@ -286,7 +291,7 @@ TEST_F(TestThumbnailStore, aThumbnailAnotherProgramWroteIsACacheHit) {
     theirs.setText(QStringLiteral("Software"), QStringLiteral("KDE Thumbnail Generator Images"));
     EXPECT_TRUE(theirs.save(path, "png"));
 
-    auto hit = cache.read(source, 256, info);
+    auto hit = Thumbnails::read(cache, source, 256, info);
     EXPECT_TRUE(hit.has_value()) << "a spec-conforming thumbnail from another program must be a hit";
     EXPECT_EQ(hit->image.size(), QSize(256, 192));
     EXPECT_EQ(hit->originalSize, QSize(800, 600)); // read back from the spec keys
@@ -303,7 +308,7 @@ TEST_F(TestThumbnailStore, aThumbnailAnotherProgramWroteIsACacheHit) {
                                                      source);
     QImage orphan(256, 192, QImage::Format_ARGB32);
     orphan.fill(Qt::red);
-    orphan.setText(QStringLiteral("Thumb::URI"), ThumbnailCache::uriFor(source));
+    orphan.setText(QStringLiteral("Thumb::URI"), Thumbnails::uriFor(source));
     orphan.setText(QStringLiteral("Thumb::MTime"), QStringLiteral("1"));
     orphan.setText(QStringLiteral("Software"), QStringLiteral("ImPulse"));
     EXPECT_TRUE(orphan.save(path, "png")); // a long URI: Qt stores this one compressed
@@ -317,7 +322,7 @@ TEST_F(TestThumbnailStore, aThumbnailAnotherProgramWroteIsACacheHit) {
     // DeleteFile on an open handle (QFile shares read+write but never
     // delete), so an open fixture file turns the sweep's removal into a
     // silent failure — measured as orphanDropped stuck at 0
-    EXPECT_EQ(cache.purgeOlderThan(15, ThumbnailCache::cacheMaxBytes).orphanDropped, 1);
+    EXPECT_EQ(Thumbnails::purgeOlderThan(cache, 15, Thumbnails::cacheMaxBytes).orphanDropped, 1);
     EXPECT_TRUE(!QFile::exists(path));
 
     // and the older own-file assertion still holds on a foreign entry:
@@ -325,7 +330,7 @@ TEST_F(TestThumbnailStore, aThumbnailAnotherProgramWroteIsACacheHit) {
     EXPECT_TRUE(theirs.save(path, "png"));
     const QDateTime now = QDateTime::currentDateTime();
     EXPECT_TRUE(setMTimeSecs(path, now.addDays(-90).toSecsSinceEpoch()));
-    EXPECT_EQ(cache.purgeOlderThan(15, ThumbnailCache::cacheMaxBytes).idleDropped, 0);
+    EXPECT_EQ(Thumbnails::purgeOlderThan(cache, 15, Thumbnails::cacheMaxBytes).idleDropped, 0);
     EXPECT_TRUE(QFile::exists(path)) << "a foreign thumbnail must survive the idle sweep no matter its age";
 }
 
@@ -347,10 +352,10 @@ TEST_F(TestThumbnailStore, savedThumbnailsAndTheirDirectoriesArePrivate) {
     EXPECT_TRUE(writeBigImage(source, "png", QSize(64, 64)));
     QImage picture(128, 128, QImage::Format_ARGB32);
     picture.fill(Qt::black);
-    EXPECT_TRUE(cache.save(picture, source, 128, QFileInfo(source), QSize(64, 64), false, false));
+    EXPECT_TRUE(Thumbnails::save(cache, picture, source, 128, QFileInfo(source), QSize(64, 64), false, false));
 
     struct stat st{};
-    const QString path = cache.thumbnailPath(source, 128);
+    const QString path = Thumbnails::thumbnailPath(cache, source, 128);
     EXPECT_TRUE(::stat(path.toLocal8Bit().constData(), &st) == 0);
     // The 600/700 question is chmod semantics of the filesystem: ACL storage
     // answers flat 0666 and the per-user store is already private, so the
@@ -384,21 +389,21 @@ TEST_F(TestThumbnailStore, oneStoredBucketServesEverySmallerRequest) {
     const QString source = m_fixtureDir + "/img2.jpg";
     EXPECT_TRUE(writeBigImage(source, "png", QSize(1024, 768)));
 
-    EXPECT_EQ(ThumbnailCache::bucketForRequest(120, false, QSize()), 128);
-    EXPECT_EQ(ThumbnailCache::bucketForRequest(200, false, QSize()), 256);
-    EXPECT_EQ(ThumbnailCache::bucketForRequest(400, false, QSize()), 512);
+    EXPECT_EQ(Thumbnails::bucketForRequest(120, false, QSize()), 128);
+    EXPECT_EQ(Thumbnails::bucketForRequest(200, false, QSize()), 256);
+    EXPECT_EQ(Thumbnails::bucketForRequest(400, false, QSize()), 512);
     // the spec's floor: a 20 px panel request reads normal/ and scales down
-    EXPECT_EQ(ThumbnailCache::bucketForRequest(20, false, QSize()), 128);
+    EXPECT_EQ(Thumbnails::bucketForRequest(20, false, QSize()), 128);
     // cropped display needs a long edge longer than the square it covers
-    EXPECT_EQ(ThumbnailCache::bucketForRequest(120, true, QSize(1600, 1000)), 256);
+    EXPECT_EQ(Thumbnails::bucketForRequest(120, true, QSize(1600, 1000)), 256);
 
     // a 128 request is answered by a stored 256, and never the reverse
     QImage picture(256, 192, QImage::Format_ARGB32);
     picture.fill(Qt::black);
-    EXPECT_TRUE(cache.save(picture, source, 256, QFileInfo(source), QSize(1024, 768), false, false));
+    EXPECT_TRUE(Thumbnails::save(cache, picture, source, 256, QFileInfo(source), QSize(1024, 768), false, false));
     const QStringList stored = QDir(own.filePath("buckets/large")).entryList(QDir::Files);
     EXPECT_EQ(stored.size(), 1);
-    EXPECT_TRUE(!cache.exists(source, 128));
+    EXPECT_TRUE(!Thumbnails::exists(cache, source, 128));
 }
 
 TEST_F(TestThumbnailStore, thumbnailCachePurgesByIdleTimeAndReadRefreshesTheClock) {
@@ -422,23 +427,23 @@ TEST_F(TestThumbnailStore, thumbnailCachePurgesByIdleTimeAndReadRefreshesTheCloc
     for(const QString &source : {hot, stale, revived})
         EXPECT_TRUE(writeBigImage(source, "png", QSize(64, 64)));
     for(const QString &source : {hot, stale, revived})
-        EXPECT_TRUE(cache.save(dot, source, 128, QFileInfo(source), QSize(64, 64), false, false));
-    EXPECT_TRUE(age(cache.thumbnailPath(hot, 128), 8));
-    EXPECT_TRUE(age(cache.thumbnailPath(stale, 128), 16));
+        EXPECT_TRUE(Thumbnails::save(cache, dot, source, 128, QFileInfo(source), QSize(64, 64), false, false));
+    EXPECT_TRUE(age(Thumbnails::thumbnailPath(cache, hot, 128), 8));
+    EXPECT_TRUE(age(Thumbnails::thumbnailPath(cache, stale, 128), 16));
     // a cap nobody can reach: this is the idle pass alone, unchanged
-    auto report = cache.purgeOlderThan(15, ThumbnailCache::cacheMaxBytes);
+    auto report = Thumbnails::purgeOlderThan(cache, 15, Thumbnails::cacheMaxBytes);
     EXPECT_EQ(report.idleDropped, 1);
     EXPECT_EQ(report.sizeEvicted, 0);
-    EXPECT_TRUE(cache.exists(hot, 128));
-    EXPECT_TRUE(!cache.exists(stale, 128));
+    EXPECT_TRUE(Thumbnails::exists(cache, hot, 128));
+    EXPECT_TRUE(!Thumbnails::exists(cache, stale, 128));
 
     // a read hit refreshes mtime: a 20-day-old entry that gets displayed
     // once survives the next sweep -- idle time, not age
-    EXPECT_TRUE(age(cache.thumbnailPath(revived, 128), 20));
-    auto hit = cache.read(revived, 128, QFileInfo(revived));
+    EXPECT_TRUE(age(Thumbnails::thumbnailPath(cache, revived, 128), 20));
+    auto hit = Thumbnails::read(cache, revived, 128, QFileInfo(revived));
     EXPECT_TRUE(hit.has_value());
-    EXPECT_EQ(cache.purgeOlderThan(15, ThumbnailCache::cacheMaxBytes).idleDropped, 0);
-    EXPECT_TRUE(cache.exists(revived, 128));
+    EXPECT_EQ(Thumbnails::purgeOlderThan(cache, 15, Thumbnails::cacheMaxBytes).idleDropped, 0);
+    EXPECT_TRUE(Thumbnails::exists(cache, revived, 128));
 }
 
 // Spec 9: an entry whose original no longer exists is deleted, and that is
@@ -457,23 +462,23 @@ TEST_F(TestThumbnailStore, theSweepDropsOurOwnOrphansByExistenceNotByAge) {
     EXPECT_TRUE(writeBigImage(gone, "png", QSize(64, 64)));
     QImage picture(128, 128, QImage::Format_ARGB32);
     picture.fill(Qt::black);
-    EXPECT_TRUE(cache.save(picture, gone, 128, QFileInfo(gone), QSize(64, 64), false, false));
-    EXPECT_TRUE(cache.exists(gone, 128));
+    EXPECT_TRUE(Thumbnails::save(cache, picture, gone, 128, QFileInfo(gone), QSize(64, 64), false, false));
+    EXPECT_TRUE(Thumbnails::exists(cache, gone, 128));
 
     // the original goes away; the thumbnail is seconds old, so only the
     // existence rule can reach it
     EXPECT_TRUE(QFile::remove(gone));
-    auto report = cache.purgeOlderThan(15, ThumbnailCache::cacheMaxBytes);
+    auto report = Thumbnails::purgeOlderThan(cache, 15, Thumbnails::cacheMaxBytes);
     EXPECT_EQ(report.orphanDropped, 1);
     EXPECT_EQ(report.idleDropped, 0);
-    EXPECT_TRUE(!cache.exists(gone, 128));
+    EXPECT_TRUE(!Thumbnails::exists(cache, gone, 128));
 
     // and a live original of the same age is not touched by that pass
     const QString alive = m_fixtureDir + "/alive.png";
     EXPECT_TRUE(writeBigImage(alive, "png", QSize(64, 64)));
-    EXPECT_TRUE(cache.save(picture, alive, 128, QFileInfo(alive), QSize(64, 64), false, false));
-    EXPECT_EQ(cache.purgeOlderThan(15, ThumbnailCache::cacheMaxBytes).orphanDropped, 0);
-    EXPECT_TRUE(cache.exists(alive, 128));
+    EXPECT_TRUE(Thumbnails::save(cache, picture, alive, 128, QFileInfo(alive), QSize(64, 64), false, false));
+    EXPECT_EQ(Thumbnails::purgeOlderThan(cache, 15, Thumbnails::cacheMaxBytes).orphanDropped, 0);
+    EXPECT_TRUE(Thumbnails::exists(cache, alive, 128));
 }
 
 // The byte cap is a fuse behind the idle sweep, not a second policy: it may
@@ -506,15 +511,15 @@ TEST_F(TestThumbnailStore, thumbnailCacheByteCapFiresOnlyOnWhatTheIdleSweepLeave
     const QString oldestSrc = m_fixtureDir + "/skip.txt";
     for(const QString &source : {newestSrc, olderSrc, older2Src, oldestSrc})
         EXPECT_TRUE(writeBigImage(source, "png", QSize(64, 64)));
-    const QString newest = cache.thumbnailPath(newestSrc, 128);
-    const QString older = cache.thumbnailPath(olderSrc, 128);
-    const QString older2 = cache.thumbnailPath(older2Src, 128);
-    const QString oldest = cache.thumbnailPath(oldestSrc, 128);
+    const QString newest = Thumbnails::thumbnailPath(cache, newestSrc, 128);
+    const QString older = Thumbnails::thumbnailPath(cache, olderSrc, 128);
+    const QString older2 = Thumbnails::thumbnailPath(cache, older2Src, 128);
+    const QString oldest = Thumbnails::thumbnailPath(cache, oldestSrc, 128);
 
     // four live entries (all inside the idle window), aged so the eviction
     // order is unambiguous: oldest is the one the LRU gives up first
     for(const QString &source : {newestSrc, olderSrc, older2Src, oldestSrc})
-        EXPECT_TRUE(cache.save(dot, source, 128, QFileInfo(source), QSize(64, 64), false, false));
+        EXPECT_TRUE(Thumbnails::save(cache, dot, source, 128, QFileInfo(source), QSize(64, 64), false, false));
     EXPECT_TRUE(age(newest, 1));
     EXPECT_TRUE(age(older, 2));
     EXPECT_TRUE(age(older2, 3));
@@ -524,7 +529,7 @@ TEST_F(TestThumbnailStore, thumbnailCacheByteCapFiresOnlyOnWhatTheIdleSweepLeave
     EXPECT_TRUE(four > twoNewest) << "fixture degenerate: entries have no size to evict";
 
     // at the cap: nothing fires, nothing is touched
-    auto atCap = cache.purgeOlderThan(15, four);
+    auto atCap = Thumbnails::purgeOlderThan(cache, 15, four);
     EXPECT_EQ(atCap.idleDropped, 0);
     EXPECT_EQ(atCap.sizeEvicted, 0);
     EXPECT_EQ(atCap.bytesAfter, four);
@@ -532,28 +537,28 @@ TEST_F(TestThumbnailStore, thumbnailCacheByteCapFiresOnlyOnWhatTheIdleSweepLeave
     // under it: evicted oldest-first, and it stops the moment the total is
     // inside the cap — the two newest are the survivors because they are
     // the two most recently used
-    auto overCap = cache.purgeOlderThan(15, twoNewest);
+    auto overCap = Thumbnails::purgeOlderThan(cache, 15, twoNewest);
     EXPECT_EQ(overCap.idleDropped, 0); // none of these was idle-expired
     EXPECT_EQ(overCap.sizeEvicted, 2);
     EXPECT_EQ(overCap.bytesAfter, twoNewest);
-    EXPECT_TRUE(cache.exists(newestSrc, 128));
-    EXPECT_TRUE(cache.exists(olderSrc, 128));
-    EXPECT_TRUE(!cache.exists(older2Src, 128));
-    EXPECT_TRUE(!cache.exists(oldestSrc, 128));
+    EXPECT_TRUE(Thumbnails::exists(cache, newestSrc, 128));
+    EXPECT_TRUE(Thumbnails::exists(cache, olderSrc, 128));
+    EXPECT_TRUE(!Thumbnails::exists(cache, older2Src, 128));
+    EXPECT_TRUE(!Thumbnails::exists(cache, oldestSrc, 128));
 
     // the ordering claim, and the reason the sweep runs first: a 30-day-old
     // entry is removed as expired, not as oversized, and its bytes never
     // count toward the cap — so a cache whose overage IS the junk the sweep
     // already removed evicts nothing
-    EXPECT_TRUE(cache.save(dot, oldestSrc, 128, QFileInfo(oldestSrc), QSize(64, 64), false, false));
+    EXPECT_TRUE(Thumbnails::save(cache, dot, oldestSrc, 128, QFileInfo(oldestSrc), QSize(64, 64), false, false));
     EXPECT_TRUE(age(oldest, 30));
     const qint64 twoPlusAncient = twoNewest + size(oldest);
-    auto mixed = cache.purgeOlderThan(15, twoPlusAncient - 1);
+    auto mixed = Thumbnails::purgeOlderThan(cache, 15, twoPlusAncient - 1);
     EXPECT_EQ(mixed.idleDropped, 1); // the ancient one, by expiry
     EXPECT_EQ(mixed.sizeEvicted, 0); // and the fuse never needed to fire
-    EXPECT_TRUE(cache.exists(newestSrc, 128));
-    EXPECT_TRUE(cache.exists(olderSrc, 128));
-    EXPECT_TRUE(!cache.exists(oldestSrc, 128));
+    EXPECT_TRUE(Thumbnails::exists(cache, newestSrc, 128));
+    EXPECT_TRUE(Thumbnails::exists(cache, olderSrc, 128));
+    EXPECT_TRUE(!Thumbnails::exists(cache, oldestSrc, 128));
 }
 
 // The checkpoint contract's other half: a thumbnail job canceled before
@@ -574,7 +579,7 @@ TEST_F(TestThumbnailStore, theStoreNeverHoldsACroppedPictureAndSquareDisplayStil
     EXPECT_TRUE(writeBigImage(source, "png", QSize(800, 200)));
     LoadPolicy policy = loadPolicy();
 
-    auto square = ThumbnailerRunnable::generate(&cache, source, 128, /*crop=*/true, /*force=*/true, policy);
+    auto square = Thumbnails::generate(&cache, source, 128, /*crop=*/true, /*force=*/true, policy);
     EXPECT_TRUE(square && square->image());
     EXPECT_EQ(square->image()->size(), QSize(128, 128));
 
@@ -582,9 +587,9 @@ TEST_F(TestThumbnailStore, theStoreNeverHoldsACroppedPictureAndSquareDisplayStil
     // shape, so Dolphin shows the whole picture instead of a slice of it.
     // The bucket itself is larger than the display square because a crop
     // needs a long edge longer than the square it covers — 4:1 means 512.
-    const int bucket = ThumbnailCache::bucketForRequest(128, /*crop=*/true, QSize(800, 200));
+    const int bucket = Thumbnails::bucketForRequest(128, /*crop=*/true, QSize(800, 200));
     EXPECT_EQ(bucket, 512);
-    const QString stored = cache.thumbnailPath(source, bucket);
+    const QString stored = Thumbnails::thumbnailPath(cache, source, bucket);
     EXPECT_TRUE(QFile::exists(stored));
     const QImage onDisk(stored);
     EXPECT_EQ(onDisk.size(), QSize(512, 128));
@@ -592,7 +597,7 @@ TEST_F(TestThumbnailStore, theStoreNeverHoldsACroppedPictureAndSquareDisplayStil
 
     // and the same entry answers a non-cropped request without a decode:
     // force is what would bypass the store, so this one must not use it
-    auto plain = ThumbnailerRunnable::generate(&cache, source, 128, /*crop=*/false, /*force=*/false, policy);
+    auto plain = Thumbnails::generate(&cache, source, 128, /*crop=*/false, /*force=*/false, policy);
     EXPECT_TRUE(plain && plain->image());
     EXPECT_EQ(plain->image()->size(), QSize(128, 32));
     // the label still reports the SOURCE geometry, from the spec keys
@@ -618,7 +623,7 @@ TEST_F(TestThumbnailStore, sourceDecodingPreservesScaledPixelsAndIndexedTranspar
         }
         ASSERT_TRUE(input.save(source, indexed ? "png" : "jpg"));
         ThumbnailCache cache(own.filePath(indexed ? "indexed-store" : "jpeg-store"));
-        const auto thumb = ThumbnailerRunnable::generate(&cache, source, 128, false, true, policy);
+        const auto thumb = Thumbnails::generate(&cache, source, 128, false, true, policy);
         ASSERT_TRUE(thumb && thumb->image());
         EXPECT_EQ(thumb->image()->size(), QSize(128, 64));
         EXPECT_EQ(thumb->info(), QStringLiteral("320x160"));
@@ -629,7 +634,7 @@ TEST_F(TestThumbnailStore, sourceDecodingPreservesScaledPixelsAndIndexedTranspar
         EXPECT_GT(bottom.blue(), 240);
         EXPECT_LT(bottom.red(), 15);
         EXPECT_EQ(bottom.alpha(), indexed ? 80 : 255);
-        const QImage stored(cache.thumbnailPath(source, 128));
+        const QImage stored(Thumbnails::thumbnailPath(cache, source, 128));
         ASSERT_FALSE(stored.isNull());
         EXPECT_EQ(stored.size(), QSize(128, 64));
         // A completed decode leaves no source handle behind on either platform.
@@ -650,15 +655,16 @@ TEST_F(TestThumbnailStore, aSmallerRequestIsServedFromTheStoredLargerBucket) {
     EXPECT_TRUE(writeBigImage(source, "png", QSize(1200, 900)));
     LoadPolicy policy = loadPolicy();
 
-    auto grid = ThumbnailerRunnable::generate(&cache, source, 400, /*crop=*/false, /*force=*/true, policy);
+    auto grid = Thumbnails::generate(&cache, source, 400, /*crop=*/false, /*force=*/true, policy);
     EXPECT_TRUE(grid && grid->image());
     EXPECT_EQ(grid->image()->size(), QSize(400, 300)); // 512 bucket, aspect kept
-    EXPECT_TRUE(cache.exists(source, 512));
+    EXPECT_TRUE(Thumbnails::exists(cache, source, 512));
 
-    auto panel = ThumbnailerRunnable::generate(&cache, source, 120, /*crop=*/false, /*force=*/false, policy);
+    auto panel = Thumbnails::generate(&cache, source, 120, /*crop=*/false, /*force=*/false, policy);
     EXPECT_TRUE(panel && panel->image());
     EXPECT_EQ(panel->image()->size(), QSize(120, 90));
-    EXPECT_TRUE(!cache.exists(source, 128)) << "the smaller request must be answered from the stored larger bucket";
+    EXPECT_TRUE(!Thumbnails::exists(cache, source, 128))
+        << "the smaller request must be answered from the stored larger bucket";
 }
 
 // A cache hit still has to label the row with the SOURCE's dimensions, and
@@ -687,24 +693,24 @@ TEST_F(TestThumbnailStore, aCacheHitStillReportsTheSourceSizeWhenTheEntryCarries
     ASSERT_TRUE(original.save(source, "png"));
     LoadPolicy policy = loadPolicy();
 
-    EXPECT_TRUE(ThumbnailerRunnable::generate(&cache, source, 128, /*crop=*/false, /*force=*/true, policy));
+    EXPECT_TRUE(Thumbnails::generate(&cache, source, 128, /*crop=*/false, /*force=*/true, policy));
 
     // replace the entry with one shaped like KIO's: spec keys and Software,
     // but no Thumb::Image::Width/Height
-    const QString path = cache.thumbnailPath(source, 128);
+    const QString path = Thumbnails::thumbnailPath(cache, source, 128);
     const QFileInfo info(source);
     QImage theirs(128, 96, QImage::Format_ARGB32);
     theirs.fill(Qt::red);
-    theirs.setText(QStringLiteral("Thumb::URI"), ThumbnailCache::uriFor(source));
+    theirs.setText(QStringLiteral("Thumb::URI"), Thumbnails::uriFor(source));
     theirs.setText(QStringLiteral("Thumb::MTime"), QString::number(info.lastModified().toSecsSinceEpoch()));
     theirs.setText(QStringLiteral("Thumb::Size"), QString::number(info.size()));
     theirs.setText(QStringLiteral("Software"), QStringLiteral("KDE Thumbnail Generator Images"));
     EXPECT_TRUE(theirs.save(path, "png"));
-    auto hit = cache.read(source, 128, info);
+    auto hit = Thumbnails::read(cache, source, 128, info);
     EXPECT_TRUE(hit.has_value()) << "fixture degenerate: the entry must be a valid hit";
     EXPECT_TRUE(!hit->originalSize.isValid()) << "fixture degenerate: this entry must carry no size keys";
 
-    auto thumb = ThumbnailerRunnable::generate(&cache, source, 128, /*crop=*/false, /*force=*/false, policy);
+    auto thumb = Thumbnails::generate(&cache, source, 128, /*crop=*/false, /*force=*/false, policy);
     EXPECT_TRUE(thumb && thumb->image());
     EXPECT_EQ(thumb->image()->size(), QSize(128, 96));
     EXPECT_EQ(thumb->image()->pixelColor(64, 48), QColor(Qt::red))

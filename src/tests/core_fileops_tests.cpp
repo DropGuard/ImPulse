@@ -35,7 +35,9 @@
 #include "settings.h"
 #include "engine_stack_fixture.h"
 #include "testhelpers.h"
-#include "utils/fileoperations.h"
+
+import impulse.files;
+import impulse.selection;
 
 namespace {
 struct FileOpsGateState {
@@ -173,7 +175,7 @@ std::shared_ptr<CoreShutdownProbeState> traceCoreShutdown(std::unique_ptr<Core> 
             // these accesses, rather than only observing QObject signal order.
             EXPECT_NE(core->directoryModel(), nullptr);
             (void)core->viewState().slideshow.value();
-            (void)core->selection().currentSelection();
+            (void)Selection::paths(core->selection());
             std::lock_guard lock(state->mutex);
             state->destroyed.push_back(name);
             ++state->liveDependencyChecks;
@@ -727,7 +729,7 @@ TEST_F(TestCoreFileOps, permanentRemovalReportsTheNumberOfSelectedFiles) {
     ASSERT_TRY_TRUE_TIMEOUT(subject.isSettled(), 10000);
     subject.enableFolderView();
     folderView.selected = {0, 1};
-    ASSERT_EQ(subject.selection().currentSelection().size(), 2);
+    ASSERT_EQ(Selection::paths(subject.selection()).size(), 2);
     subject.fileOps().removePermanent();
     ASSERT_TRY_TRUE_TIMEOUT(!subject.fileOps().fileOperationBusy(), 10000);
     EXPECT_FALSE(QFileInfo::exists(first));
@@ -770,7 +772,7 @@ TEST_F(TestCoreFileOps, failedRemovalReportsAnError) {
             if(count == 2) {
                 subject.enableFolderView();
                 folderView.selected = {0, 1};
-                ASSERT_EQ(subject.selection().currentSelection().size(), 2);
+                ASSERT_EQ(Selection::paths(subject.selection()).size(), 2);
             }
             if(trash)
                 subject.fileOps().moveToTrash();

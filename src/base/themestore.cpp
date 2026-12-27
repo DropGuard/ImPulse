@@ -1,4 +1,29 @@
-#include "themestore.h"
+module;
+#include "colorscheme.h"
+#include <QPalette>
+#include <span>
+
+module impulse.theme;
+
+std::span<const ThemeColorDesc> themeColors() {
+    static constexpr ThemeColorDesc kThemeColors[] = {
+        {"background", "#1a1a1a", &BaseColorScheme::background, &ColorScheme::background},
+        {"background_fullscreen", "#1a1a1a", &BaseColorScheme::background_fullscreen,
+         &ColorScheme::background_fullscreen},
+        {"text", "#b6b6b6", &BaseColorScheme::text, &ColorScheme::text},
+        {"icons", "#a4a4a4", &BaseColorScheme::icons, &ColorScheme::icons},
+        {"widget", "#252525", &BaseColorScheme::widget, &ColorScheme::widget},
+        {"widget_border", "#2c2c2c", &BaseColorScheme::widget_border, &ColorScheme::widget_border},
+        {"accent", "#8c9b81", &BaseColorScheme::accent, &ColorScheme::accent},
+        {"folderview", "#242424", &BaseColorScheme::folderview, &ColorScheme::folderview},
+        {"folderview_topbar", "#383838", &BaseColorScheme::folderview_topbar, &ColorScheme::folderview_topbar},
+        {"scrollbar", "#5a5a5a", &BaseColorScheme::scrollbar, &ColorScheme::scrollbar},
+        {"overlay_text", "#d2d2d2", &BaseColorScheme::overlay_text, &ColorScheme::overlay_text},
+        {"overlay", "#1a1a1a", &BaseColorScheme::overlay, &ColorScheme::overlay},
+    };
+
+    return kThemeColors;
+}
 
 namespace {
 // the theme table speaks in hex literals; fromString is the sanctioned
@@ -93,82 +118,5 @@ ColorScheme ThemeStore::colorScheme(ColorSchemes name) {
         base.tid = static_cast<int>(name);
         break;
     }
-    return ColorScheme(base);
-}
-
-//---------------------------------------------------------------------
-
-ColorScheme::ColorScheme() {
-    tid = -1;
-}
-
-ColorScheme::ColorScheme(BaseColorScheme base) {
-    setBaseColors(base);
-}
-
-void ColorScheme::setBaseColors(BaseColorScheme base) {
-    background = base.background;
-    background_fullscreen = base.background_fullscreen;
-    text = base.text;
-    icons = base.icons;
-    widget = base.widget;
-    widget_border = base.widget_border;
-    accent = base.accent;
-    folderview = base.folderview;
-    folderview_topbar = base.folderview_topbar;
-    overlay = base.overlay;
-    overlay_text = base.overlay_text;
-    scrollbar = base.scrollbar;
-    tid = base.tid;
-    createColorVariants();
-}
-
-void ColorScheme::createColorVariants() {
-    if(widget.valueF() <= 0.45f) { // dark theme
-        // top bar buttons
-        panel_button.setHsv(folderview_topbar.hue(), folderview_topbar.saturation(),
-                            qMin(folderview_topbar.value() + 20, 255));
-        panel_button_hover.setHsv(folderview_topbar.hue(), folderview_topbar.saturation(),
-                                  qMin(folderview_topbar.value() + 26, 255));
-        panel_button_pressed.setHsv(folderview_topbar.hue(), folderview_topbar.saturation(),
-                                    qMin(folderview_topbar.value() + 15, 255));
-        folderview_hc.setHsv(folderview.hue(), folderview.saturation(), qMin(folderview.value() + 12, 255));
-        folderview_hc2.setHsv(folderview.hue(), folderview.saturation(), qMin(folderview.value() + 28, 255));
-        folderview_button_pressed = folderview_hc;
-        folderview_button_hover = folderview_hc2;
-        // regular buttons - from widget bg
-        button.setHsv(widget.hue(), widget.saturation(), qMin(widget.value() + 21, 255));
-        button_hover = QColor(button.lighter(112));
-        button_pressed = QColor(button.darker(112));
-        scrollbar_hover = scrollbar.lighter(120);
-        // text
-        text_hc = QColor(text.lighter(110));
-        text_hc2 = QColor(text.lighter(118));
-        text_lc = QColor(text.darker(115));
-        text_lc2 = QColor(text.darker(160));
-    } else { // light theme
-        // top bar buttons
-        panel_button.setHsv(folderview_topbar.hue(), folderview_topbar.saturation(),
-                            qMax(folderview_topbar.value() - 30, 0));
-        panel_button_hover.setHsv(folderview_topbar.hue(), folderview_topbar.saturation(),
-                                  qMax(folderview_topbar.value() - 45, 0));
-        panel_button_pressed.setHsv(folderview_topbar.hue(), folderview_topbar.saturation(),
-                                    qMax(folderview_topbar.value() - 55, 0));
-        folderview_hc.setHsv(folderview.hue(), folderview.saturation(), qMax(folderview.value() - 25, 0));
-        folderview_hc2.setHsv(folderview.hue(), folderview.saturation(), qMax(folderview.value() - 60, 0));
-        folderview_button_pressed = folderview_hc2;
-        folderview_button_hover = folderview_hc;
-        // regular buttons - from widget bg
-        button.setHsv(widget.hue(), widget.saturation(), qMax(widget.value() - 42, 0));
-        button_hover = QColor(button.darker(106));
-        button_pressed = QColor(button.darker(118));
-        scrollbar_hover = scrollbar.darker(120);
-        // text
-        text_hc = QColor(text.darker(104));
-        text_hc2 = QColor(text.darker(112));
-        text_lc = QColor(text.lighter(130));
-        text_lc2 = QColor(text.lighter(160));
-    }
-    // misc
-    input_field_focus = QColor(accent);
+    return ThemeStore::fromBase(base);
 }

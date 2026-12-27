@@ -31,7 +31,7 @@ void ZoomIndicatorOverlayProxy::setScale(qreal scale) {
     if(m_overlay) {
         m_overlay->setScale(scale);
     } else {
-        m_stateBuf.scale = scale;
+        m_scale = scale;
     }
 }
 
@@ -39,5 +39,5 @@ void ZoomIndicatorOverlayProxy::init() {
     if(m_overlay)
         return;
     m_overlay = new ZoomIndicatorOverlay(m_container);
-    m_overlay->setScale(m_stateBuf.scale);
+    m_overlay->setScale(m_scale);
 }

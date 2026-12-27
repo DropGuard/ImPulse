@@ -22,7 +22,7 @@ void ImageInfoOverlayProxy::init() {
     if(m_overlay)
         return;
     m_overlay = new ImageInfoOverlay(m_container);
-    m_overlay->setExifInfo(m_stateBuf.info);
+    m_overlay->setExifInfo(m_info);
 }
 
 bool ImageInfoOverlayProxy::isHidden() {
@@ -33,5 +33,5 @@ void ImageInfoOverlayProxy::setExifInfo(const QMap<QString, QString> &_info) {
     if(m_overlay)
         m_overlay->setExifInfo(_info);
     else
-        m_stateBuf.info = _info;
+        m_info = _info;
 }

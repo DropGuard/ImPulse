@@ -1,8 +1,11 @@
-#include "utils/metaprobe.h"
+module;
+#include <QByteArray>
 
 #include "qimgv_engine.h"
 
 #include <cstddef>
+
+module impulse.media;
 
 // The Qt-facing enum keeps the raw ABI private to engine_adapters. Pin every
 // value here because the adapter below deliberately uses one checked cast.

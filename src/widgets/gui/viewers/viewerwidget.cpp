@@ -4,17 +4,21 @@
  */
 
 #include "viewerwidget.h"
-#include "components/actionmanager/shortcutprojection.h"
+#include "gui/overlays/zoomindicatoroverlayproxy.h"
+#include "gui/overlays/videocontrolsproxy.h"
+#include "gui/viewers/videoplayerinitproxy.h"
 #include "gui/overlays/floatingmessage.h"
 
 #include <QScrollBar>
 
 #include <utility>
 
+import impulse.actions;
+
 ViewerWidget::ViewerWidget(QWidget *parent)
     : FloatingWidgetContainer(parent), m_imageViewer(nullptr), m_videoPlayer(nullptr), m_contextMenu(nullptr),
-      m_videoControls(nullptr), m_currentWidget(UNSET), m_canvasInputPolicy(CanvasInputPolicy::All),
-      m_waylandCursorWorkaround(false), m_isFullscreen(false) {
+      m_currentWidget(UNSET), m_canvasInputPolicy(CanvasInputPolicy::All), m_waylandCursorWorkaround(false),
+      m_isFullscreen(false) {
     setAttribute(Qt::WA_TranslucentBackground, true);
     setMouseTracking(true);
 #ifdef Q_OS_LINUX
@@ -43,20 +47,15 @@ ViewerWidget::ViewerWidget(QWidget *parent)
     m_videoPlayer.reset(new VideoPlayerInitProxy(this));
     m_layout.addWidget(m_videoPlayer.get());
     m_videoPlayer->hide();
-    m_videoControls = new VideoControlsProxyWrapper(this);
-    // ZoomIndicatorOverlayProxy and VideoControlsProxyWrapper are unparented
-    // QObject wrappers (their ctors keep `container` as a plain member) — they
-    // are this widget's C++ ownership, discharged here
-
-    // tmp no wrapper
-    m_zoomIndicator = new ZoomIndicatorOverlayProxy(this);
+    m_videoControls = std::make_unique<VideoControlsProxyWrapper>(this);
+    m_zoomIndicator = std::make_unique<ZoomIndicatorOverlayProxy>(this);
     m_clickZoneOverlay = new ClickZoneOverlay(this);
 
     connect(m_videoPlayer.get(), &VideoPlayer::playbackFinished, this, &ViewerWidget::onVideoPlaybackFinished);
 
-    connect(m_videoControls, &VideoControlsProxyWrapper::seekBackward, this, &ViewerWidget::seekBackward);
-    connect(m_videoControls, &VideoControlsProxyWrapper::seekForward, this, &ViewerWidget::seekForward);
-    connect(m_videoControls, &VideoControlsProxyWrapper::seek, this, &ViewerWidget::seek);
+    connect(m_videoControls.get(), &VideoControlsProxyWrapper::seekBackward, this, &ViewerWidget::seekBackward);
+    connect(m_videoControls.get(), &VideoControlsProxyWrapper::seekForward, this, &ViewerWidget::seekForward);
+    connect(m_videoControls.get(), &VideoControlsProxyWrapper::seek, this, &ViewerWidget::seek);
 
     enableImageViewer();
     setCanvasInputPolicy(CanvasInputPolicy::All);
@@ -66,12 +65,7 @@ ViewerWidget::ViewerWidget(QWidget *parent)
     connect(settings, &Settings::settingsChanged, this, &ViewerWidget::readSettings);
     readSettings();
 }
-ViewerWidget::~ViewerWidget() {
-    // unparented QObject wrappers are this widget's C++ ownership; their inner
-    // overlays are Qt-parented here and go with the tree sweep that follows
-    delete m_videoControls;
-    delete m_zoomIndicator;
-}
+ViewerWidget::~ViewerWidget() = default;
 
 QRect ViewerWidget::imageRect() {
     if(m_imageViewer && m_currentWidget == IMAGEVIEWER)
@@ -99,11 +93,11 @@ void ViewerWidget::enableImageViewer() {
     if(m_currentWidget != IMAGEVIEWER) {
         disableVideoPlayer();
         m_videoControls->setMode(PLAYBACK_ANIMATION);
-        connect(m_imageViewer.get(), &ImageViewerV2::durationChanged, m_videoControls,
+        connect(m_imageViewer.get(), &ImageViewerV2::durationChanged, m_videoControls.get(),
                 &VideoControlsProxyWrapper::setPlaybackDuration);
-        connect(m_imageViewer.get(), &ImageViewerV2::frameChanged, m_videoControls,
+        connect(m_imageViewer.get(), &ImageViewerV2::frameChanged, m_videoControls.get(),
                 &VideoControlsProxyWrapper::setPlaybackPosition);
-        connect(m_imageViewer.get(), &ImageViewerV2::animationPaused, m_videoControls,
+        connect(m_imageViewer.get(), &ImageViewerV2::animationPaused, m_videoControls.get(),
                 &VideoControlsProxyWrapper::onPlaybackPaused);
         m_imageViewer->show();
         m_currentWidget = IMAGEVIEWER;
@@ -115,11 +109,11 @@ void ViewerWidget::enableVideoPlayer() {
     if(m_currentWidget != VIDEOPLAYER) {
         disableImageViewer();
         m_videoControls->setMode(PLAYBACK_VIDEO);
-        connect(m_videoPlayer.get(), &VideoPlayer::durationChanged, m_videoControls,
+        connect(m_videoPlayer.get(), &VideoPlayer::durationChanged, m_videoControls.get(),
                 &VideoControlsProxyWrapper::setPlaybackDuration);
-        connect(m_videoPlayer.get(), &VideoPlayer::positionChanged, m_videoControls,
+        connect(m_videoPlayer.get(), &VideoPlayer::positionChanged, m_videoControls.get(),
                 &VideoControlsProxyWrapper::setPlaybackPosition);
-        connect(m_videoPlayer.get(), &VideoPlayer::videoPaused, m_videoControls,
+        connect(m_videoPlayer.get(), &VideoPlayer::videoPaused, m_videoControls.get(),
                 &VideoControlsProxyWrapper::onPlaybackPaused);
         m_videoPlayer->show();
         m_currentWidget = VIDEOPLAYER;
@@ -133,11 +127,11 @@ void ViewerWidget::disableImageViewer() {
         updateInspectHint();
         m_imageViewer->hide();
         m_zoomIndicator->hide();
-        disconnect(m_imageViewer.get(), &ImageViewerV2::durationChanged, m_videoControls,
+        disconnect(m_imageViewer.get(), &ImageViewerV2::durationChanged, m_videoControls.get(),
                    &VideoControlsProxyWrapper::setPlaybackDuration);
-        disconnect(m_imageViewer.get(), &ImageViewerV2::frameChanged, m_videoControls,
+        disconnect(m_imageViewer.get(), &ImageViewerV2::frameChanged, m_videoControls.get(),
                    &VideoControlsProxyWrapper::setPlaybackPosition);
-        disconnect(m_imageViewer.get(), &ImageViewerV2::animationPaused, m_videoControls,
+        disconnect(m_imageViewer.get(), &ImageViewerV2::animationPaused, m_videoControls.get(),
                    &VideoControlsProxyWrapper::onPlaybackPaused);
     }
 }
@@ -146,11 +140,11 @@ void ViewerWidget::disableVideoPlayer() {
     if(m_currentWidget == VIDEOPLAYER) {
         m_currentWidget = UNSET;
         //videoControls->hide();
-        disconnect(m_videoPlayer.get(), &VideoPlayer::durationChanged, m_videoControls,
+        disconnect(m_videoPlayer.get(), &VideoPlayer::durationChanged, m_videoControls.get(),
                    &VideoControlsProxyWrapper::setPlaybackDuration);
-        disconnect(m_videoPlayer.get(), &VideoPlayer::positionChanged, m_videoControls,
+        disconnect(m_videoPlayer.get(), &VideoPlayer::positionChanged, m_videoControls.get(),
                    &VideoControlsProxyWrapper::setPlaybackPosition);
-        disconnect(m_videoPlayer.get(), &VideoPlayer::videoPaused, m_videoControls,
+        disconnect(m_videoPlayer.get(), &VideoPlayer::videoPaused, m_videoControls.get(),
                    &VideoControlsProxyWrapper::onPlaybackPaused);
         m_videoPlayer->setPaused(true);
         // even after calling hide() the player sends a few video frames
@@ -371,30 +365,14 @@ bool ViewerWidget::inspecting() const {
 
 QStringList ViewerWidget::inspectHintParts() {
     // Use the live document map: inspection can shadow a browsing key.
-    auto bindings = actionManager->documentShortcutView();
-    bindings.removeIf([](auto it) {
-        return isPointerToken(it.key());
-    });
-
+    const auto [arrows, pages, left, right, next, prev] =
+        ActionTable::inspectKeys(actionManager->documentShortcutView());
     QStringList parts;
-    if(bindings.value("Left") == "scrollLeft" && bindings.value("Right") == "scrollRight" &&
-       bindings.value("Up") == "scrollOrVolumeUp" && bindings.value("Down") == "scrollOrVolumeDown") {
+    if(arrows) {
         parts << tr("Arrow keys to pan");
-    } else {
-        const auto left = bindings.key("scrollLeft");
-        const auto right = bindings.key("scrollRight");
-        if(!left.isEmpty() && !right.isEmpty())
-            parts << tr("%1/%2 to pan horizontally").arg(left, right);
+    } else if(!left.isEmpty() && !right.isEmpty()) {
+        parts << tr("%1/%2 to pan horizontally").arg(left, right);
     }
-
-    // Keep Page Up/Down together and show at most one other pair.
-    const bool pages = bindings.value("PgUp") == "prevImage" && bindings.value("PgDown") == "nextImage";
-    if(pages) {
-        bindings.remove("PgUp");
-        bindings.remove("PgDown");
-    }
-    const auto next = bindings.key("nextImage");
-    const auto prev = bindings.key("prevImage");
     QStringList pairs;
     if(!next.isEmpty() && !prev.isEmpty())
         pairs << next + '/' + prev;

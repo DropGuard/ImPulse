@@ -2,15 +2,11 @@
 
 #pragma once
 
-#include <memory>
 #include <QVBoxLayout>
 #include "videoplayer.h"
-#include "settings.h"
-#include <QPainter>
 #include <QLibrary>
-#include <QLabel>
-#include <QFileInfo>
-#include <QDebug>
+
+class QLabel;
 
 class VideoPlayerInitProxy : public VideoPlayer {
   public:

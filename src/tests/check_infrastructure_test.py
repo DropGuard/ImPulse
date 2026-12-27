@@ -131,4 +131,74 @@ endforeach()
     assert compile_count() == 2, 'new header inventory must conservatively invalidate feedback'
     (tree / 'src/new.h').unlink()
     assert compile_count() == 2, 'deleted header inventory must invalidate feedback'
-print('fixed entries, failure reports, heavy boundary and native dependencies hold')
+
+# The native fixture has no imports. A stale BMI can still make a removed API
+# look valid, and a failed build can stop Ninja before the full driver starts.
+compiler = shutil.which('clang++') or shutil.which('clang++-21')
+if len(sys.argv) > 1:
+    cache = (Path(sys.argv[1]) / 'CMakeCache.txt').read_text(encoding='utf-8')
+    configured = next(line.partition('=')[2] for line in cache.splitlines()
+                      if line.startswith('CMAKE_CXX_COMPILER:'))
+    if 'clang' in Path(configured).name:
+        compiler = configured
+if not compiler:
+    print('native dependencies passed; module fixture skipped: missing Clang')
+    sys.exit(77)
+with tempfile.TemporaryDirectory(prefix='module-contract-') as temporary:
+    tree = Path(temporary)
+    build = tree / 'build'
+    cmake = '''cmake_minimum_required(VERSION 4.2)
+project(module_contract LANGUAGES CXX)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+# Match production scanning. Global scanning can add synthetic libc++ modules
+# to the CLANG64 database even though neither fixture source imports std.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+include("@ROOT@/cmake/StaticAnalysis.cmake")
+add_library(provider STATIC)
+target_sources(provider PUBLIC FILE_SET CXX_MODULES FILES api.cpp)
+add_library(client OBJECT client.cpp)
+set_source_files_properties(client.cpp PROPERTIES CXX_SCAN_FOR_MODULES ON)
+target_link_libraries(client PRIVATE provider)
+qimgv_add_analysis_targets(client)
+'''.replace('@ROOT@', ROOT.as_posix())
+    (tree / 'CMakeLists.txt').write_text(cmake, encoding='utf-8')
+    (tree / 'api.cpp').write_text('export module probe;\n#include "api.h"\n', encoding='utf-8')
+    header = tree / 'api.h'
+    original = b'export int answer() { return 42; }\n'
+    header.write_bytes(original)
+    client = tree / 'client.cpp'
+    client.write_text('import probe;\nint readValue() { return answer(); }\n', encoding='utf-8')
+    run(['cmake', '-S', tree, '-B', build, '-G', 'Ninja', '-DCMAKE_CXX_COMPILER=' + compiler])
+    report = build / 'analysis/full-report.json'
+    full = [sys.executable, ROOT / 'scripts/analysis_full.py', build]
+    target = ['cmake', '--build', build, '--target', 'analysis-full', '--parallel', '1']
+    run(full)
+    machine = json.loads(report.read_bytes())
+    assert complete(machine) and machine['configurations'] == machine['sources'] == 2
+    bmi = next(build.rglob('probe.pcm'))
+    database = json.loads((build / 'compile_commands.json').read_bytes())
+    assert sorted(Path(row['file']).name for row in database) == ['api.cpp', 'client.cpp']
+    objects = [build / row['output'] for row in database] + [bmi]
+    before = [path.stat().st_mtime_ns for path in objects]
+    repeat = run(target)
+    assert (repeat.stdout + repeat.stderr).count('lint: cppcheck start') == 1
+    assert complete(json.loads(report.read_bytes()))
+    assert before == [path.stat().st_mtime_ns for path in objects]
+    try:
+        # Only a depfile knows this header. A stamp based on SOURCES misses it.
+        header.write_bytes(original.replace(b'answer', b'otherAnswer'))
+        failed = run(target, success=False)
+        assert failed.returncode and 'answer' in failed.stdout + failed.stderr
+        assert 'lint: initialization start' not in failed.stdout + failed.stderr
+        assert not report.exists() or json.loads(report.read_bytes())['status'] == 'failed'
+        assert run(full, success=False).returncode
+        assert json.loads(report.read_bytes())['status'] == 'failed'
+    finally:
+        header.write_bytes(original)
+        run([sys.executable, ROOT / 'scripts/lint.py', build, '--files', client])
+        assert all(path.stat().st_mtime_ns > old for path, old in zip(objects, before))
+print('fixed entries, failure reports, heavy boundary, native and module dependencies hold')

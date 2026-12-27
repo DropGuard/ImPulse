@@ -13,7 +13,6 @@
 #include <variant>
 
 #include "settings.h" // ViewMode, SortingMode
-#include "utils/folderend.h"
 #include "utils/randomizer.h"
 #include "utils/scheduler.h"
 

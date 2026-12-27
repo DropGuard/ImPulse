@@ -1,10 +1,10 @@
 #include "pngoutput.h"
 
-#include <QDir>
 #include <QFile>
-#include <QFileInfo>
 #include <QTemporaryFile>
 #include <utility>
+
+import impulse.pngoutput;
 
 ImageArtifact::ImageArtifact(QString path, bool temporary) : m_path(std::move(path)), m_temporary(temporary) {
 }
@@ -19,31 +19,16 @@ const QString &ImageArtifact::path() const {
 }
 
 PngOutput::Artifact PngOutput::temporaryPng(const QImage &pixels, const QString &directory, int quality) {
-    if(pixels.isNull())
+    QTemporaryFile output;
+    if(!PngEncoding::temporary(output, pixels, directory, quality))
         return {};
-    QTemporaryFile output(QDir(directory).filePath("image-XXXXXX.png"));
-    if(!output.open() || !pixels.save(&output, "png", quality) || !output.flush())
-        return {};
-    output.close();
     Artifact artifact(new ImageArtifact(output.fileName(), true));
     output.setAutoRemove(false);
     return artifact;
 }
 
 PngOutput::Artifact PngOutput::newPng(const QImage &pixels, const QString &destPath) {
-    const QFileInfo dest(destPath);
-    if(dest.suffix().compare(QStringLiteral("png"), Qt::CaseInsensitive) != 0 || dest.exists() || dest.isSymLink())
+    if(!PngEncoding::publish(pixels, destPath))
         return {};
-    QTemporaryFile file(dest.absoluteDir().filePath(QStringLiteral(".impulse-edit-XXXXXX")));
-    if(!file.open())
-        return {};
-    QImage exported = pixels;
-    exported.setText(QStringLiteral("Description"), QString());
-    if(!exported.save(&file, "png") || !file.flush())
-        return {};
-    file.close();
-    if(!file.rename(dest.absoluteFilePath()))
-        return {};
-    file.setAutoRemove(false);
     return Artifact(new ImageArtifact(destPath, false));
 }

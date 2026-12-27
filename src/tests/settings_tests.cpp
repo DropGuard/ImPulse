@@ -1,3 +1,4 @@
+#include "settingdesc.h"
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
 
@@ -7,6 +8,8 @@
 #include <functional>
 #include <utility> // std::as_const: a range loop over a non-const QList may detach
 
+import impulse.preferences;
+
 // the declarative settings table: clamps, junk values, and the config isolation
 // the binding table stands on
 class TestSettingsTable : public ::testing::Test, protected EngineStackFixture {
@@ -15,7 +18,7 @@ class TestSettingsTable : public ::testing::Test, protected EngineStackFixture {
     }
 };
 
-// Every row of settings_table.h is walked, so a new setting inherits this
+// Every row of preferences_module.cpp is walked, so a new setting inherits this
 // coverage the moment it is added to the table: missing key -> default,
 // junk value -> default (not QVariant's silent zero/false), clamp bounds
 // hold on both ends.

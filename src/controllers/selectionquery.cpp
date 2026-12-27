@@ -1,30 +1,36 @@
-#include "selectionquery.h"
-
+module;
+#include "selectioncontext.h"
 #include "appstate.h"
 #include "components/directorypresenter.h"
+#include <QDir>
+#include <QFileInfo>
+#include <QUrl>
 
-SelectionQuery::SelectionQuery(const State &state, const DirectoryPresenter &folderView)
-    : m_state(state), m_folderView(folderView) {
-}
+module impulse.selection;
 
-void SelectionQuery::attachModel(const DirectoryModel *model) {
-    m_model = model;
-}
-
-QString SelectionQuery::selectedPath() const {
-    if(!m_model)
+QString Selection::path(const SelectionContext &context) {
+    if(!context.folder)
         return "";
-    else if(m_state.viewMode.value() == MODE_FOLDERVIEW)
-        return m_folderView.currentPath();
-    else
-        return m_state.currentFilePath;
+    if(context.state.viewMode.value() == MODE_FOLDERVIEW)
+        return context.folder->currentPath();
+    return context.state.currentFilePath;
 }
 
-QList<QString> SelectionQuery::currentSelection() const {
-    if(!m_model)
-        return QList<QString>();
-    else if(m_state.viewMode.value() == MODE_FOLDERVIEW)
-        return m_folderView.selectedPaths();
-    else
-        return QList<QString>() << m_state.currentFilePath;
+QList<QString> Selection::paths(const SelectionContext &context) {
+    if(!context.folder)
+        return {};
+    if(context.state.viewMode.value() == MODE_FOLDERVIEW)
+        return context.folder->selectedPaths();
+    return {context.state.currentFilePath};
+}
+
+QList<QString> Selection::pasteSources(const QList<QUrl> &urls, const QString &destination) {
+    QList<QString> paths;
+    const auto directory = QDir(destination).absolutePath();
+    for(const auto &url : urls) {
+        const auto path = url.toLocalFile();
+        if(!path.isEmpty() && QFileInfo(path).absolutePath() != directory)
+            paths.append(path);
+    }
+    return paths;
 }

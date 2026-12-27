@@ -1,7 +1,9 @@
+#include "sourcecontainers/image.h"
 #include "fullpixelsjob.h"
 
 #include <utility>
-#include "utils/imagefactory.h"
+
+import impulse.images;
 
 FullPixelsJob::FullPixelsJob(quint64 ticket, QString path, LoadPolicy policy)
     : m_ticket(ticket), m_path(std::move(path)), m_policy(std::move(policy)) {

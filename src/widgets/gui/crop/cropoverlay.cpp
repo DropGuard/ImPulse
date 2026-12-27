@@ -1,7 +1,10 @@
+#include <QKeyEvent>
 #include "cropoverlay.h"
 
 #include "components/actionmanager/actionmanager.h"
 #include "gui/viewers/viewerwidget.h"
+
+import impulse.input;
 
 // TODO: this is pretty old. Clean up
 
@@ -260,10 +263,46 @@ void CropOverlay::resizeSelection(QPoint delta) {
 }
 
 //------------------------------------------------------------------------------
+namespace {
+// which corner of the selection an AR resize keeps in place: the corner
+// opposite the dragged edge, or none (the size grows from the top-left)
+enum class ArAnchor {
+    None,
+    BottomRight,
+    BottomLeft,
+    TopRight
+};
+// the ratio-apply, the scale and the size write every AR case shares:
+// fit the ratio-adjusted size into maxSz with the dragged dimension
+// (clamped by `sign` and the room it has), then hold the anchor corner
+QRect applyArSize(QRect selection, QPointF ratio, QPoint resizeAnchor, QSizeF maxSz, const QPoint &delta,
+                  bool drivesHeight, qreal sign, ArAnchor anchor) {
+    QSizeF newSz(selection.size());
+    // apply ar to current size
+    newSz.setHeight(newSz.width() / ratio.x() * ratio.y());
+    // scale to fit: the dragged dimension carries the delta and is clamped
+    // to the room it has; the other dimension rides the ratio into its own cap
+    if(drivesHeight)
+        newSz.scale(maxSz.width(), qMin(newSz.height() + sign * delta.y(), maxSz.height()), Qt::KeepAspectRatio);
+    else
+        newSz.scale(qMin(newSz.width() + sign * delta.x(), maxSz.width()), maxSz.height(), Qt::KeepAspectRatio);
+    // apply
+    selection.setSize(newSz.toSize());
+    // move the corner so it stays in original place
+    switch(anchor) {
+    case ArAnchor::BottomRight: selection.moveBottomRight(resizeAnchor); break;
+    case ArAnchor::BottomLeft: selection.moveBottomLeft(resizeAnchor); break;
+    case ArAnchor::TopRight: selection.moveTopRight(resizeAnchor); break;
+    case ArAnchor::None: break;
+    }
+    return selection;
+}
+} // namespace
+
 // Which edge is dragged decides the room the size may take (maxSz), which
 // dimension the delta drives, its sign, and which corner stays put; the
 // ratio-apply, the scale and the size write are the same five moves for every
-// case and live in applyArSize below. (The +1s are the QRect bottom()/
+// case and live in applyArSize above. (The +1s are the QRect bottom()/
 // right() historical quirk noted above.)
 void CropOverlay::resizeSelectionAR(QPoint delta) {
     QSizeF maxSz;
@@ -307,28 +346,7 @@ void CropOverlay::resizeSelectionAR(QPoint delta) {
         sign = 1;
         break;
     }
-    applyArSize(maxSz, delta, drivesHeight, sign, anchor);
-}
-
-void CropOverlay::applyArSize(QSizeF maxSz, const QPoint &delta, bool drivesHeight, qreal sign, ArAnchor anchor) {
-    QSizeF newSz(m_selectionRect.size());
-    // apply ar to current size
-    newSz.setHeight(newSz.width() / m_ar.x() * m_ar.y());
-    // scale to fit: the dragged dimension carries the delta and is clamped
-    // to the room it has; the other dimension rides the ratio into its own cap
-    if(drivesHeight)
-        newSz.scale(maxSz.width(), qMin(newSz.height() + sign * delta.y(), maxSz.height()), Qt::KeepAspectRatio);
-    else
-        newSz.scale(qMin(newSz.width() + sign * delta.x(), maxSz.width()), maxSz.height(), Qt::KeepAspectRatio);
-    // apply
-    m_selectionRect.setSize(newSz.toSize());
-    // move the corner so it stays in original place
-    switch(anchor) {
-    case ArAnchor::BottomRight: m_selectionRect.moveBottomRight(m_resizeAnchor); break;
-    case ArAnchor::BottomLeft: m_selectionRect.moveBottomLeft(m_resizeAnchor); break;
-    case ArAnchor::TopRight: m_selectionRect.moveTopRight(m_resizeAnchor); break;
-    case ArAnchor::None: break;
-    }
+    m_selectionRect = applyArSize(m_selectionRect, m_ar, m_resizeAnchor, maxSz, delta, drivesHeight, sign, anchor);
 }
 
 //------------------------------------------------------------------------------

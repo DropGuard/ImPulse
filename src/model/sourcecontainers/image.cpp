@@ -1,7 +1,7 @@
 #include "image.h"
+#include <utility>
 
-Image::Image(std::unique_ptr<DocumentInfo> _info)
-    : m_docInfo(std::move(_info)), m_loadAttempted(false), m_edited(false), m_path(m_docInfo->filePath()) {
+Image::Image(DocumentInfo info) : m_docInfo(std::move(info)), m_path(m_docInfo.fileInfo.absoluteFilePath()) {
 }
 
 Image::~Image() {
@@ -12,15 +12,15 @@ const QString &Image::filePath() const {
 }
 
 DocumentType Image::type() const {
-    return m_docInfo->type();
+    return m_docInfo.type;
 }
 
 QString Image::fileName() const {
-    return m_docInfo->fileName();
+    return m_docInfo.fileInfo.fileName();
 }
 
 QString Image::baseName() const {
-    return m_docInfo->baseName();
+    return m_docInfo.fileInfo.baseName();
 }
 
 bool Image::isEdited() const {
@@ -28,13 +28,13 @@ bool Image::isEdited() const {
 }
 
 qint64 Image::fileSize() const {
-    return m_docInfo->fileSize();
+    return m_docInfo.fileInfo.size();
 }
 
 QDateTime Image::lastModified() const {
-    return m_docInfo->lastModified();
+    return m_docInfo.fileInfo.lastModified();
 }
 
-QMap<QString, QString> Image::getExifTags() {
-    return m_docInfo->getExifTags();
+const QMap<QString, QString> &Image::getExifTags() const {
+    return m_docInfo.exifTags;
 }

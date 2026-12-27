@@ -1,7 +1,7 @@
 #include "renameoverlay.h"
 #include "ui_renameoverlay.h"
 
-#include "shortcutbuilder.h"
+import impulse.input;
 
 RenameOverlay::RenameOverlay(FloatingWidgetContainer *parent) : OverlayWidget(parent), m_ui(new Ui::RenameOverlay) {
     m_ui->setupUi(this);

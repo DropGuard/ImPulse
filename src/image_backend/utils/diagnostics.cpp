@@ -1,4 +1,5 @@
-#include "diagnostics.h"
+module;
+#include "diagnostictypes.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -18,6 +19,8 @@
 #include <mutex>
 #include <queue>
 #include <thread>
+
+module impulse.diagnostics;
 
 namespace Diagnostics {
 namespace {

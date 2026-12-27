@@ -1,10 +1,7 @@
 #include "editdraftpersistence.h"
 
-#include <QBuffer>
 #include <QDir>
 #include <QFile>
-#include <QImageReader>
-#include <QImageWriter>
 #include <QSaveFile>
 #include <utility>
 
@@ -15,16 +12,9 @@
 #include <qt_windows.h>
 #endif
 
-namespace {
-// PNG text chunks carry only the keys Qt maps onto the standard PNG ones —
-// Description, Title, Author and friends. A custom key is accepted by the
-// writer and then silently absent from the file: measured, setText("ImPulse
-// draft source", path) round-trips as an empty string while the same call on
-// "Description" returns the value. So the draft rides Description, and the
-// store's own key is a prefix inside the value rather than the key itself.
-constexpr char kDraftTextKey[] = "Description";
-constexpr char kDraftPrefix[] = "impulse-draft:";
+import impulse.pngoutput;
 
+namespace {
 bool openSnapshot(QFile &file, const QString &path) {
 #ifdef Q_OS_WIN
     const QString nativePath = QDir::toNativeSeparators(path);
@@ -71,9 +61,7 @@ bool EditDraftPersistence::write(const QUuid &id, const QString &sourcePath, con
     QSaveFile file(path);
     if(!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
         return false;
-    QImageWriter writer(&file, "png");
-    writer.setText(QString::fromLatin1(kDraftTextKey), QString::fromLatin1(kDraftPrefix) + sourcePath);
-    if(!writer.write(pixels))
+    if(!PngEncoding::writeDraft(file, sourcePath, pixels))
         return false;
     // QSaveFile publishes before closing its exclusive Windows handle. Readers
     // on this instance must not open that short-lived, already renamed handle.
@@ -107,17 +95,8 @@ QList<RecoverableEdit> EditDraftPersistence::list() const {
     for(const auto &file : files) {
         const QUuid id = QUuid::fromString(file.completeBaseName());
         if(!id.isNull()) {
-            auto bytes = snapshot(file.absoluteFilePath());
-            QBuffer buffer(&bytes);
-            if(!buffer.open(QIODevice::ReadOnly))
-                continue;
-            QImageReader reader(&buffer, "png");
-            const QString text = reader.text(QString::fromLatin1(kDraftTextKey));
-            // a Description this store did not write is not a draft: the PNG
-            // may carry someone else's comment, and offering that as a
-            // recoverable source path would be a lie
-            if(text.startsWith(QString::fromLatin1(kDraftPrefix)))
-                result.append({id, text.mid(int(sizeof(kDraftPrefix) - 1))});
+            if(const auto source = PngEncoding::draftSource(snapshot(file.absoluteFilePath())))
+                result.append({id, *source});
         }
     }
     return result;

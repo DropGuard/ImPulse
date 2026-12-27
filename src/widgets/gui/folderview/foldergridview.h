@@ -2,7 +2,7 @@
 
 /* The folder view's thumbnail grid: rows wrap into columns and scroll
  * vertically; a double click opens a file. Keyboard movement arrives through
- * the grid scope's actions (actions_table.h) and is Qt's own cursor movement;
+ * the grid scope's actions (actions_table.cpp) and is Qt's own cursor movement;
  * Ctrl+wheel zooms.
  */
 

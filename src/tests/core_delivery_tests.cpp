@@ -15,6 +15,7 @@
 // The fixture is the same headless Core over the three fakes as the
 // file-operations suite, under its own engine domain tag.
 
+#include "sourcecontainers/imagestatic.h"
 #include <QtTest/QSignalSpy>
 #include <QtTest/qtestcase.h>
 #include "gtest_qt.h"
@@ -39,8 +40,8 @@
 #include "settings.h"
 #include "engine_stack_fixture.h"
 #include "testhelpers.h"
-#include "utils/fileoperations.h"
-#include "utils/imagefactory.h"
+
+import impulse.images;
 
 namespace {
 class PixelRecordingView : public coretest::RecordingView {

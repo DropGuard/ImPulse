@@ -19,7 +19,7 @@
 class QImage;
 struct State;
 class DirectoryModel;
-class SelectionQuery;
+struct SelectionContext;
 class NavigationController;
 class INavigationHost;
 class DialogHost;
@@ -34,7 +34,7 @@ class EditController : public QObject {
     // so it has a setter Core forwards to. `windowed` says whether Core built
     // a window: only a window can parent the save-as dialog.
     // It is fixed for Core's lifetime, so it is a value, not a query.
-    EditController(const State &state, const SelectionQuery &selection, NavigationController &nav,
+    EditController(const State &state, const SelectionContext &selection, NavigationController &nav,
                    INavigationHost *host, DialogHost *dialogs, IOverlayHost *overlays, ICropSurface *crop,
                    bool windowed, QObject *parent = nullptr);
     // the listing materializes on first load — the model arrives then
@@ -69,7 +69,7 @@ class EditController : public QObject {
     void applyEdit(DocumentOperations::EditTransform transform);
 
     const State &m_state;
-    const SelectionQuery &m_selection;
+    const SelectionContext &m_selection;
     NavigationController &m_nav;
     INavigationHost *m_host;
     DialogHost *m_dialogs;

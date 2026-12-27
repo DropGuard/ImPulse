@@ -1,14 +1,9 @@
 #pragma once
 
 #include <QPointer>
+#include "gui/infotext.h"
 #include "gui/panels/infobar/infobar.h"
 #include <QVBoxLayout>
-
-struct InfoBarStateBuffer {
-    QString position;
-    QString fileName;
-    QString info;
-};
 
 class InfoBarProxy : public QWidget {
     Q_OBJECT
@@ -24,7 +19,7 @@ class InfoBarProxy : public QWidget {
     void paintEvent(QPaintEvent *event) override;
 
   private:
-    InfoBarStateBuffer m_stateBuf;
+    InfoText m_stateBuf;
     QPointer<InfoBar> m_infoBar;
     QVBoxLayout m_layout;
 };

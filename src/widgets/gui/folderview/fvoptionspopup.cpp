@@ -1,7 +1,10 @@
+#include <QKeyEvent>
 #include "fvoptionspopup.h"
 #include "ui_fvoptionspopup.h"
 
 #include "components/actionmanager/actionmanager.h"
+
+import impulse.input;
 
 FVOptionsPopup::FVOptionsPopup(QWidget *parent) : QWidget(parent), m_ui(new Ui::FVOptionsPopup) {
     m_ui->setupUi(this);

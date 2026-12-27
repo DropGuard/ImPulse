@@ -8,6 +8,8 @@
 #include "core.h"
 #include "components/actionmanager/actionmanager.h"
 
+import impulse.input;
+
 class TestShortcutResolver : public ::testing::Test {
   protected:
     IsolatedHome m_home;
@@ -58,13 +60,13 @@ TEST_F(TestShortcutResolver, pointerTokensResolveInOrderAndKeepTheirGlobalFallba
 // both Returns, and a non-Qt token expands to nothing rather than to a
 // guess.
 TEST_F(TestShortcutResolver, tokenExpansionIsTheSharedOne) {
-    const QList<QKeySequence> enter = ActionManager::sequencesForToken(QStringLiteral("Enter"));
+    const QList<QKeySequence> enter = sequencesForToken(QStringLiteral("Enter"));
     EXPECT_EQ(enter.size(), 2);
     EXPECT_TRUE(enter.contains(QKeySequence(Qt::Key_Return)));
     EXPECT_TRUE(enter.contains(QKeySequence(Qt::Key_Enter)));
 
-    EXPECT_TRUE(ActionManager::sequencesForToken(QStringLiteral("Ctrl+S")).size() == 1);
-    EXPECT_EQ(ActionManager::sequencesForToken(QStringLiteral("Ctrl+S")).constFirst(),
+    EXPECT_TRUE(sequencesForToken(QStringLiteral("Ctrl+S")).size() == 1);
+    EXPECT_EQ(sequencesForToken(QStringLiteral("Ctrl+S")).constFirst(),
               QKeySequence::fromString(QStringLiteral("Ctrl+S")));
 }
 

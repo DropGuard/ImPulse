@@ -14,20 +14,21 @@
 #include <utility>
 
 #include "appstate.h"
-#include "selectionquery.h"
 #include "navigationcontroller.h"
 #include "components/directorymodel.h"
 #include "gui/dialoghost.h"
 #include "gui/icropsurface.h"
 #include "gui/ioverlayhost.h"
 #include "settings.h"
-#include "utils/fileoperations.h"
-#include "utils/imagelib.h"
 
 #include <QImage>
 #include <QPointer>
 
-EditController::EditController(const State &state, const SelectionQuery &selection, NavigationController &nav,
+import impulse.files;
+import impulse.selection;
+import impulse.pixels;
+
+EditController::EditController(const State &state, const SelectionContext &selection, NavigationController &nav,
                                INavigationHost *host, DialogHost *dialogs, IOverlayHost *overlays, ICropSurface *crop,
                                bool windowed, QObject *parent)
     : QObject(parent), m_state(state), m_selection(selection), m_nav(nav), m_host(host), m_dialogs(dialogs),
@@ -51,7 +52,7 @@ void EditController::onEditFailed() {
 std::function<void()> EditController::guardCommand(const QString &path, std::function<void()> command) {
     const auto stamp = m_nav.presentationStamp();
     return [self = QPointer<EditController>(this), stamp, path, command = std::move(command)] {
-        if(self && self->m_nav.isPresentationCurrent(stamp) && self->m_selection.selectedPath() == path)
+        if(self && self->m_nav.isPresentationCurrent(stamp) && Selection::path(self->m_selection) == path)
             command();
     };
 }
@@ -95,7 +96,7 @@ void EditController::requestSavePath() {
     const auto img = m_model->cachedImage(path);
     const QString suggested = FileOperations::nextFreeVariantPath(path);
     const QString destination = m_dialogs->getSaveFileName(suggested);
-    if(!guard || !guard->m_nav.isPresentationCurrent(stamp) || guard->m_selection.selectedPath() != path)
+    if(!guard || !guard->m_nav.isPresentationCurrent(stamp) || Selection::path(guard->m_selection) != path)
         return;
     if(destination.isEmpty())
         return;
@@ -117,7 +118,7 @@ void EditController::showResizeDialog() {
         return;
     }
     // the image on screen is held; resizing one still decoding waits for it
-    auto img = m_model->cachedImage(m_selection.selectedPath());
+    auto img = m_model->cachedImage(Selection::path(m_selection));
     if(img)
         m_dialogs->showResizeDialog(img->size());
 }
@@ -179,7 +180,7 @@ void EditController::finishSave(const QPointer<EditController> &self, Navigation
                                 QString selection, const QString &filePath, const QString &newPath,
                                 DocumentOperations::SaveResult result) {
     const auto stillCurrent = [&] {
-        return self && self->m_nav.isPresentationCurrent(stamp) && self->m_selection.selectedPath() == selection;
+        return self && self->m_nav.isPresentationCurrent(stamp) && Selection::path(self->m_selection) == selection;
     };
     if(!stillCurrent())
         return;
@@ -208,7 +209,7 @@ void EditController::finishSave(const QPointer<EditController> &self, Navigation
         stamp = self->m_nav.presentationStamp();
         if(stamp.path != newPath)
             return;
-        selection = self->m_selection.selectedPath();
+        selection = Selection::path(self->m_selection);
     }
     self->m_overlays->showMessageSuccess(tr("File saved"));
     if(!stillCurrent())
@@ -220,7 +221,7 @@ void EditController::saveFile(const QString &filePath, const QString &newPath) {
     if(m_crop && m_crop->isActive())
         return;
     auto stamp = m_nav.presentationStamp();
-    QString selection = m_selection.selectedPath();
+    QString selection = Selection::path(m_selection);
     m_model->documents().saveFile(
         filePath, newPath,
         [self = QPointer<EditController>(this), stamp, selection, filePath, newPath](auto result) mutable {
@@ -229,7 +230,7 @@ void EditController::saveFile(const QString &filePath, const QString &newPath) {
         });
 }
 void EditController::saveCurrentFile() {
-    const auto path = m_selection.selectedPath();
+    const auto path = Selection::path(m_selection);
     if(!path.isEmpty())
         saveFile(path, path);
 }
@@ -237,7 +238,7 @@ void EditController::saveCurrentFile() {
 void EditController::saveCurrentFileAs(const QString &destPath) {
     if(m_model->listing().isEmpty())
         return;
-    const QString path = m_selection.selectedPath();
+    const QString path = Selection::path(m_selection);
     saveFile(path, destPath);
 }
 
@@ -251,7 +252,7 @@ void EditController::discardEdits() {
     if(m_model->listing().isEmpty())
         return;
     // a keystroke still computing is discarded too: the discard waits for it
-    const QString path = m_selection.selectedPath();
+    const QString path = Selection::path(m_selection);
     m_model->documents().afterEdits(path, guardCommand(path, [this, path] {
                                         const QPointer<EditController> guard(this);
                                         const auto stamp = m_nav.presentationStamp();

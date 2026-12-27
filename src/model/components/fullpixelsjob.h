@@ -6,7 +6,7 @@
 #include <QString>
 #include <memory>
 #include "components/workerpool/workerpool.h"
-#include "sourcecontainers/documentinfo.h"
+#include "sourcecontainers/documenttype.h"
 #include "sourcecontainers/loadpolicy.h"
 
 // One full-resolution request, run on the pool with values captured by the UI.

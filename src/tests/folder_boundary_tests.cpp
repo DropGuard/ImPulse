@@ -1,6 +1,8 @@
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
 
+import impulse.listing;
+
 // the configured folder-end behaviour and the agreement between the folder view's
 // order and the navigation's
 class TestFolderBoundary : public ::testing::Test, protected EngineStackFixture {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QApplication>
+#include <memory>
 #include <QObject>
 #include <QWidget>
 #include <QHBoxLayout>
@@ -12,6 +13,8 @@
 
 struct State;
 
+class FullscreenInfoOverlayProxy;
+class InfoBarProxy;
 class WindowShell;
 class OverlayHost;
 class DialogHost;
@@ -24,7 +27,6 @@ class FileReplaceDialog;
 #include "gui/iuserinteractions.h"
 #include "gui/icoreview.h"
 #include "gui/viewers/viewerwidget.h"
-#include "gui/overlays/fullscreeninfooverlayproxy.h"
 #include "gui/panels/mainpanel/thumbnailstrip.h"
 #include "gui/panels/sidepanel/sidepanel.h"
 #include "gui/centralwidget.h"
@@ -32,7 +34,6 @@ class FileReplaceDialog;
 #include "settings.h"
 #include "gui/viewers/documentwidget.h"
 #include "gui/folderview/folderview.h"
-#include "gui/panels/infobar/infobarproxy.h"
 
 #ifdef USE_KDE_BLUR
 #include <KWindowEffects>
@@ -86,7 +87,7 @@ class MW : public FloatingWidgetContainer, public IUserInteractions, public ICor
     FolderView *m_folderView = nullptr;
     CentralWidget *m_centralWidget = nullptr;
     SidePanel *m_sidePanel;
-    FullscreenInfoOverlayProxy *m_infoBarFullscreen;
+    std::unique_ptr<FullscreenInfoOverlayProxy> m_infoBarFullscreen;
     InfoBarProxy *m_infoBarWindowed = nullptr;
     OverlayHost *m_overlayHost = nullptr;
     DialogHost *m_dialogHost = nullptr;
@@ -115,35 +116,14 @@ class MW : public FloatingWidgetContainer, public IUserInteractions, public ICor
     // the keymap's inspect scope follows the viewer's fit mode
     QPropertyNotifier m_fitModeObserver;
     WindowShell *m_windowShell = nullptr;
-    // The window's children, produced as a value instead of assigned to
-    // members from inside a setup function. The point is that the creation order lives in ONE function
-    // and that a missing field is caught before the window exists — by the
-    // compiler for an out-of-order dependency (a local named before it is
-    // declared), by -Wmissing-field-initializers for an omission (this build
-    // holds zero warnings). An explicit nullptr still compiles; the
-    // constructor's runtime census covers that case. The members below remain
-    // the long-lived owners, filled in one place by adoptUi().
-    struct Ui {
-        // No default initializers on purpose: with them an omitted field is
-        // indistinguishable from a deliberate null, and -Wmissing-field-
-        // initializers stays quiet. Without them, leaving one out is the
-        // warning that this tree's zero-warning contract turns into a failure.
-        ViewerWidget *viewer;
-        InfoBarProxy *infoBarWindowed;
-        DocumentWidget *doc;
-        DialogHost *dialog;
-        FolderView *folderView;
-        CentralWidget *central;
-        FullscreenInfoOverlayProxy *infoBarFullscreen;
-        SidePanel *sidePanel;
-    };
+    struct Ui;
     // Creates every child in dependency order and wires the ones that only
     // need what it created. The order lives HERE and nowhere else.
     Ui createUi();
     // The single place the members are filled from the struct, plus the two
     // steps that need `this` in a state createUi cannot see (appState's view
     // mode) or that must run after every child exists (the layout).
-    void adoptUi(const Ui &ui);
+    void adoptUi(Ui ui);
 
     void mouseDoubleClickEvent(QMouseEvent *event) override;
 

@@ -11,6 +11,9 @@
 // purpose: a test that needs a directory makes its own. Sharing one tree across
 // a file is how a test that forgets to clean up poisons its neighbours.
 #include "gtest_qt.h"
+#include "gui/overlays/fullscreeninfooverlayproxy.h"
+#include "gui/overlays/zoomindicatoroverlayproxy.h"
+#include "gui/overlays/videocontrolsproxy.h"
 #include <QtTest/QSignalSpy>
 #include <QtTest/qtestcase.h>
 #include <QApplication>
@@ -84,7 +87,10 @@
 #include "settings.h"
 #include "testhelpers.h"
 #include "view_thumbnail_test_helpers.h"
-#include "utils/fileoperations.h"
+
+import impulse.titles;
+import impulse.commands;
+import impulse.theme;
 
 // FloatingWidget::setContainerSize is protected; a pin reaches it the way the
 // widget hierarchy does — through a subclass.
@@ -1020,19 +1026,19 @@ TEST(GuiTextAssembly, userVisibleTextAssemblySweepsTheStates) {
 
 TEST(WallpaperCommand, wallpaperCommandDispatchesBySession) {
     // plasma
-    auto [p, a] = Core::wallpaperCommand("plasma", "/pics/a b.png");
+    auto [p, a] = Commands::wallpaperCommand("plasma", "/pics/a b.png");
     EXPECT_EQ(p, QStringLiteral("plasma-apply-wallpaperimage"));
     EXPECT_EQ(a, QStringList{QStringLiteral("/pics/a b.png")}); // spaces verbatim
     // a quote in the filename cannot escape: there is no shell to escape into
-    auto [p2, a2] = Core::wallpaperCommand("plasma", QStringLiteral("/pics/x\";y.png"));
+    auto [p2, a2] = Commands::wallpaperCommand("plasma", QStringLiteral("/pics/x\";y.png"));
     EXPECT_EQ(a2, QStringList{QStringLiteral("/pics/x\";y.png")});
     // gnome
-    auto [p3, a3] = Core::wallpaperCommand("gnome", "/pics/a.png");
+    auto [p3, a3] = Commands::wallpaperCommand("gnome", "/pics/a.png");
     EXPECT_EQ(p3, QStringLiteral("gsettings"));
     QStringList gnomeArgs{"set", "org.gnome.desktop.background", "picture-uri", "/pics/a.png"};
     EXPECT_EQ(a3, gnomeArgs);
     // unsupported session: empty program, the caller reports and bails
-    auto [p4, a4] = Core::wallpaperCommand("twm", "/pics/a.png");
+    auto [p4, a4] = Commands::wallpaperCommand("twm", "/pics/a.png");
     EXPECT_TRUE(p4.isEmpty());
     EXPECT_TRUE(a4.isEmpty());
 }

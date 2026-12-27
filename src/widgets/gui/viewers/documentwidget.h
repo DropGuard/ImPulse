@@ -5,8 +5,8 @@
 #include "gui/customwidgets/floatingwidgetcontainer.h"
 #include "gui/viewers/viewerwidget.h"
 #include "gui/panels/mainpanel/mainpanel.h"
-#include "gui/panels/infobar/infobarproxy.h"
 
+class InfoBarProxy;
 // TODO: use a template here?
 
 class DocumentWidget : public FloatingWidgetContainer {

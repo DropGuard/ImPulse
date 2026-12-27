@@ -5,7 +5,8 @@
 #include <future>
 #include <optional>
 #include "components/workerpool/workerpool.h"
-#include "utils/imagefactory.h"
+#include "sourcecontainers/image.h"
+#include "sourcecontainers/loadpolicy.h"
 
 class LoaderRunnable : public QObject, public PoolJob {
     Q_OBJECT

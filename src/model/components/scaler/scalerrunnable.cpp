@@ -1,8 +1,8 @@
 #include "scalerrunnable.h"
 
-#include "utils/imagelib.h"
-
 #include <utility>
+
+import impulse.pixels;
 
 ScalerRunnable::ScalerRunnable(std::shared_ptr<const QImage> source, QSize size, ScalingFilter filter,
                                bool smoothUpscaling)

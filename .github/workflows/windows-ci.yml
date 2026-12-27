@@ -129,6 +129,7 @@ jobs:
             pacman -Qo "$runtime"
             pacman -Q
             clang --version
+            /clang64/bin/clang-scan-deps --version
             cmake --version
             if command -v qtpaths6 >/dev/null 2>&1; then
               qtpaths6 --query
