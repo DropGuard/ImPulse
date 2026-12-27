@@ -70,6 +70,7 @@ class ViewerWidget : public FloatingWidgetContainer {
     ClickZoneOverlay *m_clickZoneOverlay;
 
     static QStringList inspectHintParts();
+    void updateClickZones();
     void enableImageViewer();
     void enableVideoPlayer();
 

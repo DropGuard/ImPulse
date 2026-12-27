@@ -42,9 +42,9 @@ content, not compositor output or window decorations.
   mouse. When suitable hardware is available, optionally repeat on a second
   display and at fractional/HiDPI scaling. Check
   focus, overlays and shortcut editing/persistence after restart.
-- Crop, resize, rotate and flip copies of images. Browse away, restart and
-  recover a draft. Save and Save As, inspect output in another program, and
-  try a source modified externally before save. Verify discard semantics.
+- Crop, resize, rotate and flip disposable images. Test undo, discard and
+  closing with unsaved edits. Verify Save and Save As in another program.
+  Modify or remove the original externally, then save edits to a new PNG.
 - Play representative GIF/WebP/APNG and other advertised animated formats.
   Check timing, pause, seek and loop where supported. Play video through the
   deployed player, check audio and video thumbnails without a developer PATH.
@@ -53,7 +53,7 @@ content, not compositor output or window decorations.
 - Print to a file or preview, verify translations/theme legibility, and inspect
   application screenshots for clipped text or missing icons.
 - Test the packaged AppImage/Windows installer in a clean environment. On
-  Windows cover install, upgrade and uninstall; confirm retained drafts/config.
+  Windows verify that upgrade and uninstall preserve configuration and cache.
   Close normally and inspect logs for late delivery, shutdown or plugin errors.
 
 ## Current evidence

@@ -59,6 +59,14 @@ FolderView::FolderView(QWidget *parent) : FloatingWidgetContainer(parent), m_ui(
 
     connect(m_ui->thumbnailGrid, &FolderGridView::thumbnailsRequested, this, &FolderView::thumbnailsRequested);
     connect(m_ui->thumbnailGrid, &FolderGridView::thumbnailSizeChanged, this, &FolderView::onThumbnailSizeChanged);
+    auto *open = actionManager->action("gridOpen");
+    const QList<QWidget *> places{m_ui->homeButton, m_ui->rootButton, m_ui->dirTreeView};
+    for(QWidget *widget : places) {
+        connect(open, &QAction::enabledChanged, widget, &QWidget::setEnabled);
+        widget->setEnabled(open->isEnabled());
+    }
+    connect(open, &QAction::enabledChanged, m_ui->thumbnailGrid, &ThumbnailListView::setActivationEnabled);
+    m_ui->thumbnailGrid->setActivationEnabled(open->isEnabled());
     connect(m_ui->thumbnailGrid, &FolderGridView::itemActivated, this, &FolderView::itemActivated);
     connect(m_ui->thumbnailGrid, &FolderGridView::draggedOut, this, &FolderView::draggedOut);
     connect(m_ui->thumbnailGrid, &FolderGridView::draggedOver, this, &FolderView::draggedOver);

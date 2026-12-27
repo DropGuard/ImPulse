@@ -3,11 +3,12 @@
 // Modal dialogs, extracted from MW (the strangler rewrite of mainwindow.cpp):
 // open, save-as, resize, settings, the file-replace dialog
 // and the confirmation box. The host owns no state — dialogs are
-// stack-allocated per invocation; it only parents them to the window and
+// created per invocation; it only parents them to the window and
 // re-emits the user's intent (opened / resizeRequested)
 // for Core to connect to.
 
 #include <QObject>
+#include <functional>
 
 #include "gui/dialogs/dialogresult.h"
 
@@ -21,6 +22,13 @@ class DialogHost : public QObject {
 
     void showOpenDialog(const QString &path);
     QString getSaveFileName(const QString &filePath);
+    enum class DetachedAction {
+        Save,
+        Discard,
+        Cancel
+    };
+    void askAboutDetachedEdit(const QString &sourcePath, bool retry,
+                              std::function<void(DetachedAction, QString)> answer);
     void showResizeDialog(QSize initialSize);
     void showSettings();
     bool showConfirmation(const QString &title, const QString &msg);

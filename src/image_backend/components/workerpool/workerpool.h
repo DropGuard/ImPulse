@@ -41,20 +41,14 @@ enum class PoolOwner : quint8 {
     Loader,
     Scaler,
     Thumbnailer,
-    EditDrafts,
-    // One edit keystroke (EditJob): the transform, and the full-resolution
-    // decode it needs when the cache holds none. Not EditDrafts: that owner
-    // is the recovery writer, whose single-job protocol a second kind of job
-    // would break.
+    // One edit keystroke and its full-resolution decode when needed.
     Editor,
-    // Explicit saves: encoding, source checks and metadata writes. A save is
-    // not cancelled with a decode or a recovery write.
+    // Explicit saves complete independently of decode cancellation.
     Saver,
     // A save's full-quality redisplay has a required continuation; ordinary
     // Loader flight-window pruning must not drop it and strand the save.
     SaveReload,
-    // Clipboard PNGs and recovered edits are explicit outputs. They complete
-    // independently of navigation, saves and the recovery writer's queue.
+    // Clipboard PNGs and detached edits complete independently of navigation.
     Export,
     // Explicit full-resolution pixels requested by copy/print. This owner is
     // outside Loader's navigation window and is never pruned as preload work.

@@ -7,6 +7,7 @@
 
 #include "gtest_qt.h"
 #include <QSignalSpy>
+#include <QShortcut>
 #include <QtTest/qtestwheel.h>
 #include <QApplication>
 
@@ -334,6 +335,64 @@ TEST_F(TestShortcutDelivery, inspectShortcutsCarryUserOverrides) {
     actionManager->removeAllShortcuts(Scope::Inspect);
     for(auto it = inspectSnapshot.constBegin(); it != inspectSnapshot.constEnd(); ++it)
         actionManager->insertShortcut(Scope::Inspect, it.key(), it.value());
+}
+
+// A dispatch guard alone still leaves Qt claiming the key. Removing the
+// binding instead would expose a different command in a wider scope.
+TEST_F(TestShortcutDelivery, disabledInspectNavigationRetainsOwnershipWithoutClaimingTheKey) {
+    bool allowed = true;
+    QWidget window;
+    QWidget document(&window);
+    document.setFocusPolicy(Qt::StrongFocus);
+    window.show();
+    window.activateWindow();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&window));
+    document.setFocus();
+    ASSERT_TRY_TRUE_TIMEOUT(document.hasFocus(), 5000);
+    actionManager->setNavigationGuard(&window,
+                                      [&] {
+                                          return allowed;
+                                      },
+                                      {});
+    const QString token = QStringLiteral("F8");
+    actionManager->insertShortcut(Scope::Global, token, "toggleFullscreenInfoBar");
+    actionManager->insertShortcut(Scope::Document, token, "scrollRight");
+    actionManager->insertShortcut(Scope::Inspect, token, "nextImage");
+    QSignalSpy keymapChanges(actionManager, &ActionManager::keymapChanged);
+    actionManager->attachWindowSurface(&window);
+    actionManager->attachDocumentSurface(&document);
+    actionManager->setInspectMode(true);
+    QSignalSpy navigation(actionManager->action("nextImage"), &QAction::triggered);
+    QSignalSpy pan(actionManager->action("scrollRight"), &QAction::triggered);
+    QSignalSpy global(actionManager->action("toggleFullscreenInfoBar"), &QAction::triggered);
+    QPointer<QShortcut> claim;
+    const auto shortcuts = window.findChildren<QShortcut *>();
+    for(auto *shortcut : shortcuts) {
+        if(shortcut->isEnabled() && shortcut->key() == QKeySequence(Qt::Key_F8))
+            claim = shortcut;
+    }
+    ASSERT_TRUE(claim);
+    allowed = false;
+    actionManager->refreshNavigationAvailability();
+    ASSERT_TRUE(claim && !claim->isEnabled());
+    EXPECT_EQ(actionManager->actionForToken(token), "nextImage");
+    EXPECT_FALSE(actionManager->availableDocumentShortcuts().contains(token));
+    ASSERT_TRUE(coretest::deliverWindowKey(&window, Qt::Key_F8));
+    EXPECT_TRUE(navigation.isEmpty() && pan.isEmpty() && global.isEmpty());
+
+    actionManager->setInspectMode(false);
+    ASSERT_TRUE(coretest::deliverWindowKey(&window, Qt::Key_F8));
+    EXPECT_EQ(pan.count(), 1);
+    actionManager->setInspectMode(true);
+    allowed = true;
+    actionManager->refreshNavigationAvailability();
+    ASSERT_TRUE(claim && claim->isEnabled());
+    ASSERT_TRUE(coretest::deliverWindowKey(&window, Qt::Key_F8));
+    EXPECT_EQ(navigation.count(), 1);
+    EXPECT_TRUE(global.isEmpty());
+    EXPECT_TRUE(keymapChanges.isEmpty());
+    actionManager->removeAllShortcuts(Scope::Inspect, "nextImage");
+    EXPECT_EQ(keymapChanges.count(), 1);
 }
 
 // With both shortcut sets installed on the window, changing inspect mode

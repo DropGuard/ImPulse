@@ -1,13 +1,7 @@
 /*
- * Core's editing, as an object: the edit contract, the
- * in-memory transforms, the crop panel toggle, the save contract that commits
- * the edited image, undo and discard. Owns no state of its own: it
- * reads State and the selection, edits through the model, asks navigation
- * whether the interaction state allows an edit (and lets it explain a
- * refusal), and speaks through the overlay, dialog and crop seams. The
- * coordinator's info projection is NOT owned: it is called back through
- * INavigationHost. The listing materializes on first load, so the model
- * arrives via attachModel.
+ * EditController routes commands to the displayed document and owns the
+ * prompt for edits that have lost their source row. DocumentOperations
+ * retains those pixels until a successful export or explicit discard.
  */
 
 #include "editcontroller.h"
@@ -42,6 +36,85 @@ void EditController::attachModel(DirectoryModel *model) {
     connect(&m_model->documents(), &DocumentOperations::saveStateChanged, this, [this] {
         m_overlays->setSaving(m_model->documents().saveBusy());
     });
+    if(m_windowed) {
+        connect(&m_model->documents(), &DocumentOperations::draftDetached, this, &EditController::requestDetachedEdit);
+        // A save already writing these pixels can resolve the detachment.
+        connect(&m_model->documents(), &DocumentOperations::saveStateChanged, this, &EditController::offerDetachedEdit,
+                Qt::QueuedConnection);
+    }
+}
+
+bool EditController::allowClose() {
+    const auto &docs = m_model->documents();
+    if(m_detachedPrompt == DetachedPrompt::Saving || docs.saveBusy()) {
+        m_overlays->showMessage(tr("Saving… Please wait."));
+        return false;
+    }
+    if(docs.editBusy()) {
+        m_overlays->showMessage(tr("Please wait for the edit to finish."));
+        return false;
+    }
+    if(!docs.detachedEdits().isEmpty()) {
+        requestDetachedEdit();
+        return false;
+    }
+    if(docs.hasEdit(m_state.currentFilePath)) {
+        m_overlays->showSaveOverlay();
+        return false;
+    }
+    return true;
+}
+
+void EditController::requestDetachedEdit() {
+    if(m_detachedPrompt != DetachedPrompt::Idle)
+        return;
+    m_detachedPrompt = DetachedPrompt::Pending;
+    // Let the directory finish selecting its replacement row first.
+    QMetaObject::invokeMethod(this, &EditController::offerDetachedEdit, Qt::QueuedConnection);
+}
+
+void EditController::offerDetachedEdit() {
+    auto &docs = m_model->documents();
+    if(m_detachedPrompt != DetachedPrompt::Pending || docs.saveBusy())
+        return;
+    const auto edits = docs.detachedEdits();
+    if(edits.isEmpty()) {
+        m_detachedPrompt = DetachedPrompt::Idle;
+        return;
+    }
+    m_detachedPrompt = DetachedPrompt::Asking;
+    const QPointer<EditController> guard(this);
+    if(!docs.hasEdit(m_state.currentFilePath))
+        m_overlays->hideSaveOverlay();
+    if(guard)
+        askAboutDetachedEdit(edits.constFirst(), false);
+}
+
+void EditController::askAboutDetachedEdit(const DetachedEdit &edit, bool retry) {
+    using Action = DialogHost::DetachedAction;
+    m_dialogs->askAboutDetachedEdit(
+        edit.sourcePath, retry, [guard = QPointer<EditController>(this), edit](Action action, const QString &path) {
+            if(!guard)
+                return;
+            guard->m_detachedPrompt = DetachedPrompt::Idle;
+            auto &documents = guard->m_model->documents();
+            if(action == Action::Discard) {
+                if(documents.discardDetachedEdit(edit.id))
+                    guard->requestDetachedEdit();
+            } else if(action == Action::Save) {
+                guard->m_detachedPrompt = DetachedPrompt::Saving;
+                documents.exportDetachedEdit(edit.id, path, guard, [guard, edit](bool saved) {
+                    if(saved) {
+                        guard->m_detachedPrompt = DetachedPrompt::Idle;
+                        guard->requestDetachedEdit();
+                        guard->m_overlays->showMessageSuccess(tr("File saved"));
+                    } else {
+                        guard->m_detachedPrompt = DetachedPrompt::Asking;
+                        guard->askAboutDetachedEdit(edit, true);
+                    }
+                });
+            }
+        });
 }
 
 void EditController::onEditFailed() {
@@ -89,18 +162,19 @@ void EditController::requestSavePath() {
     if(!m_windowed || (m_crop && m_crop->isActive()))
         return;
     const QString path = m_state.currentFilePath;
-    if(!m_model->documents().hasEdit(path))
+    const auto img = m_nav.displayedImage(path);
+    if(!img || !m_model->documents().hasEdit(path) || m_model->cachedImage(path) != img)
         return;
     const QPointer<EditController> guard(this);
     const auto stamp = m_nav.presentationStamp();
-    const auto img = m_model->cachedImage(path);
     const QString suggested = FileOperations::nextFreeVariantPath(path);
     const QString destination = m_dialogs->getSaveFileName(suggested);
     if(!guard || !guard->m_nav.isPresentationCurrent(stamp) || Selection::path(guard->m_selection) != path)
         return;
     if(destination.isEmpty())
         return;
-    if(m_model->cachedImage(path) != img) {
+    if(m_nav.displayedImage(path) != img || m_model->cachedImage(path) != img ||
+       m_model->documents().editPending(path)) {
         m_overlays->showError(tr("The selected image changed while the save dialog was open. Try again."));
         return;
     }
@@ -117,10 +191,9 @@ void EditController::showResizeDialog() {
         m_nav.refuseEdit();
         return;
     }
-    // the image on screen is held; resizing one still decoding waits for it
-    auto img = m_model->cachedImage(Selection::path(m_selection));
+    auto img = m_nav.displayedImage(Selection::path(m_selection));
     if(img)
-        m_dialogs->showResizeDialog(img->size());
+        m_dialogs->showResizeDialog(img->isScaledResult() ? img->originalSize() : img->size());
 }
 
 void EditController::applyEdit(DocumentOperations::EditTransform transform) {
@@ -139,7 +212,7 @@ void EditController::applyEdit(DocumentOperations::EditTransform transform) {
     const auto stillCurrent = [guard, stamp] {
         return guard && guard->m_nav.isPresentationCurrent(stamp);
     };
-    const bool accepted = m_model->documents().editImage(path, std::move(transform));
+    const bool accepted = m_model->documents().editImage(path, std::move(transform), m_nav.displayedImage(path));
     if(!stillCurrent())
         return;
     if(!accepted) {
@@ -171,6 +244,18 @@ void EditController::resize(QSize size) {
 }
 
 void EditController::crop(QRect rect) {
+    if(const auto frame = m_nav.displayedImage(m_state.currentFilePath); frame && frame->isScaledResult()) {
+        // The overlay selects preview pixels. Map both exclusive edges so
+        // adjacent selections meet and the last pixel reaches the far edge.
+        const auto preview = frame->size();
+        const auto full = frame->originalSize();
+        const auto toFull = [preview, full](QPoint edge) {
+            return QPoint(qRound(double(edge.x()) * full.width() / preview.width()),
+                          qRound(double(edge.y()) * full.height() / preview.height()));
+        };
+        const QPoint one(1, 1);
+        rect = QRect(toFull(rect.topLeft()), toFull(rect.bottomRight() + one) - one);
+    }
     applyEdit([rect](const auto &pixels) {
         return ImageLib::cropped(pixels, rect);
     });
@@ -185,7 +270,9 @@ void EditController::finishSave(const QPointer<EditController> &self, Navigation
     if(!stillCurrent())
         return;
     if(result == DocumentOperations::SaveResult::SourceChanged) {
-        self->m_overlays->showError(tr("The original changed. Keep your edit by saving to a new PNG file."));
+        self->m_overlays->showError(self->m_model->documents().hasEdit(filePath)
+                                        ? tr("The original changed. Keep your edit by saving to a new PNG file.")
+                                        : tr("The original changed. The file was not overwritten."));
         return;
     }
     if(result != DocumentOperations::SaveResult::Saved) {
@@ -227,7 +314,8 @@ void EditController::saveFile(const QString &filePath, const QString &newPath) {
         [self = QPointer<EditController>(this), stamp, selection, filePath, newPath](auto result) mutable {
             if(self)
                 self->finishSave(self, stamp, selection, filePath, newPath, result);
-        });
+        },
+        m_nav.displayedImage(filePath));
 }
 void EditController::saveCurrentFile() {
     const auto path = Selection::path(m_selection);

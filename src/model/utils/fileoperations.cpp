@@ -366,7 +366,8 @@ bool FileOperations::saveWithBackup(const QImage &image, const QString &destPath
 }
 
 bool FileOperations::saveWithBackup(const QImage &image, const QString &destPath, int jpegQuality,
-                                    const QByteArray &metadataSource, const std::function<bool()> &canCommit) {
+                                    const QByteArray &metadataSource, const std::function<bool()> &canCommit,
+                                    QByteArray *committedBytes) {
     const QString ext = QFileInfo(destPath).suffix();
     int quality = 95;
     if(ext.compare("png", Qt::CaseInsensitive) == 0)
@@ -379,27 +380,29 @@ bool FileOperations::saveWithBackup(const QImage &image, const QString &destPath
 #else
     const bool prepareMetadata = false;
 #endif
-    // Pixel-only saves still encode directly into QSaveFile's temporary.
-    // Exiv2 needs random access, so only a metadata-bearing request stages
-    // its encoding in memory. Neither Exiv2 input is a filename.
+    // A caller binding queued work to this output needs the exact encoded
+    // bytes, including metadata. Ordinary pixel exports still write directly.
+    const bool stageEncoding = prepareMetadata || committedBytes;
     QByteArray encoded;
     QBuffer buffer(&encoded);
     QSaveFile out(destPath);
     if(!out.open(QIODevice::WriteOnly))
         return false;
-    if(prepareMetadata && !buffer.open(QIODevice::WriteOnly)) {
+    if(stageEncoding && !buffer.open(QIODevice::WriteOnly)) {
         out.cancelWriting();
         return false;
     }
-    QIODevice *output = prepareMetadata ? static_cast<QIODevice *>(&buffer) : &out;
+    QIODevice *output = stageEncoding ? static_cast<QIODevice *>(&buffer) : &out;
     if(!image.save(output, ext.toStdString().c_str(), quality)) {
         out.cancelWriting();
         return false;
     }
-    if(prepareMetadata) {
+    if(stageEncoding) {
         buffer.close();
-        if(auto prepared = carryMetadata(metadataSource, encoded, /*resetOrientation=*/true))
-            encoded = std::move(*prepared);
+        if(prepareMetadata) {
+            if(auto prepared = carryMetadata(metadataSource, encoded, /*resetOrientation=*/true))
+                encoded = std::move(*prepared);
+        }
         if(out.write(encoded) != encoded.size()) {
             out.cancelWriting();
             return false;
@@ -411,7 +414,11 @@ bool FileOperations::saveWithBackup(const QImage &image, const QString &destPath
         out.cancelWriting();
         return false;
     }
-    return out.commit();
+    if(!out.commit())
+        return false;
+    if(committedBytes)
+        *committedBytes = std::move(encoded);
+    return true;
 }
 
 // Copy EXIF, XMP and IPTC as whole blocks. All three, because they are

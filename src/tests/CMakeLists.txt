@@ -166,8 +166,6 @@ add_executable(engine_stack_tests
     workerpool_tests.cpp
     fileops_tests.cpp
     image_ops_tests.cpp
-    edit_draft_store_tests.cpp
-    edit_draft_persistence_tests.cpp
     png_output_tests.cpp
     infra_tests.cpp)
 # USE_EXIV2 arrives with qimgv_base's PUBLIC compile definitions: one answer

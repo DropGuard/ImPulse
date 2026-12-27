@@ -54,9 +54,8 @@ class OverlayHost : public IOverlayHost {
     void setRenameOverlayName(const QString &name);
     void saveCopySettings();
 
-  signals:
-
   private:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void setupCopyOverlay();
     void setupSaveOverlay();
     void updateSaveOverlay();

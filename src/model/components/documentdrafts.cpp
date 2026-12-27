@@ -4,23 +4,19 @@
 
 #include <utility>
 
-DocumentDrafts::DocumentDrafts(WorkerPool &pool, EntryRefLookup entryRefAt, QObject *parent)
-    : QObject(parent), m_entryRefAt(std::move(entryRefAt)), m_store(pool) {
-    connect(&m_store, &EditDraftStore::writeFailed, this, &DocumentDrafts::writeFailed);
+DocumentDrafts::DocumentDrafts(EntryRefLookup entryRefAt) : m_entryRefAt(std::move(entryRefAt)) {
 }
 
 QUuid DocumentDrafts::editAt(const QString &path) const {
     const auto current = m_entryRefAt(path);
+    // A directory request advances the epoch before the new listing lands.
+    // Its failure leaves the old row active. Only detachUnbound settles this
+    // transition when a replacement listing actually arrives.
     for(auto it = m_edits.cbegin(); it != m_edits.cend(); ++it) {
-        if(it->entryId != 0 && it->sourcePath == path && current.entryId == it->entryId)
+        if(it->sourcePath == path && current.entryId == it->entry.entryId)
             return it.key();
     }
     return {};
-}
-
-std::optional<DocumentDrafts::Draft> DocumentDrafts::find(const QUuid &id) const {
-    const auto it = m_edits.constFind(id);
-    return it != m_edits.cend() ? std::optional<Draft>(*it) : std::nullopt;
 }
 
 std::shared_ptr<ImageStatic> DocumentDrafts::editedImageAt(const QString &path) const {
@@ -63,10 +59,6 @@ void DocumentDrafts::noteChanged(const QString &path) {
     m_versions.remove(path);
 }
 
-QString DocumentDrafts::recoveryPath(const QUuid &id) const {
-    return m_store.pathOf(id);
-}
-
 void DocumentDrafts::LiveDraft::rememberCurrent() {
     // Share immutable pixels. The original is already held by ImageStatic;
     // only intermediate edits count against the history budget.
@@ -79,48 +71,39 @@ void DocumentDrafts::LiveDraft::rememberCurrent() {
     }
 }
 
-void DocumentDrafts::LiveDraft::detach() {
-    entryId = 0;
-    history.clear();
-    historyBytes = 0;
-}
-
 bool DocumentDrafts::land(const DocumentInput::EntryRef &expected, const QString &path,
-                          const std::shared_ptr<ImageStatic> &base, const QByteArray &digest,
-                          const std::shared_ptr<const QImage> &pixels, bool firstEdit) {
+                          const std::shared_ptr<ImageStatic> &base, const std::shared_ptr<const QImage> &pixels,
+                          bool firstEdit) {
     // the row must still be the one the keystroke was aimed at
     if(m_entryRefAt(path) != expected)
         return false;
     QUuid id = editAt(path);
     if(firstEdit) {
-        if(!id.isNull() || digest.isEmpty())
+        if(!id.isNull() || base->sourceDigest().isEmpty())
             return false;
         id = QUuid::createUuid();
         auto &draft = m_edits[id];
-        draft.entryId = expected.entryId;
+        draft.entry = expected;
         draft.sourcePath = path;
-        draft.sourceDigest = digest;
     } else {
-        if(id.isNull())
+        if(id.isNull() || m_edits[id].image != base)
             return false; // the draft it was computed from is gone
         m_edits[id].rememberCurrent();
     }
     m_edits[id].image = base->editedCopy(path, pixels);
     noteChanged(path);
-    m_store.write(id, path, pixels);
     return true;
 }
 
 DocumentDrafts::UndoResult DocumentDrafts::undo(const QUuid &id) {
     auto draft = m_edits.find(id);
-    Q_ASSERT(draft != m_edits.end() && draft->entryId != 0);
+    Q_ASSERT(draft != m_edits.end());
     if(draft->history.isEmpty())
         return draft->truncated ? UndoResult::HistoryLimit : UndoResult::Original;
     const auto pixels = draft->history.takeLast();
     draft->historyBytes -= pixels->sizeInBytes();
     draft->image = draft->image->editedCopy(draft->sourcePath, pixels);
     noteChanged(draft->sourcePath);
-    m_store.write(id, draft->sourcePath, pixels);
     return UndoResult::Restored;
 }
 
@@ -129,59 +112,80 @@ void DocumentDrafts::finish(const QUuid &id) {
     if(draft != m_edits.cend())
         noteChanged(draft->sourcePath);
     m_edits.remove(id);
-    m_store.remove(id);
 }
 
-bool DocumentDrafts::finishIfCurrent(const QUuid &id, const std::shared_ptr<const QImage> &exportedPixels) {
-    const auto current = m_edits.constFind(id);
-    if(current != m_edits.cend() && (current->entryId != 0 || current->image->getImage() != exportedPixels))
-        return false;
-    finish(id);
-    return true;
+void DocumentDrafts::finishSaved(const QUuid &id, const std::shared_ptr<const QImage> &pixels) {
+    const auto draft = m_edits.constFind(id);
+    if(draft != m_edits.cend() && draft->image->getImage() == pixels)
+        finish(id);
+    // The watcher may have removed the source while the save was in flight.
+    const auto detached = m_detached.constFind(id);
+    if(detached != m_detached.cend() && detached->pixels == pixels)
+        m_detached.remove(id);
 }
 
-QList<RecoverableEdit> DocumentDrafts::recoverableEdits() const {
-    auto edits = m_store.recoverable();
-    edits.removeIf([this](const auto &edit) {
-        return m_edits.contains(edit.id);
-    });
-    for(auto it = m_edits.cbegin(); it != m_edits.cend(); ++it) {
-        if(it->entryId == 0)
-            edits.append({it.key(), it->sourcePath});
-    }
+QList<DetachedEdit> DocumentDrafts::detachedEdits() const {
+    QList<DetachedEdit> edits;
+    for(auto it = m_detached.cbegin(); it != m_detached.cend(); ++it)
+        edits.append({it.key(), it->sourcePath});
     return edits;
 }
 
+bool DocumentDrafts::discardDetachedEdit(const QUuid &id) {
+    const auto edit = m_detached.constFind(id);
+    if(edit == m_detached.cend() || edit->exporting)
+        return false;
+    return m_detached.remove(id);
+}
+
+std::shared_ptr<const QImage> DocumentDrafts::beginExport(const QUuid &id) {
+    auto edit = m_detached.find(id);
+    if(edit == m_detached.end() || edit->exporting)
+        return {};
+    edit->exporting = true;
+    return edit->pixels;
+}
+
+void DocumentDrafts::finishExport(const QUuid &id, bool saved) {
+    auto edit = m_detached.find(id);
+    if(edit == m_detached.end())
+        return;
+    if(saved)
+        m_detached.erase(edit);
+    else
+        edit->exporting = false;
+}
+
+DocumentDrafts::LiveEdits::iterator DocumentDrafts::detach(LiveEdits::iterator draft) {
+    noteChanged(draft->sourcePath);
+    m_detached.insert(draft.key(), DetachedPixels{draft->sourcePath, draft->image->getImage()});
+    return m_edits.erase(draft);
+}
+
 bool DocumentDrafts::detachUnbound() {
-    bool detached = false;
-    for(auto it = m_edits.begin(); it != m_edits.end(); ++it) {
-        if(it->entryId != 0 && editAt(it->sourcePath) != it.key()) {
-            noteChanged(it->sourcePath);
-            it->detach();
-            detached = true;
-        }
+    const auto before = m_edits.size();
+    for(auto it = m_edits.begin(); it != m_edits.end();) {
+        if(m_entryRefAt(it->sourcePath) != it->entry)
+            it = detach(it);
+        else
+            ++it;
     }
-    return detached;
+    return m_edits.size() != before;
 }
 
 bool DocumentDrafts::applyDisplacement(quint64 entryId, const QString &newPath) {
-    bool detached = false;
     for(auto it = m_edits.begin(); it != m_edits.end(); ++it) {
-        if(it->entryId != entryId)
+        if(it->entry.entryId != entryId)
             continue;
         if(newPath.isEmpty()) {
-            noteChanged(it->sourcePath);
-            it->detach();
-            detached = true;
-        } else {
-            const auto oldPath = it->sourcePath;
-            noteChanged(oldPath);
-            noteChanged(newPath);
-            const auto pixels = it->image->getImage();
-            it->sourcePath = newPath;
-            it->image = it->image->editedCopy(newPath, pixels);
-            m_store.write(it.key(), newPath, pixels);
+            detach(it);
+            return true;
         }
+        noteChanged(it->sourcePath);
+        noteChanged(newPath);
+        it->sourcePath = newPath;
+        it->image = it->image->editedCopy(newPath, it->image->getImage());
+        break;
     }
-    return detached;
+    return false;
 }

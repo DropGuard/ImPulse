@@ -40,7 +40,7 @@ TEST(PngOutputTests, newFileSurvivesItsReceiptAndRefusesCollisions) {
     ASSERT_TRUE(directory.isValid());
     const QString path = directory.filePath("export.PNG");
     auto image = pixels();
-    image.setText(QStringLiteral("Description"), QStringLiteral("impulse-draft:/source.jpg"));
+    image.setText(QStringLiteral("Description"), QStringLiteral("Private source location"));
     image.setText(QStringLiteral("Author"), QStringLiteral("author"));
     auto artifact = PngOutput::newPng(image, path);
     ASSERT_TRUE(artifact);

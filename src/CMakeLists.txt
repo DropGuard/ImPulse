@@ -171,7 +171,6 @@ target_link_libraries(qimgv_animation_decode PRIVATE qimgv_base)
 # requirements. QObject job moc belongs to this archive alone.
 add_library(qimgv_image_backend STATIC
     image_backend/components/imageexportjob.cpp
-    image_backend/components/editdraftpersistence.cpp
     image_backend/components/workerpool/workerpool.cpp
     image_backend/utils/diagnostics.cpp
     image_backend/utils/pngencoding.cpp
@@ -310,7 +309,6 @@ set_source_files_properties(
     engine_adapters/utils/metaprobe.cpp
     engine_adapters/utils/pngtext.cpp
     engine_adapters/utils/resample.cpp
-    image_backend/components/editdraftpersistence.cpp
     image_backend/components/workerpool/workerpool.cpp
     image_backend/utils/diagnostics.cpp
     image_backend/utils/pngencoding.cpp

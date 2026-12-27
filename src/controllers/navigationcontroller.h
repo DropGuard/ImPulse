@@ -84,6 +84,12 @@ class NavigationController : public QObject {
         Slideshow
     };
     InteractionState interactionState() const;
+    // Projection and clock ticks query silently. Explicit commands recheck
+    // at execution time and explain a refusal through the overlay host.
+    bool canNavigate() const {
+        return navigationAvailability() == NavigationAvailability::Available;
+    }
+    bool allowNavigation() const;
     // a load for the file on screen was started and neither its frame nor
     // its failure has arrived yet. Part of Core::isSettled(): the loader can
     // be idle while the finished job's queued delivery is still in flight.
@@ -109,6 +115,10 @@ class NavigationController : public QObject {
     };
     PresentationStamp presentationStamp() const;
     bool isPresentationCurrent(const PresentationStamp &stamp) const;
+    // The host can show a frame before the listing arrives. Keep that
+    // frame independently of cache eviction and same-path reloads.
+    void setDisplayedImage(std::shared_ptr<Image> image);
+    std::shared_ptr<Image> displayedImage(const QString &path) const;
     // The host has validated its publication. Null denotes a failed frame.
     void onViewResult(const Image *image);
 
@@ -164,10 +174,15 @@ class NavigationController : public QObject {
     // again before the previous tick fires (its own tail re-arms; a named-open
     // landing re-arms), and two pending ticks would advance the show twice
     void armSlideshowTick();
-    bool navigationDenied();
     bool loadPathInternal(const QString &path);
 
   private:
+    enum class NavigationAvailability {
+        Available,
+        Saving,
+        UncommittedWork
+    };
+    NavigationAvailability navigationAvailability() const;
     using TracePtr = std::shared_ptr<NavigationTrace>;
     static TracePtr makeOpenTrace(qint64 startUs, bool isFile);
     enum class RelativeAction {
@@ -296,6 +311,8 @@ class NavigationController : public QObject {
     // arm waits for that file's imageReady (or loadFailed) instead of guessing
     bool m_armClockOnReady = false;
     bool m_framePending = false;
+    std::shared_ptr<Image> m_displayedImage;
+    quint64 m_displayedEntryId = 0;
     quint64 m_presentationRevision = 0;
     TracePtr m_delivery;
     OpenIntent m_openIntent;

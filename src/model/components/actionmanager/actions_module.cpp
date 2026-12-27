@@ -8,6 +8,7 @@ export module impulse.actions;
 export {
     // The QObject declarations and module consumers use the same enum types.
     using ::ActionRequirement;
+    using ::NavigationRequirement;
     using ::Scope;
 
     // Categories organize Controls. The preferred scope places new bindings,
@@ -24,6 +25,7 @@ export {
         } policy = Policy::User;
         bool subjectChanging = false; // a walk here swaps the file under a surface
         ActionRequirement requirement = ActionRequirement::Unrestricted;
+        NavigationRequirement navigation = NavigationRequirement::None;
 
         // Grid commands act on the folder selection, even when a document is open.
         constexpr bool bindableIn(Scope scope) const {

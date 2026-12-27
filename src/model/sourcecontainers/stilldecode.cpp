@@ -71,7 +71,7 @@ std::shared_ptr<Image> decodeGeneric(DocumentInfo info, const QByteArray &bytes,
     if(img->format() == QImage::Format_Mono)
         img = std::make_unique<QImage>(img->convertToFormat(QImage::Format_RGB32));
     const auto path = timer.isValid() ? info.fileInfo.absoluteFilePath() : QString();
-    auto image = ImageStatic::create(std::move(info), std::move(img), originalSize, scaled);
+    auto image = ImageStatic::create(std::move(info), bytes, std::move(img), originalSize, scaled);
     if(timer.isValid())
         qCDebug(lcStaticPerf) << "path" << path << "reader_ms" << double(decodedNs) / 1e6 << "postprocess_ms"
                               << double(timer.nsecsElapsed() - decodedNs) / 1e6;
@@ -112,5 +112,5 @@ std::shared_ptr<Image> decodeStill(DocumentInfo info, const QByteArray &bytes, b
         return decodeGeneric(std::move(info), bytes, scaled ? policy.scaledDecodeSize : QSize());
     QSize originalSize;
     auto pixels = decodeIcon(bytes, originalSize);
-    return ImageStatic::create(std::move(info), std::move(pixels), originalSize, false);
+    return ImageStatic::create(std::move(info), bytes, std::move(pixels), originalSize, false);
 }

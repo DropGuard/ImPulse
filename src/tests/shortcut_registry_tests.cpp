@@ -2,6 +2,7 @@
 #include <span>
 #include "gtest_qt.h"
 #include <iterator>
+#include <memory>
 #include <QSignalSpy>
 
 #include "core_test_helpers.h"
@@ -24,8 +25,7 @@ class TestShortcutRegistry : public ::testing::Test {
 // and the disagreement is silent: a trigger into an action nobody
 // connected just does nothing, so the only symptom a user gets is "this
 // button does nothing". Walk every registered name and require the
-// QAction to exist, carry its own name, and be a stateless token (the
-// checkable/enabled face is contractually unused — see actionmanager.h).
+// QAction to exist, carry its own name, and remain non-checkable.
 // Structural assertions only: triggering each name here is safe while
 // this suite connects no Core, but the day one is, the sweep would fire
 // real handlers (exit closes the process) — the behavioral leg lives in
@@ -45,7 +45,7 @@ TEST_F(TestShortcutRegistry, everyRegisteredActionIsATriggerableQAction) {
         else if(a->objectName() != name)
             broken << name + QStringLiteral(": objectName is ") + a->objectName();
         else if(a->isCheckable())
-            broken << name + QStringLiteral(": registry actions are stateless tokens, not checkable");
+            broken << name + QStringLiteral(": registry actions cannot be checkable");
     }
     EXPECT_TRUE(broken.isEmpty()) << qPrintable(
         QStringLiteral("registry inconsistency (") + QString::number(names.size()) +
@@ -80,6 +80,99 @@ TEST_F(TestShortcutRegistry, invokeActionReportsAndReachesForEveryKindOfName) {
     EXPECT_EQ(runScript.count(), 1);
     EXPECT_EQ(runScript.at(0).at(0).toString(), QStringLiteral("qtest-ping"));
     scriptManager->removeScript(QStringLiteral("qtest-ping"));
+}
+
+// A live receiver can see a newer state than the last projection. Check the
+// business receiver because a raw trigger still emits QAction::triggered.
+TEST_F(TestShortcutRegistry, navigationRechecksDispatchAndKeepsTheSlideshowStopAvailable) {
+    bool allowed = true;
+    bool running = true;
+    int delivered = 0;
+    int reads = 0;
+    QObject receiver;
+    actionManager->connectAction("nextImage", &receiver, [&] {
+        ++delivered;
+    });
+    QObject context;
+    actionManager->setNavigationGuard(
+        &context,
+        [&] {
+            ++reads;
+            return allowed;
+        },
+        [&] {
+            return running;
+        });
+    auto *next = actionManager->action("nextImage");
+    allowed = false; // no notification yet
+    ASSERT_TRUE(next->isEnabled());
+    next->trigger();
+    EXPECT_FALSE(actionManager->invokeAction("nextImage"));
+    EXPECT_EQ(delivered, 0);
+
+    QSignalSpy changed(actionManager, &ActionManager::navigationAvailabilityChanged);
+    reads = 0;
+    actionManager->refreshNavigationAvailability();
+    EXPECT_EQ(reads, 1);
+    actionManager->refreshNavigationAvailability();
+    EXPECT_EQ(changed.count(), 1);
+    for(const char *name : {"nextImage", "prevImage", "nextDirectory", "prevDirectory", "jumpToFirst", "jumpToLast",
+                            "toggleFolderView", "open", "pasteFile", "goUp", "gridOpen"}) {
+        SCOPED_TRACE(name);
+        EXPECT_FALSE(actionManager->action(QString::fromLatin1(name))->isEnabled());
+    }
+    actionManager->insertShortcut(Scope::Document, "F8", "toggleSlideshow");
+    const QKeyEvent toggle(QEvent::ShortcutOverride, Qt::Key_F8, Qt::NoModifier);
+    EXPECT_FALSE(actionManager->panelOwnsKey(&toggle));
+    EXPECT_TRUE(actionManager->invokeActionForShortcut("F8"));
+    EXPECT_TRUE(actionManager->invokeAction("scrollLeft"));
+    running = false;
+    actionManager->refreshNavigationAvailability();
+    EXPECT_TRUE(actionManager->panelOwnsKey(&toggle));
+    EXPECT_FALSE(actionManager->action("toggleSlideshow")->isEnabled());
+
+    allowed = true;
+    actionManager->setDocumentActive(false);
+    EXPECT_FALSE(next->isEnabled());
+    EXPECT_TRUE(actionManager->action("gridOpen")->isEnabled());
+    EXPECT_TRUE(actionManager->action("open")->isEnabled());
+    actionManager->setDocumentActive(true);
+    EXPECT_TRUE(actionManager->invokeAction("nextImage"));
+    EXPECT_EQ(delivered, 1);
+}
+
+// QAction emits synchronously in the middle of a refresh. An outer pass
+// must not overwrite the state installed by a replacement guard.
+TEST_F(TestShortcutRegistry, navigationRefreshFollowsOnlyTheLiveOwnerAcrossReentry) {
+    int replacementReads = 0;
+    auto replacement = std::make_unique<QObject>();
+    auto *next = actionManager->action("nextImage");
+    {
+        QObject first;
+        QObject::connect(next, &QAction::changed, &first, [&] {
+            if(!next->isEnabled()) {
+                actionManager->setNavigationGuard(replacement.get(),
+                                                  [&] {
+                                                      ++replacementReads;
+                                                      return true;
+                                                  },
+                                                  {});
+            }
+        });
+        actionManager->setNavigationGuard(&first,
+                                          [] {
+                                              return false;
+                                          },
+                                          {});
+        EXPECT_TRUE(next->isEnabled());
+        EXPECT_TRUE(actionManager->action("prevImage")->isEnabled());
+    }
+    EXPECT_TRUE(actionManager->invokeAction("nextImage"));
+    const int before = replacementReads;
+    replacement.reset();
+    EXPECT_FALSE(next->isEnabled());
+    EXPECT_FALSE(actionManager->invokeAction("nextImage"));
+    EXPECT_EQ(replacementReads, before);
 }
 
 // A raw QAction trigger (menus and Qt's native shortcut map) and a named

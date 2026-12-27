@@ -9,7 +9,8 @@ namespace ActionTable {
 
 constexpr ActionDesc MAKE(const char *name, const char *display, const char *category, Scope home,
                           ActionDesc::Policy policy, bool subjectChanging,
-                          ActionRequirement requirement = ActionRequirement::Unrestricted) {
+                          ActionRequirement requirement = ActionRequirement::Unrestricted,
+                          NavigationRequirement navigation = NavigationRequirement::None) {
     ActionDesc d;
     d.name = name;
     d.display = display;
@@ -18,6 +19,7 @@ constexpr ActionDesc MAKE(const char *name, const char *display, const char *cat
     d.policy = policy;
     d.subjectChanging = subjectChanging;
     d.requirement = requirement;
+    d.navigation = navigation;
     return d;
 }
 
@@ -25,9 +27,9 @@ constexpr ActionDesc MAKE(const char *name, const char *display, const char *cat
 
 constexpr ActionDesc kActions[] = {
     MAKE("nextImage", "Next image", "Navigation", Scope::Document, ActionDesc::Policy::User, true,
-         ActionRequirement::ImageView),
+         ActionRequirement::ImageView, NavigationRequirement::ChangeSubject),
     MAKE("prevImage", "Previous image", "Navigation", Scope::Document, ActionDesc::Policy::User, true,
-         ActionRequirement::ImageView),
+         ActionRequirement::ImageView, NavigationRequirement::ChangeSubject),
     MAKE("toggleFullscreen", "Toggle fullscreen", "View", Scope::Global, ActionDesc::Policy::User, false),
     MAKE("fitWindow", "Fit window", "View", Scope::Document, ActionDesc::Policy::User, false,
          ActionRequirement::ImageView),
@@ -58,7 +60,8 @@ constexpr ActionDesc kActions[] = {
          ActionRequirement::ImageView),
     MAKE("zoomOutCursor", "Zoom out at cursor", "View", Scope::Document, ActionDesc::Policy::User, false,
          ActionRequirement::ImageView),
-    MAKE("open", "Open file", "File", Scope::Global, ActionDesc::Policy::User, false),
+    MAKE("open", "Open file", "File", Scope::Global, ActionDesc::Policy::User, false, ActionRequirement::Unrestricted,
+         NavigationRequirement::ChangeSubject),
     MAKE("setWallpaper", "Set as wallpaper", "File", Scope::Document, ActionDesc::Policy::User, false),
     MAKE("crop", "Crop", "Edit", Scope::Document, ActionDesc::Policy::User, false, ActionRequirement::DocumentEdit),
     MAKE("removeFile", "Delete permanently", "File", Scope::Global, ActionDesc::Policy::System, true),
@@ -66,8 +69,10 @@ constexpr ActionDesc kActions[] = {
          ActionRequirement::ImageView),
     MAKE("moveFile", "Move to folder", "File", Scope::Document, ActionDesc::Policy::User, false,
          ActionRequirement::ImageView),
-    MAKE("jumpToFirst", "First image", "Navigation", Scope::Document, ActionDesc::Policy::User, true),
-    MAKE("jumpToLast", "Last image", "Navigation", Scope::Document, ActionDesc::Policy::User, true),
+    MAKE("jumpToFirst", "First image", "Navigation", Scope::Document, ActionDesc::Policy::User, true,
+         ActionRequirement::Unrestricted, NavigationRequirement::ChangeSubject),
+    MAKE("jumpToLast", "Last image", "Navigation", Scope::Document, ActionDesc::Policy::User, true,
+         ActionRequirement::Unrestricted, NavigationRequirement::ChangeSubject),
     MAKE("openSettings", "Preferences", "Window", Scope::Global, ActionDesc::Policy::User, false),
     MAKE("closeFullScreenOrExit", "Close fullscreen / quit", "Window", Scope::Global, ActionDesc::Policy::Reserved,
          true),
@@ -80,7 +85,8 @@ constexpr ActionDesc kActions[] = {
          ActionRequirement::ImageView),
     MAKE("frameStepBack", "Previous frame", "Playback", Scope::Document, ActionDesc::Policy::User, false,
          ActionRequirement::ImageView),
-    MAKE("toggleFolderView", "Switch image / folder view", "View", Scope::Document, ActionDesc::Policy::User, true),
+    MAKE("toggleFolderView", "Switch image / folder view", "View", Scope::Document, ActionDesc::Policy::User, true,
+         ActionRequirement::Unrestricted, NavigationRequirement::ChangeSubject),
     MAKE("moveToTrash", "Move to trash", "File", Scope::Global, ActionDesc::Policy::System, true),
     MAKE("reloadImage", "Reload image", "File", Scope::Document, ActionDesc::Policy::User, false),
     MAKE("copyFileClipboard", "Copy file to clipboard", "File", Scope::Global, ActionDesc::Policy::User, false),
@@ -100,15 +106,17 @@ constexpr ActionDesc kActions[] = {
          ActionRequirement::ImageView),
     MAKE("toggleMute", "Mute", "Playback", Scope::Document, ActionDesc::Policy::User, false,
          ActionRequirement::ImageView),
-    MAKE("toggleSlideshow", "Slideshow", "Navigation", Scope::Document, ActionDesc::Policy::User, true),
+    MAKE("toggleSlideshow", "Slideshow", "Navigation", Scope::Document, ActionDesc::Policy::User, true,
+         ActionRequirement::Unrestricted, NavigationRequirement::StartSlideshow),
     MAKE("showInDirectory", "Show in file manager", "File", Scope::Global, ActionDesc::Policy::User, false),
     MAKE("quickCopy", "Quick copy", "File", Scope::Document, ActionDesc::Policy::User, false),
-    MAKE("goUp", "Parent folder", "Navigation", Scope::Grid, ActionDesc::Policy::User, true),
+    MAKE("goUp", "Parent folder", "Navigation", Scope::Grid, ActionDesc::Policy::User, true,
+         ActionRequirement::Unrestricted, NavigationRequirement::ChangeSubject),
     MAKE("undoEdit", "Undo", "Edit", Scope::Document, ActionDesc::Policy::User, false, ActionRequirement::DocumentEdit),
     MAKE("nextDirectory", "Next folder", "Navigation", Scope::Document, ActionDesc::Policy::User, true,
-         ActionRequirement::ImageView),
+         ActionRequirement::ImageView, NavigationRequirement::ChangeSubject),
     MAKE("prevDirectory", "Previous folder", "Navigation", Scope::Document, ActionDesc::Policy::User, true,
-         ActionRequirement::ImageView),
+         ActionRequirement::ImageView, NavigationRequirement::ChangeSubject),
     MAKE("seekVideoForward", "Seek forward", "Playback", Scope::Document, ActionDesc::Policy::User, false,
          ActionRequirement::ImageView),
     MAKE("seekVideoBackward", "Seek back", "Playback", Scope::Document, ActionDesc::Policy::User, false,
@@ -119,7 +127,8 @@ constexpr ActionDesc kActions[] = {
          ActionRequirement::ImageView),
     MAKE("print", "Print", "Edit", Scope::Document, ActionDesc::Policy::User, false),
     MAKE("toggleFullscreenInfoBar", "Fullscreen info bar", "Window", Scope::Global, ActionDesc::Policy::User, false),
-    MAKE("pasteFile", "Paste image", "File", Scope::Document, ActionDesc::Policy::User, false),
+    MAKE("pasteFile", "Paste image", "File", Scope::Document, ActionDesc::Policy::User, false,
+         ActionRequirement::Unrestricted, NavigationRequirement::ChangeSubject),
     MAKE("pasteFilesHere", "Paste files here", "File", Scope::Grid, ActionDesc::Policy::User, false),
     MAKE("gridSelectNext", "Select next", "Grid", Scope::Grid, ActionDesc::Policy::Reserved, false),
     MAKE("gridSelectPrev", "Select previous", "Grid", Scope::Grid, ActionDesc::Policy::Reserved, false),
@@ -130,7 +139,8 @@ constexpr ActionDesc kActions[] = {
     MAKE("gridSelectFirst", "Select first", "Grid", Scope::Grid, ActionDesc::Policy::Reserved, false),
     MAKE("gridSelectLast", "Select last", "Grid", Scope::Grid, ActionDesc::Policy::Reserved, false),
     MAKE("gridSelectAll", "Select all", "Grid", Scope::Grid, ActionDesc::Policy::User, false),
-    MAKE("gridOpen", "Open selected", "Grid", Scope::Grid, ActionDesc::Policy::Reserved, false),
+    MAKE("gridOpen", "Open selected", "Grid", Scope::Grid, ActionDesc::Policy::Reserved, false,
+         ActionRequirement::Unrestricted, NavigationRequirement::ChangeSubject),
 };
 
 // ---- the default bindings ---------------------------------------------------

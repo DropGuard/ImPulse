@@ -1,6 +1,5 @@
 #pragma once
 
-#include <QByteArray>
 #include <QHash>
 #include <QObject>
 #include <QSet>
@@ -25,7 +24,7 @@ struct ListingFileChanges;
 
 // Owns per-file document-operation ordering and save completion. The host
 // supplies current listing/cache observations and services image refreshes;
-// draft persistence, pixel reads and explicit exports remain internal helpers.
+// in-memory edits, pixel reads and explicit exports remain internal helpers.
 class DocumentOperations : public QObject {
     Q_OBJECT
   public:
@@ -52,15 +51,21 @@ class DocumentOperations : public QObject {
     bool hasEdit(const QString &path) const;
     void undoEdit(const QString &path);
     void discardEdit(const QString &path);
-    QList<RecoverableEdit> recoverableEdits() const;
+    QList<DetachedEdit> detachedEdits() const;
+    // Only an idle detached edit can be discarded. Accepted exports finish
+    // even when their receiver goes away and consume the edit on success.
+    bool discardDetachedEdit(const QUuid &id);
     bool pixelsBusy() const;
     bool exportBusy() const;
     using ExportCompletion = DocumentExportQueue::Completion;
     void exportTemporaryPng(std::shared_ptr<const QImage> pixels, const QString &directory, int quality,
                             QObject *receiver, ExportCompletion completion);
-    void exportRecoveredEdit(const QUuid &id, const QString &destPath, QObject *receiver,
-                             std::function<void(bool)> completion);
+    void exportDetachedEdit(const QUuid &id, const QString &destPath, QObject *receiver,
+                            std::function<void(bool)> completion);
 
+    // UI requests name the displayed frame, even after eviction. Callers
+    // without a view may edit a listed file before it has ever been loaded.
+    bool editImage(const QString &filePath, EditTransform transform, std::shared_ptr<Image> displayed);
     bool editImage(const QString &filePath, EditTransform transform);
     void afterEdits(const QString &filePath, std::function<void()> command);
     bool editPending(const QString &filePath) const;
@@ -68,16 +73,20 @@ class DocumentOperations : public QObject {
     bool savePending(const QString &filePath) const;
     bool saveBusy() const;
     void saveFile(const QString &filePath, const QString &destPath, SaveCompletion completion);
+    void saveFile(const QString &filePath, const QString &destPath, SaveCompletion completion,
+                  std::shared_ptr<Image> displayed);
     // False rejects the request synchronously. Accepted requests deliver once
     // through the GUI queue while both the receiver and this owner live.
     bool requestFullPixels(const QString &path, QObject *receiver, PixelCompletion completion);
 
   signals:
+    // Pending edits matter before any image exists, and a failed edit can
+    // drain its queue without ever producing imageUpdated.
+    void editPendingChanged(const QString &filePath);
     void imageUpdated(const QString &filePath);
     void undoLimitReached(const QString &path);
     void editFailed(const QString &filePath);
     void saveStateChanged();
-    void draftWriteFailed();
     void draftDetached();
 
   private:
@@ -94,6 +103,7 @@ class DocumentOperations : public QObject {
 
     struct EditKeystroke {
         EditTransform transform;
+        std::shared_ptr<ImageStatic> original;
     };
     struct UndoStep {};
     struct Continuation {
@@ -102,6 +112,7 @@ class DocumentOperations : public QObject {
     struct SaveStep {
         QString destination;
         SaveCompletion completion;
+        std::shared_ptr<Image> original;
     };
     struct FullPixelsStep {
         TaskTicket ticket;
@@ -112,7 +123,7 @@ class DocumentOperations : public QObject {
     };
     struct EditFlight {
         TaskTicket ticket;
-        DocumentInput::InputVersion input;
+        EntryRef entry;
         bool firstEdit = false;
     };
     struct SaveWriting {
@@ -139,7 +150,15 @@ class DocumentOperations : public QObject {
         bool hasActiveStep() const {
             return !std::holds_alternative<std::monostate>(active);
         }
+        bool pending() const {
+            return hasActiveStep() || !queued.empty() || !reentrant.empty();
+        }
         SourceBinding source;
+        // A committed overwrite supersedes earlier frames in this FIFO.
+        // An empty pointer inside the optional means the refreshed file
+        // no longer matched that output and must not supply pixels.
+        std::optional<std::shared_ptr<ImageStatic>> savedOriginal;
+        bool editFailed = false;
         std::deque<OperationStep> queued;
         std::deque<OperationStep> reentrant;
         std::variant<std::monostate, EditFlight, SaveFlight> active;
@@ -149,18 +168,18 @@ class DocumentOperations : public QObject {
     };
 
     void observeListingChanges(const std::function<bool(const QString &)> &affected);
+    bool enqueueEdit(const QString &path, EditTransform transform, std::shared_ptr<Image> original);
     void enqueue(const QString &path, OperationStep step);
-    void dispatch(const QString &path);
+    void dispatch(const QString &path, bool wasPending);
     void retirePipeline(const QString &path, const std::shared_ptr<Pipeline> &pipeline);
-    std::optional<DocumentInput::InputVersion> boundInput(const QString &path, SourceBinding &source,
-                                                          EntryRef requested) const;
+    std::optional<DocumentInput::InputVersion> saveInput(const QString &path, SourceBinding &source,
+                                                         EntryRef requested) const;
     void rejectEdit(const QString &path, Pipeline &pipeline);
     void applyUndo(const QString &path, EntryRef requested);
     bool startEdit(const QString &path, EditKeystroke edit, Pipeline &pipeline, EntryRef requested);
-    void startSave(const QString &path, const QString &destination, SaveCompletion completion, Pipeline &pipeline,
-                   EntryRef requested);
+    void startSave(const QString &path, SaveStep save, Pipeline &pipeline, EntryRef requested);
     void onEditFinished(quint64 ticket, const QString &path, const std::shared_ptr<ImageStatic> &base,
-                        const QByteArray &digest, const std::shared_ptr<const QImage> &pixels);
+                        const std::shared_ptr<const QImage> &pixels);
     void onSaveFinished(quint64 ticket, const QString &path, SaveResult result, SaveJob::Receipt receipt);
     void finishSaveRefresh(quint64 ticket, const QString &path, const QString &changed);
     void completeSave(quint64 ticket, const QString &path);

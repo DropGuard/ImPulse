@@ -15,9 +15,17 @@ import impulse.input;
 ActionManager *actionManager = nullptr;
 
 ActionManager::ActionManager(QObject *parent)
-    : QObject(parent), m_projection(std::make_unique<ShortcutProjection>(this, [this](const QString &action) {
-          invokeAction(action);
-      })) {
+    : QObject(parent), m_navigationContext(this), m_canNavigate([] {
+          return true;
+      }),
+      m_projection(std::make_unique<ShortcutProjection>(
+          this,
+          [this](const QString &name) {
+              invokeAction(name);
+          },
+          [this](const QString &name) {
+              return shortcutEnabled(name);
+          })) {
     connect(qApp, &QApplication::focusChanged, this, &ActionManager::refreshGlobalShortcuts);
 }
 //------------------------------------------------------------------------------
@@ -33,19 +41,21 @@ ActionManager *ActionManager::getInstance() {
     return actionManager;
 }
 //------------------------------------------------------------------------------
-// The registry, from the table: one stateless QAction per row, in the table's
+// The registry, from the table: one QAction per row, in the table's
 // order (which is the order the old hand-written list kept). A row without a
 // connectAction in core.cpp is an action the keymap can bind and invoke that
 // does nothing — exactly the silence R12 reads the table against the connects.
 void ActionManager::initActions() {
     for(const ActionDesc &row : ActionTable::actions())
-        addAction(QString::fromLatin1(row.name), row.requirement);
+        addAction(QString::fromLatin1(row.name), row.requirement, row.navigation);
 }
 
-QAction *ActionManager::addAction(const QString &name, ActionRequirement requirement) {
+void ActionManager::addAction(const QString &name, ActionRequirement requirement, NavigationRequirement navigation) {
     if(m_actions.contains(name))
         qFatal("addAction: '%s' is already registered", qPrintable(name));
-    auto *a = new RegisteredAction(requirement, this);
+    auto *a = new RegisteredAction(requirement, navigation, this);
+    if(navigation != NavigationRequirement::None)
+        m_navigationActions.append(a);
     a->setObjectName(name);
     // every projected shortcut is application-wide: the actions live on
     // ActionManager, not in any window's subtree, so a WindowShortcut context
@@ -56,7 +66,6 @@ QAction *ActionManager::addAction(const QString &name, ActionRequirement require
         if(allowAction(a))
             emit a->invoked(checked);
     });
-    return a;
 }
 
 void ActionManager::setDocumentEditGuard(QObject *context, std::function<bool()> allowed) {
@@ -64,7 +73,67 @@ void ActionManager::setDocumentEditGuard(QObject *context, std::function<bool()>
     m_documentEditAllowed = std::move(allowed);
 }
 
+void ActionManager::setNavigationGuard(QObject *context, std::function<bool()> canNavigate,
+                                       std::function<bool()> slideshowActive) {
+    disconnect(m_navigationDestroyed);
+    m_navigationContext = context;
+    m_canNavigate = std::move(canNavigate);
+    m_slideshowActive = std::move(slideshowActive);
+    if(context)
+        m_navigationDestroyed =
+            connect(context, &QObject::destroyed, this, &ActionManager::refreshNavigationAvailability);
+    refreshNavigationAvailability();
+}
+
+ActionManager::NavigationAvailability ActionManager::navigationAvailability() const {
+    // Both predicates borrow the same owner. Once installed, an expired
+    // guard cannot fall back to the standalone registry's initial permission.
+    const bool allowed = m_navigationContext && m_canNavigate && m_canNavigate();
+    return {allowed, m_documentActive, !allowed && slideshowActive()};
+}
+
+bool ActionManager::slideshowActive() const {
+    return m_navigationContext && m_slideshowActive && m_slideshowActive();
+}
+
+bool ActionManager::NavigationAvailability::allows(const RegisteredAction *action) const {
+    if(action->m_requirement == ActionRequirement::ImageView && !documentActive)
+        return false;
+    return canNavigate || (action->m_navigation == NavigationRequirement::StartSlideshow && canStopSlideshow);
+}
+
+void ActionManager::refreshNavigationAvailability() {
+    // QAction::changed can synchronously replace the owner or change the
+    // document. Discard the old snapshot before publishing to the surfaces.
+    if(m_refreshingNavigation) {
+        m_navigationRefreshRequested = true;
+        return;
+    }
+    m_refreshingNavigation = true;
+    bool changed = false;
+    do {
+        m_navigationRefreshRequested = false;
+        const auto availability = navigationAvailability();
+        for(auto *a : std::as_const(m_navigationActions)) {
+            const bool enabled = availability.allows(a);
+            if(a->isEnabled() == enabled)
+                continue;
+            a->setEnabled(enabled);
+            changed = true;
+            if(m_navigationRefreshRequested)
+                break;
+        }
+    } while(m_navigationRefreshRequested);
+    m_refreshingNavigation = false;
+    if(changed) {
+        m_projection->applyAvailability(m_inspectMode);
+        emit navigationAvailabilityChanged();
+    }
+}
+
 bool ActionManager::allowAction(const RegisteredAction *a) {
+    if(a->m_navigation != NavigationRequirement::None && !navigationAvailability().allows(a))
+        return false;
     if(a->m_requirement != ActionRequirement::DocumentEdit)
         return true;
     if(m_documentEditContext && m_documentEditAllowed && m_documentEditAllowed())
@@ -183,12 +252,14 @@ void ActionManager::applyKeymap(Keymap bindings) {
         return;
     m_keymap = std::move(bindings);
     applyKeyboardProjection();
+    emit keymapChanged();
 }
 
 void ActionManager::applyKeyboardProjection() {
     m_projection->rebuildGrid(m_gridSurface, ActionTable::local(m_keymap, Scope::Grid));
     m_projection->rebuildDocument(m_documentSurface, ActionTable::local(m_keymap, Scope::Document),
-                                  m_keymap[Scope::Inspect], m_inspectMode);
+                                  m_keymap[Scope::Inspect]);
+    m_projection->applyAvailability(m_inspectMode);
     refreshGlobalShortcuts();
 }
 
@@ -264,13 +335,14 @@ void ActionManager::setDocumentActive(bool active) {
         return;
     m_documentActive = active;
     refreshGlobalShortcuts();
+    refreshNavigationAvailability();
 }
 //------------------------------------------------------------------------------
 void ActionManager::setInspectMode(bool inspect) {
     if(m_inspectMode == inspect)
         return;
     m_inspectMode = inspect;
-    m_projection->applyInspect(m_inspectMode);
+    m_projection->applyAvailability(m_inspectMode);
     refreshGlobalShortcuts();
 }
 //------------------------------------------------------------------------------
@@ -310,6 +382,19 @@ QMap<QString, QString> ActionManager::documentShortcutView() const {
     return ActionTable::effective(m_keymap, m_inspectMode ? Scope::Inspect : Scope::Document);
 }
 
+bool ActionManager::shortcutEnabled(const QString &name) const {
+    const auto *a = action(name);
+    return a ? a->isEnabled() : name.startsWith(QLatin1String("s:"));
+}
+
+QMap<QString, QString> ActionManager::availableDocumentShortcuts() const {
+    auto bindings = documentShortcutView();
+    bindings.removeIf([this](auto it) {
+        return !shortcutEnabled(it.value());
+    });
+    return bindings;
+}
+
 QString ActionManager::actionForKeySequence(const QKeySequence &sequence) const {
     return actionForToken(sequence.toString(QKeySequence::PortableText));
 }
@@ -324,8 +409,14 @@ QString ActionManager::actionForToken(const QString &token) const {
 }
 
 bool ActionManager::panelOwnsKey(const QKeyEvent *event) const {
-    return dialogKey(event) != DialogKey::Other ||
-           isSubjectChangingAction(actionForKeySequence(QKeySequence(event->keyCombination())));
+    if(dialogKey(event) != DialogKey::Other)
+        return true;
+    const auto name = actionForKeySequence(QKeySequence(event->keyCombination()));
+    const auto *a = m_actions.value(name);
+    // Stopping playback leaves the panel's subject in place.
+    if(a && a->m_navigation == NavigationRequirement::StartSlideshow && slideshowActive())
+        return false;
+    return isSubjectChangingAction(name);
 }
 
 const QString ActionManager::shortcutForAction(const QString &action) {
@@ -336,7 +427,7 @@ bool ActionManager::invokeAction(const QString &actionName) {
     ActionType type = validateAction(actionName);
     if(type == ActionType::ACTION_NORMAL) {
         auto *a = m_actions.value(actionName);
-        if(!allowAction(a))
+        if(!a->isEnabled() || !allowAction(a))
             return false;
         // Keep QAction observers and native keyboard delivery on the same
         // trigger path. The relay rechecks the same pure predicate.

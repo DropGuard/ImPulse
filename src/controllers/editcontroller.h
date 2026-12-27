@@ -40,6 +40,7 @@ class EditController : public QObject {
     // the listing materializes on first load — the model arrives then
     void attachModel(DirectoryModel *model);
     void setOverlayHost(IOverlayHost *overlays);
+    bool allowClose();
 
   public slots:
     // what a keystroke, an overlay, the crop surface or the resize dialog ends
@@ -67,6 +68,16 @@ class EditController : public QObject {
                     QString selection, const QString &filePath, const QString &newPath,
                     DocumentOperations::SaveResult result);
     void applyEdit(DocumentOperations::EditTransform transform);
+    void requestDetachedEdit();
+    void offerDetachedEdit();
+    void askAboutDetachedEdit(const DetachedEdit &edit, bool retry);
+    enum class DetachedPrompt {
+        Idle,
+        Pending,
+        Asking,
+        Saving
+    };
+    DetachedPrompt m_detachedPrompt = DetachedPrompt::Idle;
 
     const State &m_state;
     const SelectionContext &m_selection;

@@ -2,6 +2,7 @@
 #include "utils/fileopresult.h"
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
+#include "components/savejob.h"
 #include "sourcecontainers/imagestatic.h"
 #include <QBuffer>
 #include <QImageWriter>
@@ -25,6 +26,20 @@ import impulse.images;
 class TestImageOps : public ::testing::Test, protected EngineStackFixture {
   protected:
     TestImageOps() : EngineStackFixture("image-ops") {
+    }
+    static SaveJob::Result saveStaticImage(ImageStatic &image, const QString &destination, int quality) {
+        SaveJob::Request request;
+        request.sourcePath = image.filePath();
+        request.destination = destination;
+        request.pixels = image.getImage();
+        request.sourceDigest = image.sourceDigest();
+        request.jpegQuality = quality;
+        request.edited = image.isEdited();
+        request.replacingSource = QFileInfo(request.sourcePath) == QFileInfo(destination);
+        SaveJob job(std::move(request));
+        auto result = job.result();
+        job.run();
+        return result.get().result;
     }
     EngineBridge m_bridge;
     // these tests ARE decoder tests: they decode on the test thread on purpose,
@@ -198,16 +213,14 @@ TEST_F(TestImageOps, capturedStaticImageKeepsItsPixelsAndIdentityAfterPathRemova
         EXPECT_EQ((*image)->originalSize(), original.size());
         ASSERT_NE((*image)->getImage(), nullptr);
         EXPECT_EQ(*(*image)->getImage(), original);
+        const auto still = std::dynamic_pointer_cast<ImageStatic>(*image);
+        ASSERT_TRUE(still);
+        EXPECT_EQ(still->sourceDigest(), DocumentInput::digestOf(retained));
         EXPECT_TRUE(retained.isDetached()) << "the live image retained its compressed source";
     }
 }
 
-// The single save-with-rollback implementation ImageStatic and the
-// clipboard import now share. Both cases matter: a successful overwrite
-// must not leave its backup lying next to the file, and a write that fails
-// must put the previous contents back — the shape the copied version got
-// wrong by discarding the backup even when the restore had failed.
-// reading bytes in a test has to fail the test when the read does not
+// Reading bytes in a test has to fail the test when the read does not
 // happen: QFile::open is nodiscard, and ignoring that would let an empty
 // QByteArray compare equal to another empty one and pass
 static QByteArray readBytes(const QString &path) {
@@ -327,10 +340,11 @@ TEST_F(TestImageOps, failedSaveToAnotherPathDoesNotTouchTheOriginal) {
     ASSERT_NE(image, nullptr);
     ASSERT_NE(image->getImage(), nullptr);
     const QImage draft = image->getImage()->copy(0, 0, 8, 8);
-    ASSERT_TRUE(image->setEditedImage(std::make_unique<const QImage>(draft)));
-    EXPECT_TRUE(!image->save(m_fixtureDir + "/target.xyz", 95)); // "xyz" is not encodable
-    EXPECT_TRUE(image->isEdited());
-    EXPECT_EQ(*image->getImage(), draft);
+    const auto edited = image->editedCopy(image->filePath(), std::make_shared<const QImage>(draft));
+    ASSERT_TRUE(edited);
+    EXPECT_EQ(saveStaticImage(*edited, m_fixtureDir + "/target.xyz", 95), SaveJob::Result::Failed);
+    EXPECT_TRUE(edited->isEdited());
+    EXPECT_EQ(*edited->getImage(), draft);
 
     QFile after(m_fixtureDir + "/orig.png");
     EXPECT_TRUE(after.open(QIODevice::ReadOnly));
@@ -366,7 +380,7 @@ TEST_F(TestImageOps, imageStaticSaveRoundTripAndQuality) {
     ASSERT_NE(imgStatic, nullptr);
     ASSERT_NE(imgStatic->getImage(), nullptr);
 
-    EXPECT_TRUE(imgStatic->save(saveDir + "/round.png", 95));
+    EXPECT_EQ(saveStaticImage(*imgStatic, saveDir + "/round.png", 95), SaveJob::Result::Saved);
     EXPECT_TRUE(QFile::exists(saveDir + "/round.png"));
     auto savedAgain = ImageFactory::createImage(saveDir + "/round.png", false, loadPolicy());
     ASSERT_TRUE(savedAgain.has_value());
@@ -377,12 +391,12 @@ TEST_F(TestImageOps, imageStaticSaveRoundTripAndQuality) {
     EXPECT_EQ(*reloaded->getImage(), img);
     EXPECT_EQ(static_cast<int>(QDir(saveDir).entryList(QDir::Files).size()), 2);
 
-    EXPECT_TRUE(imgStatic->save(saveDir + "/q10.jpg", 10));
+    EXPECT_EQ(saveStaticImage(*imgStatic, saveDir + "/q10.jpg", 10), SaveJob::Result::Saved);
     qlonglong small = QFileInfo(saveDir + "/q10.jpg").size();
-    EXPECT_TRUE(imgStatic->save(saveDir + "/q95.jpg", 95));
+    EXPECT_EQ(saveStaticImage(*imgStatic, saveDir + "/q95.jpg", 95), SaveJob::Result::Saved);
     qlonglong big = QFileInfo(saveDir + "/q95.jpg").size();
     EXPECT_TRUE(small < big) << "q10 jpeg should be smaller than q95 for noise";
-    EXPECT_TRUE(imgStatic->save(saveDir + "/q10.jpg", 10));
+    EXPECT_EQ(saveStaticImage(*imgStatic, saveDir + "/q10.jpg", 10), SaveJob::Result::Saved);
     EXPECT_EQ(static_cast<int>(QDir(saveDir).entryList(QDir::Files).size()), 4);
 }
 
@@ -467,7 +481,7 @@ TEST_F(TestImageOps, resamplingExpandsThePalette) {
     EXPECT_TRUE(dst->format() == QImage::Format_RGB32 || dst->format() == QImage::Format_ARGB32);
 }
 
-TEST_F(TestImageOps, imageStaticDiscardsTheUnsavedEdit) {
+TEST_F(TestImageOps, editedCopyKeepsTheDecodedOriginalAndItsDigest) {
     resetFixture();
     EXPECT_TRUE(writeBigImage(m_fixtureDir + "/es.png", "png", QSize(8, 8)));
     auto img = ImageFactory::createImage(m_fixtureDir + "/es.png", false, loadPolicy());
@@ -475,15 +489,17 @@ TEST_F(TestImageOps, imageStaticDiscardsTheUnsavedEdit) {
     auto es = std::dynamic_pointer_cast<ImageStatic>(*img);
     ASSERT_NE(es, nullptr);
     ASSERT_NE(es->getImage(), nullptr);
-    // discarding without an edit reports failure and touches nothing
-    EXPECT_TRUE(!es->discardEditedImage());
-    EXPECT_TRUE(!es->isEdited());
-    QImage edit = es->getImage()->copy(QRect(0, 0, 4, 4));
-    EXPECT_TRUE(es->setEditedImage(std::make_unique<const QImage>(edit)));
-    EXPECT_TRUE(es->isEdited());
-    EXPECT_EQ(es->getImage()->size(), QSize(4, 4));
-    EXPECT_TRUE(es->discardEditedImage());
-    EXPECT_TRUE(!es->isEdited());
+    const auto digest = DocumentInput::sourceDigest(es->filePath());
+    ASSERT_FALSE(digest.isEmpty());
+    EXPECT_EQ(es->sourceDigest(), digest);
+    auto edit = std::make_shared<const QImage>(es->getImage()->copy(QRect(0, 0, 4, 4)));
+    const auto edited = es->editedCopy(es->filePath(), edit);
+    ASSERT_TRUE(edited);
+    EXPECT_TRUE(edited->isEdited());
+    EXPECT_EQ(edited->getImage(), edit);
+    EXPECT_EQ(edited->getSourceImage(), es->getImage());
+    EXPECT_EQ(edited->sourceDigest(), digest);
+    EXPECT_FALSE(es->isEdited());
     EXPECT_EQ(es->getImage()->size(), QSize(8, 8));
 }
 
@@ -825,15 +841,14 @@ TEST_F(TestImageOps, editingAnImageCarriesItsExifXmpAndIptcOntoTheSavedFile) {
     ASSERT_TRUE(captured.has_value()) << qPrintable(readResult.detail);
 
     const QImage rotated = img.transformed(QTransform().rotate(90), Qt::SmoothTransformation);
-    // The synchronous wrapper must capture before overwriting its own source.
+    // The save must capture metadata before overwriting its own source.
     auto loaded = ImageFactory::createImage(source, false, loadPolicy());
     ASSERT_TRUE(loaded.has_value());
     const auto original = std::dynamic_pointer_cast<ImageStatic>(*loaded);
     ASSERT_NE(original, nullptr);
     auto edited = original->editedCopy(source, std::make_shared<QImage>(rotated));
     ASSERT_NE(edited, nullptr);
-    ASSERT_TRUE(edited->save(source, 95));
-    EXPECT_FALSE(edited->isEdited());
+    ASSERT_EQ(saveStaticImage(*edited, source, 95), SaveJob::Result::Saved);
     {
         const QByteArray saved = readBytes(source);
         auto metadata =

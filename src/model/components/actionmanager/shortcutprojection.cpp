@@ -9,8 +9,9 @@
 
 import impulse.input;
 
-ShortcutProjection::ShortcutProjection(QObject *context, std::function<void(const QString &)> invoke)
-    : m_context(context), m_invoke(std::move(invoke)) {
+ShortcutProjection::ShortcutProjection(QObject *context, std::function<void(const QString &)> invoke,
+                                       std::function<bool(const QString &)> enabled)
+    : m_context(context), m_invoke(std::move(invoke)), m_enabled(std::move(enabled)) {
 }
 
 ShortcutProjection::~ShortcutProjection() = default;
@@ -45,70 +46,37 @@ void ShortcutProjection::reproject(QWidget *window, const QMap<QString, QString>
     }
 }
 
-void ShortcutProjection::rebuildGrid(QWidget *surface, const QMap<QString, QString> &gridTable) {
-    qDeleteAll(m_gridProjections);
-    m_gridProjections.clear();
+void ShortcutProjection::rebuildClaims(QWidget *surface, const QMap<QString, QString> &table,
+                                       QList<SurfaceClaim> &claims) {
+    for(const auto &claim : std::as_const(claims))
+        delete claim.shortcut;
+    claims.clear();
     if(!surface)
         return;
-    for(auto it = gridTable.constBegin(); it != gridTable.constEnd(); ++it) {
+    for(auto it = table.cbegin(); it != table.cend(); ++it) {
         if(isPointerToken(it.key()))
-            continue; // pointer tokens never ride QShortcutMap
-        const QList<QKeySequence> seqs = sequencesForToken(it.key());
-        for(const QKeySequence &seq : seqs) {
+            continue;
+        const auto sequences = sequencesForToken(it.key());
+        for(const auto &seq : sequences) {
             auto *sc = new QShortcut(seq, surface);
             sc->setContext(Qt::WidgetWithChildrenShortcut);
-            const QString actionName = it.value();
-            QObject::connect(sc, &QShortcut::activated, m_context, [this, actionName]() {
-                m_invoke(actionName);
+            sc->setEnabled(false); // applyAvailability arms the winning claims
+            QObject::connect(sc, &QShortcut::activated, m_context, [this, name = it.value()] {
+                m_invoke(name);
             });
-            m_gridProjections.append(sc);
+            claims.append({sc, it.key(), it.value()});
         }
     }
 }
 
-// The document view's set, plus the inspect layer's own claims. The inspect
-// layer does not sit ABOVE this table, it is a variant OF it: fit original /
-// free zoom says "I am inspecting this image", and the arrows pan the canvas
-// instead of changing images. That is the same view in a different mode.
-//
-// The two claim sets are built side by side but stay separate lists, because
-// the way they hand over changed: arming is now an enabled-bit flip
-// (applyInspect), not a rebuild. A rebuild per fit-mode change was deleting
-// and recreating the whole document projection to express what is one boolean
-// of routing.
-void ShortcutProjection::rebuildDocument(QWidget *surface, const QMap<QString, QString> &documentTable,
-                                         const QMap<QString, QString> &inspectTable, bool inspectMode) {
-    for(const SurfaceClaim &claim : std::as_const(m_documentProjections))
-        delete claim.shortcut;
-    m_documentProjections.clear();
-    for(const SurfaceClaim &claim : std::as_const(m_inspectProjections))
-        delete claim.shortcut;
-    m_inspectProjections.clear();
-    if(!surface)
-        return;
+void ShortcutProjection::rebuildGrid(QWidget *surface, const QMap<QString, QString> &gridTable) {
+    rebuildClaims(surface, gridTable, m_gridProjections);
+}
 
-    const auto addClaims = [&](const QMap<QString, QString> &table, QList<SurfaceClaim> &claims) {
-        for(auto it = table.constBegin(); it != table.constEnd(); ++it) {
-            if(isPointerToken(it.key()))
-                continue; // pointer tokens never ride QShortcutMap
-            const QList<QKeySequence> seqs = sequencesForToken(it.key());
-            for(const QKeySequence &seq : seqs) {
-                auto *sc = new QShortcut(seq, surface);
-                sc->setContext(Qt::WidgetWithChildrenShortcut);
-                sc->setEnabled(false); // applyInspect decides; arming is deferred to it
-                const QString actionName = it.value();
-                QObject::connect(sc, &QShortcut::activated, m_context, [this, actionName]() {
-                    m_invoke(actionName);
-                });
-                claims.append({sc, it.key()});
-            }
-        }
-    };
-    addClaims(documentTable, m_documentProjections);
-    addClaims(inspectTable, m_inspectProjections);
-    // the bits are set once, here, so the projection and inspectMode agree the
-    // moment the objects exist — no window where both sets or neither is live
-    applyInspect(inspectMode);
+void ShortcutProjection::rebuildDocument(QWidget *surface, const QMap<QString, QString> &documentTable,
+                                         const QMap<QString, QString> &inspectTable) {
+    rebuildClaims(surface, documentTable, m_documentProjections);
+    rebuildClaims(surface, inspectTable, m_inspectProjections);
 }
 
 void ShortcutProjection::forgetWindow() {
@@ -125,25 +93,23 @@ void ShortcutProjection::forgetDocument() {
     m_inspectProjections.clear(); // both claim sets die with the surface
 }
 
-// Tokens are canonical on entry. Disable the previous owner before enabling
-// its replacement, and keep unclaimed document shortcuts active.
-void ShortcutProjection::applyInspect(bool inspectMode) {
-    QSet<QString> inspectTokens;
-    for(const SurfaceClaim &claim : std::as_const(m_inspectProjections))
-        inspectTokens.insert(claim.token);
+// A disabled inspect binding still owns its token. Always disarm the
+// previous layer before enabling any claims on the new one.
+void ShortcutProjection::applyAvailability(bool inspectMode) {
+    for(const auto &claim : std::as_const(m_gridProjections))
+        claim.shortcut->setEnabled(m_enabled(claim.action));
 
-    if(inspectMode) {
-        // A rebuild can start in inspect mode with every shortcut disabled.
-        // Explicitly enable the document keys that inspection leaves alone.
-        for(const SurfaceClaim &claim : std::as_const(m_documentProjections))
-            claim.shortcut->setEnabled(!inspectTokens.contains(claim.token));
-        for(const SurfaceClaim &claim : std::as_const(m_inspectProjections))
-            claim.shortcut->setEnabled(true);
-    } else {
-        // disarm first, then hand the document's own claims back
-        for(const SurfaceClaim &claim : std::as_const(m_inspectProjections))
+    QSet<QString> inspectTokens;
+    for(const auto &claim : std::as_const(m_inspectProjections)) {
+        if(inspectMode)
+            inspectTokens.insert(claim.token);
+        else
             claim.shortcut->setEnabled(false);
-        for(const SurfaceClaim &claim : std::as_const(m_documentProjections))
-            claim.shortcut->setEnabled(true);
+    }
+    for(const auto &claim : std::as_const(m_documentProjections))
+        claim.shortcut->setEnabled(!inspectTokens.contains(claim.token) && m_enabled(claim.action));
+    if(inspectMode) {
+        for(const auto &claim : std::as_const(m_inspectProjections))
+            claim.shortcut->setEnabled(m_enabled(claim.action));
     }
 }

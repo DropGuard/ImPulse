@@ -214,6 +214,7 @@ class Core : public QObject, public INavigationHost {
     void connectOverlayRequests();
     QList<QMetaObject::Connection> m_overlayConnections;
     void connectWindowComponents();
+    void beginClosing();
     void initActions();
     void connectWindowActions();
     void loadTranslation();
@@ -283,6 +284,8 @@ class Core : public QObject, public INavigationHost {
     // production, the recording stub in a headless test. Declared after
     // State, so it dies before the state it watches.
     QPropertyNotifier m_slideshowRelay;
+    QPropertyNotifier m_navigationPathRelay;
+    QPropertyNotifier m_navigationSlideshowRelay;
 
     // components
     std::shared_ptr<DirectoryModel> m_model;

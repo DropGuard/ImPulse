@@ -25,12 +25,14 @@ enum ActionType {
 class RegisteredAction final : public QAction {
     Q_OBJECT
   public:
-    RegisteredAction(ActionRequirement requirement, QObject *parent) : QAction(parent), m_requirement(requirement) {
+    RegisteredAction(ActionRequirement requirement, NavigationRequirement navigation, QObject *parent)
+        : QAction(parent), m_requirement(requirement), m_navigation(navigation) {
     }
 
   private:
     friend class ActionManager;
     const ActionRequirement m_requirement;
+    const NavigationRequirement m_navigation;
     // Only ActionManager can relay a trigger after checking its requirement.
     Q_SIGNAL void invoked(bool checked);
 };
@@ -66,6 +68,9 @@ class ActionManager : public QObject {
     // grid, then the document view's (inspect variant folded in), then global
     QString actionForKeySequence(const QKeySequence &seq) const;
     QMap<QString, QString> documentShortcutView() const;
+    // Filter after resolving ownership so a disabled binding still shadows
+    // any other command assigned to that key in a wider scope.
+    QMap<QString, QString> availableDocumentShortcuts() const;
     // Keyboard tokens use the sequence resolver. Pointer gestures bypass
     // keyboard focus and fall back to the global table.
     QString actionForToken(const QString &token) const;
@@ -83,15 +88,9 @@ class ActionManager : public QObject {
     // ---- the registry ----------------------------------------------------
     //
     // Every action is a QAction owned by this object's parent tree: the
-    // standard Qt shape for what the hand-declared signal block used to be.
-    // The registry's actions are stateless trigger tokens — trigger() fires
-    // a checked invocation into whatever Core connected. That is the whole
-    // contract. QAction's stateful face (checkable, checked, enabled) is
-    // deliberately unused: state lives with its owners (WindowShell,
-    // ViewerWidget, NavigationController), and mirroring it here is how
-    // state-sync hell starts — two truths, written into each other. If a UI
-    // element ever needs to reflect state, the QAction becomes that state's
-    // single source of truth, one owner, one direction, never two.
+    // enabled flag projects navigation availability to Qt and custom UI.
+    // Controllers own the facts. Both named and native invocations check
+    // the live requirements before dispatching to a business receiver.
     //
     // name -> token. nullptr for an unknown name; dispatch only consults
     // this after validateAction, so the production paths never dereference
@@ -104,6 +103,8 @@ class ActionManager : public QObject {
     // The predicate is a pure pull from the owning controller. Without a live
     // context, document edits fail closed; shortcut focus is not permission.
     void setDocumentEditGuard(QObject *context, std::function<bool()> allowed);
+    void setNavigationGuard(QObject *context, std::function<bool()> canNavigate, std::function<bool()> slideshowActive);
+    void refreshNavigationAvailability();
     // Registration lives in actionmanager.cpp (initActions), connection in
     // core.cpp — two files that must agree, and a name that reaches here
     // without a registration is a typo the compiler cannot see. The qFatal
@@ -139,13 +140,30 @@ class ActionManager : public QObject {
 
     // the registry's single registration point: one parented QAction per
     // name, every one of them a row of actions_table.cpp.
-    QAction *addAction(const QString &name, ActionRequirement requirement);
+    void addAction(const QString &name, ActionRequirement requirement, NavigationRequirement navigation);
     void initActions();
     bool allowAction(const RegisteredAction *action);
     QMap<QString, RegisteredAction *> m_actions; // <name, trigger token>
     QSet<QString> m_connected;                   // the names connectAction has wired
     QPointer<QObject> m_documentEditContext;
     std::function<bool()> m_documentEditAllowed;
+
+    struct NavigationAvailability {
+        bool canNavigate;
+        bool documentActive;
+        bool canStopSlideshow;
+        bool allows(const RegisteredAction *action) const;
+    };
+    NavigationAvailability navigationAvailability() const;
+    bool slideshowActive() const;
+    bool shortcutEnabled(const QString &name) const;
+    QList<RegisteredAction *> m_navigationActions;
+    QPointer<QObject> m_navigationContext;
+    QMetaObject::Connection m_navigationDestroyed;
+    std::function<bool()> m_canNavigate;
+    std::function<bool()> m_slideshowActive;
+    bool m_refreshingNavigation = false;
+    bool m_navigationRefreshRequested = false;
 
     // the keyboard projection's state and its one apply-everything entry
     // point, called from every table mutation
@@ -175,6 +193,8 @@ class ActionManager : public QObject {
     // documents it as the expected connected-but-unregistered exception.
     void runScript(const QString &);
     void documentEditRefused();
+    void navigationAvailabilityChanged();
+    void keymapChanged();
 };
 
 extern ActionManager *actionManager;

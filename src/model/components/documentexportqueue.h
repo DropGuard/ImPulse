@@ -1,7 +1,6 @@
 #pragma once
 
 #include <QObject>
-#include <QSet>
 #include <QString>
 #include <QUuid>
 #include <functional>
@@ -29,8 +28,8 @@ class DocumentExportQueue : public QObject {
     // depends on the receiver. Temporary artifacts own their file's cleanup.
     void exportTemporaryPng(std::shared_ptr<const QImage> pixels, const QString &directory, int quality,
                             QObject *receiver, Completion completion);
-    void exportRecoveredEdit(const QUuid &id, const QString &destPath, QObject *receiver,
-                             std::function<void(bool)> completion);
+    void exportDetachedEdit(const QUuid &id, const QString &destPath, QObject *receiver,
+                            std::function<void(bool)> completion);
 
   private:
     void submit(ImageExportJob::Request request, Completion completion);
@@ -38,5 +37,4 @@ class DocumentExportQueue : public QObject {
     WorkerPool &m_pool;
     DocumentDrafts &m_drafts;
     int m_inFlight = 0;
-    QSet<QUuid> m_exportingDrafts;
 };

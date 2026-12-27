@@ -199,7 +199,12 @@ inline QMap<QString, int> widgetClasses() {
 // prompt's save button, renameRequested is the rename overlay's confirm).
 class FakeOverlayHost : public IOverlayHost {
   public:
-    bool pendingSurfaces = false; // the lock's condition, test-set
+    void setPendingSurfaces(bool pending) {
+        if(m_pendingSurfaces == pending)
+            return;
+        m_pendingSurfaces = pending;
+        emit pendingSurfaceChanged();
+    }
     int messageCalls = 0;
     QString lastMessage;
     int successCalls = 0;
@@ -260,8 +265,11 @@ class FakeOverlayHost : public IOverlayHost {
     void toggleImageInfoOverlay() override {
     }
     bool hasPendingSurface() const override {
-        return pendingSurfaces;
+        return m_pendingSurfaces;
     }
+
+  private:
+    bool m_pendingSurfaces = false;
 };
 
 } // namespace coretest

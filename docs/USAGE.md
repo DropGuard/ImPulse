@@ -35,29 +35,22 @@ compare the same detail across photos.
 
 ## Edit and save
 
-Use X for crop, R for resize, Ctrl+R/Ctrl+L for rotation, and H/V for horizontal
-or vertical flip. These operations apply to editable still images. Unsaved edits
-are kept as drafts; browsing away does not write over the source image.
+Edits stay in memory until you save. A crash or power loss clears them.
+Save, discard or undo all changes before browsing away or quitting.
 
-Press X and drag on the canvas to select a crop. Tab moves to the width field.
-Esc cancels just the selection and closes Crop, including from a number field.
-On the canvas, X also cancels. Enter or **Crop** applies a valid selection in
-memory and closes Crop. Review the result before saving.
+Use X to crop, R to resize, Ctrl+R/Ctrl+L to rotate and H/V to flip a still
+image. To crop, drag a selection and press Enter to apply it. Tab moves to
+the width field. Esc cancels the selection. Ctrl+Z undoes one applied edit.
 
-Ctrl+Z undoes one applied edit at a time. In **Unsaved edits**, Ctrl+S saves,
-Ctrl+Shift+S opens **Save As**, and Esc discards all unsaved changes. These
-shortcuts are fixed while the prompt is active. Enter leaves the prompt open.
-Finish or cancel Crop or Resize to return to the prompt. Cancelling Save As
-keeps the draft available to undo. A successful save clears the undo history.
+In **Unsaved edits**, Ctrl+S saves, Ctrl+Shift+S opens **Save As** and Esc
+discards all changes. Finish or cancel Crop or Resize to return to the prompt.
+Cancelling **Save As** keeps your edits. Saving clears the undo history.
 
-If the app closes unexpectedly, look for the last draft PNG in the
-`edit-drafts` folder under ImPulse's local application data directory.
-Copy it to a separate location before editing it.
+Edits use the full resolution of the image you started with. If ImPulse
+detects that another program changed or removed the original, save your
+edits to a new PNG. Avoid writing to the same file from two programs at once.
 
-If another program changes the source, ImPulse checks the observed content
-before replacing it and reports a conflict. The check cannot prevent another
-writer changing the file in the interval immediately before commit. Use Save As
-to keep a separate result when working on the same file in multiple programs.
+## File operations
 
 Del moves the current image or selected entries to trash. Shift+Del deletes
 permanently. F2 renames. Ctrl+C copies file references; Ctrl+Shift+C copies paths.
@@ -152,8 +145,7 @@ one binding, including combinations such as Ctrl+Enter.
 Rebinding Space or Up/Down in the image view changes both uses of that
 key. Folder navigation has separate bindings.
 
-The tables in `src/model/components/actionmanager/actions_table.cpp` define the defaults. Upstream
-qimgv shortcut configurations are not imported.
+ImPulse does not import upstream qimgv shortcuts.
 
 ## Formats and playback
 

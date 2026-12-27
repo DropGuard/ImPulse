@@ -15,6 +15,14 @@ enum class ActionRequirement {
     DocumentEdit
 };
 
+// Independent of binding scope. Stopping a slideshow remains available
+// while starting one requires permission to leave the current subject.
+enum class NavigationRequirement {
+    None,
+    ChangeSubject,
+    StartSlideshow
+};
+
 class Keymap;
 struct ShortcutBinding;
 struct InspectKeys;

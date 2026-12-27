@@ -170,7 +170,7 @@ TEST_F(TestGuiWidgets, fixturesRestoreTheProcessStateTheyChange) {
     EXPECT_TRUE(::settings != nullptr) << "the fixture did not restore the settings pointer";
 
     IsolatedHome restoreCaller;
-    const char *portablePaths[] = {"QIMGV_CONF_DIR", "QIMGV_CACHE_DIR", "QIMGV_DRAFT_DIR"};
+    const char *portablePaths[] = {"QIMGV_CONF_DIR", "QIMGV_CACHE_DIR"};
     const std::optional<QByteArray> callerValues[] = {std::nullopt, QByteArray(""), QByteArray("caller-path")};
     for(const auto &value : callerValues) {
         for(const char *name : portablePaths) {
@@ -188,7 +188,6 @@ TEST_F(TestGuiWidgets, fixturesRestoreTheProcessStateTheyChange) {
             const QDir root(scoped.path());
             EXPECT_EQ(qgetenv("QIMGV_CONF_DIR"), root.filePath("conf").toUtf8());
             EXPECT_EQ(qgetenv("QIMGV_CACHE_DIR"), root.filePath("cache").toUtf8());
-            EXPECT_EQ(qgetenv("QIMGV_DRAFT_DIR"), root.filePath("edit-drafts").toUtf8());
         }
         for(const char *name : portablePaths) {
             EXPECT_EQ(qEnvironmentVariableIsSet(name), wasSet) << name;

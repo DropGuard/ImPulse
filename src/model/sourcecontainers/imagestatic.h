@@ -1,12 +1,24 @@
 #pragma once
+#include "documentsource.h"
 #include "image.h"
+#include <QByteArray>
 
 class ImageStatic : public Image {
   public:
-    static std::shared_ptr<ImageStatic> create(DocumentInfo info, std::shared_ptr<const QImage> pixels,
-                                               QSize originalSize, bool scaled);
+    static std::shared_ptr<ImageStatic> create(DocumentInfo info, const QByteArray &sourceBytes,
+                                               std::shared_ptr<const QImage> pixels, QSize originalSize, bool scaled);
+    // Identifies the encoded bytes behind the original pixels, including
+    // scaled previews. Edited copies retain that same source version.
+    const QByteArray &sourceDigest() const {
+        return m_sourceDigest;
+    }
     bool isScaledResult() const override {
-        return m_scaledApplied;
+        return !m_previewBytes.isEmpty();
+    }
+    // A preview cannot supply full-size pixels itself. Keep its encoded
+    // input shared until the preview is replaced, including during an edit.
+    DocumentSource previewSource() const {
+        return {m_docInfo.fileInfo, m_previewBytes};
     }
 
     std::shared_ptr<const QImage> getSourceImage();
@@ -26,15 +38,13 @@ class ImageStatic : public Image {
     QSize originalSize() override;
 
     std::shared_ptr<ImageStatic> editedCopy(const QString &path, std::shared_ptr<const QImage> pixels) const;
-    bool setEditedImage(std::unique_ptr<const QImage> imageEditedNew);
-    bool discardEditedImage();
-
-    bool save(const QString &destPath, int jpegQuality);
 
   private:
-    ImageStatic(DocumentInfo info, std::shared_ptr<const QImage> pixels, QSize originalSize, bool scaled);
+    ImageStatic(DocumentInfo info, const QByteArray &sourceBytes, std::shared_ptr<const QImage> pixels,
+                QSize originalSize, bool scaled);
     ImageStatic(const ImageStatic &source, const QString &path, std::shared_ptr<const QImage> pixels);
-    bool m_scaledApplied = false;
+    QByteArray m_sourceDigest;
+    QByteArray m_previewBytes;
     QSize m_originalSize;
     std::shared_ptr<const QImage> m_image, m_imageEdited;
     std::shared_ptr<const QImage> m_display; // displayImage() of m_image

@@ -8,6 +8,7 @@
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QImageWriter>
+#include <utility>
 
 DialogHost::DialogHost(MW *windowArg, DocumentWidget *docWidgetArg)
     : QObject(windowArg), m_window(windowArg), m_docWidget(docWidgetArg) {
@@ -41,6 +42,43 @@ void DialogHost::showOpenDialog(const QString &path) {
     dialog.setWindowModality(Qt::ApplicationModal);
     connect(&dialog, &QFileDialog::fileSelected, this, &DialogHost::opened);
     dialog.exec();
+}
+
+void DialogHost::askAboutDetachedEdit(const QString &sourcePath, bool retry,
+                                      std::function<void(DetachedAction, QString)> answer) {
+    auto *question = new QMessageBox(m_window);
+    question->setAttribute(Qt::WA_DeleteOnClose);
+    question->setWindowTitle(tr("Unsaved edits"));
+    question->setIcon(QMessageBox::Warning);
+    question->setTextFormat(Qt::PlainText);
+    const auto message = retry ? tr("Could not save. Choose a new PNG file and try again.")
+                               : tr("The original is no longer available. Save your edits to a new PNG file?");
+    question->setText(message + QStringLiteral("\n\n") + sourcePath);
+    question->setInformativeText(tr("Cancel keeps the edits in memory. You will be asked again when you quit."));
+    question->setStandardButtons(QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+    question->setDefaultButton(QMessageBox::Cancel);
+    connect(question, &QMessageBox::finished, this, [this, sourcePath, answer = std::move(answer)](int result) {
+        if(result != QMessageBox::Save) {
+            answer(result == QMessageBox::Discard ? DetachedAction::Discard : DetachedAction::Cancel, {});
+            return;
+        }
+        const QFileInfo source(sourcePath);
+        auto *picker = new QFileDialog(m_window, tr("Save as a new PNG file"));
+        picker->setAttribute(Qt::WA_DeleteOnClose);
+        picker->setAcceptMode(QFileDialog::AcceptSave);
+        // Publication is exclusive. Never suggest that an existing file can be replaced.
+        picker->setOption(QFileDialog::DontConfirmOverwrite);
+        picker->setNameFilter(QStringLiteral("PNG (*.png)"));
+        picker->setDefaultSuffix(QStringLiteral("png"));
+        picker->setDirectory(source.absoluteDir().exists() ? source.absolutePath() : QDir::homePath());
+        picker->selectFile(source.completeBaseName() + tr(" (edited).png"));
+        connect(picker, &QFileDialog::finished, this, [picker, answer](int choice) {
+            const QString path = choice == QDialog::Accepted ? picker->selectedFiles().value(0) : QString();
+            answer(path.isEmpty() ? DetachedAction::Cancel : DetachedAction::Save, path);
+        });
+        picker->open();
+    });
+    question->open();
 }
 
 QString DialogHost::getSaveFileName(const QString &filePath) {

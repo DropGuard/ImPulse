@@ -122,7 +122,7 @@ void NavigationController::toggleSlideshow() {
 }
 
 void NavigationController::startSlideshow() {
-    if(navigationDenied())
+    if(!allowNavigation())
         return;
     if(!m_state->slideshow) {
         const QPointer<NavigationController> guard(this);
@@ -181,6 +181,9 @@ void NavigationController::onModelLoaded() {
 }
 
 void NavigationController::onDirectoryViewFileActivated(const QString &filePath) {
+    // Check before switching views, which can hide the pending input itself.
+    if(filePath.isEmpty() || !allowNavigation())
+        return;
     const QPointer<NavigationController> guard(this);
     const auto stamp = presentationStamp();
     enterMode(MODE_DOCUMENT);
@@ -201,7 +204,7 @@ void NavigationController::enterMode(ViewMode mode) {
 }
 
 void NavigationController::enableFolderView() {
-    if(navigationDenied())
+    if(!allowNavigation())
         return;
     if(m_state->viewMode.value() == MODE_FOLDERVIEW)
         return;
@@ -213,7 +216,7 @@ void NavigationController::enableFolderView() {
 }
 
 void NavigationController::enableDocumentView() {
-    if(navigationDenied())
+    if(!allowNavigation())
         return;
     if(m_state->viewMode.value() == MODE_DOCUMENT)
         return;
@@ -290,42 +293,34 @@ void NavigationController::onFilesReconciled(const ListingFileChanges &changes) 
                 loadFileIndex(candidate - 1, true, settings->usePreloader());
         }
         return; // the guarded row publication owns its info update
-    } else if(changes.hasAdditions && listing.fileCount() == 1 && previousPath.isEmpty()) {
-        loadFileIndex(0, false, settings->usePreloader());
-        return;
     }
+    // New files update the count without opening a document.
     m_host->updateInfoString();
 }
 
-// The model edge-detects — its slot owns the mtime comparison and the
-// per-(path, disk-mtime) dedup, and hands Core one divergenceDetected per
-// real divergence. Core only carries the human-facing half, for the file on
-// screen; a self-save never reaches this (Image::save refreshes the recorded
-// mtime, so the model sees no edge at all).
-// the pending-work lock: any registered surface holding unfinished work
-// denies user-facing navigation with feedback. Internal convergence paths
-// (the rename follow, the external-change reload) bypass the gate — they are
-// self-healing, not user intent.
-bool NavigationController::navigationDenied() {
-    if(m_model && m_model->documents().saveBusy()) {
-        m_overlays->showMessage(tr("Saving… Please wait."));
-        return true;
-    }
-    // pending work has two homes: interactive surfaces (the registry), and
-    // the current image's uncommitted edits — the save prompt may be
-    // settings-off, but the work exists regardless of its rendering
-    const bool pending = m_overlays->hasPendingSurface() || [&] {
-        // an edit only exists as a draft, so the drafts answer: no decode.
-        // getImage() here decoded an uncached file on every navigation key.
-        if(!m_model || m_state->currentFilePath.value().isEmpty())
-            return false;
-        // a keystroke still computing is pending work before it is a draft
-        return m_model->documents().hasEdit(m_state->currentFilePath) ||
-               m_model->documents().editPending(m_state->currentFilePath);
-    }();
-    if(pending) {
+NavigationController::NavigationAvailability NavigationController::navigationAvailability() const {
+    if(m_model && m_model->documents().saveBusy())
+        return NavigationAvailability::Saving;
+    // The interaction owns typed input, the document owns edits (including
+    // work just queued). Neither a save prompt nor a crop selection is a fact
+    // about outstanding work in its own right. Never decode to answer this.
+    if(m_overlays->hasPendingSurface())
+        return NavigationAvailability::UncommittedWork;
+    const auto &path = m_state->currentFilePath.value();
+    if(m_model && !path.isEmpty() && (m_model->documents().hasEdit(path) || m_model->documents().editPending(path)))
+        return NavigationAvailability::UncommittedWork;
+    return NavigationAvailability::Available;
+}
+
+// Direct calls and queued commands can outlive the UI decision. A rejection
+// here still explains itself. Internal listing reconciliation bypasses this.
+bool NavigationController::allowNavigation() const {
+    switch(navigationAvailability()) {
+    case NavigationAvailability::Available: return true;
+    case NavigationAvailability::Saving: m_overlays->showMessage(tr("Saving… Please wait.")); break;
+    case NavigationAvailability::UncommittedWork:
         m_overlays->showMessage(tr("Commit or discard your changes first."));
-        return true;
+        break;
     }
     return false;
 }
@@ -369,7 +364,7 @@ void NavigationController::sortBySize() {
 }
 
 bool NavigationController::loadPath(const QString &path) {
-    if(navigationDenied())
+    if(!allowNavigation())
         return false;
     return loadPathInternal(path);
 }
@@ -481,6 +476,8 @@ void NavigationController::adoptNamedOpen(const NamedOpen &open, const Presentat
     // so nothing is loaded again here — only what needed row identity happens:
     // the neighbor the open would have preloaded, and a failure that waited
     // for the verdict.
+    if(m_displayedImage && !m_displayedEntryId)
+        m_displayedEntryId = m_model->listing().fileEntryAt(m_model->listing().indexOfFile(filePath)).id;
     m_thumbPanelPresenter.selectAndFocus(filePath);
     if(!stillCurrent())
         return;
@@ -563,7 +560,7 @@ bool NavigationController::setDirectory(const QString &path, const QString &name
     // A new open supersedes the whole navigation intent, including a named
     // landing in a folder whose rows have already arrived. Automatic row
     // follows never retire it: they can run before this snapshot's callbacks.
-    return retireIntent(Retirement::Superseded) && changeDirectory(path, named);
+    return allowNavigation() && retireIntent(Retirement::Superseded) && changeDirectory(path, named);
 }
 
 bool NavigationController::changeDirectory(const QString &path, const QString &named) {
@@ -645,7 +642,7 @@ bool NavigationController::loadRow(int index, bool preload, const TracePtr &trac
 }
 
 void NavigationController::loadParentDir() {
-    if(navigationDenied())
+    if(!allowNavigation())
         return;
     if(m_model->listing().directoryPath().isEmpty() || m_state->viewMode.value() != MODE_FOLDERVIEW)
         return;
@@ -753,7 +750,7 @@ void NavigationController::finishLanding(quint64 generation) {
 }
 
 void NavigationController::submitCommand(RelativeAction action) {
-    if(navigationDenied())
+    if(!allowNavigation())
         return;
     auto &command = m_openIntent.commands.emplace_back(action);
     if(const auto startUs = Diagnostics::nowUs()) {
@@ -844,7 +841,7 @@ void NavigationController::executeDirectoryCommand(RelativeCommand command, bool
 void NavigationController::executeCommand(RelativeCommand command) {
     // A deferred user action must still respect an edit/surface opened while
     // its listing was in flight, just as an immediate action does.
-    if(navigationDenied())
+    if(!allowNavigation())
         return;
     const QPointer<NavigationController> guard(this);
     const auto stamp = presentationStamp();
@@ -913,8 +910,13 @@ void NavigationController::prevImage() {
 }
 
 void NavigationController::nextImageSlideshow() {
-    if(m_overlays->hasPendingSurface())
-        return; // the clock tick is not user intent — denied silently
+    if(!canNavigate()) {
+        // The timer is single-shot. Retry after a full interval even if
+        // playback finished while an input panel was open.
+        if(m_state->slideshow)
+            armSlideshowTick();
+        return;
+    }
     if(navigationPending()) {
         // the tick's row is still landing: advancing by index now would read
         // the previous listing; keep the cadence and let the landing decide
@@ -1051,6 +1053,7 @@ void NavigationController::onLoadFailed(const QString &path) {
         qDebug() << "Load failed (not on screen):" << path;
         return;
     }
+    setDisplayedImage({});
     m_framePending = false;
     if(m_delivery)
         std::exchange(m_delivery, {})->finish(Diagnostics::Event::NavigationCancelled);
@@ -1105,11 +1108,34 @@ NavigationController::PresentationStamp NavigationController::beginPresentation(
     if(m_delivery)
         m_delivery->watchDelivery();
     ++m_presentationRevision;
+    setDisplayedImage({});
     m_framePending = pending;
     return {m_openIntent.generation, m_presentationRevision, path};
 }
 
+void NavigationController::setDisplayedImage(std::shared_ptr<Image> image) {
+    m_displayedImage = std::move(image);
+    m_displayedEntryId = 0;
+    if(m_displayedImage) {
+        const auto &listing = m_model->listing();
+        m_displayedEntryId = listing.fileEntryAt(listing.indexOfFile(m_displayedImage->filePath())).id;
+    }
+}
+
+std::shared_ptr<Image> NavigationController::displayedImage(const QString &path) const {
+    if(!m_displayedImage || path != m_state->currentFilePath || path != m_displayedImage->filePath())
+        return {};
+    // A replacement row can become visible to a reentrant command before
+    // onFilesReconciled has started its new presentation.
+    const auto &listing = m_model->listing();
+    if(m_displayedEntryId && m_displayedEntryId != listing.fileEntryAt(listing.indexOfFile(path)).id)
+        return {};
+    return m_displayedImage;
+}
+
 void NavigationController::onViewResult(const Image *image) {
+    if(!image)
+        setDisplayedImage({});
     if(!m_delivery)
         return;
     if(!image)
@@ -1193,6 +1219,9 @@ void NavigationController::onModelItemUpdated(const QString &filePath) {
         publishPresentation({stamp, std::move(held)});
         return;
     }
+    // A discarded draft must not become the next edit's original while
+    // its replacement is still loading.
+    setDisplayedImage({});
     m_framePending = true;
     const QPointer<NavigationController> guard(this);
     m_model->load(filePath, true);

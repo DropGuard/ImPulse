@@ -18,6 +18,7 @@
 #include "gui/dialoghost.h"
 #include "gui/crop/cropcontroller.h"
 
+#include <QCloseEvent>
 #include <QThread>
 #include <QDir>
 #include <QFileInfo>
@@ -140,10 +141,7 @@ Core::Core(const Deps &deps)
 }
 
 Core::~Core() {
-    m_closing = true;
-    ++m_printToken;
-    m_printBusy = false;
-    m_transfer->stopClipboard();
+    beginClosing();
     // Retire the ownership graph as a unit while all borrowed Core members
     // are alive. OwnedComponents' member lifetimes order its internal edges.
     m_ownedComponents.reset();
@@ -255,9 +253,6 @@ void Core::connectComponents() {
     connectOverlayRequests();
 
     connect(m_model->scaler.get(), &Scaler::scalingFinished, this, &Core::onScalingFinished);
-    connect(&m_model->documents(), &DocumentOperations::draftWriteFailed, this, [this] {
-        m_overlays->showError(tr("Could not update the draft on disk."));
-    });
     connect(&m_model->documents(), &DocumentOperations::undoLimitReached, this, [this](const QString &path) {
         if(path != m_state.currentFilePath)
             return;
@@ -266,9 +261,6 @@ void Core::connectComponents() {
         m_overlays->showMessage(tr("No earlier edits are available. Save or discard the remaining changes."));
         if(guard && m_nav->isPresentationCurrent(stamp) && m_model->documents().hasEdit(path))
             m_overlays->showSaveOverlay();
-    });
-    connect(&m_model->documents(), &DocumentOperations::draftDetached, this, [this] {
-        m_overlays->showMessage(tr("The original is no longer available. Your edit was kept as a draft."));
     });
 
     if(m_mw)
@@ -289,6 +281,7 @@ void Core::setOverlayHost(IOverlayHost *host) {
     m_transfer->setOverlayHost(host);
     m_editing->setOverlayHost(host);
     connectOverlayRequests();
+    actionManager->refreshNavigationAvailability();
 }
 
 void Core::connectOverlayRequests() {
@@ -303,6 +296,10 @@ void Core::connectOverlayRequests() {
         };
     };
     m_overlayConnections = {
+        connect(m_overlays, &IOverlayHost::pendingSurfaceChanged, m_nav,
+                [] {
+                    actionManager->refreshNavigationAvailability();
+                }),
         connect(m_overlays, &IOverlayHost::copyRequested, m_fileOps, &FileOpsController::copyCurrentFile),
         connect(m_overlays, &IOverlayHost::moveRequested, m_fileOps, &FileOpsController::moveCurrentFile),
         connect(m_overlays, &IOverlayHost::saveAsClicked, this, answer(&EditController::requestSavePath)),
@@ -316,6 +313,13 @@ void Core::connectOverlayRequests() {
 // window->Core legs. Headless Core skips the whole method — a windowless
 // process has no drops, no drags, no folder-view clicks, no keys.
 void Core::connectWindowComponents() {
+    connect(m_mw, &MW::closeRequested, this, [this](QCloseEvent *event) {
+        if(!m_editing->allowClose()) {
+            event->ignore();
+            return;
+        }
+        beginClosing();
+    });
     connect(m_mw, &MW::droppedIn, m_transfer, &TransferController::onDropIn);
     connect(m_mw, &MW::copyUrlsRequested, m_fileOps, &FileOpsController::interactiveCopy);
     connect(m_mw, &MW::moveUrlsRequested, m_fileOps, &FileOpsController::interactiveMove);
@@ -332,9 +336,33 @@ void Core::connectWindowComponents() {
 }
 
 void Core::initActions() {
-    actionManager->setDocumentEditGuard(this, [this] {
-        return m_nav->interactionState() == NavigationController::InteractionState::Document;
+    actionManager->setDocumentEditGuard(m_nav, [this] {
+        return !m_closing && m_nav->interactionState() == NavigationController::InteractionState::Document;
     });
+    actionManager->setDocumentActive(m_state.viewMode.value() == MODE_DOCUMENT);
+    actionManager->setNavigationGuard(
+        m_nav,
+        [this] {
+            return !m_closing && m_nav->canNavigate();
+        },
+        [this] {
+            return !m_closing && m_state.slideshow.value();
+        });
+    // Edits belong to the displayed path. A save can hold the entire app.
+    const auto refresh = [] {
+        actionManager->refreshNavigationAvailability();
+    };
+    m_navigationPathRelay = m_state.currentFilePath.addNotifier(refresh);
+    m_navigationSlideshowRelay = m_state.slideshow.addNotifier(refresh);
+    auto &documents = m_model->documents();
+    const auto refreshCurrent = [this, refresh](const QString &path) {
+        if(path == m_state.currentFilePath.value())
+            refresh();
+    };
+    connect(&documents, &DocumentOperations::editPendingChanged, m_nav, refreshCurrent);
+    connect(&documents, &DocumentOperations::imageUpdated, m_nav, refreshCurrent);
+    connect(&documents, &DocumentOperations::draftDetached, m_nav, refresh);
+    connect(&documents, &DocumentOperations::saveStateChanged, m_nav, refresh);
     connect(actionManager, &ActionManager::documentEditRefused, m_nav, [this] {
         if(m_nav->interactionState() == NavigationController::InteractionState::Slideshow)
             m_nav->refuseEdit();
@@ -486,15 +514,18 @@ void Core::onFirstRun() {
 }
 
 void Core::close() {
-    // Invalidate before entering any window close handlers (and before the
-    // headless return): queued pixel deliveries must not print or copy later.
+    if(m_mw)
+        m_mw->close(); // The window manager and the quit action share one veto.
+    else
+        beginClosing();
+}
+
+void Core::beginClosing() {
+    // A refused close must leave print and clipboard deliveries active.
     m_closing = true;
     ++m_printToken;
     m_printBusy = false;
     m_transfer->stopClipboard();
-    if(!m_mw)
-        return; // headless: nothing to close
-    m_mw->close();
 }
 // -----------------------------------------------------------------------------------
 
@@ -616,9 +647,8 @@ void Core::scalingRequest(QSize size, ScalingFilter filter) {
     // visibility is the emitter's own timing now (requestScaling suppresses
     // while hidden and re-requests on show); what remains here is the state check
     if(m_state.hasActiveImage) {
-        // what is on screen is held; nothing held means nothing to scale yet,
-        // and the frame's arrival re-requests
-        std::shared_ptr<Image> forScale = m_model->cachedImage(m_state.currentFilePath);
+        // A reload can evict the displayed frame before its replacement arrives.
+        auto forScale = m_nav->displayedImage(m_state.currentFilePath);
         if(forScale) {
             m_model->scaler->requestScaled(
                 ScalerRequest(forScale, size, m_state.currentFilePath, filter, settings->smoothUpscaling()));
@@ -627,19 +657,12 @@ void Core::scalingRequest(QSize size, ScalingFilter filter) {
 }
 
 void Core::onScalingFinished(std::shared_ptr<const QImage> scaled, const ScalerRequest &req) {
-    // Staleness is owned layer by layer, and each predicate here names its
-    // own: existence — nothing is handed to a closed viewer; identity — a
-    // result for any path but the one on screen is void (a switch cancels
-    // the flight). The rest is deliberately NOT re-checked here: the scaler
-    // serializes (one flight, newest-wins buffer), so ordering is never the
-    // problem; zoom supersession belongs to the viewer, whose setScaledPixmap
-    // drops any frame whose size no longer matches live zoom state — the only
-    // guard able to compare against it. The old TODO asked for "a better fix";
-    // the better fix turned out to already exist one layer down.
+    // A reload, preview upgrade or edit can replace the frame at the same
+    // path while scaling it. The viewer checks the zoom size separately.
     //
     // The viewer takes a unique_ptr, so hand it one from a value instead of
     // passing a naked QPixmap* and hoping somebody deletes it.
-    if(m_state.hasActiveImage && req.path == m_state.currentFilePath) {
+    if(m_state.hasActiveImage && req.image && req.image == m_nav->displayedImage(req.path)) {
         m_view->onScalingFinished(std::make_unique<const QImage>(*scaled));
     }
 }
@@ -684,6 +707,9 @@ void Core::guiSetImage(std::shared_ptr<Image> img) {
     }
     DocumentType type = img->type();
     bool delivered = type == ANIMATED || type == VIDEO;
+    // showImage can synchronously request scaling. Bind the frame before
+    // entering the view so a nested publication always has the last word.
+    m_nav->setDisplayedImage(img);
     if(type == STATIC) {
         const auto started = Diagnostics::nowUs();
         // the display form, prepared on the worker: getImage()'s own format

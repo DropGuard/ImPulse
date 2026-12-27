@@ -11,7 +11,7 @@ GPL-3.0 · v0.1.0
 
 - Browse images with the keyboard, thumbnail strip or folder grid; use the
   directory tree to move between folders.
-- Fit, zoom, crop, resize, rotate and flip still images. Edits remain drafts
+- Fit, zoom, crop, resize, rotate and flip still images. Edits stay in memory
   until you save or discard them. Ctrl+Z undoes one edit at a time.
 - View animations and, with the optional mpv player, videos. Available image
   formats depend on the plugins included in your installation.
@@ -21,8 +21,8 @@ Open a file or folder, then use Left/Right to browse. At original size or free
 zoom the arrows pan; use PgUp/PgDown or K/J to switch images at any zoom.
 Enter opens the folder view; Enter on a selected thumbnail returns to the image.
 F11 toggles fullscreen, P opens Preferences, and Ctrl+S saves from **Unsaved edits**. See the
-[usage guide and keyboard reference](docs/USAGE.md) for editing, drafts,
-file operations and format details.
+[usage guide and keyboard reference](docs/USAGE.md) for editing, file
+operations and format details.
 
 ![ImPulse folder view](docs/images/folder.png)
 
@@ -61,8 +61,7 @@ without administrator rights or automatic file associations. Launch ImPulse
 from the installed shortcut and open or drop in an image.
 
 Close ImPulse before upgrading. Uninstall through Windows Settings. Upgrade
-and uninstall preserve `bin\conf` and `bin\cache`, including retained drafts;
-remove those directories yourself only when you no longer need their contents.
+and uninstall preserve `bin\conf` and `bin\cache`.
 
 For source builds on either platform, see [DEVELOPING.md](DEVELOPING.md).
 

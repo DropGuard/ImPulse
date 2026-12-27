@@ -19,7 +19,12 @@ ActionButton::ActionButton(QString _actionName, QString _iconPath, int _size, QW
 }
 
 void ActionButton::setAction(QString _actionName) {
+    disconnect(m_enabledConnection);
     m_actionName = std::move(_actionName);
+    auto *action = actionManager->action(m_actionName);
+    if(action)
+        m_enabledConnection = connect(action, &QAction::enabledChanged, this, &QWidget::setEnabled);
+    setEnabled(!action || action->isEnabled());
 }
 
 void ActionButton::setTriggerMode(TriggerMode mode) {

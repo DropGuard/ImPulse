@@ -24,7 +24,7 @@ FolderGridView::FolderGridView(QWidget *parent)
     applyCellConfig(120);
     connect(this, &QAbstractItemView::doubleClicked, this, [this](const QModelIndex &index) {
         if(index.isValid())
-            emit itemActivated(index.row());
+            activateRow(index.row());
     });
 }
 
@@ -116,7 +116,7 @@ void FolderGridView::selectAll() {
 void FolderGridView::activateCurrent() {
     const QModelIndex current = currentIndex();
     if(current.isValid() && selectionModel()->isSelected(current))
-        emit itemActivated(current.row());
+        activateRow(current.row());
 }
 
 void FolderGridView::focusOn(int index) {

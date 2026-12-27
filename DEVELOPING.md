@@ -269,7 +269,7 @@ and only the log implementations can install the platform crash marker.
 | qimgv_engine_adapters | `impulse.fileprimitives` | Synchronous Rust file transactions and timestamp restoration |
 | qimgv_engine_adapters | `impulse.media` | Captured-byte probes, resampling and PNG text |
 | qimgv_image_backend | `impulse.diagnostics` | Recording session, metrics, events and watches |
-| qimgv_image_backend | `impulse.pngoutput` (private) | PNG encoding, recovery descriptions and exclusive publication |
+| qimgv_image_backend | `impulse.pngoutput` (private) | Temporary PNGs and exclusive publication |
 | qimgv_model | `impulse.actions` | Registry, defaults, assignment, scope precedence and inspection keys |
 | qimgv_model | `impulse.commands` | Command parsing, file substitution and desktop wallpaper dispatch |
 | qimgv_model | `impulse.files` | Shared reads, transactions, output and path identity |
@@ -286,7 +286,7 @@ and only the log implementations can install the platform crash marker.
 
 The image and thumbnail modules keep the concrete playback types, decode
 entry points and bucket table private. The signal payloads `Image` and
-`ImageStatic` retain global type identity for Qt and the draft store. The
+`ImageStatic` retain global type identity for Qt. The
 controller selection context borrows Core's state and attached presenter.
 Settings owns QSettings and thread checks. The preference codec applies legacy
 action removals before token deltas and calls the model's validation callback.
@@ -444,34 +444,20 @@ headers and `LAYER_COMPILE` rejects Settings, load-policy capture and Widgets
 headers there. Qt Gui remains necessary for `QImage`. See `src/CMakeLists.txt`
 and `src/tests/layer_roots.py` / `layer_compile.py`.
 
-PngOutput creates an ImageArtifact before releasing temporary-file cleanup to
-the receipt. The final consumer removes a temporary PNG. Permanent exports stage
-beside the destination, clear Description and publish by exclusive rename.
-EditDraftPersistence encodes recovery metadata outside the publication lock,
-then commits with QSaveFile under that lock. Readers close shared snapshots
-before decoding them.
+**Unsaved edits live in memory.** Bind edits to the displayed image and its
+engine row. Serialize transforms, undo and saves per file. If the row disappears,
+keep the edited pixels available for explicit export to a new PNG. Temporary
+PNGs belong to their consumers and are removed when the last owner releases them.
 
-**Edits persist as drafts until saved or discarded.** Drafts bind to engine row
-IDs; save detects an observed source digest change and commits through
-`QSaveFile`. This is not an atomic compare-and-swap against another writer. See
-`DocumentOperations`, `EditDraftStore` and `SaveJob`.
+**Check the bytes behind the displayed pixels.** Carry the SHA-256 digest of
+the encoded input through preview, full-resolution decode and edits. Check it
+before encoding an overwrite and again before commit. A concurrent writer can
+still intervene after the final check. On conflict, preserve the edits and
+allow export only to a new PNG without copying metadata from the changed file.
 
-Undo runs in the same per-file queue as transforms and saves. Each live draft
-shares up to 32 intermediate pixel snapshots (256 MiB total per draft) in
-memory. Undo stops at the oldest retained state if history was truncated.
-Only the latest draft is persisted. Save, discard and detachment release the
-history. Crop applies a selection in memory. Only the active unsaved edits
-prompt offers Save, Save As and Discard. Its fixed shortcuts stay local to
-that prompt, including when the user has rebound those keys for browsing.
-
-Document operations for a path are ordered, and each request is judged against
-the source version it captured. A successful save does not authorize unrelated
-or already-running work to adopt a newer source. Save completion waits for its
-required image refresh to settle. `DirectoryModel` lets a refresh hold back
-ordinary loads and publish only for its path, directory epoch and file row ID.
-When that identity changes, the old refresh still settles its save callbacks
-and the new row can load immediately. A newer content revision of the same row
-keeps those callbacks but requires a fresh decode, even if the timestamp matches.
+Save completion waits for the refresh to settle. A replacement row must never
+receive the old row's refresh. Queued work may use a refreshed image only if
+its digest matches the bytes committed by the save, including metadata.
 
 `DocumentOperations::requestFullPixels` returns `false` on synchronous rejection
 and queues one result for an accepted request while both owner and receiver
@@ -783,8 +769,7 @@ validation and requires a desktop; Windows CI enables it.
 
 The installer defaults to `%LOCALAPPDATA%\Programs\ImPulse`, needs no admin
 rights and registers no file associations. Close ImPulse before upgrading into
-the same destination. Upgrade/uninstall preserves `bin/conf` and `bin/cache`,
-including drafts; uninstall through Windows Settings.
+the same destination. Upgrade/uninstall preserves `bin/conf` and `bin/cache`.
 
 Tags must match [appversion.cpp](src/base/appversion.cpp);
 [release_version.py](scripts/release_version.py) supplies both package versions.

@@ -498,33 +498,39 @@ void MW::mouseDoubleClickEvent(QMouseEvent *event) {
     actionManager->processEvent(&press);
 }
 
-void MW::close() {
-    m_windowShell->saveWindowGeometry();
-    m_windowShell->saveCurrentDisplay();
-    m_overlayHost->saveCopySettings();
-    QWidget::close();
-}
-
 void MW::closeEvent(QCloseEvent *event) {
-    // A window close means abort the pending conflict before the exit action
-    // unwinds the file operation's owner.
     QPointer<MW> guard(this);
+    event->accept();
+    emit closeRequested(event);
+    if(!guard || !event->isAccepted())
+        return;
+    // Abort pending conflicts only when the application is actually closing.
     if(m_fileReplacementReplyActive)
         finishFileReplacement(m_fileReplacementDialog, {false, false, true});
     if(!guard)
         return;
-    // catch the close event when user presses X on the window itself
-    event->accept();
-    actionManager->invokeAction("exit");
+    m_windowShell->saveWindowGeometry();
+    m_windowShell->saveCurrentDisplay();
+    m_overlayHost->saveCopySettings();
 }
 
-void MW::dragEnterEvent(QDragEnterEvent *e) {
-    if(e->mimeData()->hasUrls()) {
-        e->acceptProposedAction();
-    }
+void MW::dragEnterEvent(QDragEnterEvent *event) {
+    dragMoveEvent(event);
+}
+
+void MW::dragMoveEvent(QDragMoveEvent *event) {
+    // An edit can begin after the drag has already entered the window.
+    if(actionManager->action("open")->isEnabled() && event->mimeData()->hasUrls())
+        event->acceptProposedAction();
+    else
+        event->ignore();
 }
 
 void MW::dropEvent(QDropEvent *event) {
+    if(!actionManager->action("open")->isEnabled()) {
+        event->ignore();
+        return;
+    }
     emit droppedIn(event->mimeData(), event->source());
 }
 

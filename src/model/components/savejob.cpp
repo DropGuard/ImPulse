@@ -13,20 +13,21 @@ SaveJob::SaveJob(Request request) : m_request(std::move(request)) {
 }
 
 void SaveJob::run() {
+    QByteArray committedBytes;
     // the one exit: every path reports, including a refused overwrite or a
     // source changed since the edit's pixels were cut from it
     const auto report = [&](Result result) {
         Receipt receipt;
         if(result == Result::Saved && m_request.replacingSource) {
-            // An observed post-save stamp: the only fact the saver adds is
-            // that its own output was on disk at this stat. A consumer trusts
-            // it like every other read — stamps and rows decide, not bytes.
+            // The path may already have changed again. Record our encoder's
+            // output independently of the stamp observed after the commit.
             const QFileInfo after(m_request.destination);
             if(after.isFile()) {
                 receipt.path = m_request.destination;
                 receipt.modified = after.lastModified();
                 receipt.size = after.size();
             }
+            receipt.committedDigest = DocumentInput::digestOf(committedBytes);
         }
         m_result.set_value({result, std::move(receipt)});
         emit finished();
@@ -37,7 +38,7 @@ void SaveJob::run() {
         return report(QFile::copy(m_request.sourcePath, m_request.destination) ? Result::Saved : Result::Failed);
     if(!m_request.pixels || m_request.pixels->isNull())
         return report(Result::Failed);
-    if(!m_request.edited)
+    if(!m_request.edited && !m_request.replacingSource)
         return report(FileOperations::saveWithBackup(*m_request.pixels, m_request.destination, m_request.jpegQuality)
                           ? Result::Saved
                           : Result::Failed);
@@ -57,11 +58,13 @@ void SaveJob::run() {
         bool conflict = false;
         // Recheck after encoding and metadata assembly, immediately before
         // commit: an external rewrite must not be overwritten by older pixels.
-        saved = FileOperations::saveWithBackup(*m_request.pixels, m_request.destination, m_request.jpegQuality, *source,
-                                               [&] {
-                                                   conflict = !sourceUnchanged();
-                                                   return !conflict;
-                                               });
+        saved = FileOperations::saveWithBackup(
+            *m_request.pixels, m_request.destination, m_request.jpegQuality, *source,
+            [&] {
+                conflict = !sourceUnchanged();
+                return !conflict;
+            },
+            &committedBytes);
         if(conflict)
             return report(Result::SourceChanged);
     } else if(sourceMatches) {

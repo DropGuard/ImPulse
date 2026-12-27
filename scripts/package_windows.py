@@ -163,7 +163,7 @@ def verify_runtime(binary_dir: Path, probe: Path, version: str, video: bool,
         for variable in ('QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH', 'QML2_IMPORT_PATH',
                          'QML_IMPORT_PATH', 'QT_CONF_PATH', 'QT_LOGGING_RULES', 'QT_LOGGING_CONF',
                          'QIMGV_TEST_WATCH_ROOT', 'QIMGV_TEST_EXIV2_WORKER', 'QIMGV_STALL_MS',
-                         'QIMGV_CONF_DIR', 'QIMGV_CACHE_DIR', 'QIMGV_DRAFT_DIR', 'QIMGV_DEBUG'):
+                         'QIMGV_CONF_DIR', 'QIMGV_CACHE_DIR', 'QIMGV_DEBUG'):
             env.pop(variable, None)
         # os.environ handles Windows key casing; its copied dict does not.
         system = Path(os.environ['SystemRoot'])

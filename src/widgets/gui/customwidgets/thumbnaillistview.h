@@ -40,6 +40,9 @@ class ThumbnailListView : public QListView, public IDirectoryView {
 
     int itemCount() const;
     int thumbnailSize() const;
+    // Opening a row can be unavailable while scrolling, selection and
+    // dragging remain useful.
+    void setActivationEnabled(bool enabled);
 
   public slots:
     void loadVisibleThumbnails();
@@ -64,6 +67,7 @@ class ThumbnailListView : public QListView, public IDirectoryView {
     // a plain left press on a row activates it (the strip), unless several
     // rows are selected: that press may start dragging them out
     void setActivateOnPress(bool mode);
+    void activateRow(int row);
     void setDrawScrollbarIndicator(bool mode);
     // forget every delivered thumbnail and ask again for the visible rows: the
     // cell size or the crop changed
@@ -97,5 +101,6 @@ class ThumbnailListView : public QListView, public IDirectoryView {
     int m_preloadBand = 3000;
     bool m_cropThumbnails = false;
     bool m_activateOnPress = false;
+    bool m_activationEnabled = true;
     bool m_drawScrollbarIndicator = true;
 };

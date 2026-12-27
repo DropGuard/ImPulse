@@ -19,14 +19,12 @@ import impulse.documents;
 using DocumentInput::diskStampFor;
 
 DocumentOperations::DocumentOperations(WorkerPool &pool, Deps deps)
-    : m_pool(pool), m_deps(std::move(deps)), m_drafts(pool,
-                                                      [this](const QString &path) {
-                                                          return m_deps.mirrorAt(path).entry;
-                                                      }),
+    : m_pool(pool), m_deps(std::move(deps)), m_drafts([this](const QString &path) {
+          return m_deps.mirrorAt(path).entry;
+      }),
       m_exports(pool, m_drafts),
       m_fullPixels(pool, m_drafts,
                    FullPixelsCoordinator::Deps{.mirrorAt = m_deps.mirrorAt, .cachedImage = m_deps.cachedImage}) {
-    connect(&m_drafts, &DocumentDrafts::writeFailed, this, &DocumentOperations::draftWriteFailed);
 }
 
 DocumentOperations::~DocumentOperations() {
@@ -77,8 +75,13 @@ void DocumentOperations::discardEdit(const QString &path) {
     emit imageUpdated(path);
 }
 
-QList<RecoverableEdit> DocumentOperations::recoverableEdits() const {
-    return m_drafts.recoverableEdits();
+QList<DetachedEdit> DocumentOperations::detachedEdits() const {
+    return m_drafts.detachedEdits();
+}
+
+bool DocumentOperations::discardDetachedEdit(const QUuid &id) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
+    return m_drafts.discardDetachedEdit(id);
 }
 
 void DocumentOperations::onListingOpened() {
@@ -118,18 +121,29 @@ void DocumentOperations::exportTemporaryPng(std::shared_ptr<const QImage> pixels
     m_exports.exportTemporaryPng(std::move(pixels), directory, quality, receiver, std::move(completion));
 }
 
-void DocumentOperations::exportRecoveredEdit(const QUuid &id, const QString &destPath, QObject *receiver,
-                                             std::function<void(bool)> completion) {
+void DocumentOperations::exportDetachedEdit(const QUuid &id, const QString &destPath, QObject *receiver,
+                                            std::function<void(bool)> completion) {
     ThreadContract::requireOwner(this, Q_FUNC_INFO);
-    m_exports.exportRecoveredEdit(id, destPath, receiver, std::move(completion));
+    m_exports.exportDetachedEdit(id, destPath, receiver, std::move(completion));
 }
 
 bool DocumentOperations::editImage(const QString &filePath, EditTransform transform) {
     ThreadContract::requireOwner(this, Q_FUNC_INFO);
-    const auto requested = m_deps.mirrorAt(filePath).entry;
-    if(requested.entryId == 0)
+    return enqueueEdit(filePath, std::move(transform), m_deps.cachedImage(filePath));
+}
+
+bool DocumentOperations::editImage(const QString &filePath, EditTransform transform, std::shared_ptr<Image> displayed) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
+    return displayed && displayed->filePath() == filePath &&
+           enqueueEdit(filePath, std::move(transform), std::move(displayed));
+}
+
+bool DocumentOperations::enqueueEdit(const QString &path, EditTransform transform, std::shared_ptr<Image> original) {
+    const auto requested = m_deps.mirrorAt(path).entry;
+    auto still = std::dynamic_pointer_cast<ImageStatic>(original);
+    if(requested.entryId == 0 || (original && !still))
         return false;
-    enqueue(filePath, {requested, EditKeystroke{std::move(transform)}});
+    enqueue(path, {requested, EditKeystroke{std::move(transform), std::move(still)}});
     return true;
 }
 
@@ -140,7 +154,7 @@ void DocumentOperations::afterEdits(const QString &filePath, std::function<void(
 
 bool DocumentOperations::editPending(const QString &filePath) const {
     const auto pipeline = m_pipelines.value(filePath);
-    return pipeline && (pipeline->hasActiveStep() || !pipeline->queued.empty() || !pipeline->reentrant.empty());
+    return pipeline && pipeline->pending();
 }
 
 bool DocumentOperations::editBusy() const {
@@ -160,7 +174,20 @@ bool DocumentOperations::saveBusy() const {
 
 void DocumentOperations::saveFile(const QString &filePath, const QString &destPath, SaveCompletion completion) {
     ThreadContract::requireOwner(this, Q_FUNC_INFO);
-    enqueue(filePath, {m_deps.mirrorAt(filePath).entry, SaveStep{destPath, std::move(completion)}});
+    enqueue(filePath,
+            {m_deps.mirrorAt(filePath).entry, SaveStep{destPath, std::move(completion), m_deps.cachedImage(filePath)}});
+}
+
+void DocumentOperations::saveFile(const QString &filePath, const QString &destPath, SaveCompletion completion,
+                                  std::shared_ptr<Image> displayed) {
+    ThreadContract::requireOwner(this, Q_FUNC_INFO);
+    if(!displayed || displayed->filePath() != filePath) {
+        if(completion)
+            completion(SaveResult::Failed);
+        return;
+    }
+    enqueue(filePath,
+            {m_deps.mirrorAt(filePath).entry, SaveStep{destPath, std::move(completion), std::move(displayed)}});
 }
 
 bool DocumentOperations::requestFullPixels(const QString &path, QObject *receiver, PixelCompletion completion) {
@@ -208,22 +235,29 @@ void DocumentOperations::enqueue(const QString &path, OperationStep step) {
     auto pipeline = m_pipelines.value(path);
     // Completion delivery stays busy, but a new call after the FIFO emptied
     // is a new operation, not a queued beneficiary of the previous save.
-    if(!pipeline || (!pipeline->dispatching && pipeline->deliveries != 0 && pipeline->queued.empty() &&
-                     pipeline->reentrant.empty() && !pipeline->hasActiveStep())) {
+    if(!pipeline || (!pipeline->dispatching && pipeline->deliveries != 0 && !pipeline->pending())) {
         pipeline = std::make_shared<Pipeline>(step.requested, path);
         m_pipelines.insert(path, pipeline);
     }
+    const bool wasPending = pipeline->pending();
     if(pipeline->inContinuation)
         pipeline->reentrant.push_back(std::move(step));
     else
         pipeline->queued.push_back(std::move(step));
-    dispatch(path);
+    dispatch(path, wasPending);
 }
 
-void DocumentOperations::dispatch(const QString &path) {
+void DocumentOperations::dispatch(const QString &path, bool wasPending) {
     const auto pipeline = m_pipelines.value(path);
-    if(!pipeline || pipeline->dispatching)
+    if(!pipeline)
         return;
+    if(pipeline->dispatching) {
+        // This call returns to a callback before the outer dispatcher can
+        // run the queued operation. Its caller can already try to navigate.
+        if(!wasPending)
+            emit editPendingChanged(path);
+        return;
+    }
     pipeline->dispatching = true;
     QPointer<DocumentOperations> self(this);
     while(!pipeline->queued.empty() && !pipeline->hasActiveStep()) {
@@ -246,108 +280,107 @@ void DocumentOperations::dispatch(const QString &path) {
                 pipeline->reentrant.pop_back();
             }
         } else if(auto *save = std::get_if<SaveStep>(&step.action)) {
-            startSave(path, save->destination, std::move(save->completion), *pipeline, step.requested);
+            startSave(path, std::move(*save), *pipeline, step.requested);
         } else {
             m_fullPixels.startFullPixels(std::get<FullPixelsStep>(step.action).ticket.value, pipeline->source);
         }
         if(!self)
             return;
+        // Nested enqueues publish the non-empty queue above. Pair that
+        // notification even if the remaining steps all finish synchronously.
+        if(!pipeline->queued.empty())
+            wasPending = true;
     }
     pipeline->dispatching = false;
     retirePipeline(path, pipeline);
+    if(wasPending != pipeline->pending())
+        emit editPendingChanged(path);
 }
 
 void DocumentOperations::retirePipeline(const QString &path, const std::shared_ptr<Pipeline> &pipeline) {
-    if(!pipeline->dispatching && pipeline->deliveries == 0 && pipeline->queued.empty() && pipeline->reentrant.empty() &&
-       !pipeline->hasActiveStep() && m_pipelines.value(path) == pipeline)
+    if(!pipeline->dispatching && pipeline->deliveries == 0 && !pipeline->pending() &&
+       m_pipelines.value(path) == pipeline)
         m_pipelines.remove(path);
 }
 
-std::optional<DocumentInput::InputVersion> DocumentOperations::boundInput(const QString &path, SourceBinding &source,
-                                                                          EntryRef requested) const {
+std::optional<DocumentInput::InputVersion> DocumentOperations::saveInput(const QString &path, SourceBinding &source,
+                                                                         EntryRef requested) const {
     const auto mirror = m_deps.mirrorAt(path);
+    const auto disk = diskStampFor(path);
     if(source.state() != DocumentInput::BindingState::Uncaptured)
-        source.observe(mirror, diskStampFor(path));
+        source.observe(mirror, disk);
     if(!source.recognizes(requested) || source.entry() != mirror.entry)
         return std::nullopt;
-    return DocumentInput::InputVersion{mirror.entry, path, mirror.contentRevision, diskStampFor(path)};
+    return DocumentInput::InputVersion{mirror.entry, path, mirror.contentRevision, disk};
 }
 
 void DocumentOperations::rejectEdit(const QString &path, Pipeline &pipeline) {
     // A queued undo targets the failed transform, never an earlier edit.
-    // Independent commands (including saves and pixel reads) still get their turn.
+    // A pending save still gets its callback, but cannot write stale pixels.
+    // A continuation may insert a successful replacement edit before it.
+    pipeline.editFailed = true;
     std::erase_if(pipeline.queued, [](const OperationStep &step) {
         return std::holds_alternative<EditKeystroke>(step.action) || std::holds_alternative<UndoStep>(step.action);
     });
     emit editFailed(path);
 }
 
-// Hands one keystroke to the pool. What it applies to: the draft when one
-// exists, else the full-resolution original when the cache holds one decoded
-// from the bytes the listing describes (a tier-1 frame is not the image), else
-// nothing - and the job decodes the original itself, off this thread.
+// Prefer earlier work in this FIFO. Otherwise edit exactly the frame that
+// was displayed when the command arrived, even if the path has changed.
 bool DocumentOperations::startEdit(const QString &path, EditKeystroke edit, Pipeline &pipeline, EntryRef requested) {
-    const auto input = boundInput(path, pipeline.source, requested);
-    if(!input)
+    if(!pipeline.source.recognizes(requested) || m_deps.mirrorAt(path).entry != requested)
         return false;
     std::shared_ptr<ImageStatic> source = m_drafts.editedImageAt(path);
     const bool firstEdit = !source;
-    QDateTime sourceStamp;
     if(firstEdit) {
-        auto cached = std::dynamic_pointer_cast<ImageStatic>(m_deps.cachedImage(path));
-        if(cached && !cached->isScaledResult() && cached->lastModified() == input->stamp.modified) {
-            sourceStamp = cached->lastModified();
-            source = std::move(cached);
-        }
+        source = pipeline.savedOriginal.value_or(std::move(edit.original));
+        if(pipeline.savedOriginal && !source)
+            return false;
     }
-    EditFlight flight{{++m_nextTicket}, *input, firstEdit};
-    auto job = std::make_unique<EditJob>(flight.ticket.value, path, firstEdit, std::move(source), sourceStamp,
-                                         captureLoadPolicy(), std::move(edit.transform));
+    EditFlight flight{{++m_nextTicket}, requested, firstEdit};
+    auto job = std::make_unique<EditJob>(flight.ticket.value, path, firstEdit, std::move(source), captureLoadPolicy(),
+                                         std::move(edit.transform));
     connect(job.get(), &EditJob::finished, this, &DocumentOperations::onEditFinished, Qt::QueuedConnection);
     pipeline.active = std::move(flight);
     m_pool.submit(PoolOwner::Editor, 2, std::move(job));
     return true;
 }
 
-void DocumentOperations::startSave(const QString &path, const QString &destination, SaveCompletion completion,
-                                   Pipeline &pipeline, EntryRef requested) {
-    const auto input = boundInput(path, pipeline.source, requested);
-    if(!input) {
-        if(completion)
-            completion(SaveResult::Failed);
-        return;
-    }
-    const QUuid id = m_drafts.editAt(path);
+void DocumentOperations::startSave(const QString &path, SaveStep save, Pipeline &pipeline, EntryRef requested) {
+    const auto reject = [&save](SaveResult result) {
+        if(save.completion)
+            save.completion(result);
+    };
+    const auto input = saveInput(path, pipeline.source, requested);
+    if(!input || pipeline.editFailed)
+        return reject(SaveResult::Failed);
+    const auto draft = m_drafts.snapshotAt(path);
+    if(!draft.image && pipeline.savedOriginal && !*pipeline.savedOriginal)
+        return reject(SaveResult::SourceChanged);
+    auto source = std::move(save.original);
+    if(draft.image)
+        source = draft.image;
+    else if(pipeline.savedOriginal)
+        source = *pipeline.savedOriginal;
+
     SaveJob::Request request;
     request.sourcePath = path;
-    request.destination = destination;
+    request.destination = save.destination;
     request.jpegQuality = settings->JPEGSaveQuality();
-    request.replacingSource = QFileInfo(path) == QFileInfo(destination);
-    if(!id.isNull()) {
-        const auto draft = m_drafts.find(id);
-        if(!draft) {
-            if(completion)
-                completion(SaveResult::Failed);
-            return;
-        }
-        request.edited = true;
-        request.pixels = draft->image->getImage();
-        request.sourceDigest = draft->sourceDigest;
+    request.replacingSource = QFileInfo(path) == QFileInfo(save.destination);
+    if(source && source->type() == DocumentType::ANIMATED) {
+        request.copyFile = true;
     } else {
-        const auto cached = m_deps.cachedImage(path);
-        if(cached && cached->type() == DocumentType::ANIMATED) {
-            request.copyFile = true;
-        } else if(const auto image = std::dynamic_pointer_cast<ImageStatic>(cached)) {
-            request.pixels = image->getImage();
-        } else {
-            if(completion)
-                completion(SaveResult::Failed);
-            return;
-        }
+        const auto image = std::dynamic_pointer_cast<ImageStatic>(source);
+        if(!image || image->isScaledResult() || image->sourceDigest().isEmpty())
+            return reject(SaveResult::Failed);
+        request.edited = !draft.id.isNull();
+        request.pixels = request.edited ? draft.pixels : image->getSourceImage();
+        request.sourceDigest = image->sourceDigest();
     }
-    SaveFlight flight{{++m_nextTicket},        *input,
-                      request.replacingSource, destination,
-                      std::move(completion),   SaveWriting{id, request.pixels, {}}};
+    SaveFlight flight{{++m_nextTicket},           *input,
+                      request.replacingSource,    std::move(save.destination),
+                      std::move(save.completion), SaveWriting{draft.id, request.pixels, {}}};
     auto job = std::make_unique<SaveJob>(std::move(request));
     connect(
         job.get(), &SaveJob::finished, this,
@@ -375,8 +408,8 @@ void DocumentOperations::onSaveFinished(quint64 ticket, const QString &path, Sav
     if(!writing)
         return;
     if(result == SaveResult::Saved) {
-        if(const auto draft = m_drafts.find(writing->draftId); draft && draft->image->getImage() == writing->pixels)
-            m_drafts.finish(writing->draftId);
+        if(!writing->draftId.isNull())
+            m_drafts.finishSaved(writing->draftId, writing->pixels);
         writing->changedPaths.insert(flight->destination);
         // A first edit may have decoded its own original without caching it.
         // Later saves must wait for that original too, not fail on a cache gap.
@@ -433,6 +466,14 @@ void DocumentOperations::completeSave(quint64 ticket, const QString &path) {
     pipeline->active = std::monostate{};
     const auto &refresh = std::get<SaveRefreshing>(flight.phase);
     const SaveResult result = refresh.result;
+    if(result == SaveResult::Saved && flight.replacingSource) {
+        // A concurrent writer may have replaced our output before redisplay.
+        // Let the view show it, but never apply already queued edits to it.
+        auto saved = std::dynamic_pointer_cast<ImageStatic>(m_deps.cachedImage(path));
+        if(saved && (saved->isScaledResult() || saved->sourceDigest() != refresh.receipt.committedDigest))
+            saved.reset();
+        pipeline->savedOriginal = std::move(saved);
+    }
     ++pipeline->deliveries;
     ++m_deliveries;
     // The saved input and observed encoded source are a predecessor output,
@@ -443,7 +484,7 @@ void DocumentOperations::completeSave(quint64 ticket, const QString &path) {
     QPointer<DocumentOperations> self(this);
     // Register all later work before callbacks may try to navigate. An empty
     // delivery alone is not a navigation lock (Save As may switch its view).
-    dispatch(path);
+    dispatch(path, true);
     if(!self)
         return;
     emit saveStateChanged();
@@ -460,7 +501,7 @@ void DocumentOperations::completeSave(quint64 ticket, const QString &path) {
 }
 
 void DocumentOperations::onEditFinished(quint64 ticket, const QString &path, const std::shared_ptr<ImageStatic> &base,
-                                        const QByteArray &digest, const std::shared_ptr<const QImage> &pixels) {
+                                        const std::shared_ptr<const QImage> &pixels) {
     ThreadContract::requireOwner(this, Q_FUNC_INFO);
     const auto pipeline = m_pipelines.value(path);
     auto *found = pipeline ? std::get_if<EditFlight>(&pipeline->active) : nullptr;
@@ -474,16 +515,17 @@ void DocumentOperations::onEditFinished(quint64 ticket, const QString &path, con
     // but cannot dispatch before the edit's success/failure has been applied.
     pipeline->dispatching = true;
     QPointer<DocumentOperations> self(this);
-    const bool landed =
-        pixels && base && m_drafts.land(flight.input.entry, path, base, digest, pixels, flight.firstEdit);
-    if(landed)
+    const bool landed = pixels && base && m_drafts.land(flight.entry, path, base, pixels, flight.firstEdit);
+    if(landed) {
+        pipeline->editFailed = false;
         emit imageUpdated(path);
-    else
+    } else {
         rejectEdit(path, *pipeline);
+    }
     if(!self)
         return;
     pipeline->dispatching = false;
-    dispatch(path);
+    dispatch(path, true);
     if(!self)
         return;
     --pipeline->deliveries;

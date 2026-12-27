@@ -1092,10 +1092,12 @@ TEST_F(TestCoreFileOps, replacingOverlayMovesNavigationGuardsActionsAndRequests)
     coretest::FakeOverlayHost replacement;
     const auto restore = qScopeGuard([this] {
         core().setOverlayHost(&m_overlays);
-        m_overlays.pendingSurfaces = false;
+        m_overlays.setPendingSurfaces(false);
     });
+    replacement.setPendingSurfaces(true);
     core().setOverlayHost(&replacement);
     core().setOverlayHost(&replacement);
+    EXPECT_FALSE(actionManager->action("nextImage")->isEnabled());
     const int oldCopyCalls = m_overlays.copyMenuTriggers;
     const int oldMoveCalls = m_overlays.moveMenuTriggers;
     ASSERT_TRUE(actionManager->invokeAction("copyFile"));
@@ -1105,14 +1107,15 @@ TEST_F(TestCoreFileOps, replacingOverlayMovesNavigationGuardsActionsAndRequests)
     EXPECT_EQ(m_overlays.copyMenuTriggers, oldCopyCalls);
     EXPECT_EQ(m_overlays.moveMenuTriggers, oldMoveCalls);
 
-    replacement.pendingSurfaces = true;
     const int oldMessages = m_overlays.messageCalls;
     EXPECT_FALSE(core().loadPath(second));
     EXPECT_EQ(core().currentFilePath(), first);
     EXPECT_EQ(replacement.messageCalls, 1);
     EXPECT_EQ(m_overlays.messageCalls, oldMessages);
-    replacement.pendingSurfaces = false;
-    m_overlays.pendingSurfaces = true;
+    replacement.setPendingSurfaces(false);
+    EXPECT_TRUE(actionManager->action("nextImage")->isEnabled());
+    m_overlays.setPendingSurfaces(true);
+    EXPECT_TRUE(actionManager->action("nextImage")->isEnabled());
     ASSERT_TRUE(core().loadPath(second));
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     EXPECT_EQ(core().currentFilePath(), second);

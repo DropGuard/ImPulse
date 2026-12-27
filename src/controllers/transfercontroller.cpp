@@ -137,8 +137,6 @@ void TransferController::copyPathClipboard() {
         guard->m_overlays->showMessage(tr("Path copied"));
 }
 
-// open from clipboard
-// todo: actual file paste into folderview (like filemanager)
 // The folder view's Ctrl+V. The clipboard's urls are the files to place; the
 // model's directory is where. interactiveCopy is the same path the copy
 // overlay uses, so overwrite prompts, error decoding and the watcher's
@@ -167,55 +165,52 @@ void TransferController::pasteFilesToCurrentDirectory() {
 }
 
 void TransferController::openFromClipboard() {
-    auto cb = QApplication::clipboard();
-    auto mimeData = cb->mimeData();
-    if(!mimeData)
+    // A blocked URL must not fall through to exporting clipboard pixels.
+    if(!m_nav.allowNavigation())
+        return;
+    const QPointer<TransferController> guard(this);
+    auto *cb = QApplication::clipboard();
+    // Reading platform data and opening a URL can reenter the event loop.
+    // A replacement clipboard must not supply a different fallback image.
+    const QPointer<const QMimeData> mimeData(cb->mimeData());
+    if(!guard || !mimeData)
         return;
 
     // try opening url
-    if(mimeData->hasUrls()) {
-        const QUrl url = mimeData->urls().value(0);
-        QString path = url.toLocalFile();
+    const auto urls = mimeData->urls();
+    if(!urls.isEmpty()) {
+        const auto &url = urls.constFirst();
+        const QString path = url.toLocalFile();
         if(path.isEmpty()) {
             qDebug() << "Could not load url:" << url;
             qDebug() << "Currently only local files are supported.";
-        } else if(m_nav.loadPath(path)) {
+        } else if(!guard || m_nav.loadPath(path)) {
             return;
         }
     }
 
-    // try to save the image buffer, then open what was written
-    if(mimeData->hasImage()) {
-        const QImage image = cb->image();
-        if(image.isNull())
-            return;
-        QString destPath = (!m_model->listing().isEmpty() ? m_model->listing().directoryPath() : QDir::homePath());
-        destPath.append("/clipboard.png");
-        destPath = m_dialogs->getSaveFileName(destPath);
-        if(destPath.isEmpty())
-            return;
-        // the same save-with-rollback the on-disk editors use; this used to be
-        // a copy of it, and the copy kept the rollback path that discarded the
-        // backup even when restoring it had failed
-        if(FileOperations::saveWithBackup(image, destPath, settings->JPEGSaveQuality()))
-            m_nav.loadPath(destPath);
-    }
+    if(!guard || !m_nav.canNavigate() || !mimeData || !mimeData->hasImage())
+        return;
+    const QImage image = cb->image();
+    if(!guard || !mimeData || image.isNull() || !m_nav.canNavigate())
+        return;
+    const auto &listing = m_model->listing();
+    const QString directory = listing.isEmpty() ? QDir::homePath() : listing.directoryPath();
+    const QString destPath = m_dialogs->getSaveFileName(QDir(directory).filePath("clipboard.png"));
+    // The modal dialog may have outlived this controller or a new edit.
+    if(!guard || destPath.isEmpty() || !m_nav.allowNavigation())
+        return;
+    if(FileOperations::saveWithBackup(image, destPath, settings->JPEGSaveQuality()))
+        m_nav.loadPath(destPath);
 }
 
 void TransferController::onDropIn(const QMimeData *mimeData, QObject *source) {
-    // ignore self
-    if(source == this)
+    if(source == this || !mimeData)
         return;
-    // check for our needed mime type, here a file or a list of files
-    if(mimeData->hasUrls()) {
-        QStringList pathList;
-        QList<QUrl> urlList = mimeData->urls();
-        // extract the local paths of the files
-        for(int i = 0; i < urlList.size(); ++i)
-            pathList.append(urlList.at(i).toLocalFile());
-        // try to open first file in the list
-        m_nav.loadPath(pathList.first());
-    }
+    const QPointer<TransferController> guard(this);
+    const QString path = mimeData->urls().value(0).toLocalFile();
+    if(guard && !path.isEmpty())
+        m_nav.loadPath(path);
 }
 
 // drag'n'drop

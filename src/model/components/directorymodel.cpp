@@ -280,8 +280,8 @@ void DirectoryModel::reload(const QString &filePath) {
         emit imageReady(edited, filePath, false);
         return;
     }
-    if(m_cache.contains(filePath))
-        startReload(filePath);
+    // F5 can retry a failed first decode, when the listed row has no cached frame.
+    startReload(filePath);
 }
 
 void DirectoryModel::startReload(const QString &path, std::function<void()> completion) {

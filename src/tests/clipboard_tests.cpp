@@ -4,6 +4,8 @@
 #include <QSignalSpy>
 #include <QApplication>
 #include <QDrag>
+#include <QDragEnterEvent>
+#include <QFileDialog>
 #include <QPointer>
 #include <QTimer>
 #include <QThread>
@@ -143,13 +145,37 @@ TEST_F(TestClipboard, dropIntoTheAppOpensTheDroppedFileAndIgnoresItself) {
     const QString target = dir + QStringLiteral("/dropped.png");
     writeImage(target);
 
-    Core core;
+    Core::Deps deps;
+    deps.overlays = &m_overlays;
+    Core core(deps);
     EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
     EXPECT_TRUE(waitLoaded(core));
     const QString before = core.currentFilePath();
 
     QMimeData mime;
     mime.setUrls({QUrl::fromLocalFile(target)});
+
+    // The accept cursor must disappear even if the lock arrives mid-drag.
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+    const QPointF pos(10, 10);
+#else
+    const QPoint pos(10, 10);
+#endif
+    auto *window = core.mainWindow();
+    QDragEnterEvent enter(pos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(window, &enter);
+    ASSERT_TRUE(enter.isAccepted());
+    m_overlays.setPendingSurfaces(true);
+    QDragMoveEvent move(pos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    move.acceptProposedAction();
+    QApplication::sendEvent(window, &move);
+    EXPECT_FALSE(move.isAccepted());
+    QSignalSpy drops(window, &MW::droppedIn);
+    QDropEvent drop(pos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(window, &drop);
+    EXPECT_TRUE(drops.isEmpty());
+    EXPECT_EQ(core.currentFilePath(), before);
+    m_overlays.setPendingSurfaces(false);
 
     // the self-drop guard: a drag that started in this app must not re-open
     core.transfer().onDropIn(&mime, &core.transfer());
@@ -164,32 +190,46 @@ TEST_F(TestClipboard, dropIntoTheAppOpensTheDroppedFileAndIgnoresItself) {
     EXPECT_EQ(core.currentFilePath(), target);
 }
 
-// Core::openFromClipboard is 84 lines that gcov had never entered. The URL
-// branch is the whole of it that needs no dialog (the image branch stops at
-// MW::getSaveFileName), and the offscreen platform does provide a working
-// clipboard.
-//
-// The suite stays on QApplication-under-offscreen: QClipboard needs a
-// QGuiApplication, and default Core construction also builds the real window.
-// Only cases supplying headlessDeps omit that window tree.
-// Each of the three ways in is pinned: a local file url opens it,
-// a non-local url is refused with the current file untouched, and a
-// text-only clipboard does nothing at all.
+// A local URL opens its file. If the clipboard also advertises pixels, a
+// navigation refusal must never turn that same gesture into Save As.
 TEST_F(TestClipboard, clipboardUrlOpensThatFileAndOtherFormsAreRefused) {
     const QString dir = uniqueDir("clip");
     const QString target = dir + QStringLiteral("/clip-target.png");
     writeImage(target);
 
-    Core core;
+    Core::Deps deps;
+    deps.overlays = &m_overlays;
+    Core core(deps);
     EXPECT_TRUE(core.loadPath(QDir(m_alpha).filePath("a.png")));
     EXPECT_TRUE(waitLoaded(core));
     const QString before = core.currentFilePath();
 
-    // 1. a local file url is opened
     QMimeData *local = new QMimeData();
     local->setUrls({QUrl::fromLocalFile(target)});
+    local->setImageData(QImage(target));
     QApplication::clipboard()->setMimeData(local);
+    ASSERT_TRUE(QApplication::clipboard()->mimeData()->hasImage());
+    auto *window = core.mainWindow();
+    QTimer cancel;
+    QObject::connect(&cancel, &QTimer::timeout, window, [window] {
+        if(auto *dialog = window->findChild<QFileDialog *>()) {
+            ADD_FAILURE() << "URL paste fell through to saving clipboard pixels";
+            dialog->reject();
+        }
+    });
+    cancel.start(10);
+    m_overlays.setPendingSurfaces(true);
+    const int messages = m_overlays.messageCalls;
+    EXPECT_FALSE(actionManager->invokeAction("pasteFile"));
+    EXPECT_EQ(m_overlays.messageCalls, messages);
     core.transfer().openFromClipboard();
+    EXPECT_EQ(m_overlays.messageCalls, messages + 1);
+    EXPECT_EQ(core.currentFilePath(), before);
+    m_overlays.setPendingSurfaces(false);
+
+    // 1. the same local file URL opens when the panel is dismissed
+    core.transfer().openFromClipboard();
+    cancel.stop();
     EXPECT_TRUE(QTest::qWaitFor(
         [&] {
             return core.currentFilePath() == target;

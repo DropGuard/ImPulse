@@ -328,6 +328,34 @@ TEST_F(TestSlideshow, singleFrameAnimationKeepsTheSlideshowIntervalAfterViewerCo
     EXPECT_TRUE(scheduler.pending().empty());
 }
 
+// Each tick is single-shot. A pending panel must neither consume the last
+// tick forever nor prevent the user from stopping the running show.
+TEST_F(TestSlideshow, pendingInputDefersOneTickAndStillAllowsStop) {
+    const auto images = slideshowFiles("pending-input");
+    ManualScheduler scheduler;
+    auto deps = headlessDeps();
+    deps.scheduler = &scheduler;
+    Core c(deps);
+    ASSERT_TRUE(c.loadPath(images.first()));
+    ASSERT_TRUE(waitSettled(c));
+    c.startSlideshow();
+    m_overlays.setPendingSurfaces(true);
+    const int before = m_overlays.messageCalls;
+    ASSERT_TRUE(scheduler.fireNext());
+    EXPECT_EQ(c.currentFilePath(), images.first());
+    EXPECT_EQ(m_overlays.messageCalls, before);
+    ASSERT_EQ(scheduler.pending().size(), 1u);
+    m_overlays.setPendingSurfaces(false);
+    ASSERT_TRUE(scheduler.fireNext());
+    ASSERT_TRUE(waitSettled(c));
+    EXPECT_EQ(c.currentFilePath(), images.at(1));
+    m_overlays.setPendingSurfaces(true);
+    ASSERT_TRUE(actionManager->invokeAction("toggleSlideshow"));
+    EXPECT_FALSE(c.viewState().slideshow);
+    EXPECT_TRUE(scheduler.pending().empty());
+    EXPECT_FALSE(actionManager->invokeAction("toggleSlideshow"));
+}
+
 TEST_F(TestSlideshow, animationDecodeFailureAdvancesTheSlideshowExactlyOnce) {
     const QString dir = uniqueDir("failed_animation_show");
     const QString animationPath = dir + "/01.gif";
@@ -470,7 +498,7 @@ TEST_F(TestSlideshow, shuffleKeepsTheSlideshowCyclingPastTheEnd) {
 }
 
 // The slideshow and editing are mutually exclusive states. startSlideshow
-// already refuses to start over an uncommitted edit (navigationDenied's
+// already refuses to start over an uncommitted edit (allowNavigation's
 // state leg); this is the closing half — a running clock refuses the edit,
 // because the next tick's unloadExcept would discard it. The refusal
 // speaks: the clock's owner is the party that would destroy the work.

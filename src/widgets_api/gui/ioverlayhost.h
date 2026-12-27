@@ -43,6 +43,7 @@ class IOverlayHost : public QObject {
     virtual bool hasPendingSurface() const = 0;
 
   signals:
+    void pendingSurfaceChanged();
     void copyRequested(QString path);
     void moveRequested(QString path);
     void renameRequested(QString path);

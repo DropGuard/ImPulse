@@ -1,4 +1,5 @@
 #pragma once
+#include <QByteArray>
 #include <QDateTime>
 #include <QString>
 #include <optional>
@@ -46,11 +47,12 @@ struct InputVersion {
     DiskStamp stamp;
 };
 
-// An observed post-save stamp. Not an atomic filesystem identity: a
-// consumer reads the disk like any other read, and stamps and rows decide.
+// Ordinary pixel reads use the observed post-save stamp. Queued edits and
+// overwrites additionally require the exact bytes produced by our encoder.
 struct SaveReceipt {
     QString path;
     QDateTime modified;
     qint64 size = -1;
+    QByteArray committedDigest = {};
 };
 } // namespace DocumentInput

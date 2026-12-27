@@ -72,7 +72,6 @@ class IsolatedHome {
         m_savedData = capture("XDG_DATA_HOME");
         m_savedPortableConfig = capture("QIMGV_CONF_DIR");
         m_savedPortableCache = capture("QIMGV_CACHE_DIR");
-        m_savedDrafts = capture("QIMGV_DRAFT_DIR");
         m_savedOrg = QCoreApplication::organizationName();
         m_savedApp = QCoreApplication::applicationName();
         qputenv("HOME", m_dir.path().toUtf8());
@@ -95,10 +94,9 @@ class IsolatedHome {
         qputenv("XDG_DATA_HOME", dataHome.toUtf8());
         // Windows' AppLocalDataLocation ignores HOME/XDG, and portable
         // settings live beside the executable. Isolate their explicit paths
-        // too, before any singleton or draft store reads the caller's state.
+        // too, before any singleton reads the caller's state.
         qputenv("QIMGV_CONF_DIR", QDir(m_dir.path()).filePath("conf").toUtf8());
         qputenv("QIMGV_CACHE_DIR", QDir(m_dir.path()).filePath("cache").toUtf8());
-        qputenv("QIMGV_DRAFT_DIR", QDir(m_dir.path()).filePath("edit-drafts").toUtf8());
         QCoreApplication::setOrganizationName("ImPulse");
         QCoreApplication::setApplicationName("impulse");
     }
@@ -110,7 +108,6 @@ class IsolatedHome {
         restore("XDG_DATA_HOME", m_savedData);
         restore("QIMGV_CONF_DIR", m_savedPortableConfig);
         restore("QIMGV_CACHE_DIR", m_savedPortableCache);
-        restore("QIMGV_DRAFT_DIR", m_savedDrafts);
         QCoreApplication::setOrganizationName(m_savedOrg);
         QCoreApplication::setApplicationName(m_savedApp);
     }
@@ -139,7 +136,7 @@ class IsolatedHome {
     }
 
     std::optional<QByteArray> m_savedHome, m_savedCache, m_savedConfig, m_savedData;
-    std::optional<QByteArray> m_savedPortableConfig, m_savedPortableCache, m_savedDrafts;
+    std::optional<QByteArray> m_savedPortableConfig, m_savedPortableCache;
     QString m_savedOrg, m_savedApp;
     QTemporaryDir m_dir;
 };

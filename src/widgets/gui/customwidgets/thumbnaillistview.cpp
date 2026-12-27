@@ -110,6 +110,15 @@ void ThumbnailListView::setActivateOnPress(bool mode) {
     m_activateOnPress = mode;
 }
 
+void ThumbnailListView::setActivationEnabled(bool enabled) {
+    m_activationEnabled = enabled;
+}
+
+void ThumbnailListView::activateRow(int row) {
+    if(m_activationEnabled)
+        emit itemActivated(row);
+}
+
 void ThumbnailListView::setDrawScrollbarIndicator(bool mode) {
     m_drawScrollbarIndicator = mode;
 }
@@ -394,7 +403,7 @@ void ThumbnailListView::mousePressEvent(QMouseEvent *event) {
     const QModelIndex index = indexAt(event->position().toPoint());
     if(m_activateOnPress && index.isValid() && event->button() == Qt::LeftButton &&
        event->modifiers() == Qt::NoModifier && selectionModel()->selectedIndexes().size() <= 1) {
-        emit itemActivated(index.row());
+        activateRow(index.row());
         return;
     }
     QListView::mousePressEvent(event);

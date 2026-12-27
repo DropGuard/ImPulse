@@ -70,14 +70,6 @@
 <context>
     <name>Core</name>
     <message>
-        <source>Could not update the draft on disk.</source>
-        <translation>无法更新磁盘上的草稿。</translation>
-    </message>
-    <message>
-        <source>The original is no longer available. Your edit was kept as a draft.</source>
-        <translation>原图已不可用，编辑内容已保留为草稿。</translation>
-    </message>
-    <message>
         <source>No earlier edits are available. Save or discard the remaining changes.</source>
         <translation>已无法继续撤销。请保存或放弃剩余更改。</translation>
     </message>
@@ -229,12 +221,60 @@
 <context>
     <name>DialogHost</name>
     <message>
+        <source>Could not save. Choose a new PNG file and try again.</source>
+        <translation>保存失败。请选择新的 PNG 文件名，然后重试。</translation>
+    </message>
+    <message>
+        <source>Unsaved edits</source>
+        <translation>有未保存的编辑</translation>
+    </message>
+    <message>
+        <source>The original is no longer available. Save your edits to a new PNG file?</source>
+        <translation>原图已不可用。要将编辑结果另存为新的 PNG 文件吗？</translation>
+    </message>
+    <message>
+        <source>Cancel keeps the edits in memory. You will be asked again when you quit.</source>
+        <translation>选择“取消”会将编辑结果保留在内存中，退出时会再次询问。</translation>
+    </message>
+    <message>
+        <source>Save as a new PNG file</source>
+        <translation>另存为新的 PNG 文件</translation>
+    </message>
+    <message>
+        <source> (edited).png</source>
+        <translation>（已编辑）.png</translation>
+    </message>
+    <message>
         <source>Save File as...</source>
         <translation>文件另存为...</translation>
     </message>
 </context>
 <context>
     <name>EditController</name>
+    <message>
+        <source>Saving… Please wait.</source>
+        <translation>正在保存，请稍候。</translation>
+    </message>
+    <message>
+        <source>Please wait for the edit to finish.</source>
+        <translation>请等待编辑完成。</translation>
+    </message>
+    <message>
+        <source>Could not edit this image</source>
+        <translation>无法编辑此图片</translation>
+    </message>
+    <message>
+        <source>The original changed. Keep your edit by saving to a new PNG file.</source>
+        <translation>原图已变更。请将编辑结果另存为新的 PNG 文件。</translation>
+    </message>
+    <message>
+        <source>The original changed. The file was not overwritten.</source>
+        <translation>原图已变更，未覆盖文件。</translation>
+    </message>
+    <message>
+        <source>The selected image changed while the save dialog was open. Try again.</source>
+        <translation>保存对话框打开期间，所选图片已变更。请重试。</translation>
+    </message>
     <message>
         <source>Could not save file</source>
         <translation>不能保存文件</translation>
@@ -582,6 +622,18 @@
 </context>
 <context>
     <name>NavigationController</name>
+    <message>
+        <source>Saving… Please wait.</source>
+        <translation>正在保存，请稍候。</translation>
+    </message>
+    <message>
+        <source>Commit or discard your changes first.</source>
+        <translation>请先保存或放弃更改。</translation>
+    </message>
+    <message>
+        <source>File changed on disk — your edits are kept in memory.</source>
+        <translation>磁盘上的文件已变更，编辑结果已保留在内存中。</translation>
+    </message>
     <message>
         <source>Could not load folder: </source>
         <translation>不能载入的目录: </translation>

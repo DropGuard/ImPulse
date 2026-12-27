@@ -20,6 +20,7 @@ class ActionButton : public IconButton {
   protected:
     void mousePressEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
+    QMetaObject::Connection m_enabledConnection;
     QString m_actionName;
     TriggerMode m_triggerMode;
 };

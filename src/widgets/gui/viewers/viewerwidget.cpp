@@ -62,6 +62,9 @@ ViewerWidget::ViewerWidget(QWidget *parent)
 
     connect(&m_cursorTimer, &QTimer::timeout, this, &ViewerWidget::hideCursor);
 
+    connect(actionManager, &ActionManager::navigationAvailabilityChanged, this, &ViewerWidget::updateClickZones);
+    connect(actionManager, &ActionManager::navigationAvailabilityChanged, this, &ViewerWidget::updateInspectHint);
+    connect(actionManager, &ActionManager::keymapChanged, this, &ViewerWidget::updateInspectHint);
     connect(settings, &Settings::settingsChanged, this, &ViewerWidget::readSettings);
     readSettings();
 }
@@ -366,7 +369,7 @@ bool ViewerWidget::inspecting() const {
 QStringList ViewerWidget::inspectHintParts() {
     // Use the live document map: inspection can shadow a browsing key.
     const auto [arrows, pages, left, right, next, prev] =
-        ActionTable::inspectKeys(actionManager->documentShortcutView());
+        ActionTable::inspectKeys(actionManager->availableDocumentShortcuts());
     QStringList parts;
     if(arrows) {
         parts << tr("Arrow keys to pan");
@@ -393,9 +396,16 @@ void ViewerWidget::updateInspectHint() {
             m_inspectHint->hide();
         return;
     }
-    if(m_inspectHint)
+    if(m_inspectHint && m_inspectHint->isHidden())
         return;
     const auto parts = inspectHintParts();
+    if(m_inspectHint) {
+        if(parts.isEmpty())
+            m_inspectHint->hide();
+        else
+            m_inspectHint->setHintText(parts);
+        return;
+    }
     if(parts.isEmpty())
         return;
     // Its lifetime records that this viewer has given the hint. Status
@@ -542,12 +552,8 @@ void ViewerWidget::hideCursor() {
             m_videoControls->hide();
         } else {
             QPoint posMapped = mapFromGlobal(QCursor::pos());
-            //if(settings->enableClickZoneThing())
-            // ignore when we are hovering the click zone
-            if(m_clickZoneOverlay->leftZone().contains(posMapped) ||
-               m_clickZoneOverlay->leftZone().contains(posMapped)) {
+            if(m_clickZoneOverlay->isHighlighted())
                 return;
-            }
 
             // only hide when we are under viewer or player widget
             QWidget *w = qApp->widgetAt(QCursor::pos());
@@ -691,15 +697,26 @@ void ViewerWidget::onFullscreenModeChanged(bool mode) {
 
 void ViewerWidget::readSettings() {
     m_videoControls->onVideoMuted(!settings->playVideoSounds());
-    if(settings->clickableEdges()) {
+    updateClickZones();
+}
+
+void ViewerWidget::updateClickZones() {
+    // With no page actions the canvas owns the whole viewport, including
+    // the edges. Remove the filter so even a double click reaches it.
+    if(settings->clickableEdges() && actionManager->action("prevImage")->isEnabled() &&
+       actionManager->action("nextImage")->isEnabled()) {
         m_imageViewer->viewport()->installEventFilter(this);
         m_videoPlayer->installEventFilter(this);
         m_clickZoneOverlay->show();
     } else {
         m_imageViewer->viewport()->removeEventFilter(this);
         m_videoPlayer->removeEventFilter(this);
-        m_imageViewer.get()->enableDrags();
+        m_imageViewer->enableDrags();
+        m_clickZoneOverlay->setPressed(false);
+        m_clickZoneOverlay->disableHighlight();
         m_clickZoneOverlay->hide();
+        if(cursor().shape() == Qt::PointingHandCursor)
+            unsetCursor();
     }
 }
 

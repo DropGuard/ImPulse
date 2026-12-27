@@ -40,6 +40,9 @@ MainPanel::MainPanel(FloatingWidgetContainer *parent) : SlidePanel(parent) {
     layout()->addWidget(&m_buttonsWidget);
 
     m_thumbnailStrip = new ThumbnailStrip(this);
+    auto *open = actionManager->action("open");
+    connect(open, &QAction::enabledChanged, m_thumbnailStrip, &ThumbnailListView::setActivationEnabled);
+    m_thumbnailStrip->setActivationEnabled(open->isEnabled());
     setWidget(m_thumbnailStrip);
 
     readSettings();

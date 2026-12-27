@@ -97,9 +97,11 @@ export {
         // or overwrite. SaveJob validates it against the edit's source digest.
         // Empty means pixels only. Metadata remains best effort: an absent/corrupt
         // block or an unsupported output format does not lose the user's pixels.
+        // If requested, committedBytes receives the final encoding on success.
         static bool saveWithBackup(const QImage &image, const QString &destPath, int jpegQuality);
         static bool saveWithBackup(const QImage &image, const QString &destPath, int jpegQuality,
-                                   const QByteArray &metadataSource, const std::function<bool()> &canCommit = {});
+                                   const QByteArray &metadataSource, const std::function<bool()> &canCommit = {},
+                                   QByteArray *committedBytes = nullptr);
 
       private:
         friend class ::FileOperationsTestPeer;

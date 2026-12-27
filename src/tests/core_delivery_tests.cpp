@@ -305,6 +305,69 @@ TEST_F(TestCoreDelivery, externallyRenamingTheCurrentFileKeepsItTheCurrentFile) 
     EXPECT_EQ(core().directoryModel()->listing().fileCount(), 2); // lossless, as under an issued rename
 }
 
+// User navigation stays blocked on an edited file. A watcher removal still
+// has to land on a neighbour and release that file's navigation controls.
+TEST_F(TestCoreDelivery, removingAnEditedOriginalRestoresNavigationOnTheNeighbour) {
+    const QString original = QDir(m_alpha).filePath("a.png");
+    const QString neighbour = QDir(m_alpha).filePath("b.png");
+    writeImage(neighbour);
+    ASSERT_TRUE(core().loadPath(original));
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    auto &documents = core().directoryModel()->documents();
+    core().editing().flipH();
+    ASSERT_TRY_TRUE_TIMEOUT(documents.hasEdit(original) && core().isSettled(), 10000);
+    ASSERT_FALSE(actionManager->invokeAction("nextImage"));
+    ASSERT_TRUE(QFile::remove(original));
+    ASSERT_TRY_TRUE_TIMEOUT(core().currentFilePath() == neighbour && core().isSettled(), 10000);
+    EXPECT_TRUE(actionManager->action("nextImage")->isEnabled());
+    const auto detached = documents.detachedEdits();
+    ASSERT_EQ(detached.size(), 1);
+    EXPECT_EQ(detached.first().sourcePath, original);
+}
+
+// A removal can detach the edit after Save As has captured it. The normal
+// save completion must then consume the detached pixels as well, or closing
+// the window would offer to save an already exported edit again.
+TEST_F(TestCoreDelivery, successfulSaveAsConsumesAnEditDetachedWhileWriting) {
+    const QString source = QDir(m_alpha).filePath("a.png");
+    const QString destination = QDir(m_base).filePath("kept.png");
+    ASSERT_TRUE(writeSplitImage(source));
+    const QImage expected = QImage(source).flipped(Qt::Horizontal);
+    WorkerPool pool(1);
+    EngineBridge bridge;
+    DirectoryModel model(pool, bridge);
+    ASSERT_TRUE(model.setDirectory(m_alpha));
+    ASSERT_TRY_TRUE_TIMEOUT(model.listing().containsFile(source) && model.listing().isSettled(), 10000);
+    auto &documents = model.documents();
+    ASSERT_TRUE(documents.editImage(source, [](const auto &input) {
+        return std::make_unique<const QImage>(input->flipped(Qt::Horizontal));
+    }));
+    ASSERT_TRY_TRUE_TIMEOUT(documents.hasEdit(source) && !documents.editBusy(), 10000);
+
+    QSignalBlocker notifications(&bridge);
+    EngineBridge::Snapshot snapshot;
+    ASSERT_TRUE(bridge.readSnapshot(snapshot));
+    ASSERT_EQ(snapshot.files.size(), 1u);
+    testpool::PoolHold hold(pool);
+    ASSERT_TRY_TRUE_TIMEOUT(hold.started(), 5000);
+    QList<DocumentOperations::SaveResult> results;
+    documents.saveFile(source, destination, [&](auto result) {
+        results.append(result);
+    });
+    ASSERT_TRUE(documents.savePending(source));
+    ASSERT_TRUE(QFile::remove(source));
+    snapshot.files.clear();
+    ++snapshot.revision;
+    DirectoryManagerTestPeer::publish(model.listing(), std::move(snapshot));
+    ASSERT_EQ(documents.detachedEdits().size(), 1);
+    hold.release();
+    ASSERT_TRY_TRUE_TIMEOUT(!documents.editBusy(), 10000);
+    EXPECT_EQ(results, QList<DocumentOperations::SaveResult>{DocumentOperations::SaveResult::Saved});
+    EXPECT_TRUE(documents.detachedEdits().isEmpty());
+    EXPECT_FALSE(QFileInfo::exists(source));
+    EXPECT_EQ(QImage(destination), expected);
+}
+
 // The watcher's contract for the image on screen: an external rewrite is
 // followed (the entry re-decodes, the screen repaints through itemUpdated),
 // while an image holding uncommitted edits is never clobbered — the disk
@@ -393,9 +456,11 @@ TEST_F(TestCoreDelivery, externalModificationFollowsTheDiskButNeverClobbersEdits
 // stays open, and settling does not get ahead of the queued UI delivery.
 TEST_F(TestCoreDelivery, f5ReloadIsAsyncDeduplicatedAndSettlesAfterUiDelivery) {
     WorkerPool pool(1);
+    EngineBridge bridge;
     PixelRecordingView view;
     Core::Deps deps = headlessDeps();
     deps.pool = &pool;
+    deps.bridge = &bridge;
     deps.view = &view;
     Core core(deps);
 
@@ -456,14 +521,16 @@ TEST_F(TestCoreDelivery, f5ReloadIsAsyncDeduplicatedAndSettlesAfterUiDelivery) {
     EXPECT_EQ(view.displayedColors.constLast(), QColor(Qt::red));
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), syncBeforeReload);
 
-    // Preserve reload's cache-only trigger boundary: with no cache, F5 does not
-    // create a request or synchronously recover the missing frame.
+    // After eviction only F5 can bring the new pixels to the view here.
+    QSignalBlocker notifications(&bridge);
     model->unload(file);
-    const int shownWithoutCache = view.showImageCalls;
+    ASSERT_FALSE(model->cachedImage(file));
+    ASSERT_TRUE(writeSolidImage(file, Qt::blue));
     ASSERT_TRUE(actionManager->invokeAction(QStringLiteral("reloadImage")));
-    EXPECT_FALSE(model->loaderBusy());
-    EXPECT_FALSE(model->cachedImage(file));
-    EXPECT_EQ(view.showImageCalls, shownWithoutCache);
+    EXPECT_FALSE(core.isSettled());
+    EXPECT_EQ(view.displayedColors.constLast(), QColor(Qt::red));
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_EQ(view.displayedColors.constLast(), QColor(Qt::blue));
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), syncBeforeReload);
 }
 
@@ -711,6 +778,9 @@ TEST_P(SaveRefreshReplacement, onlyTheCurrentImageIsDeliveredAndTheSaveSettlesOn
     ASSERT_EQ(snapshot.files.size(), 1u);
     QSignalSpy ready(model.get(), &DirectoryModel::imageReady);
     QSignalSpy failed(model.get(), &DirectoryModel::loadFailed);
+    QSignalSpy editFailed(&documents, &DocumentOperations::editFailed);
+    QList<DocumentOperations::SaveResult> queuedSaves;
+    QByteArray replacementBytes;
     int completions = 0;
     bool replaced = false;
     QObject::connect(&documents, &DocumentOperations::imageUpdated, &core, [&](const QString &updated) {
@@ -727,6 +797,7 @@ TEST_P(SaveRefreshReplacement, onlyTheCurrentImageIsDeliveredAndTheSaveSettlesOn
             ASSERT_TRUE(file.setFileTime(stamp, QFileDevice::FileModificationTime));
             file.close();
             ASSERT_EQ(QFileInfo(path).lastModified(), stamp);
+            replacementBytes = readTestFile(path);
         } else if(decodable) {
             ASSERT_TRUE(writeSolidImage(path, Qt::green));
         } else {
@@ -758,9 +829,23 @@ TEST_P(SaveRefreshReplacement, onlyTheCurrentImageIsDeliveredAndTheSaveSettlesOn
         EXPECT_TRUE(failed.isEmpty());
         EXPECT_EQ(ready.size(), sameRow ? 1 : 0) << "only the same row should retain the save's waiter";
     });
+    if(sameRow) {
+        // The refresh may show the new green frame, but commands queued
+        // against the blue one must not save or edit that replacement.
+        documents.saveFile(path, path, [&](DocumentOperations::SaveResult result) {
+            queuedSaves.append(result);
+        });
+        core.editing().flipH();
+    }
     ASSERT_TRY_TRUE_TIMEOUT(!documents.editBusy() && !model->loaderBusy(), 10000);
     ASSERT_TRUE(replaced);
     EXPECT_EQ(completions, 1);
+    if(sameRow) {
+        EXPECT_EQ(queuedSaves, QList<DocumentOperations::SaveResult>{DocumentOperations::SaveResult::SourceChanged});
+        EXPECT_EQ(editFailed.size(), 1);
+        EXPECT_FALSE(documents.hasEdit(path));
+        EXPECT_EQ(readTestFile(path), replacementBytes);
+    }
     EXPECT_TRUE(core.isSettled());
     EXPECT_EQ(ready.size(), decodable ? 1 : 0);
     EXPECT_EQ(failed.size(), decodable ? 0 : 1);
@@ -986,7 +1071,7 @@ TEST_F(TestCoreDelivery, pendingSurfacesLockFolderEntryAndNavigation) {
     // the count is about
     const int messageBaseline = m_overlays.messageCalls;
 
-    m_overlays.pendingSurfaces = true;
+    m_overlays.setPendingSurfaces(true);
 
     EXPECT_TRUE(!core().loadPath(b)); // denied, target untouched
     EXPECT_EQ(core().currentFilePath(), a);
@@ -996,7 +1081,7 @@ TEST_F(TestCoreDelivery, pendingSurfacesLockFolderEntryAndNavigation) {
     EXPECT_EQ(core().currentFilePath(), a);
     EXPECT_EQ(m_overlays.messageCalls, messageBaseline + 3); // one message per denial
 
-    m_overlays.pendingSurfaces = false;
+    m_overlays.setPendingSurfaces(false);
     EXPECT_TRUE(core().loadPath(b)); // resolved: the walk is open again
     EXPECT_TRY_EQ_TIMEOUT(core().currentFilePath(), b, 10000);
 
@@ -1022,16 +1107,16 @@ TEST_F(TestCoreDelivery, pendingSurfacesLockFolderEntryAndNavigation) {
     EXPECT_TRUE(core().loadPath(b)); // resolved by discard
 }
 
-// The staleness guard on scaling results, pinned at the seam Core owns:
-// a result for the file on screen is delivered, a result for any other
-// path is dropped. Zoom supersession is the viewer's own guard
+// Only a scaling result for the frame still on screen is delivered. An edit
+// can change the frame without changing its path or dimensions.
+// Zoom supersession is the viewer's own guard
 // (setScaledPixmap compares sizes), and the scaler serializes its flights
 // — the layer ownership is documented at Core::onScalingFinished. Driven
 // at the scaler's signal, the very one Core attaches to.
 TEST_F(TestCoreDelivery, scalingResultsAreDeliveredForTheCurrentPathOnly) {
     const QString dir = uniqueDir("scaling");
     const QString img = QDir(dir).filePath("target.png");
-    writeImage(img);
+    ASSERT_TRUE(writeSplitImage(img));
     // A mock view instead of the fixture's recording one: this test is about
     // the CALLS, so it builds its own Core around the mock.
     ::testing::StrictMock<coretest::MockCoreView> mockView;
@@ -1057,16 +1142,15 @@ TEST_F(TestCoreDelivery, scalingResultsAreDeliveredForTheCurrentPathOnly) {
     const ScalerRequest req(image, QSize(16, 16), img, settings->scalingFilter(), settings->smoothUpscaling());
     auto result = std::make_shared<const QImage>(16, 16, QImage::Format_RGB32);
 
-    // The whole contract in two lines: the result for the path on screen is
-    // delivered exactly once, and the one for a path nobody is looking at is
-    // never delivered. Under RecordingView these were a counter read before
-    // and after; here the expectation IS the assertion.
-    {
-        ::testing::InSequence seq;
-        EXPECT_CALL(mockView, onScalingFinished).Times(1); // delivered: the path on screen
-        EXPECT_CALL(mockView, onScalingFinished).Times(0); // dropped: a path nobody is looking at
-    }
+    EXPECT_CALL(mockView, onScalingFinished).Times(1);
     emit core.directoryModel()->scaler->scalingFinished(result, req);
+    EXPECT_CALL(mockView, onScalingFinished).Times(0);
     const ScalerRequest stale(req.image, req.size, dir + "/elsewhere.png", req.filter, req.smoothUpscaling);
     emit core.directoryModel()->scaler->scalingFinished(result, stale);
+
+    core.editing().flipH();
+    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && core.directoryModel()->documents().hasEdit(img), 10000);
+    ASSERT_EQ(core.currentFilePath(), img);
+    ASSERT_NE(core.directoryModel()->cachedImage(img), image);
+    emit core.directoryModel()->scaler->scalingFinished(result, req);
 }

@@ -12,7 +12,6 @@ target_sources(qimgv_model PRIVATE
     documentdrafts.cpp
     documentoperations.cpp
     directorypresenter.cpp
-    editdraftstore.cpp
     editjob.cpp
     fullpixelscoordinator.cpp
     fileopsservice.cpp

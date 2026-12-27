@@ -1,6 +1,5 @@
 #include "documentexportqueue.h"
 #include "documentdrafts.h"
-#include "sourcecontainers/imagestatic.h"
 
 #include <QMetaObject>
 #include <QPointer>
@@ -40,15 +39,16 @@ void DocumentExportQueue::exportTemporaryPng(std::shared_ptr<const QImage> pixel
     });
 }
 
-void DocumentExportQueue::exportRecoveredEdit(const QUuid &id, const QString &destPath, QObject *receiver,
-                                              std::function<void(bool)> completion) {
+void DocumentExportQueue::exportDetachedEdit(const QUuid &id, const QString &destPath, QObject *receiver,
+                                             std::function<void(bool)> completion) {
     const QPointer<QObject> guard(receiver);
     const auto report = [guard, completion = std::move(completion)](bool saved) {
         if(guard)
             completion(saved);
     };
-    const auto draft = m_drafts.find(id);
-    if(m_exportingDrafts.contains(id) || (draft && draft->entryId != 0)) {
+    ImageExportJob::Request request;
+    request.pixels = m_drafts.beginExport(id);
+    if(!request.pixels) {
         QMetaObject::invokeMethod(
             this,
             [report] {
@@ -57,20 +57,10 @@ void DocumentExportQueue::exportRecoveredEdit(const QUuid &id, const QString &de
             Qt::QueuedConnection);
         return;
     }
-    ImageExportJob::Request request;
     request.output = ImageExportJob::Output::NewPng;
     request.destination = destPath;
-    request.recoveryPath = m_drafts.recoveryPath(id);
-    if(draft)
-        request.pixels = draft->image->getImage();
-    const auto exportedPixels = request.pixels;
-    m_exportingDrafts.insert(id);
-    submit(std::move(request), [this, id, exportedPixels, report](ImageExportJob::Artifact artifact) {
-        m_exportingDrafts.remove(id);
-        // An old snapshot must not consume a later edit, or a recovered draft
-        // which has since become a live document again.
-        if(artifact)
-            m_drafts.finishIfCurrent(id, exportedPixels);
+    submit(std::move(request), [this, id, report](ImageExportJob::Artifact artifact) {
+        m_drafts.finishExport(id, bool(artifact));
         report(bool(artifact));
     });
 }

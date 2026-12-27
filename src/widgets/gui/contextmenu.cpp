@@ -93,6 +93,17 @@ ContextMenu::ContextMenu(QWidget *parent) : QWidget(parent), m_ui(new Ui::Contex
     m_ui->showLocation->setAction("showInDirectory");
     m_ui->showLocation->setText(tr("Show in folder"));
     m_ui->showLocation->setIconPath(":/res/icons/common/menuitem/folder16.png");
+
+    // The keyboard index addresses enabled rows. A changed set of rows
+    // must not silently move Enter to a different command.
+    const auto syncNavigation = [this] {
+        clearSelection();
+        m_ui->open->setEnabled(actionManager->action("open")->isEnabled());
+        m_ui->folderView->setEnabled(actionManager->action("toggleFolderView")->isEnabled());
+        m_ui->slideshow->setEnabled(actionManager->action("toggleSlideshow")->isEnabled());
+    };
+    connect(actionManager, &ActionManager::navigationAvailabilityChanged, this, syncNavigation);
+    syncNavigation();
 }
 
 ContextMenu::~ContextMenu() {

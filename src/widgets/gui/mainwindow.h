@@ -136,7 +136,8 @@ class MW : public FloatingWidgetContainer, public IUserInteractions, public ICor
     void mouseMoveEvent(QMouseEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
-    void dragEnterEvent(QDragEnterEvent *e) override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dragMoveEvent(QDragMoveEvent *event) override;
     void dropEvent(QDropEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
 
@@ -155,6 +156,8 @@ class MW : public FloatingWidgetContainer, public IUserInteractions, public ICor
     // panel assembly (setupFullUi) — the real event, not a timer guessing at
     // "is it on screen yet"
     void shownOnce();
+    // Synchronous, while the window still owns the close event.
+    void closeRequested(QCloseEvent *event);
     void fullscreenStateChanged(bool);
     void copyUrlsRequested(QList<QString>, QString);
     void moveUrlsRequested(QList<QString>, QString);
@@ -175,7 +178,6 @@ class MW : public FloatingWidgetContainer, public IUserInteractions, public ICor
     // the slots unchanged.
     void enableFolderView();
     void enableDocumentView();
-    void close();
     void fitWindow();
     void fitWidth();
     void fitOriginal();

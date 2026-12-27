@@ -21,9 +21,18 @@ OverlayHost::OverlayHost(MW *containerArg, ViewerWidget *viewerArg, DocumentWidg
 
 OverlayHost::~OverlayHost() = default;
 
+// Watch actual visibility, including parent transitions and QWidget::hide()
+// at the end of a fade. Only registered input surfaces install this filter.
+bool OverlayHost::eventFilter(QObject *watched, QEvent *event) {
+    if(event->type() == QEvent::Show || event->type() == QEvent::Hide)
+        emit pendingSurfaceChanged();
+    return IOverlayHost::eventFilter(watched, event);
+}
+
 void OverlayHost::setupCopyOverlay() {
     m_copyOverlay = new CopyOverlay(m_viewer);
     m_pendingSurfaces.append(m_copyOverlay);
+    m_copyOverlay->installEventFilter(this);
     connect(m_copyOverlay, &CopyOverlay::copyRequested, this, &OverlayHost::copyRequested);
     connect(m_copyOverlay, &CopyOverlay::moveRequested, this, &OverlayHost::moveRequested);
 }
@@ -43,6 +52,7 @@ void OverlayHost::setupSaveOverlay() {
 void OverlayHost::setupRenameOverlay() {
     m_renameOverlay = new RenameOverlay(m_container);
     m_pendingSurfaces.append(m_renameOverlay);
+    m_renameOverlay->installEventFilter(this);
     m_renameOverlay->setName(QString());
     connect(m_renameOverlay, &RenameOverlay::renameRequested, this, &OverlayHost::renameRequested);
 }

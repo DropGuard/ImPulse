@@ -18,7 +18,8 @@ class QWidget;
 // the inspect hand-over live here.
 class ShortcutProjection {
   public:
-    ShortcutProjection(QObject *context, std::function<void(const QString &)> invoke);
+    ShortcutProjection(QObject *context, std::function<void(const QString &)> invoke,
+                       std::function<bool(const QString &)> enabled);
     ~ShortcutProjection();
 
     // Global table -> QAction shortcut lists. Every registered action gets a
@@ -26,27 +27,30 @@ class ShortcutProjection {
     void reproject(QWidget *window, const QMap<QString, QString> &globalTable, const QMap<QString, QAction *> &actions);
     // Grid table -> QShortcuts parented to the grid surface.
     void rebuildGrid(QWidget *surface, const QMap<QString, QString> &gridTable);
-    // Document plus inspect tables -> QShortcuts; inspectMode picks the enabled
-    // side of the per-token hand-over.
+    // Document and inspect share a surface. Apply availability after rebuilding both scopes.
     void rebuildDocument(QWidget *surface, const QMap<QString, QString> &documentTable,
-                         const QMap<QString, QString> &inspectTable, bool inspectMode);
+                         const QMap<QString, QString> &inspectTable);
     // Surfaces died: Qt destroyed the child QShortcuts; drop the dangling
     // pointers without deleting them again.
     void forgetWindow();
     void forgetGrid();
     void forgetDocument();
     // Arming only flips enabled bits; no object is created or destroyed.
-    void applyInspect(bool inspectMode);
+    void applyAvailability(bool inspectMode);
 
   private:
     struct SurfaceClaim {
         QShortcut *shortcut = nullptr;
         QString token;
+        QString action;
     };
+
+    void rebuildClaims(QWidget *surface, const QMap<QString, QString> &table, QList<SurfaceClaim> &claims);
 
     QObject *m_context;
     std::function<void(const QString &)> m_invoke;
-    QList<QShortcut *> m_gridProjections;
+    std::function<bool(const QString &)> m_enabled;
+    QList<SurfaceClaim> m_gridProjections;
     QWidget *m_window = nullptr;
     QMap<QString, QString> m_globals;
     QList<QShortcut *> m_globalCommands;
