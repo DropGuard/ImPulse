@@ -34,8 +34,7 @@ Linux presets select `/usr/lib/llvm-21/bin/clang++`. Match Clang, compiler-rt
 and `clang-scan-deps`. Check that `llvm-symbolizer` is beside the compiler,
 `clang-format` and `clang-tidy` resolve to version 21 and Clazy shares their LLVM
 ABI. [record-linux-toolchain.sh](scripts/record-linux-toolchain.sh) checks the
-compiler and runtime and records their versions and paths. For upstream release
-experiments see [install-llvm-release.sh](scripts/install-llvm-release.sh).
+compiler and runtime and records their versions and paths.
 
 After switching compilers, reconfigure each affected tree with `--fresh`, for
 example `cmake --preset linux --fresh`. Avoid substituting sanitizer runtimes
