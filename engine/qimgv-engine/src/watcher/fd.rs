@@ -1,9 +1,6 @@
 //! The watcher thread and its file-descriptor machinery: the inotify fd, the
-//! eventfd wake pipe, poll, and the one thread that owns them. Nothing here
-//! runs under an interpreter (real syscalls only). The decisions about what a
-//! record means for the stream live in `super::pair` (the cookie pairing and
-//! the validation drops) and `super::apply` (what an event means to the
-//! listing) — this file only feeds them and sends what they yield.
+//! eventfd wake pipe, poll, and the one thread that owns them. `super::pair`
+//! validates records and pairs cookies. `super::apply` updates the listing.
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};

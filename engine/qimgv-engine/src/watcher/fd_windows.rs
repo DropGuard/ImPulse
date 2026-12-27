@@ -1,10 +1,7 @@
 //! The Windows watcher thread and its kernel machinery: one directory handle
 //! with an overlapped ReadDirectoryChangesW, the completion event, the command
-//! wake event, and the one thread that owns them. Nothing here runs under an
-//! interpreter (real syscalls only). The decisions about what a record means
-//! for the stream live in `super::pair` (the cookie pairing and the validation
-//! drops) and `super::apply` (what an event means to the listing) — this file
-//! only feeds them and sends what they yield.
+//! wake event, and the one thread that owns them. `super::pair` validates
+//! records and pairs cookies. `super::apply` updates the listing.
 //!
 //! It mirrors `fd.rs` command for command: the same `WatchCmd` vocabulary and
 //! the same one-thread ordering. The platform-neutral glue both shells serve

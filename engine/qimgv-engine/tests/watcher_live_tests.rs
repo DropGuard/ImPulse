@@ -1,9 +1,6 @@
-//! Live watching through a real engine: the session discipline, the
-//! watch's delivery, the burst, the named file's per-session admission, and
-//! the atomic replace as the kernel actually reports it. These drive the
-//! real fd machinery and carry #[cfg_attr(miri, ignore)] - the interpreter
-//! never sees them. The replace rule's synthetic half is
-//! watcher_apply_tests'.
+//! Live engine tests cover session boundaries, event delivery, bursts, named
+//! file admission and atomic replacement as reported by the kernel.
+//! `watcher_apply_tests` exercises replacement with synthetic events.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, mpsc};
@@ -18,7 +15,6 @@ fn s(p: &std::path::Path) -> String {
 
 // --- live watching through a real engine ---------------------------------------
 
-#[cfg_attr(miri, allow(dead_code))]
 fn config() -> EngineConfig {
     EngineConfig {
         show_hidden: Arc::new(AtomicBool::new(false)),
@@ -27,7 +23,6 @@ fn config() -> EngineConfig {
     }
 }
 
-#[cfg_attr(miri, allow(dead_code))]
 fn wait_for(engine: &Engine, pred: impl Fn(&qimgv_engine::DirectoryState) -> bool, secs: u64) {
     let deadline = std::time::Instant::now() + Duration::from_secs(secs);
     loop {
@@ -43,7 +38,6 @@ fn wait_for(engine: &Engine, pred: impl Fn(&qimgv_engine::DirectoryState) -> boo
 }
 
 /// Drains until an event carrying a session id shows up, and returns that id.
-#[cfg_attr(miri, allow(dead_code))]
 fn next_session_event(engine: &qimgv_engine::Engine) -> u64 {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
@@ -62,7 +56,6 @@ fn next_session_event(engine: &qimgv_engine::Engine) -> u64 {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "drives the real fd machinery: no interpreter")]
 fn an_engine_initiated_rescan_answers_the_session_it_belongs_to() {
     // The stale-scan guard asks "is this job the newest session", so the only
     // thing allowed to start a session is a request. Deleting the watched folder
@@ -101,7 +94,6 @@ fn an_engine_initiated_rescan_answers_the_session_it_belongs_to() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "drives the real fd machinery: no interpreter")]
 fn the_watcher_pairs_a_live_rename_into_one_event() {
     // The unit tests say what a paired event means; this says the kernel really
     // gives the watcher thread something pairable. A rename inside a watched
@@ -181,7 +173,6 @@ fn the_watcher_pairs_a_live_rename_into_one_event() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "drives the real fd machinery: no interpreter")]
 fn live_watch_burst_keeps_up() {
     // the drain discipline: 2000 creates in a burst must all land in the
     // state (the kernel queue must not lose events at this scale)
@@ -214,7 +205,6 @@ fn wire(path: &std::path::Path) -> String {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "drives the real fd machinery: no interpreter")]
 fn the_named_file_is_listed_past_the_whitelist_and_the_hidden_rule_for_its_session_only() {
     let (notify_tx, _notify_rx) = mpsc::channel::<()>();
     let engine = Engine::spawn(
@@ -299,7 +289,6 @@ fn the_named_file_is_listed_past_the_whitelist_and_the_hidden_rule_for_its_sessi
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "drives the real fd machinery: no interpreter")]
 fn operations_on_a_settled_folder_all_land_in_the_listing() {
     // The C++ suite's remaining divergence happens with the folder already
     // settled: everything below occurs after the initial scan landed, so this
@@ -376,7 +365,6 @@ fn operations_on_a_settled_folder_all_land_in_the_listing() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "drives the real fd machinery: no interpreter")]
 fn an_atomic_replace_of_a_listed_file_keeps_its_row() {
     // The live half, on both platforms: whatever the kernel reports for a
     // rename over a listed name, and however a read splits it, the engine must

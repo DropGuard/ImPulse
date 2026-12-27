@@ -406,7 +406,7 @@ runs clang-tidy's `bugprone-assert-side-effect` with `QT_FORCE_ASSERTS` and
 `-UNDEBUG` for each owned production compile command. It covers only active
 branches and cannot prove arbitrary function calls pure.
 
-### Sanitizers and Miri
+### Sanitizers
 
 Linux instruments C++ with ASan and UBSan. Rust, its dependencies and standard
 library use ASan with the same Clang runtime. `ENGINE_RUST` runs those workspace
@@ -417,15 +417,6 @@ rustup toolchain install nightly-2026-11-05 --component rust-src,clippy,rustfmt
 cmake --preset asan
 cmake --build --preset check-asan --parallel 4
 ```
-
-```bash
-rustup component add miri --toolchain nightly
-cmake --preset miri
-cmake --build --preset check-miri --parallel 4
-```
-
-Miri checks the pure Rust layer and a race self-check. CI runs only `MIRI` under
-this preset. Local `check-miri` also runs the other registered checks.
 
 The scheduled Windows CLANG64 check instruments targeted C++ suites with ASan
 and UBSan. Rust's GNU target lacks ASan support, so the engine builds normally.

@@ -25,13 +25,11 @@ cmake --build --preset check-linux --parallel 4
 
 On Windows, use `windows-clang64` and `check-windows-clang64` from an MSYS2
 CLANG64 shell. Local presets omit whole-tree static analysis. Linux and Windows
-merge/release gates run the full profile; scheduled/manual ASan and Miri checks
-are separate. Use
-`python3 scripts/analysis_full.py build/linux` for an
+merge/release gates run the full profile. Scheduled and manual runs also check
+ASan and UBSan. Use `python3 scripts/analysis_full.py build/linux` for an
 explicit local analysis gate. The `dev-*` presets enable native incremental
-full Clazy/tidy feedback. Targeted tests, combined Clazy/tidy analysis, ASan
-and Miri are documented in `DEVELOPING.md`.
-Machine-specific paths and preferences belong
+full Clazy/tidy feedback. See `DEVELOPING.md` for targeted tests, combined
+Clazy/tidy analysis and sanitizers. Machine-specific paths and preferences belong
 in ignored `CMakeUserPresets.json` or command-line options.
 
 ## Editing discipline

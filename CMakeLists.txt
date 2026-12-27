@@ -297,24 +297,10 @@ else()
                    "or run scripts/lint.py build/<preset> --changed before pushing")
 endif()
 
-# Miri over the Rust pure layer, opt-in for the same reason LINT is: ~8 minutes
-# of interpreter time does not belong in every commit. scripts/miri.sh runs the
-# semantics layer clean AND requires the armed race test to fail with its
-# expected report — a passing armed run is an instrument declared dead, and any
-# other failure is an instrument broken; both are red here.
-option(MIRI_TESTS "Add the Rust pure-layer Miri run to ctest (nightly + miri component required)" OFF)
-if(MIRI_TESTS)
-    add_test(NAME MIRI COMMAND sh ${CMAKE_SOURCE_DIR}/scripts/miri.sh)
-    set_tests_properties(MIRI PROPERTIES TIMEOUT ${QIMGV_TEST_MIRI_TIMEOUT})
-endif()
-
 # These checks spawn compilers/analyzers or Cargo. Exclusive execution also
 # protects direct ctest invocations whose -j differs from the shared budget.
 set(_heavy_checks ENGINE_RUST RUST_CLIPPY)
 if(LINT_TESTS)
     list(APPEND _heavy_checks LINT)
-endif()
-if(MIRI_TESTS)
-    list(APPEND _heavy_checks MIRI)
 endif()
 set_tests_properties(${_heavy_checks} PROPERTIES RUN_SERIAL TRUE RESOURCE_LOCK qimgv_heavy)

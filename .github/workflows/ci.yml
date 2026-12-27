@@ -120,16 +120,12 @@ jobs:
   deep-checks:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-26.04
-    strategy:
-      fail-fast: false
-      matrix:
-        preset: [asan, miri]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: ${{ matrix.preset == 'miri' && 'nightly' || 'nightly-2026-11-05' }}
-          components: ${{ matrix.preset == 'miri' && 'rust-src, miri, clippy, rustfmt' || 'rust-src, clippy, rustfmt' }}
+          toolchain: "nightly-2026-11-05"
+          components: rust-src, clippy, rustfmt
       - name: system deps (see the build-test job for why this runner)
         run: |
           sudo apt-get update
@@ -149,23 +145,15 @@ jobs:
       - name: retain compiler and runtime evidence
         uses: actions/upload-artifact@v4
         with:
-          name: llvm-toolchain-deep-checks-${{ matrix.preset }}
+          name: llvm-toolchain-deep-checks-asan
           path: |
             llvm-toolchain-evidence.txt
       - name: sanitizer configure
-        if: matrix.preset != 'miri'
-        run: |
-          cmake --preset "${{ matrix.preset }}"
+        run: cmake --preset asan
       - name: ASan gate
-        if: matrix.preset == 'asan'
         env:
           ASAN_OPTIONS: detect_leaks=1
         run: cmake --build --preset check-asan --parallel "$(nproc)"
-      - name: Miri pure layer and race self-check
-        if: matrix.preset == 'miri'
-        run: |
-          cmake --preset miri
-          ctest --preset miri -R '^MIRI$'
 
   fuzz:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

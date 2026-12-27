@@ -13,9 +13,8 @@ import subprocess
 import sys
 
 SENTINEL = 'QIMGV_TEST_ENV=1'
-# Root-level tool checks do not launch the Qt suites: Rust checks select their
-# own toolchain environment, Miri selects nightly, and LINT reads compile commands.
-EXEMPT = {'ENGINE_RUST', 'RUST_CLIPPY', 'RUST_FORMAT', 'MIRI', 'LINT'}
+# Rust checks select their own toolchain environment and LINT reads compile commands.
+EXEMPT = {'ENGINE_RUST', 'RUST_CLIPPY', 'RUST_FORMAT', 'LINT'}
 HEAVY = {'ENGINE_RUST', 'RUST_CLIPPY', 'LAYER_COMPILE', 'ANALYSIS_DRIVER',
          'ANALYSIS_CLANG_BUNDLE', 'ANALYSIS_CPPCHECK_CACHE', 'CHECK_INFRASTRUCTURE', 'BOUNDARY_COMPILE'}
 
@@ -52,7 +51,7 @@ def main():
         if stray:
             failures.append(f'{name}: environment elements became property names: {stray}')
         values = {p['name']: p['value'] for p in props}
-        if name in HEAVY or name in ('LINT', 'MIRI'):
+        if name in HEAVY or name == 'LINT':
             if values.get('RUN_SERIAL') is not True or 'qimgv_heavy' not in values.get('RESOURCE_LOCK', []):
                 failures.append(f'{name}: requires RUN_SERIAL and the qimgv_heavy lock')
         if name == 'LINT' and (len(command) != 3 or Path(command[1]).name != 'analysis_full.py'):

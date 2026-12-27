@@ -2,8 +2,7 @@
 //! event to the listing state. Nothing here touches libc, channels or threads —
 //! the only I/O is `fs::metadata` on the subject path, taken from a
 //! [`Prestat`] the caller supplies (the engine takes it before the state's
-//! write lock; standalone callers stat inline). This file is the surface Miri
-//! can run.
+//! write lock, while standalone callers stat inline).
 
 use std::collections::HashMap;
 use std::fs;

@@ -9,11 +9,8 @@
 //! break the adjacency a held MOVED_FROM relies on. A bookkeeping or dead-watch
 //! record is not part of this watch's stream, so holding past it costs nothing;
 //! anything that IS part of the stream and is not the matching MOVED_TO retires
-//! the hold as the plain removal it always would have been. Splitting these
-//! rules across a syscall loop would put a state machine nobody can test
-//! against adversarial orderings inside the one file Miri refuses — so the
-//! machine lives here, pure, and [`super::fd`] only feeds it and sends what it
-//! yields.
+//! the hold as the plain removal it always would have been. Keeping these
+//! rules outside the syscall loop lets tests control the record order.
 
 use std::path::{Path, PathBuf};
 

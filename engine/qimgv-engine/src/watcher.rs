@@ -7,16 +7,10 @@
 //! surfaced (IN_Q_OVERFLOW / ERROR_NOTIFY_ENUM_DIR) so the engine can
 //! reconcile with a full rescan.
 //!
-//! The module is split on a purity seam: [`apply`] is the event semantics —
-//! parse, classify, and apply one event to the listing state — with no libc
-//! anywhere in it, which makes it the surface the property tests and Miri can
-//! run. [`pair`] is the record stream's decision layer — the validation drops
-//! and the cookie pairing state machine — equally pure, so the orderings the
-//! kernel rarely produces (interleaved cookies, pairs split by a read
-//! boundary) are testable against it directly. [`fd`] / [`fd_windows`] are the
-//! machinery an interpreter cannot run: the platform notification source, the
-//! wake event, the wait, and the watcher thread itself — each only feeds
-//! records to `pair` and sends what it yields.
+//! [`apply`] classifies events and updates the listing. [`pair`] validates records
+//! and pairs rename cookies so tests can exercise rare event orderings such as
+//! interleaved cookies and pairs split across reads. [`fd`] and [`fd_windows`]
+//! own the platform notification source, wake event and watcher thread.
 
 mod apply;
 #[cfg(target_os = "linux")]

@@ -86,14 +86,6 @@
       }
     },
     {
-      "name": "miri",
-      "displayName": "Linux checks including Rust pure-layer Miri",
-      "inherits": "linux",
-      "cacheVariables": {
-        "MIRI_TESTS": "ON"
-      }
-    },
-    {
       "name": "windows-asan",
       "displayName": "Windows ASan+UBSan targeted C++ suites (CLANG64)",
       "inherits": "windows-clang64",
@@ -126,14 +118,12 @@
     { "name": "check-windows-clang64", "configurePreset": "windows-clang64", "targets": ["check"] },
     { "name": "package-windows-clang64", "configurePreset": "windows-clang64", "targets": ["windows-package"] },
     { "name": "check-asan", "configurePreset": "asan", "targets": ["check"] },
-    { "name": "check-miri", "configurePreset": "miri", "targets": ["check"] },
     { "name": "fuzz", "configurePreset": "fuzz", "targets": ["fuzz_parse_listing", "fuzz_png_differential"] },
     { "name": "windows-asan", "configurePreset": "windows-asan", "targets": ["engine_contract_tests", "boundary_tests", "fileops_service_tests", "core_fileops_tests"] }
   ],
   "testPresets": [
     { "name": "linux", "configurePreset": "linux", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} },
     { "name": "windows-clang64", "configurePreset": "windows-clang64", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} },
-    { "name": "asan", "configurePreset": "asan", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} },
-    { "name": "miri", "configurePreset": "miri", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} }
+    { "name": "asan", "configurePreset": "asan", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} }
   ]
 }

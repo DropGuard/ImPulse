@@ -21,4 +21,3 @@ set(QIMGV_TEST_BUNDLE_TIMEOUT 180)
 set(QIMGV_TEST_CARGO_TIMEOUT 180)
 # Complete uncached scans also run on memory-limited machines with two workers.
 set(QIMGV_TEST_LINT_TIMEOUT 3600)
-set(QIMGV_TEST_MIRI_TIMEOUT 900)
