@@ -2,13 +2,13 @@
 
 Run against throwaway images and isolated application configuration/cache.
 Record OS, display server, scaling, ImPulse version/revision, package checksum,
-GPU and available plugins. Mark each item pass, fail or untested with evidence;
-a blank item is not a pass. Automated offscreen checks remain a separate record.
+GPU and available plugins. Mark each item pass, fail or untested with evidence.
+Record automated offscreen checks separately.
 
 ## Native smoke and documentation captures
 
-The instrument can open a real window, deliver native-window Qt key events,
-exercise folder/document switching and fullscreen, and capture both views:
+Use the native instrument to exercise folder and fullscreen transitions and
+capture both views.
 
 ```bash
 cmake --build build/linux --target flipbench --parallel 4
@@ -23,28 +23,32 @@ QT_QPA_PLATFORM=wayland build/linux/src/tests/flipbench --scenario capture \
 Use `QT_QPA_PLATFORM=xcb` for X11. On Windows, use the configured DLL environment,
 the `.exe` filename and `QT_QPA_PLATFORM=windows`. The capture run requires an
 exposed, active native window, rejects offscreen/minimal platforms, isolates
-settings and closes its own window on completion. These are Qt-injected window
-key events, not physical keyboard events. QWidget captures show application
-content, not compositor output or window decorations.
+settings and closes its own window. Qt injects key events directly into the
+window. Test physical input separately. QWidget captures omit compositor
+output and window decorations.
 
 ## Release checklist
 
 - Open from the file manager, command line and drag/drop, including Unicode and
   space-containing paths. Try an unreadable, missing and malformed image. The
   window should remain usable and explain failures.
-- Browse a large folder and hold the next-image key; after release, confirm the
+- Browse a large folder and hold the next-image key. After release, confirm the
   last requested image appears and old images do not flash back. Watch UI
   responsiveness and memory on the target machine.
-- Open folder view, move selection, open the selection, navigate to a parent and
-  use the directory tree. Externally rename/replace/delete the selected file;
-  check selection, thumbnails and displayed content converge.
-- Zoom, fit, pan, enter/leave fullscreen and switch views with keyboard and
-  mouse. When suitable hardware is available, optionally repeat on a second
-  display and at fractional/HiDPI scaling. Check
-  focus, overlays and shortcut editing/persistence after restart.
-- Crop, resize, rotate and flip disposable images. Test undo, discard and
-  closing with unsaved edits. Verify Save and Save As in another program.
-  Modify or remove the original externally, then save edits to a new PNG.
+- Open folder view, move and open the selection, go up a folder and use the
+  directory tree. Externally rename, replace and delete the selected file.
+  Check selection, thumbnails and displayed content. After deleting the last
+  image, add one. Confirm it appears in the grid and only opens on request.
+- Zoom, fit, pan, enter and leave fullscreen and switch views with keyboard and
+  mouse. Check focus, overlays and shortcut persistence after restart. A second
+  display and fractional/HiDPI scaling are optional when hardware permits.
+- Crop, resize, rotate and flip disposable images. Check that unsaved edits
+  block switching images and closing. Test undo and discard, then confirm
+  browsing resumes. Verify Save and Save As in another program.
+- Change the original externally. Confirm saving leaves the changed file intact
+  and the edits can go to a new PNG. Remove an original during another edit.
+  Cancel the prompt, try quitting and check it returns. Try an existing PNG,
+  verify its contents survive and retry with an unused name.
 - Play representative GIF/WebP/APNG and other advertised animated formats.
   Check timing, pause, seek and loop where supported. Play video through the
   deployed player, check audio and video thumbnails without a developer PATH.
@@ -58,26 +62,13 @@ content, not compositor output or window decorations.
 
 ## Current evidence
 
-On 2026-12-12 the local Linux Wayland session passed the native instrument's
-window exposure/activation, Right-to-next-image, Enter-to-folder-view,
-Enter-to-selected-document and F11 fullscreen round trip. The captured views
-are in [document.png](images/document.png) and [folder.png](images/folder.png).
-A machine-readable [native smoke record](performance/desktop-linux.json)
-records the QPA, Qt version and exercised steps.
+On 2026-12-12, source builds on [Linux Wayland](performance/desktop-linux.json)
+and [Windows 11](performance/desktop-windows.json) passed window exposure and
+activation, Right to advance, Enter to switch to the grid and back, and an F11
+fullscreen round trip. See the [image](images/document.png) and
+[folder](images/folder.png) captures from Linux.
 
-On the same date, the Windows 11 development machine (Qt 6.12.1, Windows QPA)
-passed the same window activation and key-event sequence. The
-[Windows native smoke record](performance/desktop-windows.json) retains the
-steps and executable hash. The source build ran on the logged-in desktop via
-a temporary interactive scheduled task; the task registration was removed
-afterward. SSH-session or offscreen execution was not used as desktop evidence.
-
-Multi-monitor coverage is optional when hardware is available; it is outside
-the scope of this development run and is not an outstanding acceptance task.
-
-This covers a source-build smoke run. Physical input,
-packaged Linux deployment, playback, printing and the full checklist above
-have not been manually accepted in this run. Windows installer acceptance
-is also untested here. Existing CI/package verification does not
-fill in these manual results. Do not mark a release fully desktop-accepted
-until its package-specific checklist has been completed.
+These runs cover Qt-injected keys only. Physical input, playback, printing,
+packaged Linux deployment, Windows installation and the rest of the release
+checklist remain unverified here. Complete the checklist for each package
+before claiming desktop acceptance.
