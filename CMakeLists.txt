@@ -263,7 +263,6 @@ add_test(NAME RUST_CLIPPY
 set_tests_properties(RUST_CLIPPY PROPERTIES
                      ENVIRONMENT "${RUST_TEST_ENV}"
                      TIMEOUT ${QIMGV_TEST_CARGO_TIMEOUT})
-set_tests_properties(ENGINE_RUST RUST_CLIPPY PROPERTIES RESOURCE_LOCK cargo_target_dir)
 
 # Local checks build and test without a whole-tree analysis pass. Every CI gate
 # explicitly adds the full profile, including bugprone checks before merging.
@@ -306,4 +305,4 @@ set(_heavy_checks ENGINE_RUST RUST_CLIPPY)
 if(LINT_TESTS)
     list(APPEND _heavy_checks LINT)
 endif()
-set_tests_properties(${_heavy_checks} PROPERTIES RUN_SERIAL TRUE RESOURCE_LOCK qimgv_heavy)
+set_tests_properties(${_heavy_checks} PROPERTIES RUN_SERIAL TRUE)

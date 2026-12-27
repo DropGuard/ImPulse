@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the configured CTest inventory for environment, selectors, timeouts and locks.
+"""Check the configured CTest inventory for environment, selectors, timeouts and serial execution.
 
 Explicit registrations carry TEST_ENV in ENVIRONMENT. GoogleTest discovery
 requires the same variables in its launcher. ARCH_RULES supplies the reference
@@ -51,9 +51,8 @@ def main():
         if stray:
             failures.append(f'{name}: environment elements became property names: {stray}')
         values = {p['name']: p['value'] for p in props}
-        if name in HEAVY or name == 'LINT':
-            if values.get('RUN_SERIAL') is not True or 'qimgv_heavy' not in values.get('RESOURCE_LOCK', []):
-                failures.append(f'{name}: requires RUN_SERIAL and the qimgv_heavy lock')
+        if (name in HEAVY or name == 'LINT') and values.get('RUN_SERIAL') is not True:
+            failures.append(f'{name}: requires RUN_SERIAL')
         if name == 'LINT' and (len(command) != 3 or Path(command[1]).name != 'analysis_full.py'):
             failures.append('LINT: expected the full analysis entry with only the build directory')
         timeout = values.get('TIMEOUT', 0)

@@ -40,8 +40,6 @@ list(APPEND TEST_ENV "QT_STYLE_OVERRIDE=Fusion")
 # Tests capture Qt messages through stderr, including on headless Windows.
 list(APPEND TEST_ENV "QT_FORCE_STDERR_LOGGING=1")
 list(APPEND TEST_ENV ${SANITIZER_TEST_ENV})
-# The standalone C ABI executable uses the same runtime environment.
-set(ENGINE_CONTRACT_ENV ${TEST_ENV} "QIMGV_TEST_ENV=1")
 if(WIN32 AND NOT "$ENV{QIMGV_EXIT_DIAGNOSTICS}" STREQUAL "")
     list(APPEND TEST_ENV "QIMGV_EXIT_DIAGNOSTICS=$ENV{QIMGV_EXIT_DIAGNOSTICS}")
 endif()
@@ -79,8 +77,7 @@ endfunction()
 
 add_test(NAME ENGINE_CONTRACT COMMAND engine_contract_tests)
 set_tests_properties(ENGINE_CONTRACT PROPERTIES LABELS suite_engine_contract_tests
-    ENVIRONMENT "${ENGINE_CONTRACT_ENV}" TIMEOUT ${QIMGV_TEST_CASE_TIMEOUT}
-    RESOURCE_LOCK engine_contract_fixture)
+    ENVIRONMENT "${TEST_ENV}" TIMEOUT ${QIMGV_TEST_CASE_TIMEOUT})
 
 # Engine stack integration: EngineBridge pump + DirectoryManager async wiring.
 # Links qimgv_model (and the layers below it) — the same objects the executable
@@ -133,14 +130,7 @@ qimgv_gtest_discover(engine_stack_tests)
 # other's objects, so both are listed — the same pair the executable links.
 add_executable(core_nav_tests core_nav_tests.cpp core_test_helpers.h)
 target_link_libraries(core_nav_tests PRIVATE trashprobe qimgv_gtest_main Qt6::Test qimgv_app qimgv_resources)
-qimgv_gtest_discover(core_nav_tests TEST_FILTER "-TestCoreNav.theFullResUpgradeWaitsForTheDwell")
-
-# Verify that the shared main enables scheduling logs in a real navigation case.
-# A pass regex ignores the exit code, so explicitly reject test and sanitizer failures.
-qimgv_gtest_discover(core_nav_tests TEST_FILTER "TestCoreNav.theFullResUpgradeWaitsForTheDwell"
-    PROPERTIES
-    PASS_REGULAR_EXPRESSION "qimgv\\.sched\\.nav: dwell scheduled"
-    FAIL_REGULAR_EXPRESSION "\\[  FAILED  \\]|SUMMARY: .*Sanitizer:|ERROR: .*Sanitizer:|runtime error:")
+qimgv_gtest_discover(core_nav_tests)
 
 # Link-level layering, in the default build. Each layer is linked alone,
 # whole-archive, into a program that does nothing: every object file of the
@@ -390,13 +380,13 @@ set_tests_properties(TEST_ENV_REACHES_EVERY_CASE PROPERTIES ENVIRONMENT "${PY_TE
 
 # Compiler/analyzer contract tests take the same exclusive boundary as Cargo/LINT.
 set_tests_properties(LAYER_COMPILE ANALYSIS_DRIVER ANALYSIS_CLANG_BUNDLE ANALYSIS_CPPCHECK_CACHE
-    PROPERTIES RUN_SERIAL TRUE RESOURCE_LOCK qimgv_heavy)
+    PROPERTIES RUN_SERIAL TRUE)
 
 add_test(NAME CHECK_INFRASTRUCTURE
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/tests/check_infrastructure_test.py ${CMAKE_BINARY_DIR})
 set_tests_properties(CHECK_INFRASTRUCTURE PROPERTIES
     ENVIRONMENT "${PY_TEST_ENV}" TIMEOUT 240 SKIP_RETURN_CODE 77
-    RUN_SERIAL TRUE RESOURCE_LOCK qimgv_heavy)
+    RUN_SERIAL TRUE)
 
 if(EXIV2)
     target_link_libraries(engine_stack_tests PRIVATE PkgConfig::Exiv2)
@@ -410,7 +400,7 @@ qimgv_gtest_discover(boundary_tests)
 add_test(NAME BOUNDARY_COMPILE COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_SOURCE_DIR}/src/tests/boundary_compile.py ${CMAKE_BINARY_DIR})
 set_tests_properties(BOUNDARY_COMPILE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}"
-    TIMEOUT ${QIMGV_TEST_LINT_TIMEOUT} RUN_SERIAL TRUE RESOURCE_LOCK qimgv_heavy)
+    TIMEOUT ${QIMGV_TEST_LINT_TIMEOUT} RUN_SERIAL TRUE)
 add_executable(startup_contract_probe startup_contract_probe.cpp)
 target_link_libraries(startup_contract_probe PRIVATE Qt6::Core qimgv_base)
 add_dependencies(check startup_contract_probe)

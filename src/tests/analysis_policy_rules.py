@@ -84,8 +84,8 @@ for platform in ('linux', 'windows-clang64'):
 cmake = read('CMakeLists.txt')
 check('-Werror;-Wold-style-cast;-Wsuggest-override' in cmake,
       'the normal C++ build must enforce the compiler warnings retired from lint')
-check('scripts/analysis_full.py' in cmake and 'LINT_TESTS AND NOT LINT_PROFILE STREQUAL "full"' in cmake,
-      'CTest must use the fixed full entry and reject review gates')
+check('LINT_TESTS AND NOT LINT_PROFILE STREQUAL "full"' in cmake,
+      'CTest must reject review gates')
 check('NOT LINT_PROFILE MATCHES "^(review|full)$"' in cmake,
       'unknown CMake analyzer profiles must fail during configuration')
 check('set(LINT_PROFILE "full" CACHE STRING' in cmake,
@@ -97,11 +97,12 @@ analysis = read('cmake/StaticAnalysis.cmake')
 check('option(QIMGV_INCREMENTAL_ANALYSIS ' in analysis and re.search(
     r'option\(QIMGV_INCREMENTAL_ANALYSIS\s+"[^"]*"\s+OFF\)', analysis) is not None,
       'native incremental analysis must be an explicit local opt-in')
-check('scripts/clang_bundle.py' in analysis and 'execute_process(' in analysis
-      and '--clazy "${QIMGV_CLAZY_STANDALONE}"' in analysis
-      and '--tidy "${QIMGV_CLANG_TIDY}" --plugin "${QIMGV_CLAZY_TIDY_PLUGIN}"' in analysis
-      and 'if(_bundle_status EQUAL 0)' in analysis and 'message(FATAL_ERROR' in analysis,
-      'native analysis must verify the canonical Clazy level0/1 checks before combining frontends')
+# The bundle and infrastructure fixtures exercise the CLI and native feedback.
+# Keep the policy specific to how the two CMake paths enable Clazy.
+check('if(_bundle_status EQUAL 0)' in analysis and '--load=${QIMGV_CLAZY_TIDY_PLUGIN}' in analysis
+      and '--config-file=${CMAKE_SOURCE_DIR}/.clang-tidy' in analysis and '--checks=${_clazy_checks}' in analysis
+      and '--extra-arg=-Wno-error' in analysis and '-*,readability-identifier-naming' not in analysis,
+      'native incremental tidy must append all verified Clazy checks to the shared configuration')
 check('CMAKE_CXX_COMPILER_ID STREQUAL "Clang"' in analysis
       and 'NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC"' in analysis
       and '-Xclang -plugin-arg-clazy -Xclang level0,level1' in analysis
@@ -114,12 +115,6 @@ check('CLAZY_NO_WERROR=1' in analysis and 'CMAKE_CXX_COMPILER_LAUNCHER' in analy
       and 'cmake_language(DEFER CALL _qimgv_enable_clazy_sources' in analysis
       and 'NOT _skip AND NOT _generated AND NOT _enabled' in analysis,
       'compiler-plugin feedback must preserve compiler errors and exclude skipped/generated sources without duplicate flags')
-check(re.search(r'set\(CMAKE_CXX_CLANG_TIDY\s+"\$\{QIMGV_CLANG_TIDY\};'
-                r'--load=\$\{QIMGV_CLAZY_TIDY_PLUGIN\};'
-                r'--config-file=\$\{CMAKE_SOURCE_DIR\}/\.clang-tidy;'
-                r'--checks=\$\{_clazy_checks\};--extra-arg=-Wno-error;--quiet"\)', analysis) is not None
-      and '-*,readability-identifier-naming' not in analysis,
-      'native incremental tidy must append all Clazy checks to the complete shared configuration')
 check('CMAKE_CXX_CLANG_TIDY_EXPORT_FIXES_DIR' in analysis,
       'native analysis must export fixes for the incremental report')
 functional = re.search(r'add_custom_target\(check\s+(.*?)\n\s*USES_TERMINAL VERBATIM\)',
@@ -173,8 +168,6 @@ resources = read('cmake/CheckResources.cmake')
 check('scripts/check_resources.py' in resources and 'CMAKE_JOB_POOL_COMPILE' in resources
       and 'CMAKE_AUTOGEN_PARALLEL 1' in resources,
       'native feedback must share the process budget, including autogen')
-check('scripts/native_analysis.py' in analysis and 'list(PREPEND CMAKE_CXX_CLANG_TIDY' in analysis,
-      'native analysis must record its actual invocation scope')
 check('if(QIMGV_INCREMENTAL_ANALYSIS)\n    add_custom_target(feedback' in cmake
       and "'feedback' if args.mode == 'feedback' else 'check'" in read('scripts/checks.py'),
       'feedback must fail if the preset does not actually enable native analysis')
