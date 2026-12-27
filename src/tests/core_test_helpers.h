@@ -43,10 +43,11 @@ class FakeInteractions : public IUserInteractions {
         ++confirmCalls;
         return confirmAnswer;
     }
-    DialogResult fileReplaceDialog(const QString &src, const QString &dst, FileReplaceMode, bool) override {
+    void requestFileReplacement(const QString &src, const QString &dst, FileReplaceMode, bool,
+                                std::function<void(DialogResult)> reply) override {
         ++replaceCalls;
         replaceArgs.append({src, dst});
-        return replaceAnswers.isEmpty() ? DialogResult{} : replaceAnswers.dequeue();
+        reply(replaceAnswers.isEmpty() ? DialogResult{} : replaceAnswers.dequeue());
     }
 };
 

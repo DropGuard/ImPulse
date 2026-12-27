@@ -201,15 +201,12 @@ class RemovalView : public coretest::RecordingView {
   public:
     QList<bool> updateChanges;
     std::function<void()> onUpdatesDisabled;
-    std::function<void()> onUpdatesEnabled;
     std::function<void()> onImageClosed;
 
     void setUpdatesEnabled(bool enabled) override {
         updateChanges << enabled;
         if(!enabled && onUpdatesDisabled)
             onUpdatesDisabled();
-        if(enabled && onUpdatesEnabled)
-            onUpdatesEnabled();
     }
     void closeImage() override {
         coretest::RecordingView::closeImage();
@@ -573,7 +570,7 @@ TEST_F(TestCoreFileOps, interactiveCopyPlainYesAsksAgainForEachCollision) {
 TEST_F(TestCoreFileOps, interactiveCopyCancelStopsTheBatch) {
     struct CopyUi : coretest::FakeInteractions {
         bool cancelOnProgress = false;
-        void showFileOperationProgress(const QString &, const QString &, int, int, bool,
+        void showFileOperationProgress(const QString &, const QString &, int, int,
                                        std::function<void()> cancel) override {
             if(std::exchange(cancelOnProgress, false)) {
                 ASSERT_TRUE(cancel);
@@ -908,67 +905,6 @@ TEST_F(TestCoreFileOps, cancellingRemovalFromTheCloseCallbackRestoresTheReleased
     EXPECT_EQ(view.closeImageCalls, closesBefore + 1);
     EXPECT_EQ(view.showAnimationCalls, 2) << "the close callback cancelled without restoring released media";
     EXPECT_EQ(view.updateChanges, QList<bool>({false, true}));
-}
-
-TEST_F(TestCoreFileOps, finishingRemovalStopsAfterItsViewCallbackStartsAndFinishesARename) {
-    class CleanupInteractions : public coretest::FakeInteractions {
-      public:
-        int dismissCalls = 0;
-        int hideCalls = 0;
-        void dismissFileReplacement() override {
-            ++dismissCalls;
-        }
-        void hideFileOperationProgress() override {
-            ++hideCalls;
-        }
-    } ui;
-    const QString animation = QDir(m_alpha).filePath("finish-reentry.gif");
-    const QString renamed = QDir(m_alpha).filePath("nested.gif");
-    writeAnimation(animation);
-    WorkerPool pool(1);
-    RemovalView view;
-    Core::Deps deps = headlessDeps();
-    deps.pool = &pool;
-    deps.view = &view;
-    deps.ui = &ui;
-    Core subject(deps);
-    ASSERT_TRUE(subject.loadPath(animation));
-    ASSERT_TRY_TRUE_TIMEOUT(subject.isSettled(), 10000);
-    ASSERT_EQ(view.showAnimationCalls, 1);
-
-    FileOpsPoolGate gate(pool);
-    ASSERT_TRY_TRUE_TIMEOUT(gate.state->started.load(), 1000);
-    const int closesBefore = view.closeImageCalls;
-    const int messagesBefore = m_overlays.messageCalls;
-    bool nestedStarted = false;
-    bool nestedFinishedInCallback = false;
-    view.onUpdatesEnabled = [&] {
-        if(nestedStarted)
-            return;
-        nestedStarted = true;
-        EXPECT_FALSE(subject.fileOps().fileOperationBusy());
-        subject.fileOps().renameCurrentSelection(QStringLiteral("nested.gif"));
-        EXPECT_TRUE(subject.fileOps().fileOperationBusy());
-        subject.fileOps().cancelFileOperation();
-        nestedFinishedInCallback = !subject.fileOps().fileOperationBusy();
-    };
-    subject.fileOps().removePermanent();
-    ASSERT_TRUE(subject.fileOps().fileOperationBusy());
-    subject.fileOps().cancelFileOperation();
-
-    EXPECT_TRUE(nestedStarted);
-    EXPECT_TRUE(nestedFinishedInCallback) << "the test did not exercise a complete nested operation";
-    EXPECT_FALSE(subject.fileOps().fileOperationBusy());
-    EXPECT_TRUE(subject.isSettled());
-    EXPECT_TRUE(QFileInfo::exists(animation));
-    EXPECT_FALSE(QFileInfo::exists(renamed));
-    EXPECT_EQ(subject.currentFilePath(), animation);
-    EXPECT_EQ(view.closeImageCalls, closesBefore + 2);
-    EXPECT_EQ(view.showAnimationCalls, 2) << "the retired removal restored media after the rename already restored it";
-    EXPECT_EQ(view.updateChanges, QList<bool>({false, true, false, true}));
-    EXPECT_EQ(ui.dismissCalls, 1);
-    EXPECT_EQ(ui.hideCalls, 1) << "the retired removal hid progress after a newer operation finished";
-    EXPECT_EQ(m_overlays.messageCalls, messagesBefore + 1) << "the retired removal displayed a second result";
 }
 
 TEST_F(TestCoreFileOps, destroyingCoreFromTheMediaSetupDoesNotContinueClosingTheView) {

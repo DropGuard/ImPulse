@@ -33,7 +33,6 @@ class FileReplaceDialog : public QDialog {
 
   private:
     Ui::FileReplaceDialog *m_ui;
-    FileReplaceMode m_mode = FILE_TO_FILE;
     bool m_multi = false;
     bool m_allowRename = false;
     DialogResult m_result{false, false, true};

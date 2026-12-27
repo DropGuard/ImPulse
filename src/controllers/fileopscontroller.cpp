@@ -158,21 +158,17 @@ void FileOpsController::startRemoval(const QStringList &paths, FileOpsService::R
     prepareOperation(id, Removal{mode, quint64(paths.size())}, source, releaseCurrent);
 }
 
-bool FileOpsController::hasActiveOperation(FileOpsService::OperationId operationId) const {
-    return m_activeUiOperation && m_activeUiOperation->id == operationId;
-}
-
 void FileOpsController::prepareOperation(FileOpsService::OperationId operationId, OperationKind kind,
                                          const QString &source, bool releaseCurrent) {
     if(!operationId)
         return;
-    m_activeUiOperation.emplace(operationId, ++m_startedGeneration, std::move(kind), source);
+    m_activeUiOperation.emplace(operationId, std::move(kind), source);
     if(!releaseCurrent)
         return;
     QPointer<FileOpsController> guard(this);
     m_activeUiOperation->mediaRelease = MediaRelease::UpdatesDisabled;
     m_view->setUpdatesEnabled(false);
-    if(!guard || !hasActiveOperation(operationId))
+    if(!guard || !m_activeUiOperation || m_activeUiOperation->id != operationId)
         return;
     if(!samePath(m_state.currentFilePath, m_activeUiOperation->source)) {
         m_activeUiOperation->mediaRelease = MediaRelease::Unneeded;
@@ -310,9 +306,9 @@ void FileOpsController::onFileOperationProgress(FileOpsService::OperationId oper
     const int done = int(std::min<quint64>(completed, quint64(std::numeric_limits<int>::max())));
     const int count = int(std::min<quint64>(total, quint64(std::numeric_limits<int>::max())));
     QPointer<FileOpsController> guard(this);
-    m_ui->showFileOperationProgress(title, currentPath, done, count, false, [guard, operationId] {
-        if(guard && guard->hasActiveOperation(operationId))
-            guard->cancelFileOperation();
+    m_ui->showFileOperationProgress(title, currentPath, done, count, [guard, operationId] {
+        if(guard)
+            guard->m_fileOps.cancel(operationId);
     });
 }
 
@@ -328,12 +324,12 @@ void FileOpsController::onFileOperationConflict(FileOpsService::OperationId oper
     else if(conflict.destinationDirectory)
         mode = FILE_TO_DIR;
     const auto *transfer = std::get_if<Transfer>(&m_activeUiOperation->kind);
-    const bool allowRename = !transfer || transfer->mode != FileOpsService::Mode::Rename;
+    const bool multiple = !transfer || transfer->mode != FileOpsService::Mode::Rename;
     QPointer<FileOpsController> guard(this);
     m_ui->requestFileReplacement(
-        conflict.sourcePath, conflict.destinationPath, mode, allowRename,
+        conflict.sourcePath, conflict.destinationPath, mode, multiple,
         [guard, operationId, conflictId = conflict.id](const DialogResult &answer) {
-            if(!guard || !guard->hasActiveOperation(operationId))
+            if(!guard)
                 return;
             if(answer.cancel) {
                 guard->m_fileOps.cancel(operationId);
@@ -447,13 +443,12 @@ void FileOpsController::onFileOperationFinished(FileOpsService::OperationId oper
     if(!m_activeUiOperation || m_activeUiOperation->id != operationId)
         return;
 
-    // Retire every private field before entering UI callbacks. A replacement
-    // operation can also finish inside one callback, so idle alone is not enough.
+    // Retire the operation before UI callbacks can start another one.
     const ActiveUiOperation operation = std::move(*m_activeUiOperation);
     m_activeUiOperation.reset();
     QPointer<FileOpsController> guard(this);
-    const auto stillIdle = [&guard, generation = operation.generation] {
-        return guard && !guard->m_activeUiOperation && guard->m_startedGeneration == generation;
+    const auto stillIdle = [&guard] {
+        return guard && !guard->m_activeUiOperation;
     };
     const QStringList &failureReport = operation.failureReport;
 

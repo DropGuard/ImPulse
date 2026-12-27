@@ -510,10 +510,6 @@ void MW::resizeEvent(QResizeEvent *event) {
     FloatingWidgetContainer::resizeEvent(event);
 }
 
-DialogResult MW::fileReplaceDialog(const QString &src, const QString &dst, FileReplaceMode mode, bool multiple) {
-    return m_dialogHost->fileReplaceDialog(src, dst, mode, multiple);
-}
-
 void MW::requestFileReplacement(const QString &source, const QString &target, FileReplaceMode mode, bool multiple,
                                 std::function<void(DialogResult)> reply) {
     QPointer<MW> window(this);
@@ -659,7 +655,7 @@ bool MW::showConfirmation(const QString &title, const QString &msg) {
 }
 
 void MW::showFileOperationProgress(const QString &operation, const QString &path, int completed, int total,
-                                   bool cancelling, std::function<void()> cancel) {
+                                   std::function<void()> cancel) {
     if(!m_fileOperationProgress) {
         auto *dialog = new FileOperationProgressDialog(this);
         dialog->setObjectName(QStringLiteral("fileOperationProgress"));
@@ -670,24 +666,18 @@ void MW::showFileOperationProgress(const QString &operation, const QString &path
         dialog->setMinimumWidth(360);
         m_fileOperationProgress = dialog;
         m_fileOperationCancelButton = dialog->cancelButton();
-        // The parent owns the dialog; this guarded observer also makes the
-        // connection harmless if the window disappears during cancellation.
-        connect(dialog, &QProgressDialog::canceled, this, [window = QPointer<MW>(this)] {
-            if(window)
-                window->cancelFileOperation();
-        });
+        connect(dialog, &QProgressDialog::canceled, this, &MW::cancelFileOperation);
     }
     if(!m_fileOperationActive) {
         m_fileOperationProgress->reset();
-        m_fileOperationCancelling = false;
         m_fileOperationActive = true;
     }
     m_fileOperationPath = path;
     m_fileOperationCompleted = qMax(0, completed);
     m_fileOperationTotal = qMax(0, total);
     // A progress delivery already queued before Cancel must not re-enable it.
-    m_fileOperationCancelling = m_fileOperationCancelling || cancelling;
-    m_cancelFileOperation = m_fileOperationCancelling ? std::function<void()>{} : std::move(cancel);
+    if(!m_fileOperationCancelling)
+        m_cancelFileOperation = std::move(cancel);
     m_fileOperationProgress->setWindowTitle(operation);
     refreshFileOperationProgress();
     m_fileOperationProgress->show();

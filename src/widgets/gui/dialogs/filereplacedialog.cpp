@@ -30,25 +30,20 @@ void FileReplaceDialog::setDestination(const QString &dst) {
 }
 
 void FileReplaceDialog::setMode(FileReplaceMode mode) {
-    m_mode = mode;
-    m_ui->yesButton->setEnabled(mode != FILE_TO_DIR);
-    m_ui->yesButton->setText(mode == DIR_TO_DIR ? tr("Merge") : tr("Overwrite"));
-    m_ui->noButton->setText(tr("Skip"));
+    const bool canOverwrite = mode == FILE_TO_FILE || mode == DIR_TO_FILE;
+    m_ui->yesButton->setEnabled(canOverwrite);
+    m_ui->yesButton->setVisible(canOverwrite);
     if(mode == FILE_TO_FILE) {
         setWindowTitle(tr("File already exists"));
         m_ui->titleLabel->setText(tr("Replace destination file?"));
         m_ui->applyAllCheckBox->setText(tr("Apply Overwrite or Skip to all file → file conflicts"));
-    } else if(mode == DIR_TO_DIR) {
-        setWindowTitle(tr("Directory already exists"));
-        m_ui->titleLabel->setText(tr("Merge directories?"));
-        m_ui->applyAllCheckBox->setText(tr("Apply Merge or Skip to all directory → directory conflicts"));
     } else if(mode == DIR_TO_FILE) {
         setWindowTitle(tr("Destination already exists"));
         m_ui->titleLabel->setText(tr("There is a file with that name. Replace it with the directory?"));
         m_ui->applyAllCheckBox->setText(tr("Apply Overwrite or Skip to all directory → file conflicts"));
-    } else { // FILE_TO_DIR
-        setWindowTitle(tr("Destination already exists"));
-        m_ui->titleLabel->setText(tr("There is a directory with that name. Rename the file or skip it."));
+    } else {
+        setWindowTitle(tr("Directory already exists"));
+        m_ui->titleLabel->setText(tr("There is a directory with that name. Choose another name or skip."));
         m_ui->applyAllCheckBox->setText(tr("Apply Skip to all file → directory conflicts"));
     }
 }
@@ -69,7 +64,7 @@ const DialogResult &FileReplaceDialog::getResult() const {
 }
 
 void FileReplaceDialog::onYesClicked() {
-    if(m_mode == FILE_TO_DIR)
+    if(!m_ui->yesButton->isEnabled())
         return;
     m_result = {true, m_multi && m_ui->applyAllCheckBox->isChecked(), false};
     accept();

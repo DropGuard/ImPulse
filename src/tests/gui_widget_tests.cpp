@@ -385,15 +385,20 @@ TEST_F(TestGuiWidgets, fileReplacementRequestIsNonModalAndDoesNotPumpEvents) {
     EXPECT_TRUE(result.all);
     EXPECT_EQ(queued, 0) << "answering the conflict pumped queued work";
 
-    window.requestFileReplacement(QStringLiteral("/from/folder"), QStringLiteral("/to/folder"), DIR_TO_DIR, true,
+    window.requestFileReplacement(QStringLiteral("/from/folder"), QStringLiteral("/from/taken"), DIR_TO_DIR, false,
                                   [&](const DialogResult &answer) {
                                       ++replies;
                                       result = std::move(answer);
                                   });
     dialog = activeFileReplacement(window);
     ASSERT_NE(dialog, nullptr);
-    EXPECT_TRUE(
-        dialog->findChild<QPushButton *>(QStringLiteral("yesButton"))->text().contains(QStringLiteral("Merge")));
+    overwrite = dialog->findChild<QPushButton *>(QStringLiteral("yesButton"));
+    ASSERT_NE(overwrite, nullptr);
+    EXPECT_FALSE(overwrite->isVisible());
+    EXPECT_FALSE(overwrite->isEnabled());
+    overwrite->click();
+    EXPECT_EQ(replies, 1);
+    EXPECT_TRUE(dialog->findChild<QLineEdit *>(QStringLiteral("renameEdit"))->isVisible());
     dialog->findChild<QPushButton *>(QStringLiteral("noButton"))->click();
     EXPECT_EQ(replies, 2);
     EXPECT_FALSE(result.yes);
@@ -629,7 +634,7 @@ TEST_F(TestGuiWidgets, fileOperationProgressIsNonModalAndUpdatesWithoutRunningTh
         },
         Qt::QueuedConnection);
 
-    window.showFileOperationProgress(QStringLiteral("Copying"), QStringLiteral("/source"), 0, 0, false, {});
+    window.showFileOperationProgress(QStringLiteral("Copying"), QStringLiteral("/source"), 0, 0, {});
     auto *dialog = window.findChild<QProgressDialog *>(QStringLiteral("fileOperationProgress"));
     ASSERT_NE(dialog, nullptr);
     EXPECT_TRUE(dialog->isVisible());
@@ -640,14 +645,14 @@ TEST_F(TestGuiWidgets, fileOperationProgressIsNonModalAndUpdatesWithoutRunningTh
     EXPECT_EQ(queued, 0) << "showing progress ran queued work inside itself";
 
     const QString path = QStringLiteral("/source/<second>.png");
-    window.showFileOperationProgress(QStringLiteral("Copying"), path, 2, 4, false, {});
+    window.showFileOperationProgress(QStringLiteral("Copying"), path, 2, 4, {});
     EXPECT_EQ(window.findChild<QProgressDialog *>(QStringLiteral("fileOperationProgress")), dialog);
     EXPECT_EQ(dialog->windowTitle(), QStringLiteral("Copying"));
     EXPECT_EQ(dialog->maximum(), 4);
     EXPECT_EQ(dialog->value(), 2);
     EXPECT_TRUE(dialog->labelText().contains(path));
     EXPECT_TRUE(dialog->labelText().contains(QStringLiteral("2 / 4")));
-    window.showFileOperationProgress(QStringLiteral("Copying"), path, 4, 4, false, {});
+    window.showFileOperationProgress(QStringLiteral("Copying"), path, 4, 4, {});
     EXPECT_EQ(dialog->value(), 4);
     EXPECT_TRUE(dialog->isVisible()) << "reaching the item total hid progress before the completion callback";
     EXPECT_EQ(queued, 0) << "updating progress ran queued work inside itself";
@@ -664,7 +669,7 @@ TEST_F(TestGuiWidgets, fileOperationCancelAndCloseRequestCancellationOnceAndReus
     const auto cancel = [&] {
         ++cancelled;
     };
-    window.showFileOperationProgress(QStringLiteral("Copying"), QStringLiteral("/source/first"), 1, 3, false, cancel);
+    window.showFileOperationProgress(QStringLiteral("Copying"), QStringLiteral("/source/first"), 1, 3, cancel);
     auto *dialog = window.findChild<QProgressDialog *>(QStringLiteral("fileOperationProgress"));
     ASSERT_NE(dialog, nullptr);
     auto *button = dialog->findChild<QPushButton *>();
@@ -682,7 +687,7 @@ TEST_F(TestGuiWidgets, fileOperationCancelAndCloseRequestCancellationOnceAndReus
     EXPECT_TRUE(dialog->isVisible()) << "closing cancelled progress skipped the current-item finish";
 
     // A delivery queued before Cancel must preserve the local cancel state.
-    window.showFileOperationProgress(QStringLiteral("Copying"), QStringLiteral("/source/second"), 2, 3, false, cancel);
+    window.showFileOperationProgress(QStringLiteral("Copying"), QStringLiteral("/source/second"), 2, 3, cancel);
     EXPECT_FALSE(button->isEnabled());
     EXPECT_TRUE(dialog->labelText().contains(QStringLiteral("Finishing current item…")));
     EXPECT_TRUE(dialog->labelText().contains(QStringLiteral("/source/second")));
@@ -691,7 +696,7 @@ TEST_F(TestGuiWidgets, fileOperationCancelAndCloseRequestCancellationOnceAndReus
     dialog->close();
     EXPECT_EQ(cancelled, 1);
 
-    window.showFileOperationProgress(QStringLiteral("Copying"), QStringLiteral("/another"), 0, 0, false, cancel);
+    window.showFileOperationProgress(QStringLiteral("Copying"), QStringLiteral("/another"), 0, 0, cancel);
     EXPECT_EQ(window.findChild<QProgressDialog *>(QStringLiteral("fileOperationProgress")), dialog);
     EXPECT_TRUE(button->isEnabled());
     EXPECT_TRUE(dialog->isVisible());
@@ -712,7 +717,7 @@ TEST_F(TestGuiWidgets, fileOperationCancellationMaySynchronouslyHideAndReuseTheD
         ++cancelled;
         window.hideFileOperationProgress();
     };
-    window.showFileOperationProgress(QStringLiteral("Moving"), QStringLiteral("/source"), 1, 2, false, cancel);
+    window.showFileOperationProgress(QStringLiteral("Moving"), QStringLiteral("/source"), 1, 2, cancel);
     QPointer<QProgressDialog> dialog = window.findChild<QProgressDialog *>(QStringLiteral("fileOperationProgress"));
     ASSERT_TRUE(dialog);
     auto *button = dialog->findChild<QPushButton *>();
@@ -721,7 +726,7 @@ TEST_F(TestGuiWidgets, fileOperationCancellationMaySynchronouslyHideAndReuseTheD
     EXPECT_EQ(cancelled, 1);
     ASSERT_TRUE(dialog);
     EXPECT_FALSE(dialog->isVisible()) << "the cancel handler re-showed synchronously finished progress";
-    window.showFileOperationProgress(QStringLiteral("Moving"), QStringLiteral("/next"), 0, 0, false, cancel);
+    window.showFileOperationProgress(QStringLiteral("Moving"), QStringLiteral("/next"), 0, 0, cancel);
     EXPECT_EQ(window.findChild<QProgressDialog *>(QStringLiteral("fileOperationProgress")), dialog.data());
     EXPECT_TRUE(button->isEnabled());
     dialog->close();
@@ -735,7 +740,7 @@ TEST_F(TestGuiWidgets, fileOperationCallbacksDoNotOutliveTheWindow) {
     QPointer<QProgressDialog> dialog;
     {
         MW window(&state);
-        window.showFileOperationProgress(QStringLiteral("Copying"), QStringLiteral("/source"), 0, 0, false, [&] {
+        window.showFileOperationProgress(QStringLiteral("Copying"), QStringLiteral("/source"), 0, 0, [&] {
             ++cancelled;
         });
         dialog = window.findChild<QProgressDialog *>(QStringLiteral("fileOperationProgress"));
@@ -745,7 +750,7 @@ TEST_F(TestGuiWidgets, fileOperationCallbacksDoNotOutliveTheWindow) {
     EXPECT_EQ(cancelled, 0) << "window destruction called a controller that may already be destroyed";
 
     auto window = std::make_unique<MW>(&state);
-    window->showFileOperationProgress(QStringLiteral("Moving"), QStringLiteral("/source"), 0, 0, false, [&] {
+    window->showFileOperationProgress(QStringLiteral("Moving"), QStringLiteral("/source"), 0, 0, [&] {
         ++cancelled;
         window.reset();
     });

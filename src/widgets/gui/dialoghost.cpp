@@ -3,7 +3,6 @@
 #include "gui/mainwindow.h"
 #include "gui/viewers/documentwidget.h"
 #include "gui/dialogs/resizedialog.h"
-#include "gui/dialogs/filereplacedialog.h"
 #include "gui/dialogs/settingsdialog.h"
 #include <QFileDialog>
 #include <QMessageBox>
@@ -156,20 +155,6 @@ void DialogHost::showResizeDialog(QSize initialSize) {
     ResizeDialog dialog(initialSize, m_window);
     connect(&dialog, &ResizeDialog::sizeSelected, this, &DialogHost::resizeRequested);
     dialog.exec();
-}
-
-DialogResult DialogHost::fileReplaceDialog(const QString &src, const QString &dst, FileReplaceMode mode,
-                                           bool multiple) {
-    FileReplaceDialog dialog(m_window);
-    dialog.setModal(true);
-    dialog.setSource(src);
-    dialog.setDestination(dst);
-    dialog.setMode(mode);
-    dialog.setMulti(multiple);
-
-    dialog.exec();
-
-    return dialog.getResult();
 }
 
 void DialogHost::showSettings() {

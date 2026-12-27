@@ -87,14 +87,11 @@ class FileOpsController : public QObject {
     };
     using OperationKind = std::variant<Transfer, Removal>;
     struct ActiveUiOperation {
-        ActiveUiOperation(FileOpsService::OperationId operationId, quint64 startedGeneration,
-                          OperationKind operationKind, QString sourcePath)
-            : id(operationId), generation(startedGeneration), kind(std::move(operationKind)),
-              source(std::move(sourcePath)) {
+        ActiveUiOperation(FileOpsService::OperationId operationId, OperationKind operationKind, QString sourcePath)
+            : id(operationId), kind(std::move(operationKind)), source(std::move(sourcePath)) {
         }
 
         FileOpsService::OperationId id;
-        quint64 generation;
         OperationKind kind;
         QString source;
         QStringList failureReport;
@@ -104,7 +101,6 @@ class FileOpsController : public QObject {
 
     void prepareOperation(FileOpsService::OperationId operationId, OperationKind kind, const QString &source,
                           bool releaseCurrent);
-    bool hasActiveOperation(FileOpsService::OperationId operationId) const;
     void startRemoval(const QStringList &paths, FileOpsService::RemovalMode mode);
     void reportBatchRemoval(const QString &doneVerb, quint64 total, quint64 successCount) const;
     using IdleCheck = std::function<bool()>;
@@ -131,6 +127,5 @@ class FileOpsController : public QObject {
     IOverlayHost *m_overlays;
     FileOpsService m_fileOps;
     std::optional<ActiveUiOperation> m_activeUiOperation;
-    quint64 m_startedGeneration = 0;
     DirectoryModel *m_model = nullptr; // arrives via attachModel
 };

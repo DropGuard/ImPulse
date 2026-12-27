@@ -57,14 +57,12 @@ class MW : public FloatingWidgetContainer, public IUserInteractions, public ICor
     OverlayHost *overlays();
 
     bool showConfirmation(const QString &title, const QString &msg) override;
-    DialogResult fileReplaceDialog(const QString &source, const QString &target, FileReplaceMode mode,
-                                   bool multiple) override;
     void requestFileReplacement(const QString &source, const QString &target, FileReplaceMode mode, bool multiple,
                                 std::function<void(DialogResult)> reply) override;
     void dismissFileReplacement() override;
     void showFileOperationReport(const QString &summary, const QStringList &details) override;
     void showFileOperationProgress(const QString &operation, const QString &path, int completed, int total,
-                                   bool cancelling, std::function<void()> cancel) override;
+                                   std::function<void()> cancel) override;
     void hideFileOperationProgress() override;
     DialogHost *dialogs();
     ViewerWidget *viewer();

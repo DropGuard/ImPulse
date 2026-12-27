@@ -1,16 +1,9 @@
 #pragma once
 
-// Modal dialogs, extracted from MW (the strangler rewrite of mainwindow.cpp):
-// open, save-as, resize, settings, the file-replace dialog
-// and the confirmation box. The host owns no state — dialogs are
-// created per invocation; it only parents them to the window and
-// re-emits the user's intent (opened / resizeRequested)
-// for Core to connect to.
+// Create dialogs on demand and relay open and resize requests to Core.
 
 #include <QObject>
 #include <functional>
-
-#include "gui/dialogs/dialogresult.h"
 
 class MW;
 class DocumentWidget;
@@ -32,7 +25,6 @@ class DialogHost : public QObject {
     void showResizeDialog(QSize initialSize);
     void showSettings();
     bool showConfirmation(const QString &title, const QString &msg);
-    DialogResult fileReplaceDialog(const QString &source, const QString &target, FileReplaceMode mode, bool multiple);
 
   signals:
     void opened(QString);
