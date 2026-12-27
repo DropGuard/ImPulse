@@ -214,6 +214,9 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: toolchain and build deps (the 22.04 image ships almost nothing)
         run: |
@@ -223,7 +226,8 @@ jobs:
             libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 libxcb1-dev \
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
             libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
-            libexiv2-dev libmpv-dev mpv g++-12 libgtest-dev
+            libexiv2-dev libmpv-dev mpv g++-12 libgtest-dev \
+            libtiff5 libjack-jackd2-0 libusb-1.0-0
           # Keep Jammy's libstdc++ and glibc. Use the Linux preset's frontend
           # and matching clang-scan-deps from LLVM's Jammy repository.
           key=/usr/share/keyrings/llvm.asc
@@ -242,12 +246,15 @@ jobs:
           python3 -m venv /opt/aqt-venv
           /opt/aqt-venv/bin/pip install -q aqtinstall 'cmake>=4.2' 'ninja>=1.11'
           echo /opt/aqt-venv/bin >> "$GITHUB_PATH"
-          /opt/aqt-venv/bin/aqt install-qt linux desktop 6.10.2 linux_gcc_64 -O /opt/qt
+          /opt/aqt-venv/bin/aqt install-qt linux desktop 6.10.2 linux_gcc_64 -O /opt/qt -m qtimageformats
       - name: configure and build
         run: |
+          # Clang 21 diagnoses a deprecated call inside Jammy's libstdc++ 12.
+          printf '%s\n' '[deprecated-declarations]' 'src:*/bits/stl_tempbuf.h' > jammy.map
           cmake --preset appimage \
+            -DCMAKE_CXX_FLAGS="--warning-suppression-mappings=$PWD/jammy.map" \
             -DCMAKE_PREFIX_PATH=/opt/qt/6.10.2/gcc_64
-          cmake --build --preset appimage --parallel "$(nproc)"
+          cmake --build --preset appimage --target impulse-runtime --parallel "$(nproc)"
       - name: assemble the AppDir
         run: |
           APPDIR=AppDir
@@ -255,7 +262,10 @@ jobs:
                    "$APPDIR/usr/share/applications" \
                    "$APPDIR/usr/share/metainfo" \
                    "$APPDIR/usr/share/icons/hicolor/scalable/apps" \
+                   "$APPDIR/usr/translations" \
                    "$APPDIR/usr/bin/translations"
+          cp src/distrib/hicolor/256x256/apps/impulse.png "$APPDIR/"
+          ln -s impulse.png "$APPDIR/.DirIcon"
           cp build/appimage/src/impulse /usr/bin/mpv "$APPDIR/usr/bin/"
           cp build/appimage/plugins/player_mpv/player_mpv.so "$APPDIR/usr/bin/plugins/"
           cp src/distrib/impulse.desktop "$APPDIR/usr/share/applications/"
@@ -263,62 +273,61 @@ jobs:
           cp src/distrib/hicolor/scalable/apps/impulse.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/"
           cp build/appimage/src/translations/*.qm "$APPDIR/usr/bin/translations/"
           mkdir -p "$APPDIR/usr/share/licenses/impulse/spdlog"
+          cp LICENSE "$APPDIR/usr/share/licenses/impulse/"
           cp build/appimage/_deps/spdlog-src/LICENSE packaging/notices/fmt-LICENSE "$APPDIR/usr/share/licenses/impulse/spdlog/"
-      - name: linuxdeploy with the Qt plugin deployer (one 6.10.2 world inside)
+      - name: deploy Qt and player dependencies
         run: |
-          curl -sL --retry 5 --retry-all-errors -o linuxdeploy.AppImage \
+          curl -fsSL --retry 5 --retry-all-errors -o linuxdeploy.AppImage \
             https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
-          curl -sL --retry 5 --retry-all-errors -o linuxdeploy-plugin-qt.AppImage \
+          curl -fsSL --retry 5 --retry-all-errors -o linuxdeploy-plugin-qt.AppImage \
             https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
-          curl -sL --retry 5 --retry-all-errors -o appimagetool.AppImage \
+          curl -fsSL --retry 5 --retry-all-errors -o appimagetool.AppImage \
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          curl -fsSL --retry 5 --retry-all-errors -o runtime-x86_64 \
+            https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
           chmod +x linuxdeploy.AppImage linuxdeploy-plugin-qt.AppImage appimagetool.AppImage
-          export APPIMAGE_EXTRACT_AND_RUN=1
-          # plugin-qt drives qtpaths/qmake to deploy Qt's whole closure — the
-          # dlopen'd companions (libQt6XcbQpa, libQt6WaylandClient, ...) that
-          # ldd against the binary cannot see. Without them the bundled
-          # platform plugins resolve those sonames from the host, and a
-          # process already running 6.10.2 Core refuses an older host 6.x:
-          # both xcb and wayland died "found but could not load" on a real
-          # desktop whose ldconfig HAS every file. The job's PATH decides
-          # which Qt gets deployed — pin it.
-          export PATH="$PWD:/opt/qt/6.10.2/gcc_64/bin:$PATH"
-          # Request Wayland and the offscreen smoke backend from this Qt's
-          # actual layout: newer releases no longer use the old Wayland pair.
-          platforms="$(qmake -query QT_INSTALL_PLUGINS)/platforms"
-          shopt -s nullglob
-          wayland_plugins=("$platforms"/libqwayland*.so)
-          if (( ${#wayland_plugins[@]} == 0 )); then
-            echo "No Wayland platform plugin in $platforms" >&2
-            exit 1
-          fi
-          extra_plugins=("${wayland_plugins[@]##*/}" libqoffscreen.so)
-          printf -v EXTRA_PLATFORM_PLUGINS '%s;' "${extra_plugins[@]}"
-          export EXTRA_PLATFORM_PLUGINS="${EXTRA_PLATFORM_PLUGINS%;}"
-          printf 'Additional Qt platform plugins: %s\n' "$EXTRA_PLATFORM_PLUGINS"
-          sha256sum linuxdeploy.AppImage linuxdeploy-plugin-qt.AppImage appimagetool.AppImage > appimage-build-tools.sha256
+          sha256sum linuxdeploy.AppImage linuxdeploy-plugin-qt.AppImage appimagetool.AppImage runtime-x86_64 > appimage-build-tools.sha256
           dpkg-query -W > appimage-build-environment.txt
+          export APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1
+          export PATH="$PWD:/opt/qt/6.10.2/gcc_64/bin:$PATH"
+          export EXTRA_PLATFORM_PLUGINS='libqwayland.so;libqoffscreen.so'
           ./linuxdeploy.AppImage --appdir AppDir --plugin qt \
-            --executable AppDir/usr/bin/mpv --library AppDir/usr/bin/plugins/player_mpv.so
-          cat AppDir/usr/bin/qt.conf
-          # linuxdeploy's --exclude-library matches exact sonames only, so the
-          # system-provided libraries ride the closure and are deleted here:
-          # they exist on every desktop system, and bundling them drags a glibc
-          # floor the 22.04 base does not provide (libsystemd needed 2.36+)
+            --deploy-deps-only AppDir/usr/bin/plugins/player_mpv.so \
+            --library /usr/lib/x86_64-linux-gnu/libjack.so.0 \
+            --library /usr/lib/x86_64-linux-gnu/libusb-1.0.so.0
+          # The Wayland platform plugin loads its EGL backend dynamically.
+          egl=wayland-graphics-integration-client/libqt-plugin-wayland-egl.so
+          install -Dm755 "$(qmake -query QT_INSTALL_PLUGINS)/$egl" "AppDir/usr/plugins/$egl"
+          # Use the host's system libraries to stay compatible with its glibc.
           rm -f AppDir/usr/lib/libsystemd.so* \
                 AppDir/usr/lib/libgcc_s.so* \
                 AppDir/usr/lib/libstdc++.so*
-      - name: verify release symbols
-        run: python3 scripts/check_debug_symbols.py AppDir/usr/bin/impulse
+      - name: verify release symbols and bundled dependencies
+        run: |
+          python3 scripts/check_debug_symbols.py AppDir/usr/bin/impulse
+          test -s AppDir/.DirIcon
+          test -s AppDir/usr/translations/zh_CN.qm
+          cd AppDir/usr
+          for file in bin/{impulse,mpv,plugins/player_mpv.so} \
+                      plugins/platforms/libq{xcb,wayland,offscreen}.so \
+                      plugins/wayland-graphics-integration-client/libqt-plugin-wayland-egl.so \
+                      plugins/imageformats/libq{webp,tiff}.so; do
+            echo "Checking $file"
+            deps=$(ldd "$file")
+            awk '/not found/ || (/lib(Qt6|mpv).*=>/ && $3 !~ /\/AppDir\/usr\//) { print; bad=1 }
+                 END { exit bad }' <<< "$deps"
+          done
       - name: pack
         run: |
           VERSION=$(python3 scripts/release_version.py)
           export APPIMAGE_EXTRACT_AND_RUN=1
-          ./appimagetool.AppImage --appimage-extract-and-run AppDir "ImPulse-${VERSION}-x86_64.AppImage"
+          ./appimagetool.AppImage --appimage-extract-and-run --runtime-file runtime-x86_64 AppDir "ImPulse-${VERSION}-x86_64.AppImage"
           sha256sum "ImPulse-${VERSION}-x86_64.AppImage" > "ImPulse-${VERSION}-x86_64.AppImage.sha256"
       - name: smoke (the bundle must survive a headless start)
         run: |
-          QT_QPA_PLATFORM=offscreen timeout 8 ./ImPulse-*-x86_64.AppImage --appimage-extract-and-run \
+          export QT_QPA_PLATFORM=offscreen
+          ./ImPulse-*-x86_64.AppImage --appimage-extract-and-run --version
+          timeout 8 ./ImPulse-*-x86_64.AppImage --appimage-extract-and-run \
             || [ $? -eq 124 ]
       - uses: actions/upload-artifact@v4
         with:
