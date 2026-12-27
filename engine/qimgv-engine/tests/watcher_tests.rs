@@ -6,7 +6,7 @@
 //! watcher_live_tests'.
 
 use qimgv_engine::watcher::{
-    DropReason, Out, Pairer, RawWatchKind, Record, classify, event_is_live, is_dir_mask,
+    DropReason, Out, Pairer, RawWatchKind, Record, classify, event_is_live,
 };
 
 // --- mask classification ------------------------------------------------------
@@ -28,8 +28,6 @@ fn classify_maps_masks_and_skips_bookkeeping() {
     assert_eq!(classify(0x8), None);
     // a directory flag must not change the kind it classifies to
     assert_eq!(classify(0x4000_0100), Some(RawWatchKind::Created));
-    assert!(is_dir_mask(0x4000_0100));
-    assert!(!is_dir_mask(0x100));
 }
 
 // --- which watch an event belongs to -----------------------------------------
@@ -255,35 +253,4 @@ fn a_nameless_subject_is_dropped_but_bookkeeping_kinds_still_travel() {
         matches!(&out[..], [Out::Report { ev, paired_cookie: None }] if ev.kind == RawWatchKind::WatchGone),
         "{out:?}"
     );
-}
-
-#[test]
-fn a_directory_flag_rides_through_the_pairing() {
-    let mut p = Pairer::new();
-    let dir = Path::new("/A");
-    assert!(
-        p.intake(
-            rec(7, 0x40 | 0x4000_0000, 42, Some("sub")),
-            Some(dir),
-            Some(7)
-        )
-        .is_empty()
-    );
-    let out = p.intake(
-        rec(7, 0x80 | 0x4000_0000, 42, Some("sub2")),
-        Some(dir),
-        Some(7),
-    );
-    match out.as_slice() {
-        [
-            Out::Report {
-                ev,
-                paired_cookie: Some(_),
-            },
-        ] => {
-            assert!(ev.is_dir);
-            assert_eq!(ev.kind, RawWatchKind::Renamed { from: "sub".into() });
-        }
-        other => panic!("{other:?}"),
-    }
 }

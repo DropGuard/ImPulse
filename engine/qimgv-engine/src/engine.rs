@@ -495,15 +495,13 @@ impl Coordinator {
         if !matches!(&self.listing, Some(req) if req.epoch == session && req.dir == raw.dir) {
             return;
         }
-        // the event's stats are taken BEFORE the write lock: state locks never
-        // span waits (rule 5), and a slow mount's fs::metadata would stall a
-        // UI-side export for the length of the stat.
-        let mut named = self
-            .overrides
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let stats = watcher::Prestat::of_event(&raw, &named);
+        // Both the stat and any named-file header read happen before the write lock.
+        let prepared = watcher::PreparedEvent::new(&raw, &self.filter, |path| {
+            self.overrides
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(path)
+        });
         let (result, applied_revision) = {
             let _defer = DeferPanic::before_lock();
             let mut st = state_write(&self.state);
@@ -511,14 +509,7 @@ impl Coordinator {
                 return;
             }
             let result = catch_unwind(AssertUnwindSafe(|| {
-                watcher::apply_event_with_stats(
-                    &mut st,
-                    &self.filter,
-                    &mut named,
-                    self.show_hidden.load(Ordering::Relaxed),
-                    &raw,
-                    &stats,
-                )
+                prepared.apply(&mut st, self.show_hidden.load(Ordering::Relaxed))
             }));
             (result, st.revision())
         };
@@ -578,9 +569,9 @@ impl Coordinator {
                 fire_notify(&self.notify);
             }
             watcher::WatchAction::Reconcile { dir } => {
-                // queue overflow: the kernel dropped events, converge with a full rescan
                 log::warn!(
-                    "watch queue overflow epoch={session}, rescanning {}",
+                    "watch reconciliation after {:?} epoch={session}, rescanning {}",
+                    raw.kind,
                     dir.display()
                 );
                 crate::trace::line("reconcile", || format!("{dir:?}"));

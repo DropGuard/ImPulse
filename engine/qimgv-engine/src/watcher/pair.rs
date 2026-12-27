@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{RawWatchEvent, RawWatchKind, classify, event_is_live, is_dir_mask};
+use super::{RawWatchEvent, RawWatchKind, classify, event_is_live};
 
 /// One raw inotify record, reduced to the fields the stream decisions read.
 /// The kernel's record header parsing stays in the fd layer (the inotify crate
@@ -22,8 +22,7 @@ use super::{RawWatchEvent, RawWatchKind, classify, event_is_live, is_dir_mask};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
     pub wd: i32,
-    /// The raw mask bits: classification and the directory flag are decisions
-    /// of this layer, so it takes the bits, not a kind.
+    /// The raw mask bits consumed by classify.
     pub bits: u32,
     pub cookie: u32,
     pub name: Option<String>,
@@ -78,7 +77,6 @@ struct Held {
     dir: PathBuf,
     wd: i32,
     name: String,
-    is_dir: bool,
 }
 
 /// The pairing state machine, one batch at a time. `intake` takes records in
@@ -114,7 +112,6 @@ impl Pairer {
             out.push(Out::Drop(DropReason::NoName { kind }));
             return out;
         }
-        let is_dir = is_dir_mask(rec.bits);
 
         // The matching MOVED_TO: the fold. The event reports with the
         // DESTINATION record's identity — the same watch, the same directory,
@@ -128,7 +125,6 @@ impl Pairer {
                     wd: rec.wd,
                     dir: dir.to_path_buf(),
                     name,
-                    is_dir,
                     kind: RawWatchKind::Renamed { from: held.name },
                 },
                 paired_cookie: Some(rec.cookie),
@@ -144,7 +140,6 @@ impl Pairer {
                     wd: held.wd,
                     dir: held.dir,
                     name: Some(held.name),
-                    is_dir: held.is_dir,
                     kind: RawWatchKind::MovedFrom,
                 },
                 cookie: held.cookie,
@@ -156,7 +151,6 @@ impl Pairer {
                 dir: dir.to_path_buf(),
                 wd: rec.wd,
                 name: name.take().unwrap_or_default(),
-                is_dir,
             });
             return out;
         }
@@ -165,7 +159,6 @@ impl Pairer {
                 wd: rec.wd,
                 dir: dir.to_path_buf(),
                 name,
-                is_dir,
                 kind,
             },
             paired_cookie: None,
@@ -182,7 +175,6 @@ impl Pairer {
                     wd: held.wd,
                     dir: held.dir,
                     name: Some(held.name),
-                    is_dir: held.is_dir,
                     kind: RawWatchKind::MovedFrom,
                 },
                 cookie: held.cookie,

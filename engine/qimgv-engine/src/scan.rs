@@ -172,7 +172,7 @@ pub(crate) fn scan_listing(
         // member past it only when its content is an image (meta::sniff), so a
         // renamed JPEG opens and notes.txt does not. Only that one path is ever
         // read here, and only when its name misses. The watcher asks the same
-        // question (watcher/apply.rs rejection).
+        // question (watcher/apply.rs admitted_metadata).
         let allowed =
             opts.filter.matches(&name) || (explicitly_named && crate::meta::sniff(&full_path));
 

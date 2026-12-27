@@ -6,7 +6,7 @@
 
 use qimgv_engine::watcher::{
     Applied, IgnoreReason, Out, Pairer, RawWatchEvent, RawWatchKind, Record, WatchAction,
-    apply_event, apply_event_with_stats, subject_path,
+    apply_event, subject_path,
 };
 use qimgv_engine::{NameFilter, SortMode};
 
@@ -24,17 +24,11 @@ fn rec(wd: i32, bits: u32, cookie: u32, name: Option<&str>) -> Record {
 // --- state application --------------------------------------------------------
 
 /// A raw event as the watcher thread would emit it for `dir`.
-fn raw_event(
-    dir: &std::path::Path,
-    name: Option<&str>,
-    is_dir: bool,
-    kind: RawWatchKind,
-) -> RawWatchEvent {
+fn raw_event(dir: &std::path::Path, name: Option<&str>, kind: RawWatchKind) -> RawWatchEvent {
     RawWatchEvent {
         wd: 1,
         dir: dir.to_path_buf(),
         name: name.map(str::to_owned),
-        is_dir,
         kind,
     }
 }
@@ -66,21 +60,21 @@ fn state_with_file() -> (
 fn apply_created_respects_filter_and_adds() {
     let (mut st, dir, _p) = state_with_file();
     let filter = NameFilter::from_extensions(["jpg"]);
-    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    let overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
 
     // filtered out
     std::fs::write(dir.path().join("skip.txt"), b"x").unwrap();
-    let ev = raw_event(dir.path(), Some("skip.txt"), false, RawWatchKind::Created);
+    let ev = raw_event(dir.path(), Some("skip.txt"), RawWatchKind::Created);
     assert_eq!(
-        apply_event(&mut st, &filter, &mut overrides, false, &ev),
+        apply_event(&mut st, &filter, &overrides, false, &ev),
         WatchAction::Ignored(IgnoreReason::ExtensionRejected)
     );
     assert_eq!(st.file_count(), 1);
 
     // allowed → added
     std::fs::write(dir.path().join("b.jpg"), b"xx").unwrap();
-    let ev = raw_event(dir.path(), Some("b.jpg"), false, RawWatchKind::Created);
-    match apply_event(&mut st, &filter, &mut overrides, false, &ev) {
+    let ev = raw_event(dir.path(), Some("b.jpg"), RawWatchKind::Created);
+    match apply_event(&mut st, &filter, &overrides, false, &ev) {
         WatchAction::Changed {
             kind: qimgv_engine::watcher::Applied::Added,
             path,
@@ -100,11 +94,11 @@ fn apply_created_adds_directories_even_though_the_filter_rejects_their_names() {
     // reach the listing. Otherwise a folder created outside the app stays invisible.
     let (mut st, dir, _p) = state_with_file();
     let filter = NameFilter::from_extensions(["jpg"]);
-    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    let overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
 
     std::fs::create_dir(dir.path().join("newfolder")).unwrap();
-    let ev = raw_event(dir.path(), Some("newfolder"), true, RawWatchKind::Created);
-    match apply_event(&mut st, &filter, &mut overrides, false, &ev) {
+    let ev = raw_event(dir.path(), Some("newfolder"), RawWatchKind::Created);
+    match apply_event(&mut st, &filter, &overrides, false, &ev) {
         WatchAction::Changed {
             kind: qimgv_engine::watcher::Applied::Added,
             path,
@@ -121,39 +115,79 @@ fn apply_created_adds_directories_even_though_the_filter_rejects_their_names() {
 }
 
 #[test]
-fn a_cold_prestat_falls_back_to_a_live_stat() {
-    // apply_event_with_stats must be total over ANY Prestat, the empty one
-    // included: a prediction miss that read as "the file vanished" would
-    // return StatFailed and silently drop a mutation. The live-stat fallback
-    // is what makes the engine's prestat an optimization rather than a
-    // correctness requirement — this pin holds that door open.
-    let (mut st, dir, p) = state_with_file();
+#[cfg(target_os = "linux")]
+fn a_directory_symlink_keeps_its_group_across_moves() {
+    // inotify describes the link itself. The target decides admission while
+    // present, and only the listed row can tell us the type after removal.
+    let (mut st, dir, _) = state_with_file();
+    let target = tempfile::tempdir().unwrap();
     let filter = NameFilter::from_extensions(["jpg"]);
-    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    let overrides = Default::default();
+    let mut apply = |name, kind, expected| {
+        let ev = raw_event(dir.path(), Some(name), kind);
+        let listed = (expected != Applied::Removed).then_some(name);
+        assert_eq!(
+            apply_event(&mut st, &filter, &overrides, false, &ev),
+            WatchAction::Changed {
+                kind: expected,
+                path: s(&dir.path().join(name)),
+                is_dir: true,
+                size: 0,
+                mtime_ms: 0,
+                index: 0,
+            }
+        );
+        assert_eq!(st.file_count(), 1);
+        assert_eq!(st.dir_at(0).map(|row| row.name.as_str()), listed);
+    };
+    let alias = dir.path().join("alias");
+    let renamed = dir.path().join("alias.jpg");
+    let outside = target.path().join("moved");
+    std::os::unix::fs::symlink(target.path(), &alias).unwrap();
+    apply("alias", RawWatchKind::Created, Applied::Added);
+    std::fs::rename(&alias, &renamed).unwrap();
+    apply(
+        "alias.jpg",
+        RawWatchKind::Renamed {
+            from: "alias".into(),
+        },
+        Applied::Renamed { from: s(&alias) },
+    );
+    std::fs::rename(&renamed, &outside).unwrap();
+    apply("alias.jpg", RawWatchKind::MovedFrom, Applied::Removed);
+    std::fs::rename(&outside, &renamed).unwrap();
+    apply("alias.jpg", RawWatchKind::MovedTo, Applied::Added);
+    std::fs::remove_file(&renamed).unwrap();
+    apply("alias.jpg", RawWatchKind::Deleted, Applied::Removed);
 
-    std::fs::write(&p, b"new content").unwrap();
-    let ev = raw_event(dir.path(), Some("a.jpg"), false, RawWatchKind::Modified);
-    let cold = qimgv_engine::watcher::Prestat::default();
-    assert!(matches!(
-        apply_event_with_stats(&mut st, &filter, &mut overrides, false, &ev, &cold),
-        WatchAction::Changed {
-            kind: qimgv_engine::watcher::Applied::Modified,
-            ..
+    // Replacing the link with an unlisted file retires both the link and
+    // the source. A single removal would leave the old directory behind.
+    std::os::unix::fs::symlink(target.path(), &alias).unwrap();
+    apply("alias", RawWatchKind::Created, Applied::Added);
+    std::fs::rename(dir.path().join("a.jpg"), &alias).unwrap();
+    let kind = RawWatchKind::Renamed {
+        from: "a.jpg".into(),
+    };
+    let ev = raw_event(dir.path(), Some("alias"), kind);
+    assert_eq!(
+        apply_event(&mut st, &filter, &overrides, false, &ev),
+        WatchAction::Reconcile {
+            dir: dir.path().to_owned(),
         }
-    ));
+    );
 }
 
 #[test]
 fn apply_deleted_and_modified() {
     let (mut st, dir, p) = state_with_file();
     let filter = NameFilter::from_extensions(["jpg"]);
-    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    let overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
 
     // modify with fresh mtime → Changed{Modified}
     std::fs::write(&p, b"new content").unwrap();
-    let ev = raw_event(dir.path(), Some("a.jpg"), false, RawWatchKind::Modified);
+    let ev = raw_event(dir.path(), Some("a.jpg"), RawWatchKind::Modified);
     assert!(matches!(
-        apply_event(&mut st, &filter, &mut overrides, false, &ev),
+        apply_event(&mut st, &filter, &overrides, false, &ev),
         WatchAction::Changed {
             kind: qimgv_engine::watcher::Applied::Modified,
             ..
@@ -162,8 +196,8 @@ fn apply_deleted_and_modified() {
 
     // delete → Changed{Removed}
     std::fs::remove_file(&p).unwrap();
-    let ev = raw_event(dir.path(), Some("a.jpg"), false, RawWatchKind::Deleted);
-    match apply_event(&mut st, &filter, &mut overrides, false, &ev) {
+    let ev = raw_event(dir.path(), Some("a.jpg"), RawWatchKind::Deleted);
+    match apply_event(&mut st, &filter, &overrides, false, &ev) {
         WatchAction::Changed {
             kind: qimgv_engine::watcher::Applied::Removed,
             path,
@@ -180,10 +214,10 @@ fn apply_deleted_and_modified() {
 fn apply_overflow_requests_reconcile() {
     let (mut st, dir, _p) = state_with_file();
     let filter = NameFilter::from_extensions(["jpg"]);
-    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
-    let ev = raw_event(dir.path(), None, false, RawWatchKind::Overflow);
+    let overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    let ev = raw_event(dir.path(), None, RawWatchKind::Overflow);
     assert_eq!(
-        apply_event(&mut st, &filter, &mut overrides, false, &ev),
+        apply_event(&mut st, &filter, &overrides, false, &ev),
         WatchAction::Reconcile {
             dir: dir.path().to_path_buf()
         }
@@ -200,12 +234,12 @@ fn a_delete_from_another_directory_cannot_empty_this_one() {
     // to match is not enough.
     let (mut st, _dir, _p) = state_with_file();
     let filter = NameFilter::from_extensions(["jpg"]);
-    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    let overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
     let other = tempfile::tempdir().unwrap();
 
-    let ev = raw_event(other.path(), Some("a.jpg"), false, RawWatchKind::Deleted);
+    let ev = raw_event(other.path(), Some("a.jpg"), RawWatchKind::Deleted);
     assert_eq!(
-        apply_event(&mut st, &filter, &mut overrides, false, &ev),
+        apply_event(&mut st, &filter, &overrides, false, &ev),
         WatchAction::Ignored(IgnoreReason::WrongSubject)
     );
     assert_eq!(
@@ -216,8 +250,8 @@ fn a_delete_from_another_directory_cannot_empty_this_one() {
 
     // and a create named elsewhere lands where it was created, not here
     std::fs::write(other.path().join("c.jpg"), b"x").unwrap();
-    let ev = raw_event(other.path(), Some("c.jpg"), false, RawWatchKind::Created);
-    match apply_event(&mut st, &filter, &mut overrides, false, &ev) {
+    let ev = raw_event(other.path(), Some("c.jpg"), RawWatchKind::Created);
+    match apply_event(&mut st, &filter, &overrides, false, &ev) {
         WatchAction::Changed { path, .. } => panic!("a foreign create must not add a row: {path}"),
         WatchAction::Ignored(IgnoreReason::WrongSubject) => {}
         other => panic!("unexpected: {other:?}"),
@@ -233,17 +267,12 @@ fn the_hidden_rule_is_the_scanner_s_rule() {
     // the row back out — a listing that changed with nobody having changed it.
     let (mut st, dir, _p) = state_with_file();
     let filter = NameFilter::from_extensions(["jpg"]);
-    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    let overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
 
     std::fs::write(dir.path().join(".secret.jpg"), b"x").unwrap();
-    let ev = raw_event(
-        dir.path(),
-        Some(".secret.jpg"),
-        false,
-        RawWatchKind::Created,
-    );
+    let ev = raw_event(dir.path(), Some(".secret.jpg"), RawWatchKind::Created);
     assert_eq!(
-        apply_event(&mut st, &filter, &mut overrides, false, &ev),
+        apply_event(&mut st, &filter, &overrides, false, &ev),
         WatchAction::Ignored(IgnoreReason::Hidden)
     );
     assert_eq!(
@@ -253,22 +282,17 @@ fn the_hidden_rule_is_the_scanner_s_rule() {
     );
 
     std::fs::create_dir(dir.path().join(".git")).unwrap();
-    let ev = raw_event(dir.path(), Some(".git"), true, RawWatchKind::Created);
+    let ev = raw_event(dir.path(), Some(".git"), RawWatchKind::Created);
     assert_eq!(
-        apply_event(&mut st, &filter, &mut overrides, false, &ev),
+        apply_event(&mut st, &filter, &overrides, false, &ev),
         WatchAction::Ignored(IgnoreReason::Hidden)
     );
     assert_eq!(st.dir_count(), 0, "nor may a hidden directory");
 
     // and the flag really is consulted rather than the check being hardcoded
-    let ev = raw_event(
-        dir.path(),
-        Some(".secret.jpg"),
-        false,
-        RawWatchKind::Created,
-    );
+    let ev = raw_event(dir.path(), Some(".secret.jpg"), RawWatchKind::Created);
     assert!(matches!(
-        apply_event(&mut st, &filter, &mut overrides, true, &ev),
+        apply_event(&mut st, &filter, &overrides, true, &ev),
         WatchAction::Changed { .. }
     ));
     assert_eq!(
@@ -355,18 +379,17 @@ fn a_paired_rename_is_one_event_about_one_entry() {
     // one entry, now at this path.
     let (mut st, dir, p) = state_with_file();
     let filter = NameFilter::from_extensions(["jpg"]);
-    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    let overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
     std::fs::rename(&p, dir.path().join("z.jpg")).unwrap();
 
     let ev = raw_event(
         dir.path(),
         Some("z.jpg"),
-        false,
         RawWatchKind::Renamed {
             from: "a.jpg".into(),
         },
     );
-    match apply_event(&mut st, &filter, &mut overrides, false, &ev) {
+    match apply_event(&mut st, &filter, &overrides, false, &ev) {
         WatchAction::Changed {
             kind: Applied::Renamed { from },
             path,
@@ -415,18 +438,17 @@ fn a_rename_moves_the_row_the_name_sort_says_to() {
         SortMode::Name,
     );
     let filter = NameFilter::from_extensions(["jpg"]);
-    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    let overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
 
     std::fs::rename(dir.path().join("c.jpg"), dir.path().join("0.jpg")).unwrap();
     let ev = raw_event(
         dir.path(),
         Some("0.jpg"),
-        false,
         RawWatchKind::Renamed {
             from: "c.jpg".into(),
         },
     );
-    match apply_event(&mut st, &filter, &mut overrides, false, &ev) {
+    match apply_event(&mut st, &filter, &overrides, false, &ev) {
         WatchAction::Changed { index, .. } => assert_eq!(index, 0, "c.jpg's row is now first"),
         other => panic!("unexpected: {other:?}"),
     }
@@ -452,18 +474,17 @@ fn a_rename_onto_a_listed_name_overwrites_instead_of_leaving_two_rows() {
     std::fs::write(dir.path().join("b.jpg"), b"b").unwrap();
     let mut st = state_of(dir.path(), &["a.jpg", "b.jpg"], &[], SortMode::Name);
     let filter = NameFilter::from_extensions(["jpg"]);
-    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    let overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
 
     std::fs::rename(dir.path().join("a.jpg"), dir.path().join("b.jpg")).unwrap();
     let ev = raw_event(
         dir.path(),
         Some("b.jpg"),
-        false,
         RawWatchKind::Renamed {
             from: "a.jpg".into(),
         },
     );
-    match apply_event(&mut st, &filter, &mut overrides, false, &ev) {
+    match apply_event(&mut st, &filter, &overrides, false, &ev) {
         WatchAction::Changed {
             kind: Applied::Renamed { from },
             path,
@@ -494,10 +515,10 @@ fn an_unpaired_move_onto_a_listed_name_is_not_a_no_op() {
     std::fs::write(dir.path().join("b.jpg"), b"bbbb").unwrap();
     let mut st = state_of(dir.path(), &["b.jpg"], &[], SortMode::Name);
     let filter = NameFilter::from_extensions(["jpg"]);
-    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    let overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
 
-    let ev = raw_event(dir.path(), Some("b.jpg"), false, RawWatchKind::MovedTo);
-    match apply_event(&mut st, &filter, &mut overrides, false, &ev) {
+    let ev = raw_event(dir.path(), Some("b.jpg"), RawWatchKind::MovedTo);
+    match apply_event(&mut st, &filter, &overrides, false, &ev) {
         WatchAction::Changed {
             kind: Applied::Modified,
             path,
@@ -523,18 +544,17 @@ fn a_rename_to_a_name_that_is_not_a_member_is_the_removal_it_was() {
     // unpaired MOVED_FROM reported before pairing existed.
     let (mut st, dir, p) = state_with_file();
     let filter = NameFilter::from_extensions(["jpg"]);
-    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    let overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
     std::fs::rename(&p, dir.path().join("notes.txt")).unwrap();
 
     let ev = raw_event(
         dir.path(),
         Some("notes.txt"),
-        false,
         RawWatchKind::Renamed {
             from: "a.jpg".into(),
         },
     );
-    match apply_event(&mut st, &filter, &mut overrides, false, &ev) {
+    match apply_event(&mut st, &filter, &overrides, false, &ev) {
         WatchAction::Changed {
             kind: Applied::Removed,
             path,
@@ -550,13 +570,12 @@ fn a_rename_to_a_name_that_is_not_a_member_is_the_removal_it_was() {
     let ev = raw_event(
         dir.path(),
         Some(".a.jpg"),
-        false,
         RawWatchKind::Renamed {
             from: "a.jpg".into(),
         },
     );
     assert!(matches!(
-        apply_event(&mut st, &filter, &mut overrides, false, &ev),
+        apply_event(&mut st, &filter, &overrides, false, &ev),
         WatchAction::Changed {
             kind: Applied::Removed,
             ..
@@ -571,18 +590,17 @@ fn a_rename_in_from_outside_the_watch_is_an_arrival() {
     // destination is an entry that appeared, exactly as an unpaired MOVED_TO said.
     let (mut st, dir, _p) = state_with_file();
     let filter = NameFilter::from_extensions(["jpg"]);
-    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    let overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
     std::fs::write(dir.path().join("in.jpg"), b"x").unwrap();
 
     let ev = raw_event(
         dir.path(),
         Some("in.jpg"),
-        false,
         RawWatchKind::Renamed {
             from: "/somewhere/else/in.jpg".into(),
         },
     );
-    match apply_event(&mut st, &filter, &mut overrides, false, &ev) {
+    match apply_event(&mut st, &filter, &overrides, false, &ev) {
         WatchAction::Changed {
             kind: Applied::Added,
             path,
@@ -603,16 +621,15 @@ fn a_renamed_directory_stays_canonical() {
     std::fs::write(dir.path().join("a.jpg"), b"x").unwrap();
     let mut st = state_of(dir.path(), &["a.jpg"], &["sub"], SortMode::Name);
     let filter = NameFilter::from_extensions(["jpg"]);
-    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    let overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
     std::fs::rename(dir.path().join("sub"), dir.path().join("sub2")).unwrap();
 
     let ev = raw_event(
         dir.path(),
         Some("sub2"),
-        true,
         RawWatchKind::Renamed { from: "sub".into() },
     );
-    match apply_event(&mut st, &filter, &mut overrides, false, &ev) {
+    match apply_event(&mut st, &filter, &overrides, false, &ev) {
         WatchAction::Changed {
             kind: Applied::Renamed { from },
             path,
@@ -652,7 +669,7 @@ fn apply_records(
     settle_after: &[usize],
 ) -> Vec<(Applied, String, u64)> {
     let filter = NameFilter::from_extensions(["jpg"]);
-    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    let overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
     let mut p = Pairer::new();
     let mut outs = Vec::new();
     for (i, r) in records.iter().enumerate() {
@@ -667,7 +684,7 @@ fn apply_records(
         if let Out::Report { ev, .. } | Out::Unpaired { ev, .. } = out
             && let WatchAction::Changed {
                 kind, path, size, ..
-            } = apply_event(st, &filter, &mut overrides, false, &ev)
+            } = apply_event(st, &filter, &overrides, false, &ev)
         {
             applied.push((kind, path, size));
         }
@@ -712,9 +729,9 @@ fn a_removal_of_a_name_still_on_disk_keeps_the_row_and_takes_the_new_contents() 
     std::fs::write(dir.path().join("b.jpg"), b"bbbb").unwrap();
     let mut st = state_of(dir.path(), &["b.jpg"], &[], SortMode::Name);
     let filter = NameFilter::from_extensions(["jpg"]);
-    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
-    let ev = raw_event(dir.path(), Some("b.jpg"), false, RawWatchKind::Deleted);
-    match apply_event(&mut st, &filter, &mut overrides, false, &ev) {
+    let overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    let ev = raw_event(dir.path(), Some("b.jpg"), RawWatchKind::Deleted);
+    match apply_event(&mut st, &filter, &overrides, false, &ev) {
         WatchAction::Changed {
             kind: Applied::Modified,
             path,
@@ -726,7 +743,7 @@ fn a_removal_of_a_name_still_on_disk_keeps_the_row_and_takes_the_new_contents() 
     assert_eq!(st.file_count(), 1);
     // the same removal again: the row already says what the disk says
     assert_eq!(
-        apply_event(&mut st, &filter, &mut overrides, false, &ev),
+        apply_event(&mut st, &filter, &overrides, false, &ev),
         WatchAction::Ignored(IgnoreReason::MtimeUnchanged)
     );
 }
@@ -761,13 +778,13 @@ fn a_delete_and_recreate_before_the_delete_is_applied_is_one_modified() {
 fn a_removal_whose_name_is_gone_or_no_longer_a_file_still_removes_the_row() {
     let dir = tempfile::tempdir().unwrap();
     let filter = NameFilter::from_extensions(["jpg"]);
-    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
-    let ev = raw_event(dir.path(), Some("b.jpg"), false, RawWatchKind::Deleted);
+    let overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    let ev = raw_event(dir.path(), Some("b.jpg"), RawWatchKind::Deleted);
 
     // gone
     let mut st = state_of(dir.path(), &["b.jpg"], &[], SortMode::Name);
     assert!(matches!(
-        apply_event(&mut st, &filter, &mut overrides, false, &ev),
+        apply_event(&mut st, &filter, &overrides, false, &ev),
         WatchAction::Changed {
             kind: Applied::Removed,
             ..
@@ -780,7 +797,7 @@ fn a_removal_whose_name_is_gone_or_no_longer_a_file_still_removes_the_row() {
     std::fs::create_dir(dir.path().join("b.jpg")).unwrap();
     let mut st = state_of(dir.path(), &["b.jpg"], &[], SortMode::Name);
     assert!(matches!(
-        apply_event(&mut st, &filter, &mut overrides, false, &ev),
+        apply_event(&mut st, &filter, &overrides, false, &ev),
         WatchAction::Changed {
             kind: Applied::Removed,
             ..
@@ -791,9 +808,9 @@ fn a_removal_whose_name_is_gone_or_no_longer_a_file_still_removes_the_row() {
     // a removal for a name never listed stays nothing, even if it exists
     std::fs::write(dir.path().join("c.jpg"), b"c").unwrap();
     let mut st = state_of(dir.path(), &[], &[], SortMode::Name);
-    let ev = raw_event(dir.path(), Some("c.jpg"), false, RawWatchKind::Deleted);
+    let ev = raw_event(dir.path(), Some("c.jpg"), RawWatchKind::Deleted);
     assert_eq!(
-        apply_event(&mut st, &filter, &mut overrides, false, &ev),
+        apply_event(&mut st, &filter, &overrides, false, &ev),
         WatchAction::Ignored(IgnoreReason::NotListed)
     );
 }
@@ -811,19 +828,19 @@ fn the_watcher_admits_the_named_file_on_the_scanners_content_rule() {
     let dat = dir.path().join("photo.dat");
     overrides.insert(txt.clone());
     std::fs::write(&txt, b"just some text").unwrap();
-    let ev = raw_event(dir.path(), Some("notes.txt"), false, RawWatchKind::Created);
+    let ev = raw_event(dir.path(), Some("notes.txt"), RawWatchKind::Created);
     assert_eq!(
-        apply_event(&mut st, &filter, &mut overrides, false, &ev),
+        apply_event(&mut st, &filter, &overrides, false, &ev),
         WatchAction::Ignored(IgnoreReason::ExtensionRejected)
     );
 
     overrides.clear();
     overrides.insert(dat.clone());
     std::fs::write(&dat, b"\xff\xd8\xff\xe0\x00\x10JFIF\x00").unwrap();
-    let ev = raw_event(dir.path(), Some("photo.dat"), false, RawWatchKind::Created);
+    let ev = raw_event(dir.path(), Some("photo.dat"), RawWatchKind::Created);
     assert!(
         matches!(
-            apply_event(&mut st, &filter, &mut overrides, false, &ev),
+            apply_event(&mut st, &filter, &overrides, false, &ev),
             WatchAction::Changed { .. }
         ),
         "a named file with an image head is a member"
@@ -833,28 +850,18 @@ fn the_watcher_admits_the_named_file_on_the_scanners_content_rule() {
     // an image head on a name nobody named is still the whitelist's call
     let other = dir.path().join("other.dat");
     std::fs::write(&other, b"\xff\xd8\xff\xe0\x00\x10JFIF\x00").unwrap();
-    let ev = raw_event(dir.path(), Some("other.dat"), false, RawWatchKind::Created);
+    let ev = raw_event(dir.path(), Some("other.dat"), RawWatchKind::Created);
     assert_eq!(
-        apply_event(&mut st, &filter, &mut overrides, false, &ev),
+        apply_event(&mut st, &filter, &overrides, false, &ev),
         WatchAction::Ignored(IgnoreReason::ExtensionRejected)
     );
 }
 
-// The platform fact remove_listed leans on, verified against the real Windows
-// file system rather than injected stat values: a name whose deletion is
-// pending behind an open handle fails fs::metadata with NotFound. The handle
-// must have been opened WITH FILE_SHARE_DELETE — that is the only way the name
-// can be delete-pending at all, and it is what this app's own shared reads
-// hold — so the event's plan records the stat failure and a REMOVED record for
-// the name removes the row instead of reading it as an overwrite. The
-// injected tests above exercise the decision; this one pins the fact the
-// decision consumes. Observed on the box: metadata stays Err(NotFound) while
-// the handle is open and after it drops; a handle WITHOUT FILE_SHARE_DELETE
-// refuses the delete outright (sharing violation) and never reaches the
-// pending state.
+// Keep a shared read handle open across remove_file. Once the name is gone,
+// a REMOVED record must drop the row even while that handle is open.
 #[test]
 #[cfg(windows)]
-fn a_delete_pending_file_fails_its_stat_so_the_removal_removes() {
+fn removed_drops_the_row_after_remove_file_with_an_open_reader() {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_SHARE_READ: u32 = 0x1;
     const FILE_SHARE_WRITE: u32 = 0x2;
@@ -862,29 +869,24 @@ fn a_delete_pending_file_fails_its_stat_so_the_removal_removes() {
 
     let (mut st, dir, p) = state_with_file();
     let filter = NameFilter::from_extensions(["jpg"]);
-    let mut overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    let overrides: std::collections::HashSet<std::path::PathBuf> = Default::default();
 
     let held = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .open(&p)
         .unwrap();
-    std::fs::remove_file(&p).unwrap(); // accepted: the name is delete-pending now
+    std::fs::remove_file(&p).unwrap();
 
     let meta = std::fs::metadata(&p);
     assert_eq!(
         meta.as_ref().err().map(|e| e.kind()),
         Some(std::io::ErrorKind::NotFound),
-        "a delete-pending name must fail its stat, or remove_listed would read the removal as an overwrite"
+        "the name is gone after remove_file"
     );
 
-    let ev = raw_event(dir.path(), Some("a.jpg"), false, RawWatchKind::Deleted);
-    let plan = qimgv_engine::watcher::Prestat::of_event(&ev, &overrides);
-    assert!(
-        plan.stat(&p).is_err(),
-        "the event's own plan must carry the stat failure the decision consumes"
-    );
-    match apply_event_with_stats(&mut st, &filter, &mut overrides, false, &ev, &plan) {
+    let ev = raw_event(dir.path(), Some("a.jpg"), RawWatchKind::Deleted);
+    match apply_event(&mut st, &filter, &overrides, false, &ev) {
         WatchAction::Changed {
             kind: qimgv_engine::watcher::Applied::Removed,
             ..
@@ -894,11 +896,11 @@ fn a_delete_pending_file_fails_its_stat_so_the_removal_removes() {
     assert_eq!(
         st.file_count(),
         0,
-        "the row is gone while the deletion is pending"
+        "REMOVED drops the row before the shared handle closes"
     );
     drop(held);
     assert!(
         std::fs::metadata(&p).is_err(),
-        "the name never comes back after the handle drops"
+        "the name stays gone after the shared handle closes"
     );
 }

@@ -51,7 +51,6 @@ pub struct RawWatchEvent {
     pub dir: PathBuf,
     /// For a paired move, this is the destination name; the source is in `kind`.
     pub name: Option<String>,
-    pub is_dir: bool,
     pub kind: RawWatchKind,
 }
 

@@ -32,11 +32,6 @@
 //! * ERROR_ACCESS_DENIED on the completion is the watched directory going
 //!   away: it is reported as IN_DELETE_SELF, which `apply` answers with
 //!   `DirGone` and the engine turns into a rescan.
-//! * RDCW does not say whether a subject is a directory (inotify sets
-//!   IN_ISDIR); the is_dir bit is taken from one stat of the subject — the
-//!   syscall shell acquiring the fact the kernel did not hand over, not a
-//!   decision about it. A vanished subject reads as a file, which only rides
-//!   the message: removal is by path.
 
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
@@ -105,7 +100,6 @@ mod mask {
     pub const DELETE: u32 = 0x0000_0200;
     pub const DELETE_SELF: u32 = 0x0000_0400;
     pub const Q_OVERFLOW: u32 = 0x0000_4000;
-    pub const ISDIR: u32 = 0x4000_0000;
 }
 
 // SAFETY: this block is the whole kernel32 surface the watcher uses. Each
@@ -395,16 +389,11 @@ fn u32_at(buf: &[u8], off: usize) -> u32 {
 
 /// Parses one completion buffer into records the Pairer already understands.
 /// Names are relative to the watched directory (subtree is off, so they carry
-/// no separators); the is_dir bit comes from one stat (see the module doc);
-/// the rename pair's shared cookie is assigned only when the OLD half is the
+/// no separators).
+/// The rename pair's shared cookie is assigned only when the OLD half is the
 /// record directly before the NEW one — the kernel's documented shape — and
 /// every other ordering keeps the inotify meaning of its halves.
-fn drain_records(
-    buffer: &[u8],
-    watch_id: i32,
-    dir: &Path,
-    next_cookie: &mut u32,
-) -> Vec<super::Record> {
+fn drain_records(buffer: &[u8], watch_id: i32, next_cookie: &mut u32) -> Vec<super::Record> {
     // walk the variable-length FILE_NOTIFY_INFORMATION array
     let mut raw: Vec<(u32, String)> = Vec::new();
     let mut off: usize = 0;
@@ -472,10 +461,6 @@ fn drain_records(
         } else {
             0
         };
-        let is_dir = std::fs::metadata(dir.join(name))
-            .map(|m| m.is_dir())
-            .unwrap_or(false);
-        let bits = if is_dir { bits | mask::ISDIR } else { bits };
         records.push(super::Record {
             wd: watch_id,
             bits,
@@ -637,7 +622,7 @@ fn watcher_loop(
                     // break, not the loop's to trust. A short completion also
                     // leaves the tail holding the PREVIOUS read's bytes.
                     let filled = &buffer.0[..transferred as usize];
-                    for rec in drain_records(filled, w.id, &w.path, &mut next_cookie) {
+                    for rec in drain_records(filled, w.id, &mut next_cookie) {
                         for out in pairer.intake(rec, dir_opt, live_wd) {
                             if !dispatch(ev_tx, out, live_wd, session) {
                                 return;

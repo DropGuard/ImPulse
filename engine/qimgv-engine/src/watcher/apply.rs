@@ -1,10 +1,7 @@
-//! Event semantics: parse one inotify record's mask, then apply the parsed
-//! event to the listing state. Nothing here touches libc, channels or threads —
-//! the only I/O is `fs::metadata` on the subject path, taken from a
-//! [`Prestat`] the caller supplies (the engine takes it before the state's
-//! write lock, while standalone callers stat inline).
+//! Classify raw notifications and apply them to the listing. The engine
+//! prepares each event before taking the state write lock.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,60 +10,6 @@ use crate::filter::NameFilter;
 use crate::model::DirectoryState;
 use crate::protocol::{RawWatchEvent, RawWatchKind};
 use crate::time;
-
-/// The filesystem facts one event's application will need, taken before the
-/// state's write lock. The engine pre-statss the event's subject path — for a
-/// rename that IS the destination, the pairing resolved the name — so no
-/// filesystem I/O runs under the lock, and a UI-side export never waits on a
-/// stat. A path the prestat did not predict is statted live at the point of
-/// use, keeping the application total over any event.
-#[derive(Debug, Default)]
-pub struct Prestat {
-    entries: HashMap<PathBuf, std::io::Result<fs::Metadata>>,
-    /// The content answer (`meta::sniff`) for a subject the user named: the
-    /// one membership fact that is a read, not a stat, and so the one that
-    /// matters most to keep off the lock.
-    images: HashMap<PathBuf, bool>,
-}
-
-impl Prestat {
-    /// `named` is the session's overrides: the subject's head is read only
-    /// when it is the file the user named, so an ordinary event costs the same
-    /// one stat it always did.
-    pub fn of_event(ev: &RawWatchEvent, named: &std::collections::HashSet<PathBuf>) -> Self {
-        let mut entries = HashMap::new();
-        let mut images = HashMap::new();
-        if let Some(name) = &ev.name {
-            let p = PathBuf::from(subject_path(&ev.dir, name));
-            if !ev.is_dir && named.contains(&p) {
-                images.insert(p.clone(), crate::meta::sniff(&p));
-            }
-            let meta = fs::metadata(&p);
-            entries.insert(p, meta);
-        }
-        Prestat { entries, images }
-    }
-
-    /// Is `path`'s content an image: the pre-taken answer when the plan
-    /// predicted it, a live read otherwise (same totality as `stat`).
-    pub fn is_image(&self, path: &Path) -> bool {
-        match self.images.get(path) {
-            Some(answer) => *answer,
-            None => crate::meta::sniff(path),
-        }
-    }
-
-    /// The stat for `path`: the pre-taken one when the plan predicted it, a
-    /// live one otherwise. An Err means the path is gone.
-    pub fn stat(&self, path: impl AsRef<Path>) -> std::io::Result<fs::Metadata> {
-        let key = path.as_ref();
-        match self.entries.get(key) {
-            Some(Ok(m)) => Ok(m.clone()),
-            Some(Err(e)) => Err(std::io::Error::new(e.kind(), e.to_string())),
-            None => fs::metadata(key),
-        }
-    }
-}
 
 // Raw inotify masks (inotify(7)). The kernel's record header is parsed by the
 // inotify crate; these constants classify its mask bits, kept as plain u32 so
@@ -81,7 +24,6 @@ mod mask {
     pub const MOVE_SELF: u32 = 0x0000_0800;
     pub const Q_OVERFLOW: u32 = 0x0000_4000;
     pub const IGNORED: u32 = 0x0000_8000;
-    pub const ISDIR: u32 = 0x4000_0000;
 }
 
 /// Maps one event's mask bits to what the engine cares about. `None` means the
@@ -108,10 +50,6 @@ pub fn classify(mask: u32) -> Option<RawWatchKind> {
         return None;
     };
     Some(kind)
-}
-
-pub fn is_dir_mask(mask: u32) -> bool {
-    mask & mask::ISDIR != 0
 }
 
 /// True when an event belongs to the currently installed watch. Overflow is
@@ -211,196 +149,178 @@ pub enum WatchAction {
     Ignored(IgnoreReason),
 }
 
-/// Applies one parsed event to the state. The directory comes from the event:
-/// a caller that supplied its own current directory would apply a stale event
-/// from one folder against another folder's listing.
+/// Apply a single event to a standalone listing. The engine separates
+/// preparation and application so it can take the write lock between them.
 pub fn apply_event(
     state: &mut DirectoryState,
     filter: &NameFilter,
-    overrides: &mut std::collections::HashSet<PathBuf>,
+    overrides: &HashSet<PathBuf>,
     show_hidden: bool,
     ev: &RawWatchEvent,
 ) -> WatchAction {
-    // standalone callers (the suites) stat inline: same facts, taken at the
-    // caller's own timing instead of the engine's pre-lock pass
-    let stats = Prestat::of_event(ev, overrides);
-    apply_event_with_stats(state, filter, overrides, show_hidden, ev, &stats)
+    PreparedEvent::new(ev, filter, |path| overrides.contains(path)).apply(state, show_hidden)
 }
 
-/// The engine's entry: identical semantics to [`apply_event`], with the
-/// event's filesystem facts supplied from outside the state's write lock —
-/// the discipline-5 rule (state locks never span waits) applied to the one
-/// syscall this path performs.
-pub fn apply_event_with_stats(
-    state: &mut DirectoryState,
-    filter: &NameFilter,
-    overrides: &mut std::collections::HashSet<PathBuf>,
-    show_hidden: bool,
-    ev: &RawWatchEvent,
-    stats: &Prestat,
-) -> WatchAction {
-    use RawWatchKind as K;
-    let dir = ev.dir.as_path();
-    // The event's subject has to be the directory this state describes. A delete
-    // for elsewhere already resolves to nothing here, but a *create* elsewhere
-    // would otherwise insert a foreign path as a row of this listing — the two
-    // halves of the same mistake, and both closed by one check at the point of
-    // mutation rather than by callers remembering to filter.
-    if state.dir() != Some(dir) {
-        return WatchAction::Ignored(IgnoreReason::WrongSubject);
-    }
-    let mut cx = Ctx {
-        filter,
-        overrides,
-        show_hidden,
-        dir,
-        stats,
-    };
-    match &ev.kind {
-        K::Overflow => WatchAction::Reconcile {
-            dir: dir.to_path_buf(),
-        },
-        K::WatchGone => WatchAction::DirGone {
-            dir: dir.to_path_buf(),
-        },
-        K::Created => arrive(state, &mut cx, ev, Arrival::Created),
-        K::MovedTo => arrive(state, &mut cx, ev, Arrival::Moved),
-        K::Deleted | K::MovedFrom => remove_listed(state, &cx, ev),
-        K::Modified => {
-            // A directory's own mtime carries no listing meaning (see the
-            // canonical-dir note in `admit`), and no consumer mirrors it: the
-            // engine state stays exactly as the scanner left it.
-            if ev.is_dir {
-                return WatchAction::Ignored(IgnoreReason::DirIsCanonical);
+/// A paired move has just one subject on disk, its destination. The source
+/// and the type of a vanished entry come from the listing.
+pub(crate) struct PreparedEvent<'a> {
+    event: &'a RawWatchEvent,
+    subject: Option<Subject<'a>>,
+}
+
+struct Subject<'a> {
+    name: &'a str,
+    path: String,
+    metadata: Option<fs::Metadata>,
+    named: bool,
+    allowed: bool,
+}
+
+impl<'a> PreparedEvent<'a> {
+    pub(crate) fn new(
+        event: &'a RawWatchEvent,
+        filter: &NameFilter,
+        is_named: impl FnOnce(&Path) -> bool,
+    ) -> Self {
+        use RawWatchKind as K;
+        let subject = event.name.as_deref().map(|name| {
+            let path = subject_path(&event.dir, name);
+            // Follow links as the scanner does. Linux omits IN_ISDIR for links.
+            let metadata = fs::metadata(&path).ok();
+            let arrival = matches!(event.kind, K::Created | K::MovedTo | K::Renamed { .. });
+            let named = arrival && is_named(Path::new(&path));
+            let allowed = metadata.as_ref().is_some_and(|meta| {
+                meta.is_dir()
+                    || (arrival && filter.matches(name))
+                    || (named && crate::meta::sniff(Path::new(&path)))
+            });
+            Subject {
+                name,
+                path,
+                metadata,
+                named,
+                allowed,
             }
-            restat(
-                state,
-                subject_path(dir, ev.name.as_deref().unwrap_or("")),
-                stats,
-            )
+        });
+        Self { event, subject }
+    }
+
+    pub(crate) fn apply(self, state: &mut DirectoryState, show_hidden: bool) -> WatchAction {
+        use RawWatchKind as K;
+        let dir = &self.event.dir;
+        if state.dir() != Some(dir) {
+            return WatchAction::Ignored(IgnoreReason::WrongSubject);
         }
-        K::Renamed { from } => rename(state, &mut cx, ev, from),
+        match (&self.event.kind, self.subject) {
+            (K::Overflow, _) => WatchAction::Reconcile { dir: dir.clone() },
+            (K::WatchGone, _) => WatchAction::DirGone { dir: dir.clone() },
+            (_, None) => WatchAction::Ignored(IgnoreReason::NoName),
+            (K::Created | K::MovedTo | K::Renamed { .. }, Some(subject)) => {
+                arrive(state, self.event, subject, show_hidden)
+            }
+            (K::Deleted | K::MovedFrom, Some(subject)) => remove_listed(state, subject),
+            (K::Modified, Some(subject)) => restat(state, subject),
+        }
     }
 }
 
-/// How the record says a name came to be in this directory. It decides what an
-/// already-listed destination means: a create over a path we hold is a
-/// duplicate, a move over it replaced the file behind that row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Arrival {
-    Created,
-    Moved,
-}
-
-/// What every step of applying one event reads besides the listing itself and
-/// the event: the membership rules, the user's per-path overrides, the hidden
-/// switch, the watched directory and the facts taken outside the lock. They
-/// used to travel as separate parameters through arrive, admit and rename, and
-/// each one added to the list in the same order three times.
-struct Ctx<'a> {
-    filter: &'a NameFilter,
-    overrides: &'a mut std::collections::HashSet<PathBuf>,
-    show_hidden: bool,
-    dir: &'a Path,
-    stats: &'a Prestat,
-}
-
-/// The scanner's membership rules, in the scanner's order: a hidden entry is not
-/// admitted unless it is the file the user named, and directories bypass the
-/// extension whitelist — scan.rs puts every directory in the listing without
-/// consulting it, and the watcher used to run dir names through it too, so an
-/// external mkdir matched no image extension and the folder never appeared until
-/// a full rescan. `Some(reason)` is the name saying this is not a member.
-fn rejection(is_dir: bool, path: &Path, name: &str, cx: &Ctx<'_>) -> Option<IgnoreReason> {
-    // the file the user named is a member past the hidden rule (scan.rs
-    // is_hidden), and past the whitelist when its content is an image — the
-    // scanner's question, asked of the same head (scan.rs `allowed`)
-    let named = cx.overrides.contains(path);
-    if !cx.show_hidden && !named && crate::scan::hidden_with(name, || cx.stats.stat(path)) {
-        return Some(IgnoreReason::Hidden);
+impl Subject<'_> {
+    fn admitted_metadata(&self, show_hidden: bool) -> Result<&fs::Metadata, IgnoreReason> {
+        let meta = self.metadata.as_ref().ok_or(IgnoreReason::StatFailed)?;
+        if !show_hidden && !self.named && crate::scan::hidden_with(self.name, || Ok(meta.clone())) {
+            return Err(IgnoreReason::Hidden);
+        }
+        if !self.allowed {
+            return Err(IgnoreReason::ExtensionRejected);
+        }
+        Ok(meta)
     }
-    if !is_dir && !cx.filter.matches(name) && !(named && cx.stats.is_image(path)) {
-        return Some(IgnoreReason::ExtensionRejected);
-    }
-    None
 }
 
-/// A record saying a name arrived, with the name taken off the event. inotify
-/// always names a create or a move, so a missing name is a parse that should not
-/// have reached here — and saying so is what keeps that from reading as an
-/// ignore the engine caused.
+/// Creates, moves into the directory and paired renames share one admission rule.
 fn arrive(
     state: &mut DirectoryState,
-    cx: &mut Ctx<'_>,
     ev: &RawWatchEvent,
-    arrival: Arrival,
+    subject: Subject<'_>,
+    show_hidden: bool,
 ) -> WatchAction {
-    match &ev.name {
-        Some(name) => admit(state, cx, name, ev.is_dir, arrival),
-        None => WatchAction::Ignored(IgnoreReason::NoName),
-    }
-}
-
-/// A name the record says is now in this directory. For a move it is also the
-/// half of a rename that came in from outside the watch.
-fn admit(
-    state: &mut DirectoryState,
-    cx: &mut Ctx<'_>,
-    name: &str,
-    is_dir: bool,
-    arrival: Arrival,
-) -> WatchAction {
-    let path_str = subject_path(cx.dir, name);
-    let path = Path::new(&path_str);
-    if let Some(reason) = rejection(is_dir, path, name, cx) {
-        return WatchAction::Ignored(reason);
-    }
-    if state.contains_path(&path_str) {
-        // A move landing on a listed path is an overwrite: the contents the row
-        // describes are gone and the moved-in file's are here. Answering
-        // `AlreadyListed` here made an atomic overwrite invisible to the mirror
-        // — the row kept a size and an mtime that described nothing on disk,
-        // and the thumbnail cache, which validates by mtime, kept serving the
-        // picture that used to be there.
-        return if arrival == Arrival::Moved {
-            restat(state, path_str, cx.stats)
-        } else {
-            WatchAction::Ignored(IgnoreReason::AlreadyListed)
-        };
-    }
-    let meta = match cx.stats.stat(path) {
-        Ok(m) => m,
-        // vanished already
-        Err(_) => return WatchAction::Ignored(IgnoreReason::StatFailed),
-    };
-    let size = if is_dir { 0 } else { meta.len() };
-    // Directories are canonical (size 0, mtime epoch, name-ordered in every
-    // mode): scan.rs creates them that way, so a watched creation must not hand
-    // them real metadata that would let a size/time sort reorder them against
-    // the scanner's rule.
-    let mtime = if is_dir {
-        UNIX_EPOCH
+    let name = subject.name;
+    let path = &subject.path;
+    let source = if let RawWatchKind::Renamed { from } = &ev.kind {
+        let from = subject_path(&ev.dir, from);
+        if from == *path {
+            return WatchAction::Ignored(IgnoreReason::AlreadyListed);
+        }
+        state.entry_by_path(&from).map(|row| (from, row.is_dir))
     } else {
-        meta.modified().unwrap_or(UNIX_EPOCH)
+        None
     };
-    let entry = crate::model::EntryData {
-        name: name.to_owned(),
-        path: path_str.clone(),
-        is_dir,
-        size,
-        mtime,
+    let reconcile = || WatchAction::Reconcile {
+        dir: ev.dir.clone(),
     };
-    if let Some(index) = state.insert_entry(entry) {
-        WatchAction::Changed {
-            kind: Applied::Added,
-            path: path_str,
+    let meta = match subject.admitted_metadata(show_hidden) {
+        Ok(meta) => meta,
+        // A filtered move can overwrite a listed directory link. Both ends
+        // may have to leave the listing, which one removal cannot express.
+        Err(IgnoreReason::Hidden | IgnoreReason::ExtensionRejected)
+            if !matches!(ev.kind, RawWatchKind::Created) && state.contains_path(path) =>
+        {
+            return reconcile();
+        }
+        Err(reason) => {
+            return match source {
+                Some((from, was_dir)) => remove_or_ignore(state, from, was_dir),
+                None => WatchAction::Ignored(reason),
+            };
+        }
+    };
+    let is_dir = meta.is_dir();
+    // Keep directories in name order even for size/time sorts, as in scan.rs.
+    let (size, mtime) = if is_dir {
+        (0, UNIX_EPOCH)
+    } else {
+        (meta.len(), meta.modified().unwrap_or(UNIX_EPOCH))
+    };
+    let (kind, index) = if let Some((from, was_dir)) = source {
+        if was_dir != is_dir {
+            return reconcile();
+        }
+        let Some(index) = state.rename_entry(&from, path, name, size, mtime) else {
+            return WatchAction::Ignored(IgnoreReason::NotListed);
+        };
+        (Applied::Renamed { from }, index)
+    } else {
+        if let Some(row) = state.entry_by_path(path) {
+            // A move onto a listed file replaced its contents. A change of
+            // group needs a new row rather than an in-place metadata update.
+            if row.is_dir != is_dir {
+                return reconcile();
+            }
+            return if matches!(ev.kind, RawWatchKind::Created) {
+                WatchAction::Ignored(IgnoreReason::AlreadyListed)
+            } else {
+                restat(state, subject)
+            };
+        }
+        let entry = crate::model::EntryData {
+            name: name.to_owned(),
+            path: path.clone(),
             is_dir,
             size,
-            mtime_ms: if is_dir { 0 } else { time::mtime_ms(mtime) },
-            index,
-        }
-    } else {
-        WatchAction::Ignored(IgnoreReason::AlreadyListed)
+            mtime,
+        };
+        let Some(index) = state.insert_entry(entry) else {
+            return WatchAction::Ignored(IgnoreReason::AlreadyListed);
+        };
+        (Applied::Added, index)
+    };
+    WatchAction::Changed {
+        kind,
+        path: subject.path,
+        is_dir,
+        size,
+        mtime_ms: time::mtime_ms(mtime),
+        index,
     }
 }
 
@@ -419,14 +339,16 @@ fn admit(
 /// rule about record order can fold them. inotify reports the same replace as
 /// the pair alone; on Linux this branch is reached only by a delete followed by
 /// a re-create of the name before the delete is applied, and it answers that
-/// the same way. A file whose deletion is still pending behind an open handle
-/// (Windows) fails its stat and is removed as before.
-fn remove_listed(state: &mut DirectoryState, cx: &Ctx<'_>, ev: &RawWatchEvent) -> WatchAction {
-    let path = subject_path(cx.dir, ev.name.as_deref().unwrap_or(""));
-    if !ev.is_dir && state.contains_path(&path) && cx.stats.stat(&path).is_ok_and(|m| m.is_file()) {
-        return restat(state, path, cx.stats);
+/// the same way. On Windows, a REMOVED record for a name already gone after
+/// `remove_file` drops the row even if a shared read handle is still open.
+fn remove_listed(state: &mut DirectoryState, subject: Subject<'_>) -> WatchAction {
+    let Some(row) = state.entry_by_path(&subject.path) else {
+        return WatchAction::Ignored(IgnoreReason::NotListed);
+    };
+    if !row.is_dir && subject.metadata.as_ref().is_some_and(fs::Metadata::is_file) {
+        return restat(state, subject);
     }
-    remove_or_ignore(state, path, ev.is_dir)
+    remove_or_ignore(state, subject.path, row.is_dir)
 }
 
 fn remove_or_ignore(state: &mut DirectoryState, path: String, is_dir: bool) -> WatchAction {
@@ -449,14 +371,17 @@ fn remove_or_ignore(state: &mut DirectoryState, path: String, is_dir: bool) -> W
 /// now puts it. Shared by IN_MODIFY, by a move that overwrote a listed name and
 /// by the destination of a rename — all three say "this row's file changed", and
 /// none of them may be answered by re-deriving an order here.
-fn restat(state: &mut DirectoryState, path: String, stats: &Prestat) -> WatchAction {
-    let previous = state.entry_meta(&path);
-    if previous.is_none() && !state.contains_path(&path) {
+fn restat(state: &mut DirectoryState, subject: Subject<'_>) -> WatchAction {
+    let Subject { path, metadata, .. } = subject;
+    let Some(row) = state.entry_by_path(&path) else {
         return WatchAction::Ignored(IgnoreReason::NotListed);
+    };
+    if row.is_dir {
+        return WatchAction::Ignored(IgnoreReason::DirIsCanonical);
     }
-    let meta = match stats.stat(&path) {
-        Ok(m) => m,
-        Err(_) => return WatchAction::Ignored(IgnoreReason::StatFailed),
+    let previous = row.metadata();
+    let Some(meta) = metadata else {
+        return WatchAction::Ignored(IgnoreReason::StatFailed);
     };
     let size = meta.len();
     let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
@@ -482,71 +407,6 @@ fn restat(state: &mut DirectoryState, path: String, stats: &Prestat) -> WatchAct
         size,
         mtime_ms: time::mtime_ms(mtime),
         index,
-    }
-}
-
-/// One move, both ends seen, linked by the kernel's cookie. What it means is
-/// decided by which ends the listing has a stake in, and every answer but one is
-/// already in the vocabulary — which is what makes the pair safe to introduce:
-/// a rename whose destination is not a member (`img.jpg_<hash>`, `.hidden.png`,
-/// `notes.txt`) is still exactly the removal an unpaired MOVED_FROM reported,
-/// and a rename in from outside the watch is still exactly an arrival.
-fn rename(
-    state: &mut DirectoryState,
-    cx: &mut Ctx<'_>,
-    ev: &RawWatchEvent,
-    from: &str,
-) -> WatchAction {
-    let Some(name) = &ev.name else {
-        return WatchAction::Ignored(IgnoreReason::NoName);
-    };
-    let from_path = subject_path(cx.dir, from);
-    let to_str = subject_path(cx.dir, name);
-    let to_path = Path::new(&to_str);
-    // Renaming a file onto the name it already has is a no-op in POSIX and
-    // emits nothing, so arriving here means the kernel or a test said otherwise.
-    // Take it as no change: the alternative is removing the row for the
-    // destination — which is this entry — and then having nothing to rename.
-    if from_path == to_str {
-        return WatchAction::Ignored(IgnoreReason::AlreadyListed);
-    }
-    let listed = state.contains_path(&from_path);
-    match (listed, rejection(ev.is_dir, to_path, name, cx)) {
-        // The row is here and the new name is a member: one entry, one path.
-        (true, None) => {
-            let meta = match cx.stats.stat(to_path) {
-                Ok(m) => m,
-                // Gone already: the only fact left is that the source is not
-                // here any more, which is what an unpaired MOVED_FROM said.
-                Err(_) => return remove_or_ignore(state, from_path, ev.is_dir),
-            };
-            let size = if ev.is_dir { 0 } else { meta.len() };
-            let mtime = if ev.is_dir {
-                UNIX_EPOCH
-            } else {
-                meta.modified().unwrap_or(UNIX_EPOCH)
-            };
-            let Some(index) = state.rename_entry(&from_path, &to_str, name, size, mtime) else {
-                return WatchAction::Ignored(IgnoreReason::NotListed);
-            };
-            WatchAction::Changed {
-                kind: Applied::Renamed { from: from_path },
-                path: to_str,
-                is_dir: ev.is_dir,
-                size,
-                mtime_ms: if ev.is_dir { 0 } else { time::mtime_ms(mtime) },
-                index,
-            }
-        }
-        // The name it moved to is not one this listing holds.
-        (true, Some(reason)) => match remove_or_ignore(state, from_path, ev.is_dir) {
-            WatchAction::Ignored(IgnoreReason::NotListed) => WatchAction::Ignored(reason),
-            removed => removed,
-        },
-        // The source was never ours: this is an arrival from wherever it came,
-        // including a save's backup landing on the file it is replacing.
-        (false, None) => admit(state, cx, name, ev.is_dir, Arrival::Moved),
-        (false, Some(reason)) => WatchAction::Ignored(reason),
     }
 }
 

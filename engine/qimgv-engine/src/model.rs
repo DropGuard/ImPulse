@@ -372,8 +372,15 @@ impl DirectoryState {
 
     /// Is this path one of the listing's entries?
     pub fn contains_path(&self, path: &str) -> bool {
-        self.file_order.iter().any(|e| e.path == path)
-            || self.dir_order.iter().any(|e| e.path == path)
+        self.entry_by_path(path).is_some()
+    }
+
+    pub(crate) fn entry_by_path(&self, path: &str) -> Option<&EntryData> {
+        self.file_order
+            .iter()
+            .chain(&self.dir_order)
+            .find(|row| row.path == path)
+            .map(|row| &row.entry)
     }
 
     /// Removes by full path from whichever order it lives in. Returns the
@@ -400,11 +407,7 @@ impl DirectoryState {
 
     /// (size, mtime) of a listed entry, for watcher change detection.
     pub fn entry_meta(&self, path: &str) -> Option<(u64, SystemTime)> {
-        self.file_order
-            .iter()
-            .chain(&self.dir_order)
-            .find(|e| e.path == path)
-            .and_then(|e| e.metadata())
+        self.entry_by_path(path).and_then(EntryData::metadata)
     }
 
     /// Updates (size, mtime) of a listed entry and returns its position in the
