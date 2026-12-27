@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
-"""CI-only test launcher. Observe exit stalls without changing CTest's timeout."""
+"""Contain Windows test descendants and optionally collect exit diagnostics."""
 import ctypes
-import json
 import os
-from pathlib import Path
-import shutil
 import subprocess
 import sys
-import threading
-import time
 
 
 def contain(process):
@@ -22,23 +17,33 @@ def contain(process):
     ctypes.c_uint32.from_buffer(limits, 16).value = 0x2000  # KILL_ON_JOB_CLOSE
     if not job or not kernel.SetInformationJobObject(job, 9, limits, len(limits)) or not kernel.AssignProcessToJobObject(job, int(process._handle)):
         raise ctypes.WinError(ctypes.get_last_error())
-    return job
+    # ctypes returns a raw handle. Windows closes it at launcher exit, including on timeout.
 
 
 def main():
-    root = Path(os.environ['QIMGV_EXIT_DIAGNOSTICS'])
-    root.mkdir(parents=True, exist_ok=True)
-    directory = root / (str(os.getpid()) + '-' + str(time.time_ns()))
-    directory.mkdir()
-    started = time.monotonic()
-    returned = threading.Event()
-    process = subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    root = os.environ.get('QIMGV_EXIT_DIAGNOSTICS')
+    process = subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE if root else sys.stdout,
+                               stderr=subprocess.STDOUT if root else sys.stderr)
     try:
-        job = contain(process)
+        contain(process)
     except OSError:
         process.kill()
         process.wait()
         raise
+    return wait_with_diagnostics(process, root) if root else process.wait()
+
+
+def wait_with_diagnostics(process, root):
+    import json
+    from pathlib import Path
+    import shutil
+    import threading
+    import time
+
+    directory = Path(root) / (str(os.getpid()) + '-' + str(time.time_ns()))
+    directory.mkdir(parents=True)
+    started = time.monotonic()
+    returned = threading.Event()
     evidence = {'pid': process.pid, 'command': sys.argv[1:], 'python': sys.executable,
                 'gdb': shutil.which('gdb'), 'cpu_count': os.cpu_count(),
                 'environment': {key: value for key, value in os.environ.items()
@@ -89,7 +94,6 @@ def main():
     # Launcher exit closes the job and contains those remaining descendants.
     if not captured and process.returncode == 0 and not reader.is_alive():
         shutil.rmtree(directory)
-    assert job  # Keep the job handle alive until the launcher exits.
     return process.returncode
 
 

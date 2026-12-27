@@ -305,6 +305,14 @@ they can report to a missing result object.
 - Isolate runs with `QIMGV_CONF_DIR` and `QIMGV_CACHE_DIR`. An explicit `cacheDir`
   setting takes precedence.
 
+Windows CI runs each GoogleTest process in a Job Object so that descendants
+exit with the test launcher. To investigate an exit stall, set the repository
+Actions variable `QIMGV_EXIT_DIAGNOSTICS` to `1` before the run. CI installs GDB
+and uploads captured evidence in `windows-test-exit-diagnostics`. For a local
+CLANG64 run, set the environment variable `QIMGV_EXIT_DIAGNOSTICS` to an absolute
+output directory before configuring CMake. Unset it and reconfigure to disable
+capture.
+
 ### Static analysis and feedback frequency
 
 **While editing**, use a development preset for incremental Clazy and clang-tidy.

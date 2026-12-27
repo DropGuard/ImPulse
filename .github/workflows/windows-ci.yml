@@ -37,7 +37,7 @@ jobs:
     runs-on: windows-latest
     env:
       LINT_PROFILE: full
-      QIMGV_EXIT_DIAGNOSTICS: ${{ github.workspace }}/build/windows-clang64/exit-diagnostics
+      QIMGV_EXIT_DIAGNOSTICS: ${{ vars.QIMGV_EXIT_DIAGNOSTICS == '1' && format('{0}/build/windows-clang64/exit-diagnostics', github.workspace) || '' }}
     defaults:
       run:
         shell: msys2 {0}
@@ -87,7 +87,7 @@ jobs:
             mingw-w64-clang-x86_64-llvm-tools
             mingw-w64-clang-x86_64-clazy
             mingw-w64-clang-x86_64-ccache
-            mingw-w64-clang-x86_64-gdb
+            ${{ env.QIMGV_EXIT_DIAGNOSTICS && 'mingw-w64-clang-x86_64-gdb' || '' }}
       - name: locate ccache directory
         id: ccache-directory
         run: |
@@ -139,7 +139,7 @@ jobs:
             rustc -vV
             cargo --version
             python --version
-            gdb --version
+            if [[ -n ${QIMGV_EXIT_DIAGNOSTICS:-} ]]; then gdb --version; fi
             printf 'Key runtime DLL paths:\n'
             find /clang64/bin -maxdepth 1 \( -name 'Qt6Core.dll' -o -name 'Qt6Gui.dll' -o -name 'Qt6Widgets.dll' -o -name 'libc++.dll' -o -name 'libwinpthread-1.dll' \) -print
             uname -a

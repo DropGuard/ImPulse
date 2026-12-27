@@ -16,7 +16,7 @@
 
 int main(int argc, char **argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
-    const bool diagnose = qEnvironmentVariableIsSet("QIMGV_EXIT_DIAGNOSTICS");
+    const bool diagnose = !qEnvironmentVariableIsEmpty("QIMGV_EXIT_DIAGNOSTICS");
     auto app = std::make_unique<QApplication>(argc, argv);
     // The scheduling trail (utils/schedlog.h), on in every test, with process
     // time and thread id: a case that fails once already holds the order of
