@@ -14,6 +14,9 @@ include(cmake/CheckResources.cmake)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+# We use standard headers. Keep CMake 4.5's implicit std and std.compat
+# modules out of the compilation database used by standalone analyzers.
+set(CMAKE_CXX_STDLIB_MODULES_JSON "")
 # Keep dependencies and the standalone plugin out of module scanning.
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT EXISTS "${CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS}")
