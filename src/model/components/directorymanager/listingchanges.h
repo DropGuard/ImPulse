@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QStringList>
+#include <algorithm>
 
 struct ListingFileChanges {
     struct Displacement {
@@ -12,6 +13,12 @@ struct ListingFileChanges {
     QList<Displacement> displaced;
     QStringList contentChanged;
     bool hasAdditions = false;
+
+    const Displacement *displacementFrom(const QString &path) const & {
+        const auto it = std::ranges::find(displaced, path, &Displacement::oldPath);
+        return it == displaced.cend() ? nullptr : &*it;
+    }
+    const Displacement *displacementFrom(const QString &) const && = delete;
 };
 
 struct ListingViewEntry {

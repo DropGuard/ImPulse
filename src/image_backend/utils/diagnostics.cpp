@@ -79,6 +79,8 @@ constexpr qint64 boundsUs[] = {0,      10,      25,      50,      100,     250, 
                                2000,   4000,    8000,    12000,   16000,   20000,   25000,    33000,
                                50000,  75000,   100000,  150000,  200000,  250000,  350000,   500000,
                                750000, 1000000, 1500000, 2000000, 3000000, 5000000, 10000000, 30000000};
+static_assert(std::ranges::is_sorted(boundsUs));
+
 struct Histogram {
     std::array<qint64, std::size(boundsUs) + 1> buckets{};
     qint64 count = 0;
@@ -86,7 +88,7 @@ struct Histogram {
     qint64 slow = 0;
 
     void add(qint64 duration, bool overBudget) {
-        const auto bound = std::lower_bound(std::begin(boundsUs), std::end(boundsUs), duration);
+        const auto bound = std::ranges::lower_bound(boundsUs, duration);
         ++buckets[size_t(bound - std::begin(boundsUs))];
         ++count;
         maximum = std::max(maximum, duration);

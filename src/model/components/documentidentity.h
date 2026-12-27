@@ -8,24 +8,14 @@ namespace DocumentInput {
 struct EntryRef {
     quint64 directoryEpoch = 0;
     quint64 entryId = 0;
-    bool operator==(const EntryRef &other) const {
-        return directoryEpoch == other.directoryEpoch && entryId == other.entryId;
-    }
-    bool operator!=(const EntryRef &other) const {
-        return !(*this == other);
-    }
+    bool operator==(const EntryRef &) const = default;
 };
 
 struct DiskStamp {
     bool isFile = false;
     QDateTime modified;
     qint64 size = -1;
-    bool operator==(const DiskStamp &other) const {
-        return isFile == other.isFile && modified == other.modified && size == other.size;
-    }
-    bool operator!=(const DiskStamp &other) const {
-        return !(*this == other);
-    }
+    bool operator==(const DiskStamp &) const = default;
 };
 
 struct MirrorMetadata {

@@ -15,12 +15,7 @@ namespace DocumentInput {
 
 struct TaskTicket {
     quint64 value = 0;
-    bool operator==(const TaskTicket &other) const {
-        return value == other.value;
-    }
-    bool operator!=(const TaskTicket &other) const {
-        return !(*this == other);
-    }
+    bool operator==(const TaskTicket &) const = default;
 };
 
 // Identity of one observed draft state, including the absence of a draft.
@@ -33,9 +28,7 @@ struct DraftSnapshot {
     QUuid id;
     std::shared_ptr<ImageStatic> image;
     std::shared_ptr<const QImage> pixels;
-    bool operator==(const DraftSnapshot &other) const {
-        return version == other.version && id == other.id && image == other.image && pixels == other.pixels;
-    }
+    bool operator==(const DraftSnapshot &) const = default;
 };
 
 struct SaveOutput;

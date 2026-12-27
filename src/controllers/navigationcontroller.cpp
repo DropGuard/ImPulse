@@ -256,14 +256,10 @@ void NavigationController::onFilesReconciled(const ListingFileChanges &changes) 
         return;
 
     const auto &listing = m_model->listing();
-    const QString previousPath = m_state->currentFilePath;
-    const auto displaced =
-        std::find_if(changes.displaced.cbegin(), changes.displaced.cend(), [&previousPath](const auto &file) {
-            return file.oldPath == previousPath;
-        });
+    const auto *displaced = changes.displacementFrom(m_state->currentFilePath.value());
     const bool empty = listing.isEmpty();
-    const bool clearTarget = empty || (displaced != changes.displaced.cend() && displaced->newPath.isEmpty() &&
-                                       m_state->viewMode.value() != MODE_DOCUMENT);
+    const bool clearTarget =
+        empty || (displaced && displaced->newPath.isEmpty() && m_state->viewMode.value() != MODE_DOCUMENT);
     if(clearTarget) {
         const QPointer<NavigationController> guard(this);
         const auto stamp = beginPresentation(QString(), false);
@@ -281,7 +277,7 @@ void NavigationController::onFilesReconciled(const ListingFileChanges &changes) 
             if(!stillCurrent())
                 return;
         }
-    } else if(displaced != changes.displaced.cend()) {
+    } else if(displaced) {
         if(!displaced->newPath.isEmpty()) {
             loadFileIndex(listing.indexOfFile(displaced->newPath), false, settings->usePreloader());
         } else {

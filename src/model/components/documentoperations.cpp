@@ -93,10 +93,7 @@ void DocumentOperations::onListingOpened() {
 void DocumentOperations::onFilesChanged(const ListingFileChanges &changes) {
     ThreadContract::requireOwner(this, Q_FUNC_INFO);
     const auto affected = [&changes](const QString &path) {
-        return changes.hasAdditions || changes.contentChanged.contains(path) ||
-               std::any_of(changes.displaced.cbegin(), changes.displaced.cend(), [&path](const auto &file) {
-                   return file.oldPath == path;
-               });
+        return changes.hasAdditions || changes.contentChanged.contains(path) || changes.displacementFrom(path);
     };
     m_fullPixels.observeRunningFlights(affected);
     observeListingChanges(affected);
