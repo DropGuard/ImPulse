@@ -276,7 +276,7 @@ endif()
 if(LINT_TESTS AND NOT LINT_PROFILE STREQUAL "full")
     message(FATAL_ERROR "LINT_TESTS is a formal full gate; review is feedback only")
 endif()
-set(_analysis_targets impulse-runtime startup_contract_probe flipbench)
+set(_analysis_targets impulse-runtime startup_contract_probe)
 if(QIMGV_INCREMENTAL_ANALYSIS)
     add_custom_target(feedback
         COMMAND ${CMAKE_COMMAND} -E echo "LOCAL INCREMENTAL FEEDBACK: native dependency graph; no full gate verdict"

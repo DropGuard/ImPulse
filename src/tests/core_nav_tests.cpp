@@ -368,25 +368,9 @@ TEST_F(TestCoreNav, preloaderFollowsTheDirectionOfTravel) {
                             10000);
 }
 
-// The full-res upgrade is a dwell decision, not a reflex: a file that
-// holds the view gets its full-res pass after the dwell, and a file the
-// flight left behind never starts one. Before the dwell, every
-// intermediate file of a flight queued an upgrade the next flip made
-// stale — measured at 5-19 zombies per flight, each burning 150-250ms of
-// decode on exactly the cores the flight's own decodes need (flipbench on
-// taskset-constrained cores, 2026-11-19: per-flip display latency ran to
-// ~1s at 2 cores).
 TEST_F(TestCoreNav, theFullResUpgradeWaitsForTheDwell) {
-    // The dwell is a decision, not a duration: a tier-1 frame landing for the
-    // file on screen SCHEDULES its full-res upgrade; when that deferred task
-    // runs, it upgrades only if the file still holds the view. The scheduler
-    // is handed in, so this test owns time: nothing fires until it says so.
-    // That replaces the old wall-clock pin (sleep, then assert the tier gap
-    // was >= 300 ms), which could not tell a late upgrade from a lost one and
-    // twice went red on a loaded Windows box. It also pins the half the old
-    // test had to leave out — a file left behind mid-flight never upgrades —
-    // because the left-behind dwells now fire at a moment the test chooses,
-    // not inside a pickup-vs-clearPool race.
+    // Fire deferred upgrades manually to verify that only the image still
+    // on screen gets a full-resolution decode.
     settings->setUsePreloader(true);
     QString dir = QDir(m_base).filePath("dwell");
     EXPECT_TRUE(QDir().mkpath(dir));

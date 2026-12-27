@@ -69,8 +69,7 @@ and does not import qimgv settings.
 
 [DEVELOPING.md](DEVELOPING.md) covers builds, architecture, tests and packaging.
 See the [desktop acceptance checklist](docs/DESKTOP_ACCEPTANCE.md) for manual
-release checks and [performance measurements](docs/PERFORMANCE.md) for the
-benchmark method and results. We have no speed comparison with upstream.
+release checks.
 
 ## License
 

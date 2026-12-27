@@ -314,8 +314,8 @@ python3 scripts/checks.py feedback dev-linux
 ```
 
 On Windows use `dev-windows-clang64`. This configures the tree and analyzes
-sources as Ninja recompiles them for the application, enabled player, tests,
-startup probe and benchmark. Run affected `check-<suite>` targets in the same
+sources as Ninja recompiles them for the application, enabled player, tests
+and startup probe. Run affected `check-<suite>` targets in the same
 tree to reuse the work. Header changes follow dependencies. Adding or removing
 a header can invalidate every native analysis command.
 
@@ -456,15 +456,6 @@ python3 scripts/coverage.py
 `build/coverage/coverage-summary.json`. Scheduled and manual CI publish the
 Rust-only `rust-coverage-report` artifact and run separate bounded fuzz jobs.
 
-## Performance and desktop validation
-
-Follow the [benchmark instructions](docs/PERFORMANCE.md) for workloads, tracing
-and metric boundaries. `BENCHMARK_REPORT` checks report structure with real
-fixtures. CTest enforces no timing threshold.
-
-Complete the [desktop checklist](docs/DESKTOP_ACCEPTANCE.md) for each package.
-Offscreen suites and view delivery timings cannot verify desktop presentation.
-
 ## Release packages
 
 The [AppImage job](.github/workflows/ci.yml) builds on Ubuntu 22.04 and bundles
@@ -498,5 +489,5 @@ Tags must match [appversion.cpp](src/base/appversion.cpp).
 After platform gates and packages succeed, CI creates a **draft** release with
 both packages, checksums, verification evidence and exact tagged source. Reruns
 may update drafts but leave published assets untouched.
-Check navigation and video playback on real Linux/Windows desktops before
+Complete the [desktop checklist](docs/DESKTOP_ACCEPTANCE.md) for each package before
 publishing with `gh release edit <tag> --draft=false`.
