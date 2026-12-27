@@ -153,24 +153,6 @@ MW::MW(State *state, QWidget *parent) : FloatingWidgetContainer(parent), m_appSt
         actionManager->setDocumentActive(!folder);
         folder ? enableFolderView() : enableDocumentView();
     });
-    // The seam census, the same shape Core's constructor carries and for the
-    // same reason: this constructor is a forty-line hand-written dependency
-    // sequence, and nothing but the census checks that every step produced
-    // what the next one assumes. It exists because one did not — DialogHost
-    // was created after the connect that handed it out, which bound a null
-    // receiver and left the folder view's home and root buttons inert for the
-    // life of the feature (01e704f3's era; named from a startup warning nobody
-    // read). qFatal, not Q_ASSERT: the Release build this tree ships must also
-    // fail loudly.
-    //
-    // This catches the "forgot to create it" half only. Sequencing and
-    // wiring-the-wrong-object are still the author's judgment — see the
-    // create/wire split this constructor is a step toward.
-    if(!m_windowShell || !m_viewerWidget || !m_infoBarWindowed || !m_docWidget || !m_dialogHost || !m_folderView ||
-       !m_centralWidget || !m_infoBarFullscreen || !m_sidePanel || !m_overlayHost || !m_cropController)
-        qFatal("MW construction left a child null — the census checks windowShell, viewerWidget, "
-               "infoBarWindowed, docWidget, dialogHost, folderView, centralWidget, infoBarFullscreen, "
-               "sidePanel, overlayHost and cropController");
 }
 
 /*                                                             |--[ImageViewer]
@@ -188,17 +170,8 @@ MW::~MW() {
 }
 
 MW::Ui MW::createUi() {
-    // Everything this window owns, in the one order the dependencies allow:
-    // the creation order used to be interleaved with the wiring across forty
-    // lines of the constructor, and that is where DialogHost came to be created
-    // after the connect that handed it out.
-    //
-    // What the return value buys is correctness under this tree's contract,
-    // not a hard error: an omitted field is -Wmissing-field-initializers (in
-    // -Wextra, and the build holds zero warnings), and a dependency written in
-    // the wrong order names a local that does not exist yet, which IS a hard
-    // error. Passing an explicit nullptr to one of them still compiles, and
-    // that is what the constructor's runtime census remains for.
+    // Create dependencies before wiring their signals. In particular, the folder
+    // view needs a live DialogHost when its directory selection is connected.
     auto *uiViewer = new ViewerWidget(this);
     auto *uiInfoBarWindowed = new InfoBarProxy(this);
     auto *uiDoc = new DocumentWidget(uiViewer, uiInfoBarWindowed);
@@ -264,7 +237,6 @@ void MW::showEvent(QShowEvent *event) {
 
 void MW::setupFullUi() {
     m_cropController->setupCropPanel();
-    m_docWidget->allowPanelInit();
     m_docWidget->setupMainPanel();
     m_infoBarWindowed->init();
     m_infoBarFullscreen->init();

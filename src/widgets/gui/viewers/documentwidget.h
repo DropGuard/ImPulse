@@ -16,18 +16,14 @@ class DocumentWidget : public FloatingWidgetContainer {
     ThumbnailStrip *thumbPanel();
     void hideFloatingPanel();
     void hideFloatingPanel(bool animated);
-    void setPanelEnabled(bool mode);
-    bool panelEnabled();
     void setupMainPanel();
     void setInteractionEnabled(bool mode);
-    void allowPanelInit();
 
   public slots:
     void onFullscreenModeChanged(bool mode);
 
   private slots:
     void setPanelPinned(bool mode);
-    bool panelPinned();
     void readSettings();
 
   protected:
@@ -40,6 +36,5 @@ class DocumentWidget : public FloatingWidgetContainer {
     ViewerWidget *m_viewWidget = nullptr;
     InfoBarProxy *m_infoBar = nullptr;
     MainPanel *m_mainPanel = nullptr;
-    bool m_panelPinned, m_panelEnabled, m_panelFullscreenOnly, m_avoidPanelFlag, m_isFullscreen, m_interactionEnabled,
-        m_allowPanelInit;
+    bool m_panelPinned, m_panelEnabled, m_panelFullscreenOnly, m_avoidPanelFlag, m_isFullscreen, m_interactionEnabled;
 };

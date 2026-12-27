@@ -12,7 +12,6 @@ class MainPanel : public SlidePanel {
     void setPosition(PanelPosition);
     void setExitButtonEnabled(bool mode);
     ThumbnailStrip *getThumbnailStrip();
-    void setupThumbnailStrip();
     QSize sizeHint() const override;
 
   public slots:

@@ -46,17 +46,6 @@ MainPanel::MainPanel(FloatingWidgetContainer *parent) : SlidePanel(parent) {
     setWidget(m_thumbnailStrip);
 
     readSettings();
-    // deliberately NOT connected to Settings::settingsChanged. The bus reaches
-    // this method already, in three greppable steps: documentwidget.cpp:38
-    // subscribes DocumentWidget::readSettings to Settings::settingsChanged,
-    // documentwidget.cpp:50 calls mainPanel->readSettings(), and this method
-    // calls thumbnailStrip->readSettings() below. A subscription here would run
-    // the same refresh twice per settings change. The chain is now pinned at
-    // runtime by core_nav_tests:
-    // settingsBusReachesTheThumbnailStripThroughThePanelChain, which reaches
-    // the strip through MainWindow's own graph (mainwindow.cpp:71-73 builds
-    // ViewerWidget, InfoBarProxy and DocumentWidget at startup), so no fixture
-    // had to be built to prove it.
 }
 
 void MainPanel::onPinClicked() {
@@ -101,11 +90,6 @@ ThumbnailStrip *MainPanel::getThumbnailStrip() {
     return m_thumbnailStrip;
 }
 
-void MainPanel::setupThumbnailStrip() {
-    // adjust size & position
-    readSettings();
-}
-
 QSize MainPanel::sizeHint() const {
     // item size + spacing + scrollbar + border
     switch(settings->panelPosition()) {
@@ -118,7 +102,9 @@ QSize MainPanel::sizeHint() const {
 }
 
 void MainPanel::readSettings() {
-    auto newPos = settings->panelPosition();
+    // sizeHint() depends on the strip's cell size and orientation.
+    m_thumbnailStrip->readSettings();
+    const auto newPos = settings->panelPosition();
     if(newPos == PANEL_TOP || newPos == PANEL_BOTTOM) {
         this->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         int h = sizeHint().height();
@@ -132,7 +118,6 @@ void MainPanel::readSettings() {
             setFixedWidth(w);
         setFixedHeight(QWIDGETSIZE_MAX);
     }
-    m_thumbnailStrip->readSettings();
     setPosition(newPos);
     m_pinButton->setChecked(settings->panelPinned());
 }

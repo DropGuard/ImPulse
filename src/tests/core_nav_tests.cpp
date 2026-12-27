@@ -9,6 +9,7 @@
 #endif
 #include <QtTest/qtestcase.h>
 #include <QQueue>
+#include <QScopeGuard>
 #include <QPointer>
 #include <memory>
 #include "gui/overlays/imageinfooverlayproxy.h"
@@ -1064,27 +1065,35 @@ TEST_F(TestCoreNav, settingsBusWaitsOnlyForThePipelineItsSettingsActuallyFeed) {
 
 TEST_F(TestCoreNav, settingsBusReachesTheThumbnailStripThroughThePanelChain) {
     Core core;
-    const int original = settings->panelPreviewsSize(); // singleton: snapshot and restore
-    auto *strip = core.mainWindow()->findChild<ThumbnailStrip *>();
-    ASSERT_TRUE(strip) << "no ThumbnailStrip under MW — the chain is not what this claims";
+    auto *panel = core.mainWindow()->findChild<MainPanel *>();
+    ASSERT_TRUE(panel);
+    auto *strip = panel->getThumbnailStrip();
+    ASSERT_TRUE(strip);
+    const int originalSize = settings->panelPreviewsSize();
+    const auto originalPosition = settings->panelPosition();
+    const auto restore = qScopeGuard([&] {
+        settings->setPanelPreviewsSize(originalSize);
+        settings->setPanelPosition(originalPosition);
+        settings->sendChangeNotification();
+    });
 
+    settings->setPanelPosition(PANEL_TOP);
     settings->setPanelPreviewsSize(30);
     settings->sendChangeNotification();
     const QSize small = strip->itemSize();
+    EXPECT_EQ(panel->height(), panel->sizeHint().height());
+
+    core.mainWindow()->show();
+    ASSERT_TRY_TRUE_TIMEOUT(core.mainWindow()->findChild<CropPanel *>(), 10000);
     settings->setPanelPreviewsSize(200);
     settings->sendChangeNotification();
-    const QSize big = strip->itemSize();
+    EXPECT_GT(strip->itemSize().height(), small.height());
+    EXPECT_EQ(panel->height(), panel->sizeHint().height());
 
-    settings->setPanelPreviewsSize(original);
+    settings->setPanelPosition(PANEL_LEFT);
+    settings->setPanelPreviewsSize(30);
     settings->sendChangeNotification();
-
-    EXPECT_TRUE(big.height() > small.height() || big.width() > small.width())
-        << qPrintable(QStringLiteral("the settings bus does not reach ThumbnailStrip::readSettings "
-                                     "(30 -> %1x%2, 200 -> %3x%4)")
-                          .arg(small.width())
-                          .arg(small.height())
-                          .arg(big.width())
-                          .arg(big.height()));
+    EXPECT_EQ(panel->width(), panel->sizeHint().width());
 }
 
 TEST_F(TestCoreNav, gridActionsDriveTheGridThroughTheFullChain) {

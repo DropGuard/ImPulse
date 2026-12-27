@@ -3,8 +3,7 @@
 
 DocumentWidget::DocumentWidget(ViewerWidget *viewWidget, InfoBarProxy *infoBar, QWidget *parent)
     : FloatingWidgetContainer(parent), m_mainPanel(nullptr), m_panelPinned(false), m_panelEnabled(false),
-      m_panelFullscreenOnly(false), m_avoidPanelFlag(false), m_isFullscreen(false), m_interactionEnabled(false),
-      m_allowPanelInit(false) {
+      m_panelFullscreenOnly(false), m_avoidPanelFlag(false), m_isFullscreen(false), m_interactionEnabled(false) {
     m_layoutRoot = new QVBoxLayout();
     m_layoutRoot->setContentsMargins(0, 0, 0, 0);
     m_layoutRoot->setSpacing(0);
@@ -38,7 +37,9 @@ ViewerWidget *DocumentWidget::viewWidget() {
 }
 
 void DocumentWidget::readSettings() {
-    setPanelEnabled(settings->panelEnabled());
+    m_panelEnabled = settings->panelEnabled();
+    if(!m_panelEnabled)
+        m_mainPanel->hide();
     m_panelFullscreenOnly = settings->panelFullscreenOnly();
     setPanelPinned(settings->panelPinned());
     m_mainPanel->readSettings();
@@ -73,10 +74,6 @@ void DocumentWidget::setPanelPinned(bool mode) {
     m_panelPinned = mode;
 }
 
-bool DocumentWidget::panelPinned() {
-    return m_panelPinned;
-}
-
 ThumbnailStrip *DocumentWidget::thumbPanel() {
     return m_mainPanel->getThumbnailStrip();
 }
@@ -91,25 +88,9 @@ void DocumentWidget::hideFloatingPanel(bool animated) {
         m_mainPanel->hideAnimated();
 }
 
-void DocumentWidget::setPanelEnabled(bool mode) {
-    m_panelEnabled = mode;
-    if(!mode)
-        m_mainPanel->hide();
-    else
-        setupMainPanel();
-}
-
-bool DocumentWidget::panelEnabled() {
-    return m_panelEnabled;
-}
-
-void DocumentWidget::allowPanelInit() {
-    m_allowPanelInit = true;
-}
-
 void DocumentWidget::setupMainPanel() {
-    if(m_panelEnabled && m_allowPanelInit)
-        m_mainPanel->setupThumbnailStrip();
+    if(m_panelEnabled)
+        m_mainPanel->readSettings();
 }
 
 void DocumentWidget::setInteractionEnabled(bool mode) {
