@@ -619,6 +619,10 @@
         <source>Zoom and position unlocked</source>
         <translation>已解锁缩放比例和位置</translation>
     </message>
+    <message>
+        <source>Cancel</source>
+        <translation>取消</translation>
+    </message>
 </context>
 <context>
     <name>NavigationController</name>

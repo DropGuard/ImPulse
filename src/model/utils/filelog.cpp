@@ -43,7 +43,7 @@ void pruneOldSessions(const QString &dir, int keep) {
         QFile::remove(dir + "/" + logs.at(i));
 }
 
-struct SessionLog::Impl {
+struct SessionLogImpl {
     qint64 limit = 0;
     int parts = 0;
     QString error;
@@ -51,7 +51,7 @@ struct SessionLog::Impl {
 };
 
 SessionLog::SessionLog(qint64 partLimitBytes, int maxParts)
-    : m_impl(std::make_unique<Impl>(partLimitBytes, maxParts, QString{}, nullptr)) {
+    : m_impl(std::make_unique<SessionLogImpl>(partLimitBytes, maxParts, QString{}, nullptr)) {
 }
 SessionLog::~SessionLog() = default;
 

@@ -539,6 +539,10 @@
         <source>Fit 1:1</source>
         <translation>Auf 1:1 skalieren</translation>
     </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Abbruch</translation>
+    </message>
 </context>
 <context>
     <name>NavigationController</name>

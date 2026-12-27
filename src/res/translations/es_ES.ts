@@ -535,6 +535,10 @@
         <source>Fit 1:1</source>
         <translation>Proporción 1:1</translation>
     </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Cancelar</translation>
+    </message>
 </context>
 <context>
     <name>NavigationController</name>

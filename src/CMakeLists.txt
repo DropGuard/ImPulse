@@ -7,11 +7,7 @@ set(CMAKE_VERBOSE_MAKEFILE ON)
 
 # TRANSLATIONS
 find_package(Qt6 COMPONENTS LinguistTools)
-# Example of creating a new translation file.
-# 1. cd into qimgv directory and run:
-#   lupdate -recursive . -ts res/translations/qimgv_en_US.ts    [replace "en_US" with your locale]
-# 2. Add your .ts filename into TS_FILES list below
-# 3. Translate it with Qt Linguist
+# Add a catalog here, run the update_translations target, then use Qt Linguist.
 set(TS_FILES
     "zh_CN.ts"
     "uk_UA.ts"
@@ -31,9 +27,6 @@ add_executable(qimgv
     qimgv.rc
 )
 
-# 1. 'qimgv_lupdate' updates the .ts files (run it manually)
-# 2. .ts are compiled to .qm by qt_add_lrelease
-qt_add_lupdate(qimgv TS_FILES ${TS_FILES})
 qt_add_lrelease(qimgv
     TS_FILES ${TS_FILES}
     QM_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/translations"
@@ -288,6 +281,24 @@ add_subdirectory(model/components)
 add_subdirectory(model/sourcecontainers)
 add_subdirectory(model/utils)
 add_subdirectory(widgets/gui)
+
+# Share the production layers with the link and include checks. The executable
+# alone contributes only main.cpp and the Windows resource to lupdate.
+get_property(_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(_target IN LISTS _targets)
+    get_target_property(_type ${_target} TYPE)
+    if(_type STREQUAL "STATIC_LIBRARY" AND _target MATCHES "^qimgv_(.+)$")
+        list(APPEND QIMGV_LAYERS "${CMAKE_MATCH_1}")
+        list(APPEND _layer_targets ${_target})
+        # Qt reads SOURCES, which omits the public and private module file sets.
+        get_property(_sets TARGET ${_target} PROPERTY CXX_MODULE_SETS)
+        foreach(_set IN LISTS _sets)
+            get_property(_files TARGET ${_target} PROPERTY CXX_MODULE_SET_${_set})
+            list(APPEND _module_sources ${_files})
+        endforeach()
+    endif()
+endforeach()
+qt_add_lupdate(SOURCE_TARGETS qimgv ${_layer_targets} SOURCES ${_module_sources} TS_FILES ${TS_FILES})
 add_subdirectory(tests)
 
 # C++ STANDARD

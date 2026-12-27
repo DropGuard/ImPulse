@@ -8,6 +8,10 @@ module;
 
 export module impulse.logging;
 
+namespace FileLog {
+struct SessionLogImpl;
+}
+
 export {
     namespace FileLog {
 
@@ -33,8 +37,7 @@ export {
         void writeRust(std::uint8_t severity, std::string_view target, std::string_view message);
 
       private:
-        struct Impl;
-        std::unique_ptr<Impl> m_impl;
+        std::unique_ptr<SessionLogImpl> m_impl;
     };
 
     // Startup-only and idempotent. Opens the session log, installs the Qt handler

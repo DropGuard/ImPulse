@@ -537,6 +537,10 @@
         <source>Fit 1:1</source>
         <translation>1:1表示</translation>
     </message>
+    <message>
+        <source>Cancel</source>
+        <translation>キャンセル</translation>
+    </message>
 </context>
 <context>
     <name>NavigationController</name>

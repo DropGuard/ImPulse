@@ -29,7 +29,7 @@ class FileOperationProgressDialog : public QProgressDialog {
   public:
     explicit FileOperationProgressDialog(QWidget *parent) : QProgressDialog(parent) {
         disconnect(this, &QProgressDialog::canceled, this, nullptr);
-        auto *button = new QPushButton(tr("Cancel"), this);
+        auto *button = new QPushButton(MW::tr("Cancel"), this);
         setCancelButton(button);
         // QProgressDialog's default connection immediately calls cancel(),
         // which hides the dialog. Translate the same gesture into its

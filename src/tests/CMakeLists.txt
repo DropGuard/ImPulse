@@ -147,7 +147,7 @@ qimgv_gtest_discover(core_nav_tests TEST_FILTER "TestCoreNav.theFullResUpgradeWa
 # layer is pulled in, so a call into a layer it does not link (a higher one)
 # is an undefined symbol and the build fails. A normal static link would only
 # pull the objects something references and could not see it.
-foreach(layer base engine_access engine_adapters engine_seam animation_decode image_backend codec_adapter model widgets controllers app)
+foreach(layer IN LISTS QIMGV_LAYERS)
     add_executable(layer_link_${layer} layer_link_main.cpp)
     target_link_libraries(layer_link_${layer} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,qimgv_${layer}>")
 endforeach()
@@ -181,7 +181,7 @@ add_custom_target(check
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
     DEPENDS ${CPP_TEST_TARGETS} qimgv
     USES_TERMINAL VERBATIM)
-foreach(layer base engine_access engine_adapters engine_seam animation_decode image_backend codec_adapter model widgets controllers app)
+foreach(layer IN LISTS QIMGV_LAYERS)
     add_dependencies(check layer_link_${layer})
 endforeach()
 
@@ -304,7 +304,7 @@ set_tests_properties(WINDOWS_EXIT_DIAGNOSTIC PROPERTIES ENVIRONMENT "${PY_TEST_E
 # enforces the set on every include line; the spellings that get around it
 # ("../", absolute, macro) are R20 in architecture_rules.py.
 set(_layer_roots "")
-foreach(layer base engine_access engine_adapters engine_seam animation_decode image_backend codec_adapter model widgets controllers app)
+foreach(layer IN LISTS QIMGV_LAYERS)
     string(APPEND _layer_roots
         "${layer}\t$<JOIN:$<TARGET_PROPERTY:qimgv_${layer},INCLUDE_DIRECTORIES>,\t>\n")
 endforeach()
