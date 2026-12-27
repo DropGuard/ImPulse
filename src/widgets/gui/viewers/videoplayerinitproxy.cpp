@@ -217,7 +217,10 @@ void VideoPlayerInitProxy::setLoopPlayback(bool mode) {
 
 void VideoPlayerInitProxy::show() {
     if(initPlayer()) {
-        m_layout.removeWidget(m_errorLabel);
+        if(m_errorLabel) {
+            delete m_errorLabel;
+            m_errorLabel = nullptr;
+        }
         m_player->show();
     } else if(!m_errorLabel) {
         m_errorLabel = new QLabel(this);

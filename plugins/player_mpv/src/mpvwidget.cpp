@@ -92,7 +92,8 @@ void MpvWidget::setOption(const QString &name, const QVariant &value) {
 }
 
 void MpvWidget::initializeGL() {
-    mpv_opengl_init_params gl_init_params{get_proc_address, nullptr};
+    mpv_opengl_init_params gl_init_params{};
+    gl_init_params.get_proc_address = get_proc_address;
     mpv_render_param params[]{{MPV_RENDER_PARAM_API_TYPE, const_cast<char *>(MPV_RENDER_API_TYPE_OPENGL)},
                               {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &gl_init_params},
                               {MPV_RENDER_PARAM_INVALID, nullptr}};
