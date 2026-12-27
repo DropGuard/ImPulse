@@ -1,12 +1,8 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-/// Case-insensitive extension whitelist, mirroring qimgv's generated
-/// `.*\.(jpg|png|...)$` filter (settings.cpp supportedFormatsRegex, used with
-/// QRegularExpression::CaseInsensitiveOption in directorymanager.cpp).
-///
-/// The extension list is supplied by the C++ side because it derives from the
-/// deployed QImageReader plugins, which differ per machine.
+/// Matches the final filename extension ignoring ASCII case. The Qt bridge
+/// supplies the supported formats at engine creation. An empty list admits all names.
 #[derive(Clone, Debug)]
 pub struct NameFilter {
     // None = no restriction. An empty whitelist means the caller has nothing to

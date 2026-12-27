@@ -278,16 +278,9 @@ void NavigationController::onFilesReconciled(const ListingFileChanges &changes) 
                 return;
         }
     } else if(displaced) {
-        if(!displaced->newPath.isEmpty()) {
-            loadFileIndex(listing.indexOfFile(displaced->newPath), false, settings->usePreloader());
-        } else {
-            const int candidate = std::min(displaced->oldIndex, int(listing.fileCount()) - 1);
-            const QPointer<NavigationController> guard(this);
-            const auto stamp = presentationStamp();
-            if(!loadFileIndex(candidate, true, settings->usePreloader()) && guard &&
-               guard->isPresentationCurrent(stamp) && candidate > 0)
-                loadFileIndex(candidate - 1, true, settings->usePreloader());
-        }
+        const int row = displaced->newPath.isEmpty() ? std::min(displaced->oldIndex, int(listing.fileCount()) - 1)
+                                                     : listing.indexOfFile(displaced->newPath);
+        loadRow(row, settings->usePreloader(), {});
         return; // the guarded row publication owns its info update
     }
     // New files update the count without opening a document.

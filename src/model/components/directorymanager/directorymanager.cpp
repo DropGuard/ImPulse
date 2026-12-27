@@ -17,17 +17,6 @@ import impulse.listing;
 import impulse.runtime;
 
 namespace {
-// Anchor the file clock against the system clock.
-// Used only for mirror entries — change detection compares engine metadata,
-// not these values.
-std::filesystem::file_time_type fileTimeFromMs(qint64 ms) {
-    using namespace std::chrono;
-    using FileClock = std::filesystem::file_time_type::clock;
-    const auto sysNow = system_clock::now();
-    const auto target = system_clock::time_point(milliseconds(ms));
-    return std::filesystem::file_time_type{FileClock::now() + (target - sysNow)};
-}
-
 std::vector<FSEntry> makeEntries(std::vector<EngineBridge::EngineEntry> rows) {
     std::vector<FSEntry> entries;
     entries.reserve(rows.size());
@@ -39,7 +28,6 @@ std::vector<FSEntry> makeEntries(std::vector<EngineBridge::EngineEntry> rows) {
         if(row.metadataKnown) {
             entry.size = row.size;
             entry.mtimeMs = row.mtimeMs;
-            entry.modifyTime = fileTimeFromMs(row.mtimeMs);
         }
         entries.push_back(std::move(entry));
     }
@@ -48,7 +36,6 @@ std::vector<FSEntry> makeEntries(std::vector<EngineBridge::EngineEntry> rows) {
 } // namespace
 
 DirectoryManager::DirectoryManager(EngineBridge &bridge) : m_bridge(bridge), m_sortingMode(SORT_NAME) {
-    m_regex.setPatternOptions(QRegularExpression::CaseInsensitiveOption);
     readSettings();
     setSortingMode(settings->sortingMode());
     connect(settings, &Settings::settingsChanged, this, &DirectoryManager::readSettings);
@@ -67,7 +54,6 @@ DirectoryManager::DirectoryManager(EngineBridge &bridge) : m_bridge(bridge), m_s
 // ##############################################################
 
 void DirectoryManager::readSettings() {
-    m_regex.setPattern(settings->supportedFormatsRegex());
     m_showHiddenFiles = settings->showHiddenFiles();
 }
 
@@ -210,12 +196,6 @@ QDateTime DirectoryManager::lastModified(const QString &filePath) const {
     if(containsFile(filePath))
         info.setFile(filePath);
     return info.lastModified();
-}
-
-// Symlinks are followed: exists() and is_regular_file() both resolve the link,
-// so a link to a regular file is a file and a dangling one is not.
-inline bool DirectoryManager::isSupportedFile(const QString &path) const {
-    return (isFile(path) && m_regex.match(path).hasMatch());
 }
 
 bool DirectoryManager::isFile(const QString &path) const {

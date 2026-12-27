@@ -291,17 +291,6 @@ QString Settings::supportedFormatsFilter() {
     return filters;
 }
 //------------------------------------------------------------------------------
-QString Settings::supportedFormatsRegex() {
-    QString filter;
-    QList<QByteArray> formats = supportedFormats();
-    filter.append(".*\\.(");
-    for(int i = 0; i < formats.count(); i++)
-        filter.append(QString(formats.at(i)) + "|");
-    filter.chop(1);
-    filter.append(")$");
-    return filter;
-}
-//------------------------------------------------------------------------------
 // returns list of mime types
 QStringList Settings::supportedMimeTypes() {
     QStringList filters;

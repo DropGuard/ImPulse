@@ -2,7 +2,6 @@
 
 #include <QHash>
 #include <QObject>
-#include <QRegularExpression>
 #include <QStringList>
 #include <QTimer>
 #include <QVector>
@@ -54,7 +53,6 @@ class DirectoryManager : public QObject {
     QString filePathAt(int index) const;
     unsigned long fileCount() const;
     unsigned long dirCount() const;
-    inline bool isSupportedFile(const QString &filePath) const;
     bool isEmpty() const;
     bool isSettled() const;
     quint64 appliedRevision() const {
@@ -90,7 +88,6 @@ class DirectoryManager : public QObject {
     // Tests replay captured snapshots through the same sole mirror writer.
     friend class DirectoryManagerTestPeer;
     EngineBridge &m_bridge;
-    QRegularExpression m_regex;
     std::vector<FSEntry> m_fileEntryVec, m_dirEntryVec;
     // path -> position, rebuilt wherever the vectors are replaced (applySnapshot
     // is the only writer). The lookups used to be linear string scans: ~35-67 us
@@ -125,8 +122,6 @@ class DirectoryManager : public QObject {
     QVector<PendingListed> takeDuePending(bool opened);
 
     void readSettings();
-    // synced from the settings in readSettings(); the three scan/filter sites
-    // read this member instead of reaching for the global
     bool m_showHiddenFiles = false;
     SortingMode m_sortingMode;
 

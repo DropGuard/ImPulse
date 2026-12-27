@@ -38,10 +38,7 @@ bool EngineBridge::installLogSink(LogSink sink) noexcept {
 }
 
 QByteArray EngineBridge::extensionListFor(const QList<QByteArray> &formats) {
-    // the '\n'-joined extension whitelist for the engine, sourced from the
-    // deployed QImageReader plugins — the same list
-    // Settings::supportedFormatsRegex() builds its pattern from. Empty means
-    // "accept everything" (FFI contract: NULL).
+    // The engine accepts all extensions when the list is empty (NULL at the FFI).
     QStringList out;
     for(const auto &f : formats)
         out << QString::fromUtf8(f);

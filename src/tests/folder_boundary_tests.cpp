@@ -153,11 +153,8 @@ INSTANTIATE_TEST_SUITE_P(
     });
 
 TEST_F(TestFolderBoundary, newlyCreatedFoldersKeepTheirPlaceInNameOrder) {
-    // The other half of the same rule: a folder arriving through the watcher is
-    // *inserted*, not re-sorted. The insert used to share the file comparator,
-    // and since every directory carries the same size/mtime (scan.rs sets them,
-    // and onEngineMutated zeroes modifyTime for dirs) a time or size comparator
-    // saw all entries as equal and appended the newcomer at the end of the rows.
+    // Directories share size and mtime defaults. Using the file comparator for
+    // watcher inserts used to append new directories when sorting by time or size.
     resetFixture();
     EXPECT_TRUE(QDir(m_fixtureDir).mkdir("alpha"));
     EXPECT_TRUE(QDir(m_fixtureDir).mkdir("zulu"));
