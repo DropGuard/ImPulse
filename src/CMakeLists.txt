@@ -1,5 +1,8 @@
 include(GNUInstallDirs)
 
+# Let the compiler discover imports in application and test sources at build time.
+set(CMAKE_CXX_SCAN_FOR_MODULES ON)
+
 set(CMAKE_VERBOSE_MAKEFILE ON)
 
 # TRANSLATIONS
@@ -280,112 +283,6 @@ if(KDE_SUPPORT)
         target_compile_definitions(${layer} PRIVATE USE_KDE_BLUR)
     endforeach()
 endif()
-
-# Module interfaces are scanned automatically. Only their implementation units
-# and direct importers need additional scans, including across static libraries.
-set_source_files_properties(
-    app/core.cpp
-    app/observability.cpp
-    base/appversion.cpp
-    base/colorscheme.cpp
-    base/preferencecodec.cpp
-    base/preferences.cpp
-    base/runtime.cpp
-    base/settings.cpp
-    base/settings_serialization.cpp
-    base/settings_theme.cpp
-    base/shortcutbuilder.cpp
-    base/shortcuttokens.cpp
-    base/themestore.cpp
-    base/utils/inputmap.cpp
-    controllers/editcontroller.cpp
-    controllers/fileopscontroller.cpp
-    controllers/navigationcontroller.cpp
-    controllers/navigationtrace.cpp
-    controllers/selectionquery.cpp
-    controllers/transfercontroller.cpp
-    engine_access/components/directorymanager/enginebridge.cpp
-    engine_adapters/utils/fileprimitives.cpp
-    engine_adapters/utils/metaprobe.cpp
-    engine_adapters/utils/pngtext.cpp
-    engine_adapters/utils/resample.cpp
-    image_backend/components/workerpool/workerpool.cpp
-    image_backend/utils/diagnostics.cpp
-    image_backend/utils/pngencoding.cpp
-    image_backend/utils/pngoutput.cpp
-    main.cpp
-    model/components/actionmanager/actionmanager.cpp
-    model/components/actionmanager/actions_table.cpp
-    model/components/actionmanager/bindingpolicy.cpp
-    model/components/actionmanager/shortcutprojection.cpp
-    model/components/animationjob.cpp
-    model/components/animationruntime.cpp
-    model/components/animationsession.cpp
-    model/components/cache/thumbnailcache.cpp
-    model/components/directorymanager/directorymanager.cpp
-    model/components/directorymanager/listing.cpp
-    model/components/directorymodel.cpp
-    model/components/directorypresenter.cpp
-    model/components/documentcapture.cpp
-    model/components/documentidentity.cpp
-    model/components/documentinput.cpp
-    model/components/documentoperations.cpp
-    model/components/editjob.cpp
-    model/components/fileops/fileoperationpaths.cpp
-    model/components/fileops/fileoperationrunner.cpp
-    model/components/fileopsservice.cpp
-    model/components/fullpixelscoordinator.cpp
-    model/components/fullpixelsjob.cpp
-    model/components/loader/loader.cpp
-    model/components/loader/loaderrunnable.cpp
-    model/components/savejob.cpp
-    model/components/scaler/scaler.cpp
-    model/components/scaler/scalerrunnable.cpp
-    model/components/scriptmanager/commands.cpp
-    model/components/scriptmanager/scriptmanager.cpp
-    model/components/thumbnailer/thumbnailer.cpp
-    model/components/thumbnailer/thumbnailerrunnable.cpp
-    model/components/thumbnailer/thumbnailworker.cpp
-    model/sourcecontainers/documentinfo.cpp
-    model/sourcecontainers/imageanimated.cpp
-    model/sourcecontainers/imagestatic.cpp
-    model/sourcecontainers/stilldecode.cpp
-    model/utils/fatalsignal.cpp
-    model/utils/filelog.cpp
-    model/utils/fileoperations.cpp
-    model/utils/folderend.cpp
-    model/utils/imagefactory.cpp
-    model/utils/imagelib.cpp
-    model/utils/stallwatch.cpp
-    widgets/gui/contextmenu.cpp
-    widgets/gui/crop/cropoverlay.cpp
-    widgets/gui/crop/croppanel.cpp
-    widgets/gui/customwidgets/iconwidget.cpp
-    widgets/gui/customwidgets/keysequenceedit.cpp
-    widgets/gui/customwidgets/spinboxinputfix.cpp
-    widgets/gui/customwidgets/styledcombobox.cpp
-    widgets/gui/customwidgets/thumbnaildelegate.cpp
-    widgets/gui/customwidgets/thumbnaillayout.cpp
-    widgets/gui/customwidgets/thumbnaillistview.cpp
-    widgets/gui/dialogs/filereplacedialog.cpp
-    widgets/gui/dialogs/resizedialog.cpp
-    widgets/gui/dialogs/settingsdialog.cpp
-    widgets/gui/dialogs/settingsdialog_editors.cpp
-    widgets/gui/dialogs/shortcutcreatordialog.cpp
-    widgets/gui/folderview/filesystemmodelcustom.cpp
-    widgets/gui/folderview/foldergridview.cpp
-    widgets/gui/folderview/fvoptionspopup.cpp
-    widgets/gui/folderview/treeviewcustom.cpp
-    widgets/gui/mainwindow.cpp
-    widgets/gui/overlays/clickzoneoverlay.cpp
-    widgets/gui/overlays/copyoverlay.cpp
-    widgets/gui/overlays/renameoverlay.cpp
-    widgets/gui/overlays/saveconfirmoverlay.cpp
-    widgets/gui/pixmaputils.cpp
-    widgets/gui/titles.cpp
-    widgets/gui/viewers/imageviewerv2.cpp
-    widgets/gui/viewers/viewerwidget.cpp
-    PROPERTIES CXX_SCAN_FOR_MODULES ON)
 
 add_subdirectory(model/components)
 add_subdirectory(model/sourcecontainers)

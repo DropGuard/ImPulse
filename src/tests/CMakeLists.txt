@@ -1,43 +1,3 @@
-# Module interfaces are scanned automatically. Only their implementation units
-# and direct importers need additional scans, including across static libraries.
-set_source_files_properties(
-    boundary_tests.cpp
-    clipboard_tests.cpp
-    cold_open_tests.cpp
-    components_tests.cpp
-    core_delivery_tests.cpp
-    core_fileops_tests.cpp
-    core_nav_tests.cpp
-    crop_tests.cpp
-    decode_tests.cpp
-    document_input_tests.cpp
-    edit_save_tests.cpp
-    filelog_probe.cpp
-    filelog_tests.cpp
-    fileops_service_tests.cpp
-    fileops_tests.cpp
-    flipbench.cpp
-    folder_boundary_tests.cpp
-    fuzz_seed_tests.cpp
-    gui_widget_tests.cpp
-    image_ops_tests.cpp
-    machinery_tests.cpp
-    overlay_keys_tests.cpp
-    pixel_handoff_tests.cpp
-    print_tests.cpp
-    settings_tests.cpp
-    shortcut_delivery_tests.cpp
-    shortcut_dialog_tests.cpp
-    shortcut_persistence_tests.cpp
-    shortcut_registry_tests.cpp
-    shortcut_resolver_tests.cpp
-    slideshow_tests.cpp
-    startup_contract_probe.cpp
-    thumbnail_store_tests.cpp
-    thumbnailer_tests.cpp
-    trashprobe.cpp
-    PROPERTIES CXX_SCAN_FOR_MODULES ON)
-
 find_package(Qt6 REQUIRED COMPONENTS Test Widgets)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 find_package(GTest CONFIG REQUIRED)
@@ -227,7 +187,6 @@ endforeach()
 
 # Single-suite checks use the same CTest registrations as the complete check.
 foreach(t IN LISTS CPP_TEST_TARGETS)
-    list(APPEND _suite_objects "$<TARGET_OBJECTS:${t}>")
     add_custom_target(check-${t}
         COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure --no-tests=error
                 -C "$<CONFIG>" -j${QIMGV_TEST_JOBS} -L "^suite_${t}$"
@@ -236,9 +195,6 @@ foreach(t IN LISTS CPP_TEST_TARGETS)
         USES_TERMINAL
         VERBATIM)
 endforeach()
-# Build importer objects and their generated inputs without linking or running
-# GoogleTest discovery. The shared trash probe imports a module itself.
-add_custom_target(analysis-suite-objects DEPENDS ${_suite_objects} trashprobe)
 
 # The shortcut suites are one concern each: the resolver's tables, the
 # window-delivery legs, the config's round trip, the registry and its law,
@@ -487,3 +443,14 @@ if(QIMGV_BUILD_FUZZERS)
     target_link_libraries(fuzz_parse_listing PRIVATE qimgv_engine_access Qt6::Widgets)
     target_link_libraries(fuzz_png_differential PRIVATE qimgv_engine_adapters Qt6::Gui)
 endif()
+
+# Standalone analysis needs module maps for every compile command, including
+# helpers and link probes. Build the objects without linking or discovering tests.
+get_property(_test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(_target IN LISTS _test_targets)
+    get_target_property(_type "${_target}" TYPE)
+    if(_type STREQUAL "EXECUTABLE" OR _type STREQUAL "OBJECT_LIBRARY")
+        list(APPEND _suite_objects "$<TARGET_OBJECTS:${_target}>")
+    endif()
+endforeach()
+add_custom_target(analysis-suite-objects DEPENDS ${_suite_objects})

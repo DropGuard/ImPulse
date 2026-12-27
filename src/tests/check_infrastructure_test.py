@@ -140,8 +140,7 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-# Match production scanning. Global scanning can add synthetic libc++ modules
-# to the CLANG64 database even though neither fixture source imports std.
+# Keep this two-source fixture isolated from synthetic libc++ modules on CLANG64.
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include("@ROOT@/cmake/StaticAnalysis.cmake")

@@ -160,10 +160,11 @@ in [src/CMakeLists.txt](src/CMakeLists.txt) for ownership and the corresponding
 
 - Register cross-target interfaces in a public `FILE_SET CXX_MODULES` and
   internal interfaces in a named `PRIVATE FILE_SET … TYPE CXX_MODULES`.
-  CMake scans interfaces automatically. Add implementation units and direct
-  importers to the `CXX_SCAN_FOR_MODULES` source list in
-  [src](src/CMakeLists.txt) or [src/tests](src/tests/CMakeLists.txt).
   Keep the `.cpp` extension for formatting, architecture and analysis tools.
+- Add implementation units and importers to their targets as usual.
+  `CMAKE_CXX_SCAN_FOR_MODULES` enables automatic scanning for targets defined
+  under `src/`, including [tests](src/tests/CMakeLists.txt). Scanning is off
+  by default elsewhere.
 - Put includes before imports. In a module unit, put Qt and library includes
   after `module;` in the global module fragment. Only preprocessing directives
   belong there. Put forward declarations in headers and avoid unnecessary Qt

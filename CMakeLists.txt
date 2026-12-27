@@ -14,7 +14,7 @@ include(cmake/CheckResources.cmake)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-# Enable scanning only for named module units and their importers in src/.
+# Keep dependencies and the standalone plugin out of module scanning.
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT EXISTS "${CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS}")
     message(FATAL_ERROR "C++20 modules require clang-scan-deps matching ${CMAKE_CXX_COMPILER}")
