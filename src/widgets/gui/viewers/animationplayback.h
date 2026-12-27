@@ -2,7 +2,6 @@
 
 #include <QElapsedTimer>
 #include <QObject>
-#include <QPointer>
 #include <QTimer>
 #include <functional>
 #include <memory>
@@ -56,14 +55,12 @@ class AnimationPlayback : public QObject {
 
   private:
     void scheduleAnimation();
-    void updateAnimationFrameCount();
     void displayAnimationFrame(const AnimationFrame &frame, bool seekResult);
     void failAnimation();
     void finishAnimation();
     void onAnimationFramesAvailable();
     void handleTerminalAnimation();
-    void handleMissingAnimationFrame(const std::shared_ptr<AnimationSession> &animation, quint64 revision,
-                                     const QPointer<AnimationPlayback> &guard);
+    void handleMissingAnimationFrame();
     void onAnimationTimer();
     bool seekAnimation(int frame, bool keepDeadline);
 

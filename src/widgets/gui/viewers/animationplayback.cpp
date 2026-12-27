@@ -131,14 +131,6 @@ void AnimationPlayback::scheduleAnimation() {
     m_timer->start(static_cast<int>(qMin<qint64>(remaining, std::numeric_limits<int>::max())));
 }
 
-void AnimationPlayback::updateAnimationFrameCount() {
-    const int count = m_animation->frameCount();
-    if(count != m_frameCount) {
-        m_frameCount = count;
-        emit durationChanged(count);
-    }
-}
-
 void AnimationPlayback::displayAnimationFrame(const AnimationFrame &frame, bool seekResult) {
     const auto animation = m_animation;
     const quint64 revision = m_revision;
@@ -166,7 +158,6 @@ void AnimationPlayback::displayAnimationFrame(const AnimationFrame &frame, bool 
     if(m_terminal)
         m_deadlineMs = qMax(m_deadlineMs, m_frameShownMs + m_frameDelayMs);
     m_remainingMs = m_frameDelayMs;
-    updateAnimationFrameCount();
     if(!guard || m_animation != animation || m_revision != revision)
         return;
     emit frameChanged(frame.index);
@@ -203,9 +194,6 @@ void AnimationPlayback::onAnimationFramesAvailable() {
     const auto animation = m_animation;
     const quint64 revision = m_revision;
     QPointer<AnimationPlayback> guard(this);
-    updateAnimationFrameCount();
-    if(!guard || m_animation != animation || m_revision != revision)
-        return;
     if(m_seeking) {
         // Destroy the frame's local pixels before admitting another decode.
         std::shared_ptr<void> deliveryGuard;
@@ -237,11 +225,7 @@ void AnimationPlayback::handleTerminalAnimation() {
     }
 }
 
-void AnimationPlayback::handleMissingAnimationFrame(const std::shared_ptr<AnimationSession> &animation,
-                                                    quint64 revision, const QPointer<AnimationPlayback> &guard) {
-    updateAnimationFrameCount();
-    if(!guard || m_animation != animation || m_revision != revision)
-        return;
+void AnimationPlayback::handleMissingAnimationFrame() {
     if(!m_animation->error().isEmpty()) {
         failAnimation();
     } else if(m_animation->atEnd()) {
@@ -274,7 +258,7 @@ void AnimationPlayback::onAnimationTimer() {
         std::shared_ptr<void> deliveryGuard;
         auto frame = m_animation->takeFrame(&deliveryGuard);
         if(!frame) {
-            handleMissingAnimationFrame(animation, revision, guard);
+            handleMissingAnimationFrame();
             return;
         }
         if(frame->generation != m_generation || frame->revision != m_revision)
