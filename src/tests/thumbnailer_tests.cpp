@@ -13,6 +13,7 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QImage>
 #include <QProcess>
@@ -128,23 +129,24 @@ TEST_F(TestThumbnailer, waitForProcessWithoutATokenWaitsInTheOneCall) {
 }
 
 // One frame file per extraction, even for identical requests: cancellation
-// and re-request can overlap on two workers. Keep path/size/crop and process
-// isolation assertions too; basename identifies a crashed run's leftovers.
+// and re-request can overlap on two workers. Short names identify leftovers.
 TEST_F(TestThumbnailer, videoFrameTempPathSeparatesConcurrentExtractions) {
     QTemporaryDir own;
-    EXPECT_TRUE(own.isValid());
-    const QString dir = own.filePath("tmp") + "/";
+    ASSERT_TRUE(own.isValid());
+    const QString dir = own.path() + "/";
     const QString clip = "/some/where/clip.mp4";
-    const QString base = Thumbnails::videoFrameTempPath(dir, clip, 120, false);
-    EXPECT_NE(base, Thumbnails::videoFrameTempPath(dir, clip, 120, false));
-    EXPECT_TRUE(base != Thumbnails::videoFrameTempPath(dir, clip, 240, false));
-    EXPECT_TRUE(base != Thumbnails::videoFrameTempPath(dir, clip, 120, true));
-    EXPECT_TRUE(base != Thumbnails::videoFrameTempPath(dir, "/other/clip.mp4", 120, false));
-    EXPECT_TRUE(base != Thumbnails::videoFrameTempPath(dir, "/some/where/clip.mkv", 120, false));
+    const QString base = Thumbnails::videoFrameTempPath(dir, clip);
+    EXPECT_NE(base, Thumbnails::videoFrameTempPath(dir, clip));
+    EXPECT_NE(base, Thumbnails::videoFrameTempPath(dir, "/other/clip.mp4"));
     EXPECT_TRUE(base.startsWith(dir));
     EXPECT_TRUE(base.contains(QStringLiteral("clip.mp4-")));
     EXPECT_TRUE(base.contains(QString::number(QCoreApplication::applicationPid())))
         << "the frame file name must be process-unique";
+
+    // A valid 244-byte source name leaves too little room for the suffix.
+    const QString longClip = QString(80, QChar(0x7247)) + QStringLiteral(".mp4");
+    QFile frame(Thumbnails::videoFrameTempPath(dir, longClip));
+    EXPECT_TRUE(frame.open(QIODevice::WriteOnly | QIODevice::NewOnly)) << qPrintable(frame.errorString());
 }
 
 // Hold the real sweep inside run(), then destroy Thumbnailer on its owning

@@ -8,7 +8,6 @@ module;
 #include "components/workerpool/workerpool.h"
 #include <QImageReader>
 #include <QProcess>
-#include <QCryptographicHash>
 
 #include "components/directorymanager/enginebridge.h"
 
@@ -46,22 +45,6 @@ QSize boundedBox(const QSize &natural, int box) {
     return natural.scaled(box, box, Qt::KeepAspectRatio);
 }
 
-struct SourceInfo {
-    DocumentType type = DocumentType::NONE;
-    QString format;
-    QSize probeSize;
-};
-
-SourceInfo inspectSource(const QString &path, const QFileInfo &fileInfo, const LoadPolicy &policy) {
-    // Fast path: one path-based header probe for format/animation/orientation.
-    // DocumentInfo is the Qt MIME/video-policy fallback for formats this probe
-    // cannot classify; it consumes captured bytes rather than reopening per format.
-    if(const auto pr = EngineBridge::probe(fileInfo.absoluteFilePath()))
-        return {pr->animated ? DocumentType::ANIMATED : DocumentType::STATIC, pr->format, pr->size};
-    const auto info = DocumentInput::inspect(path, policy);
-    return {info.type, info.format, {}};
-}
-
 std::optional<CachedThumbnail> findCachedThumbnail(const ThumbnailCache *cache, const QString &path,
                                                    const QFileInfo &fileInfo, int bucket, bool force) {
     if(force || !cache)
@@ -77,14 +60,14 @@ std::optional<CachedThumbnail> findCachedThumbnail(const ThumbnailCache *cache, 
     return std::nullopt;
 }
 
-void saveThumbnailIfUseful(const ThumbnailCache *cache, QImage &stored, const QString &path, int bucket,
-                           const QFileInfo &fileInfo, QSize originalSize, bool animated, bool video) {
+void saveThumbnailIfUseful(const ThumbnailCache *cache, CachedThumbnail &stored, const QString &path, int bucket,
+                           const QFileInfo &fileInfo) {
     if(!cache)
         return;
     // Save only when the source is larger than the box — a thumbnail of a
     // thumbnail buys nothing (the spec says the same).
-    if(originalSize.width() > bucket || originalSize.height() > bucket)
-        save(*cache, stored, path, bucket, fileInfo, originalSize, animated, video);
+    if(stored.originalSize.width() > bucket || stored.originalSize.height() > bucket)
+        save(*cache, stored.image, path, bucket, fileInfo, stored.originalSize, stored.animated, stored.video);
 }
 
 QString thumbnailLabel(const QImage &image, QSize originalSize, bool animated, bool video) {
@@ -102,13 +85,6 @@ QString thumbnailLabel(const QImage &image, QSize originalSize, bool animated, b
     return label;
 }
 
-QString tempIdFor(const QString &path, int size, bool crop) {
-    QString queryStr = path + QString::number(size);
-    if(crop)
-        queryStr.append("s");
-    queryStr = QString("%1").arg(QString(QCryptographicHash::hash(queryStr.toUtf8(), QCryptographicHash::Md5).toHex()));
-    return queryStr;
-}
 std::unique_ptr<QImage> fitForDisplay(const QImage &source, int size, bool crop) {
     if(source.isNull())
         return std::make_unique<QImage>();
@@ -130,61 +106,33 @@ std::unique_ptr<QImage> fitForDisplay(const QImage &source, int size, bool crop)
 // past the source) WITHOUT cropping: a cropped image is not shareable, so
 // the bucket store only ever holds aspect-preserved pictures.
 // the decode leg reads no file: it receives the encoded bytes
-DecodedThumbnail createThumbnail(const QByteArray &bytes, const char *format, int box) {
+DecodedThumbnail createThumbnail(const QByteArray &bytes, const QByteArray &format, int box) {
     QBuffer buffer;
     buffer.setData(bytes);
     buffer.open(QIODevice::ReadOnly);
-    auto reader = std::make_unique<QImageReader>(&buffer, format);
-    // The reader owns the EXIF→transformation mapping — the same one the
-    // full-size path gets from DocumentInfo — so ask it while the buffer is
-    // still untouched at position 0. The reset below rebuilds the reader from
-    // the same bytes, so the code cannot change; it is captured once here.
-    const int transformation = int(reader->transformation());
-    std::unique_ptr<QImage> result;
+    QImageReader reader(&buffer, format);
+    const int transformation = int(reader.transformation());
+    const bool indexed = reader.imageFormat() == QImage::Format_Indexed8;
+    const bool manualResize = indexed || !reader.supportsOption(QImageIOHandler::Size);
     QSize originalSize;
-    bool indexed = (reader->imageFormat() == QImage::Format_Indexed8);
-    bool manualResize = indexed || !reader->supportsOption(QImageIOHandler::Size);
-    if(!manualResize) { // resize during read via QImageReader (faster)
-        const QSize natural = reader->size();
-        originalSize = natural;
-        reader->setScaledSize(boundedBox(natural, box));
-        result = std::make_unique<QImage>();
-        if(!reader->read(result.get())) {
-            // If read() returns false there's no guarantee that size conversion worked properly.
-            // So we fallback to manual.
-            // Se far I've seen this happen only on some weird (corrupted?) jpeg saved from camera
-            manualResize = true;
-            result.reset();
-            // Force reset reader because it is really finicky
-            // and can fail on the second read attempt (yeah wtf)
-            reader.reset();
-            buffer.seek(0);
-            reader = std::make_unique<QImageReader>(&buffer, format);
-        }
+    if(!manualResize) {
+        originalSize = reader.size();
+        reader.setScaledSize(boundedBox(originalSize, box));
     }
-    if(manualResize) { // manual resize. slower but should just work
-        std::unique_ptr<QImage> fullSize = std::make_unique<QImage>();
-        reader->read(fullSize.get());
-        if(indexed) {
-            auto newFmt = QImage::Format_RGB32;
-            if(fullSize->hasAlphaChannel())
-                newFmt = QImage::Format_ARGB32;
-            fullSize = std::make_unique<QImage>(fullSize->convertToFormat(newFmt));
-        }
-        originalSize = fullSize->size();
-        result = std::make_unique<QImage>(
-            fullSize->scaled(boundedBox(fullSize->size(), box), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    auto result = std::make_unique<QImage>();
+    if(!reader.read(result.get()))
+        return {};
+    if(manualResize) {
+        originalSize = result->size();
+        if(indexed)
+            *result = result->convertToFormat(result->hasAlphaChannel() ? QImage::Format_ARGB32 : QImage::Format_RGB32);
+        *result = result->scaled(boundedBox(originalSize, box), Qt::KeepAspectRatio, Qt::SmoothTransformation);
     }
     return DecodedThumbnail{std::move(result), originalSize, transformation};
 }
 
-// The read is the only place the source path is opened, and it closes before
-// the decoder sees a byte: the decoder takes bytes, not a path, so it has no
-// way to reopen the file (on Windows an open handle blocks a rename or delete).
-// Empty means "no picture", not "no image": the caller writes info into it and
-// builds the error thumbnail from it. The decode itself is one call inside
-// QImageReader, so the cancel checkpoint can only sit in front of the read.
-DecodedThumbnail readAndDecode(const QString &path, const char *format, int box, const CancelToken *cancel) {
+// Release the source handle before decoding so a rename or delete can proceed on Windows.
+DecodedThumbnail readAndDecode(const QString &path, const QByteArray &format, int box, const CancelToken *cancel) {
     if(cancel && cancel->requested())
         return {};
     FileOpResult readResult;
@@ -197,7 +145,7 @@ DecodedThumbnail readAndDecode(const QString &path, const char *format, int box,
 DecodedThumbnail createVideoThumbnail(const QString &path, int box, const QString &tmpDir, const QString &mpvBinary,
                                       const CancelToken *cancel) {
     QImageReader reader;
-    const QString tmpFilePath = videoFrameTempPath(tmpDir, path, box, false);
+    const QString tmpFilePath = videoFrameTempPath(tmpDir, path);
     QString tmpFilePathEsc = tmpFilePath;
     tmpFilePathEsc.replace("%", "%%");
     QProcess process;
@@ -237,11 +185,14 @@ DecodedThumbnail createVideoThumbnail(const QString &path, int box, const QStrin
 
 } // namespace
 
-QString videoFrameTempPath(const QString &tmpDir, const QString &path, int size, bool crop) {
-    // Include an extraction identity: a canceled job and its replacement can
-    // have the exact same request triple and run concurrently in this process.
-    return tmpDir + QFileInfo(path).fileName() + "-" + QString::number(QCoreApplication::applicationPid()) + "-" +
-           tempIdFor(path, size, crop) + "-" + QUuid::createUuid().toString(QUuid::Id128) + ".png";
+QString videoFrameTempPath(const QString &tmpDir, const QString &path) {
+    // 64 UTF-16 units take at most 192 UTF-8 bytes, leaving room for the
+    // PID and per-extraction UUID within a 255-byte filename.
+    QString label = QFileInfo(path).fileName();
+    if(label.size() > 64)
+        label = QStringLiteral("frame");
+    return tmpDir + label + "-" + QString::number(QCoreApplication::applicationPid()) + "-" +
+           QUuid::createUuid().toString(QUuid::Id128) + ".png";
 }
 
 void waitForProcess(QProcess &process, const CancelToken *cancel, int timeoutMs) {
@@ -276,58 +227,52 @@ void waitForProcess(QProcess &process, const CancelToken *cancel, int timeoutMs)
 std::shared_ptr<Thumbnail> generate(const ThumbnailCache *cache, const QString &path, int size, bool crop, bool force,
                                     const LoadPolicy &policy, const CancelToken *cancel) {
     const QFileInfo fileInfo(path);
-    const SourceInfo source = inspectSource(path, fileInfo, policy);
-    // Identity is the spec's: the bucket is chosen from the request, and the
-    // stored file is keyed by the source URI alone.
-    const int bucket = bucketForRequest(size, crop, source.probeSize);
-    QImage stored;      // the aspect-preserved picture (bucket-sized)
-    QSize originalSize; // the source's own dimensions, for the label and the spec keys
-    bool animated = (source.type == DocumentType::ANIMATED);
-    bool video = (source.type == DocumentType::VIDEO);
-    if(const auto hit = findCachedThumbnail(cache, path, fileInfo, bucket, force)) {
-        stored = std::move(hit->image);
-        originalSize = hit->originalSize;
-        // The spec keys make the cached animation/video classification
-        // authoritative: it is what this app recorded when it decoded.
-        animated = hit->animated;
-        video = hit->video;
-    }
-
-    if(stored.isNull()) {
-        if(source.type == DocumentType::NONE)
-            return std::make_shared<Thumbnail>(fileInfo.fileName(), "", size, nullptr);
-        // Decode straight into the bucket box, aspect preserved. Sizes are the
-        // spec's maxima, so an image already inside the box is not enlarged.
-        DecodedThumbnail decoded =
-            source.type == DocumentType::VIDEO
-                ? createVideoThumbnail(path, bucket, policy.tmpDir, policy.mpvBinary, cancel)
-                : readAndDecode(fileInfo.absoluteFilePath(), source.format.toStdString().c_str(), bucket, cancel);
+    // Crop sizing and entries without dimension keys both need the header probe.
+    const auto probe = EngineBridge::probe(fileInfo.absoluteFilePath());
+    const QSize probeSize = probe ? probe->size : QSize{};
+    const int bucket = bucketForRequest(size, crop, probeSize);
+    CachedThumbnail stored;
+    if(auto hit = findCachedThumbnail(cache, path, fileInfo, bucket, force)) {
+        stored = std::move(*hit);
+    } else {
+        QString format;
+        if(probe) {
+            format = probe->format;
+            stored.animated = probe->animated;
+        } else {
+            // MIME and video policy require capturing the source. A cache hit already has its own labels.
+            const auto info = DocumentInput::inspect(path, policy);
+            if(info.type == DocumentType::NONE)
+                return std::make_shared<Thumbnail>(fileInfo.fileName(), "", size, nullptr);
+            format = info.format;
+            stored.animated = info.type == DocumentType::ANIMATED;
+            stored.video = info.type == DocumentType::VIDEO;
+        }
+        DecodedThumbnail decoded = stored.video
+                                       ? createVideoThumbnail(path, bucket, policy.tmpDir, policy.mpvBinary, cancel)
+                                       : readAndDecode(fileInfo.absoluteFilePath(), format.toUtf8(), bucket, cancel);
         if(cancel && cancel->requested()) {
             // the contract the accounting pins: a canceled decode still
             // arrives as a well-formed, empty, error-labelled attempt
             return std::make_shared<Thumbnail>(fileInfo.fileName(), "error", size, nullptr);
         }
-        originalSize = decoded.originalSize;
+        stored.originalSize = decoded.originalSize;
         const std::unique_ptr<QImage> rotated = ImageLib::exifRotated(std::move(decoded.image), decoded.transformation);
         if(!rotated || rotated->isNull())
             return std::make_shared<Thumbnail>(fileInfo.fileName(), "error", size, nullptr);
-        stored = *rotated;
-        saveThumbnailIfUseful(cache, stored, path, bucket, fileInfo, originalSize, animated, video);
+        stored.image = std::move(*rotated);
+        saveThumbnailIfUseful(cache, stored, path, bucket, fileInfo);
     }
 
     // Display presentation is applied after the read, never stored.
-    std::shared_ptr<QImage> imagePtr = fitForDisplay(stored, size, crop);
+    std::shared_ptr<QImage> imagePtr = fitForDisplay(stored.image, size, crop);
     // QImage, not QPixmap: this runs on a pool thread, and QPixmap is bound
     // to the display — the conversion to the paint device happens where the
     // thumbnail is consumed, on the GUI thread.
     imagePtr->setDevicePixelRatio(policy.devicePixelRatio);
-    // The label reports the SOURCE's dimensions; on a cache hit the stored
-    // keys still win when present, because they describe the decode that
-    // produced the pixels. Otherwise use the header probe that already ran.
-    if(!originalSize.isValid() && source.probeSize.isValid())
-        originalSize = source.probeSize;
-    return std::make_shared<Thumbnail>(fileInfo.fileName(), thumbnailLabel(*imagePtr, originalSize, animated, video),
-                                       size, imagePtr);
+    const QSize originalSize = stored.originalSize.isValid() ? stored.originalSize : probeSize;
+    return std::make_shared<Thumbnail>(
+        fileInfo.fileName(), thumbnailLabel(*imagePtr, originalSize, stored.animated, stored.video), size, imagePtr);
 }
 
 } // namespace Thumbnails

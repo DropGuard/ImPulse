@@ -84,7 +84,7 @@ export {
     // A fresh identity per extraction, including repeated identical requests.
     // Each extraction reads and removes only the file it allocated here.
     // Public so tests can pin filename isolation without requiring mpv.
-    QString videoFrameTempPath(const QString &tmpDir, const QString &path, int size, bool crop);
+    QString videoFrameTempPath(const QString &tmpDir, const QString &path);
     // Waits for the frame extractor the way a cancellable job has to: in slices,
     // so a job that is no longer wanted can stop a wait that would otherwise hold
     // a worker for the whole timeout. A null cancel waits in one call.
