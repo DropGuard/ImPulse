@@ -123,11 +123,7 @@ TEST_F(TestShortcutDelivery, theFolderViewsHomeButtonReachesTheNavigator) {
     const QString start = writeImage();
     Core core;
     EXPECT_TRUE(core.loadPath(start));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.isSettled();
-        },
-        10000));
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
 
     auto *proxy = core.mainWindow()->getFolderView();
     auto *folderView = proxy;
@@ -139,11 +135,7 @@ TEST_F(TestShortcutDelivery, theFolderViewsHomeButtonReachesTheNavigator) {
     // IconButton is a QWidget with its own clicked() signal, not a
     // QAbstractButton: drive the same signal a click would emit
     emit homeBtn->clicked();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.directoryModel()->listing().directoryPath() == QDir::homePath();
-        },
-        10000));
+    EXPECT_TRY_TRUE_TIMEOUT(core.directoryModel()->listing().directoryPath() == QDir::homePath(), 10000);
 }
 
 // Global edits are available while viewing an image. The slideshow guard
@@ -161,11 +153,7 @@ TEST_F(TestShortcutDelivery, reboundEditsRespectDocumentStateThroughQtShortcutMa
     mw->activateWindow();
     ASSERT_TRUE(QTest::qWaitForWindowActive(mw));
     mw->viewer()->setFocus(Qt::OtherFocusReason);
-    ASSERT_TRUE(QTest::qWaitFor(
-        [&] {
-            return mw->viewer()->hasFocus();
-        },
-        5000));
+    ASSERT_TRY_TRUE_TIMEOUT(mw->viewer()->hasFocus(), 5000);
 
     // Replace only the controller's business receivers. Keeping the registry's
     // gate connected makes these counters execution witnesses without edits
@@ -221,17 +209,9 @@ TEST_F(TestShortcutDelivery, reboundEditsRespectDocumentStateThroughQtShortcutMa
     ASSERT_EQ(core.viewState().viewMode.value(), MODE_FOLDERVIEW);
     auto *grid = mw->getFolderView()->findChild<FolderGridView *>();
     ASSERT_NE(grid, nullptr);
-    ASSERT_TRUE(QTest::qWaitFor(
-        [&] {
-            return grid->isVisible();
-        },
-        5000));
+    ASSERT_TRY_TRUE_TIMEOUT(grid->isVisible(), 5000);
     grid->setFocus(Qt::OtherFocusReason);
-    ASSERT_TRUE(QTest::qWaitFor(
-        [&] {
-            return grid->hasFocus();
-        },
-        5000));
+    ASSERT_TRY_TRUE_TIMEOUT(grid->hasFocus(), 5000);
     ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F6, modifiers));
     ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F7, modifiers));
     EXPECT_EQ(rotations, 2);
@@ -242,11 +222,7 @@ TEST_F(TestShortcutDelivery, reboundEditsRespectDocumentStateThroughQtShortcutMa
     core.toggleFolderView();
     ASSERT_EQ(core.viewState().viewMode.value(), MODE_DOCUMENT);
     mw->viewer()->setFocus(Qt::OtherFocusReason);
-    ASSERT_TRUE(QTest::qWaitFor(
-        [&] {
-            return mw->viewer()->hasFocus();
-        },
-        5000));
+    ASSERT_TRY_TRUE_TIMEOUT(mw->viewer()->hasFocus(), 5000);
     ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F6, modifiers));
     ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F7, modifiers));
     EXPECT_EQ(rotations, 3);
@@ -278,41 +254,23 @@ TEST_F(TestShortcutDelivery, returnKeyMeansFolderViewInTheDocumentAndGridOpenInT
     EXPECT_TRUE(mw->viewer()->hasFocus() || QApplication::focusWidget() == mw)
         << "no focus in the document view to carry the doc claim";
     ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_Return));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return folderView.count() == 1;
-        },
-        5000));
-    EXPECT_EQ(folderView.count(), 1);
+    EXPECT_TRY_EQ_TIMEOUT(folderView.count(), 1, 5000);
     EXPECT_EQ(gridOpen.count(), 0);
 
     // that very delivery switched to the folder view; the grid surfaces
     auto *proxy = mw->getFolderView();
     auto *grid = proxy->findChild<FolderGridView *>();
     EXPECT_TRUE(grid != nullptr) << "no FolderGridView under the folder view";
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return grid->isVisible();
-        },
-        5000));
+    EXPECT_TRY_TRUE_TIMEOUT(grid->isVisible(), 5000);
     grid->setFocus();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return grid->hasFocus();
-        },
-        5000));
+    EXPECT_TRY_TRUE_TIMEOUT(grid->hasFocus(), 5000);
     folderView.clear();
     gridOpen.clear();
 
     // leg two: the grid holds focus — gridOpen fires alone, and the
     // toggle does not re-fire (an ambiguous pair would fire NEITHER)
     ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_Enter, Qt::KeypadModifier));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return gridOpen.count() == 1;
-        },
-        5000));
-    EXPECT_EQ(gridOpen.count(), 1);
+    EXPECT_TRY_EQ_TIMEOUT(gridOpen.count(), 1, 5000);
     EXPECT_EQ(folderView.count(), 0);
 }
 
@@ -407,11 +365,7 @@ TEST_F(TestShortcutDelivery, inspectArmingHandsTheKeyOverWithoutRebuilding) {
     mw->activateWindow();
     EXPECT_TRUE(QTest::qWaitForWindowActive(mw));
     mw->viewer()->setFocus();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return mw->viewer()->hasFocus();
-        },
-        5000));
+    EXPECT_TRY_TRUE_TIMEOUT(mw->viewer()->hasFocus(), 5000);
 
     QSignalSpy prev(actionManager->action("prevImage"), &QAction::triggered);
     QSignalSpy scroll(actionManager->action("scrollLeft"), &QAction::triggered);
@@ -419,65 +373,32 @@ TEST_F(TestShortcutDelivery, inspectArmingHandsTheKeyOverWithoutRebuilding) {
 
     // disarmed: Left is the walk
     ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_Left));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return prev.count() == 1;
-        },
-        5000));
-    EXPECT_EQ(prev.count(), 1);
+    EXPECT_TRY_EQ_TIMEOUT(prev.count(), 1, 5000);
     EXPECT_EQ(scroll.count(), 0);
 
     // arm through the real observer
     mw->fitOriginal();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return mw->viewer()->fitMode() == FIT_ORIGINAL;
-        },
-        5000));
-    EXPECT_EQ(mw->viewer()->fitMode(), FIT_ORIGINAL);
+    EXPECT_TRY_EQ_TIMEOUT(mw->viewer()->fitMode(), FIT_ORIGINAL, 5000);
     mw->viewer()->setFocus();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return mw->viewer()->hasFocus();
-        },
-        5000));
+    EXPECT_TRY_TRUE_TIMEOUT(mw->viewer()->hasFocus(), 5000);
     prev.clear();
     scroll.clear();
 
     // armed: the same key now pans — and prev must NOT fire, which would
     // mean both claims were live (the ambiguous state)
     ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_Left));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return scroll.count() == 1;
-        },
-        5000));
-    EXPECT_EQ(scroll.count(), 1);
+    EXPECT_TRY_EQ_TIMEOUT(scroll.count(), 1, 5000);
     EXPECT_EQ(prev.count(), 0);
 
     // disarm: the walk gets the key back
     mw->fitWindow();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return mw->viewer()->fitMode() == FIT_WINDOW;
-        },
-        5000));
-    EXPECT_EQ(mw->viewer()->fitMode(), FIT_WINDOW);
+    EXPECT_TRY_EQ_TIMEOUT(mw->viewer()->fitMode(), FIT_WINDOW, 5000);
     mw->viewer()->setFocus();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return mw->viewer()->hasFocus();
-        },
-        5000));
+    EXPECT_TRY_TRUE_TIMEOUT(mw->viewer()->hasFocus(), 5000);
     prev.clear();
     scroll.clear();
     ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_Left));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return prev.count() == 1;
-        },
-        5000));
-    EXPECT_EQ(prev.count(), 1);
+    EXPECT_TRY_EQ_TIMEOUT(prev.count(), 1, 5000);
     EXPECT_EQ(scroll.count(), 0);
 }
 
@@ -506,11 +427,7 @@ TEST_F(TestShortcutDelivery, inspectArmingKeepsUnclaimedDocumentKeysLive) {
     ASSERT_EQ(mw->viewer()->fitMode(), FIT_ORIGINAL);
     EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_Left)), QStringLiteral("scrollLeft"));
     mw->viewer()->setFocus();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return mw->viewer()->hasFocus();
-        },
-        5000));
+    EXPECT_TRY_TRUE_TIMEOUT(mw->viewer()->hasFocus(), 5000);
 
     ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_PageDown));
     ASSERT_TRY_TRUE_TIMEOUT(core.currentFilePath() == second && core.isSettled(), 10000);
@@ -520,35 +437,13 @@ TEST_F(TestShortcutDelivery, inspectArmingKeepsUnclaimedDocumentKeysLive) {
     ASSERT_TRY_TRUE_TIMEOUT(core.currentFilePath() == first && core.isSettled(), 10000);
 
     ASSERT_TRUE(coretest::deliverWindowKey(mw, Qt::Key_F));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return fullscreen.count() == 1;
-        },
-        5000));
-    EXPECT_EQ(fullscreen.count(), 1);
+    EXPECT_TRY_EQ_TIMEOUT(fullscreen.count(), 1, 5000);
 
     mw->fitWindow();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return mw->viewer()->fitMode() == FIT_WINDOW;
-        },
-        5000));
-    EXPECT_EQ(mw->viewer()->fitMode(), FIT_WINDOW);
+    EXPECT_TRY_EQ_TIMEOUT(mw->viewer()->fitMode(), FIT_WINDOW, 5000);
 }
 
-// Surface handover. A QAction's shortcut is live exactly while the action
-// is added to a widget, so replacing the window surface must take the
-// actions off the OLD window — otherwise both windows answer, and the
-// "one owner" law is broken in the same silent way the whole keymap work
-// has been about. This is the observable half of the lifecycle change.
-//
-// The destroyed-hook guard (only clear if the dying surface is still the
-// current one) is NOT testable through this API: with the manager as a
-// never-destructed singleton, a stale clear is overwritten by the next
-// attach and leaves no trace. It exists for the code that would one day
-// dereference windowSurface, and the comment on it says so rather than
-// pretending a test covers it. Each slot is its own process, so mutating
-// the singleton here is contained.
+// Only the current window should own the shortcuts after a handover.
 TEST_F(TestShortcutDelivery, replacingTheWindowSurfaceDetachesTheOldOne) {
     Core core;
     auto *real = core.mainWindow();

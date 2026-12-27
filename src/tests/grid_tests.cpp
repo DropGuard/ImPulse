@@ -23,22 +23,6 @@ class TestGrid : public ::testing::Test {
   protected:
     IsolatedHome m_home;
     coretest::AppSingletons m_singletons;
-    QString m_base;
-
-    void writeImage(const QString &path) {
-        EXPECT_TRUE(makeImageFile(path, QSize(8, 8)));
-    }
-    QString uniqueDir(const QString &tag) {
-        const QString dir = QDir(m_base).filePath(tag + QStringLiteral("-%1").arg(QCoreApplication::applicationPid()));
-        QDir().mkpath(dir);
-        return dir;
-    }
-
-    void SetUp() override {
-        EXPECT_TRUE(m_home.path() != nullptr);
-        m_base = QDir(m_home.path()).filePath("grid");
-        EXPECT_TRUE(QDir().mkpath(m_base));
-    }
 };
 
 namespace {
@@ -51,14 +35,7 @@ QPoint emptySpot(const FolderGridView &grid) {
 
 namespace coretest {
 
-// The synthesized drag events for drop tests. QDragMoveEvent/QDragEnterEvent
-// grew QPointF constructors and deprecated the QPoint ones (marker:
-// QT_DEPRECATED_SINCE(6, 16) — visible from any Qt that ships the header),
-// while the apt Qt on ubuntu-26.04 predates the QPointF overload entirely.
-// The two real toolchains this tree builds on, msys2 clang64's Qt 6.12 and
-// ubuntu-26.04's apt Qt, sit on either side of that line, and each branch
-// here compiles and runs on one of them. The cutoff is the oldest version
-// measured to carry the QPointF overload: this tree's own 6.12.
+// Older Qt releases lack the QPointF overload. Newer releases deprecate QPoint.
 inline QDragMoveEvent dragMoveEventAt(const QPoint &pos, Qt::DropActions actions, const QMimeData *data,
                                       Qt::MouseButtons buttons, Qt::KeyboardModifiers modifiers) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)

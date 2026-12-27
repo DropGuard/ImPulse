@@ -1,6 +1,7 @@
 #include "sourcecontainers/imagestatic.h"
 #include "components/loadpolicycapture.h"
 #include "gtest_qt.h"
+#include "animation_fixture.h"
 #include <utility>
 #include <QSignalSpy>
 #include <QSignalBlocker>
@@ -34,9 +35,6 @@ class TestEditSave : public ::testing::Test, protected HeadlessCore {
     coretest::AppSingletons m_singletons;
     QString m_base, m_alpha;
 
-    void writeImage(const QString &path) {
-        EXPECT_TRUE(makeImageFile(path, QSize(8, 8)));
-    }
     QString uniqueDir(const QString &tag) {
         const QString dir = QDir(m_base).filePath(tag + QStringLiteral("-%1").arg(QCoreApplication::applicationPid()));
         QDir().mkpath(dir);
@@ -78,24 +76,12 @@ TEST_F(TestEditSave, flipsEditInMemoryOnly) {
     ASSERT_TRUE(original.save(img, "PNG"));
 
     EXPECT_TRUE(core().loadPath(img));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core().isSettled();
-        },
-        10000));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core().directoryModel()->isLoaded(img);
-        },
-        10000));
+    EXPECT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    EXPECT_TRY_TRUE_TIMEOUT(core().directoryModel()->isLoaded(img), 10000);
     const QByteArray diskBefore = readTestFile(img);
 
     core().editing().flipH();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core().isSettled();
-        },
-        10000));
+    EXPECT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     EXPECT_EQ(m_ui.confirmCalls, 0);
     EXPECT_EQ(readTestFile(img), diskBefore);
 
@@ -107,11 +93,7 @@ TEST_F(TestEditSave, flipsEditInMemoryOnly) {
     EXPECT_EQ(shown.pixelColor(15, 0), QColor(Qt::red));
 
     core().editing().flipV();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core().isSettled();
-        },
-        10000));
+    EXPECT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     EXPECT_EQ(m_ui.confirmCalls, 0);
     EXPECT_EQ(readTestFile(img), diskBefore); // never asked, never written
     const auto verticallyFlipped = core().directoryModel()->cachedImage(img);
@@ -119,18 +101,12 @@ TEST_F(TestEditSave, flipsEditInMemoryOnly) {
     EXPECT_EQ(*verticallyFlipped->getImage(), shown.flipped(Qt::Vertical));
     EXPECT_NE(*verticallyFlipped->getImage(), shown);
 }
-// resize commits to MEMORY only, so it needs a surface that can show the
-// result and a later Ctrl+S. A thumbnail grid shows neither: its default
-// keymap omits resize, and the direct command also refuses the folder view.
+
 TEST_F(TestEditSave, resizeBelongsToTheDocumentViewOnly) {
     const QString img = QDir(m_alpha).filePath("rect.png");
     coretest::writeRectImage(img);
     EXPECT_TRUE(core().loadPath(img));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core().isSettled();
-        },
-        10000));
+    EXPECT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     const auto beforeImage = core().directoryModel()->cachedImage(img);
     ASSERT_TRUE(beforeImage);
     const QSize before = beforeImage->size();
@@ -139,43 +115,28 @@ TEST_F(TestEditSave, resizeBelongsToTheDocumentViewOnly) {
     core().enableFolderView();
     EXPECT_EQ(core().viewState().viewMode.value(), MODE_FOLDERVIEW);
 
-    // the key does not exist in the folder view's map: R names nothing,
-    // so there is nothing to press and nothing to refuse — no message,
-    // and the image is untouched
     EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_R)), QString());
     EXPECT_EQ(m_overlays.messageCalls, messagesBefore);
     const auto folderImage = core().directoryModel()->cachedImage(img);
     ASSERT_TRUE(folderImage);
     EXPECT_EQ(folderImage->size(), before);
 
-    // and back in the document view the command's own entry point edits —
-    // DialogHost::resizeRequested connects straight to it. From the folder
-    // view the command itself refuses (folderViewSelectionIsNeverEdited).
     core().toggleFolderView();
     EXPECT_EQ(core().viewState().viewMode.value(), MODE_DOCUMENT);
     EXPECT_EQ(actionManager->actionForKeySequence(QKeySequence(Qt::Key_R)), QStringLiteral("resize"));
     core().editing().resize(QSize(4, 4));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            const auto image = core().directoryModel()->cachedImage(img);
-            return image && image->size() == QSize(4, 4);
-        },
-        10000));
-    const auto image = core().directoryModel()->cachedImage(img);
-    ASSERT_TRUE(image);
-    EXPECT_EQ(image->size(), QSize(4, 4));
+    const auto imageSize = [&] {
+        const auto image = core().directoryModel()->cachedImage(img);
+        return image ? image->size() : QSize{};
+    };
+    EXPECT_TRY_EQ_TIMEOUT(imageSize(), QSize(4, 4), 10000);
     EXPECT_EQ(m_ui.confirmCalls, 0); // resize never asks
 }
 
-// The crop surface is a seam now (ICropSurface, Deps.crop): a headless
-// Core opens its crop surface only after a document is available and
-// delegates each subsequent toggle to that surface.
 TEST_F(TestEditSave, cropSurfaceTogglesOnlyWithADocument) {
     const QString img = QDir(m_alpha).filePath("rect.png");
     coretest::writeRectImage(img);
 
-    // no image on screen yet: Core's policy refuses to open the surface
-    // Its own Core because it needs a crop surface the fixture does not wire.
     coretest::FakeCropSurface crop;
     Core::Deps deps = headlessDeps();
     deps.crop = &crop;
@@ -184,11 +145,7 @@ TEST_F(TestEditSave, cropSurfaceTogglesOnlyWithADocument) {
     EXPECT_EQ(crop.toggleCalls, 0); // the no-image guard, now testable headless
 
     EXPECT_TRUE(core.loadPath(img));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.isSettled();
-        },
-        10000));
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     core.editing().toggleCropPanel();
     EXPECT_EQ(crop.toggleCalls, 1);
     EXPECT_TRUE(crop.isActive());
@@ -197,26 +154,12 @@ TEST_F(TestEditSave, cropSurfaceTogglesOnlyWithADocument) {
     EXPECT_TRUE(!crop.isActive());
 }
 
-// The edited-image export used to hand every consumer one fixed path,
-// tmpDir/image.png: a drag in flight and a clipboard entry from two
-// exports shared one file and one of them read the other's pixels. The
-// file is now a uniquely-named QTemporaryFile owned by the QMimeData it
-// serves — it exists exactly as long as that mime data does, and the
-// autoremove takes it away with it.
 TEST_F(TestEditSave, theEditedImageExportGetsAUniqueTempFileOwnedByItsMime) {
     const QString img = QDir(m_alpha).filePath("rect.png");
     coretest::writeRectImage(img);
     EXPECT_TRUE(core().loadPath(img));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core().isSettled();
-        },
-        10000));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core().directoryModel()->isLoaded(img);
-        },
-        10000));
+    EXPECT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    EXPECT_TRY_TRUE_TIMEOUT(core().directoryModel()->isLoaded(img), 10000);
     core().editing().rotateLeft();
     ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->documents().hasEdit(img) && core().isSettled(), 10000);
     auto image = core().directoryModel()->cachedImage(img);
@@ -238,17 +181,8 @@ TEST_F(TestEditSave, theEditedImageExportGetsAUniqueTempFileOwnedByItsMime) {
     EXPECT_TRUE(!QFile::exists(secondPath)) << "the temp file outlived its mime data";
 }
 
-// Save As on an unedited animation writes a byte copy of its file: there are
-// no pixels to encode, and re-encoding one frame would drop the rest. This
-// used to live in ImageAnimated::save; when save() left the Image interface
-// for ImageStatic alone, the model's cast turned the copy into "Could not
-// save file" and no suite noticed, because nothing had pinned it.
 TEST_F(TestEditSave, saveAsOnAnUneditedAnimationCopiesTheFileByteForByte) {
-    // minimal two-frame GIF89a, the same fixture machinery_tests decodes
-    const QByteArray gif =
-        QByteArray::fromBase64("R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACw"
-                               "AAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQ"
-                               "QEAA7");
+    const QByteArray gif = testimage::twoFrameGif();
     const QString src = QDir(m_alpha).filePath("anim.gif");
     {
         QFile f(src);
@@ -256,16 +190,8 @@ TEST_F(TestEditSave, saveAsOnAnUneditedAnimationCopiesTheFileByteForByte) {
         f.write(gif);
     }
     EXPECT_TRUE(core().loadPath(src));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core().isSettled();
-        },
-        10000));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core().directoryModel()->isLoaded(src);
-        },
-        10000));
+    EXPECT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
+    EXPECT_TRY_TRUE_TIMEOUT(core().directoryModel()->isLoaded(src), 10000);
     auto image = core().directoryModel()->cachedImage(src);
     ASSERT_NE(image, nullptr);
     EXPECT_EQ(image->type(), DocumentType::ANIMATED);
@@ -283,30 +209,6 @@ TEST_F(TestEditSave, saveAsOnAnUneditedAnimationCopiesTheFileByteForByte) {
     EXPECT_EQ(orig.readAll(), gif);
 }
 
-TEST_F(TestEditSave, aHeadlessCoreDoesNotOpenTheSaveDialog) {
-    const QString img = QDir(m_alpha).filePath("a.png");
-    writeImage(img);
-    EXPECT_TRUE(core().loadPath(img));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core().isSettled();
-        },
-        10000));
-    const int errors = m_overlays.errorCalls;
-    const int successes = m_overlays.successCalls;
-
-    core().editing().requestSavePath();
-    EXPECT_EQ(m_overlays.errorCalls, errors) << "a headless save-as went on to its dialog";
-    EXPECT_EQ(m_overlays.successCalls, successes) << "a headless save-as went on to its dialog";
-}
-
-// The navigation gate asks one question — does the file on screen carry an
-// uncommitted edit? — and an edit only exists as a draft the model holds.
-// It used to ask by fetching the whole image: when the file on screen was not
-// cached (a fast flight lands on a path whose tier-1 decode is still queued),
-// every navigation key paid a synchronous full decode on the UI thread to
-// read one flag. The answer must come from the drafts, and still refuse
-// when one exists.
 TEST_F(TestEditSave, theNavigationGateAsksTheDraftsNotTheDecoder) {
     const QString img = QDir(m_alpha).filePath("gate.png");
     coretest::writeRectImage(img);
@@ -343,12 +245,7 @@ TEST_F(TestEditSave, theNavigationGateAsksTheDraftsNotTheDecoder) {
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), withDraft);
 }
 
-// The folder view edits nothing, however the command is reached. Its keymap
-// carries no edit binding, and every registered entry checks the actual
-// interaction state. The command used to loop over the whole multi-selection: every
-// selected file paid a synchronous full decode and two whole-file digests on
-// the UI thread, for a transform no thumbnail can show. The Core is windowed
-// because only a real grid holds a selection: the headless fixture has none.
+// Use a real grid for the multi-selection.
 TEST_F(TestEditSave, folderViewSelectionIsNeverEdited) {
     const QString dir = uniqueDir("gridedit");
     const QString a = QDir(dir).filePath("a.png");
@@ -378,10 +275,6 @@ TEST_F(TestEditSave, folderViewSelectionIsNeverEdited) {
     }
 }
 
-// An edit used to decode the file again on the UI thread, whether or not the
-// cache already held its full-resolution pixels, and then ran the transform
-// there too. Evicting the displayed frame from the cache must keep the UI
-// thread free of decodes.
 TEST_F(TestEditSave, anEditDecodesNothingOnTheUiThread) {
     const QString img = QDir(uniqueDir("asyncedit")).filePath("rect.png");
     coretest::writeRectImage(img);

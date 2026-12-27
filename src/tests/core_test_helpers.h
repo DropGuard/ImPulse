@@ -1,21 +1,7 @@
-// Helpers two or more test suites need, and that would drift if each kept its
-// own copy.
-//
-// Deliberately small, and the rule is strict: a helper used by exactly one
-// suite stays in that suite's file. A shared header that collects everything
-// becomes the dumping ground the core_nav split was meant to end.
-//
-// The suites are self-contained moc TUs ("#include x.moc at the tail — the
-// QTest idiom) for classes defined in their own .cpp. Classes living HERE are
-// moc'd because this header is listed in each suite target's sources — an
-// outlet that had to be wired deliberately (it was not, for years, which is
-// why a header Q_OBJECT once failed to link and was misread as an AUTOMOC
-// law). The one-suite rule above is a review convention, not a build
-// enforcement: the build would happily moc a hundred classes collected here.
+// Shared widget fixtures. Keep suite-specific helpers in the suite.
 #pragma once
 
 #include <QtTest/QTest>
-#include <gmock/gmock.h>
 #include <QApplication>
 #include <QByteArray>
 #include <QDir>
@@ -44,14 +30,7 @@
 
 namespace coretest {
 
-// The scripted IUserInteractions: answers queued as DialogResults (consumed in
-// order), call counts and last arguments as the assertions' teeth. An empty
-// queue answers a default-constructed DialogResult (no, no all, no cancel) --
-// a deliberate trap: an unexpected question surfaces as a failed expectation,
-// not as a silently-tolerated dialog.
-//
-// Shared because the suites that drive Core's dialogs live in three files now;
-// a second copy would be a second answer to "what does a scripted yes mean".
+// Replacement answers are consumed in order. An empty queue declines the operation.
 class FakeInteractions : public IUserInteractions {
   public:
     QQueue<DialogResult> replaceAnswers;
@@ -71,16 +50,7 @@ class FakeInteractions : public IUserInteractions {
     }
 };
 
-// Window-path delivery: the only route that traverses QShortcutMap. The
-// widget-level sendEvent/notify routes bypass shortcut dispatch entirely
-// (dispatch_probe_tests pins which is which), so any leg that asserts "the
-// map fired the action" must go through the target's window handle. One call
-// is one press+release pair.
-// Returns false when the target has no window handle (it was never shown), so
-// the caller asserts in ITS own vocabulary: this header is shared by suites on
-// two frameworks, and an assertion macro here would have to pick one — the one
-// it picks either reports to QTest's absent result object (silent green under
-// gtest) or drags gtest into a QTest translation unit.
+// Send through the window handle to exercise QShortcutMap. Widget events bypass it.
 inline bool deliverWindowKey(QWidget *target, Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
     QWindow *win = target->window()->windowHandle();
     if(!win)
@@ -101,9 +71,7 @@ class TestableFolderGridView : public FolderGridView {
     using FolderGridView::dropEvent;
     using FolderGridView::keyPressEvent;
 
-    // Where a row is drawn, in viewport coordinates. The one place the tests
-    // ask the view where a row is, so the tests above it read the same across
-    // view implementations: this body is what changes with one.
+    // Row bounds in viewport coordinates.
     QRect rowRect(int row) const {
         return visualRect(model()->index(row, 0));
     }
@@ -127,11 +95,7 @@ inline QPoint dropPosOverThumbnail(const TestableFolderGridView &grid, int row) 
     return grid.rowRect(row).center();
 }
 
-// A recording ICoreView for headless Core tests: counts the display sink
-// calls and keeps the last arguments. The mode entries are counted, not
-// stored — the mode itself is Core's state, readable there. A tally is right
-// for a test that only needs the side effects; when the CALLS are the
-// subject, the suite that needs it defines a gmock mock of its own.
+// Capture the visible side effects of a headless Core.
 class RecordingView : public ICoreView {
   public:
     int showImageCalls = 0;

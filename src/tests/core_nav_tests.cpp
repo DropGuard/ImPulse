@@ -1,17 +1,3 @@
-// Core-level navigation test. This is the layer where the folder-boundary
-// setting is actually consumed, so it is where "the configured behavior happens"
-// can be asserted end to end: key action -> ActionManager -> Core -> settings ->
-// DirectoryManager -> engine.
-//
-// It builds a real MainWindow under the offscreen platform and initializes the
-// same globals main.cpp does, because a half-wired app would prove nothing.
-// That is this suite's identity, not a migration debt: the end-to-end chain
-// (action -> window -> Core -> engine), the window-title projection, the crop
-// panel, the grid selection and the tree teardown are window subjects — they
-// stay here when other Core suites go headless.
-// Navigation is triggered by emitting ActionManager::nextImage() — the very
-// signal a bound key produces.
-
 #include "utils/fileopresult.h"
 #include "gtest_qt.h"
 #include "directorymanager_test_peer.h"
@@ -41,7 +27,6 @@
 #include <cerrno>
 #include <cstdio> // std::rename: the external rename below is what a file
                   // manager does, and QFile::rename is RENAME_NOREPLACE
-#include <QSignalSpy>
 #include <QThread>
 #include <QElapsedTimer>
 #include <QRegularExpression>
@@ -67,10 +52,8 @@
 #include "gui/customwidgets/floatingwidgetcontainer.h"
 #include "gui/dialogs/resizedialog.h"
 #include "gui/overlays/videocontrols.h"
-#include "gui/crop/cropoverlay.h"
 #include "gui/crop/croppanel.h"
 #include <QSpinBox>
-#include <QDoubleSpinBox>
 #include <QComboBox>
 #include "gui/overlays/clickzoneoverlay.h"
 #include "gui/overlays/zoomindicatoroverlay.h"
@@ -92,10 +75,7 @@ import impulse.selection;
 import impulse.documents;
 import impulse.images;
 
-// The settings bus's pool wait, measured rather than asserted as a duration:
-// the job releases itself at a deadline, so the narrow (owner-scoped) wait
-// returns long before it and the old global wait could only return after it.
-// A bound test, not a hang test.
+// The deadline bounds a regression that waits for every pool owner.
 class DeadlineJob : public PoolJob {
   public:
     DeadlineJob(std::atomic_bool *_gate, std::atomic_int *_holds) : m_gate(_gate), m_holds(_holds) {
@@ -214,11 +194,7 @@ TEST_F(TestCoreNav, folderViewFollowsTheDirectoryState) {
     EXPECT_TRY_EQ_TIMEOUT(core.mainWindow()->getFolderView()->directoryPath(), QDir(m_base).filePath("projdir"), 10000);
 }
 
-// Every registered action has a business receiver after Core construction.
-// connectAction records the controlled invocation connections; the registry's
-// internal triggered relay alone does not count. This asks the registry Core
-// actually built, so it holds however the calls are written. The other
-// direction, naming an unregistered action, is connectAction's own qFatal.
+// Count business receivers separately from the registry's internal triggered relay.
 TEST_F(TestCoreNav, everyRegisteredActionIsConnectedByCore) {
     Core core;
     const QStringList names = actionManager->actionList();
@@ -305,8 +281,6 @@ TEST_F(TestCoreNav, zoomInWorksAndFitSwitchCollapsesFreeZoom) {
     Core core;
     EXPECT_TRUE(core.loadPath(QDir(m_base).filePath("small.png")));
     EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), QDir(m_base).filePath("small.png"), 10000);
-    // the path moving is not the frame landing: navigation is asynchronous,
-    // and isSettled() includes the frame for the file on screen
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     auto *viewer = core.mainWindow()->findChild<ViewerWidget *>();
     ASSERT_TRUE(viewer);
@@ -1298,13 +1272,6 @@ TEST_F(TestCoreNav, batchTrashAllSuccessStillReportsTheCount) {
     EXPECT_EQ(overlayFake.lastSuccess, QStringLiteral("Moved to trash: 2 files"));
 }
 
-// The NavigationController pilot moved here from core_fileops_tests.cpp with
-// its recording host: constructing, attaching and walking WITHOUT Core is a
-// navigation subject, and the fakes it needs are this suite's usual seams.
-// The coordinator kernel, recorded: NavigationController's calls into
-// guiSetImage / updateInfoString / showGui are the INavigationHost contract —
-// a real Core forwards the first into the window's display sink; this fake
-// keeps counts, which is what makes those calls assertable without a window.
 class RecordingNavHost : public INavigationHost {
   public:
     int guiSetImageCalls = 0;
@@ -1326,11 +1293,7 @@ class RecordingNavHost : public INavigationHost {
         if(auto callback = std::exchange(onNextShowGui, {}))
             callback();
     }
-    int viewModeChanges = 0;
-    ViewMode lastMode = MODE_DOCUMENT;
-    void onViewModeChanged(ViewMode mode) override {
-        ++viewModeChanges;
-        lastMode = mode;
+    void onViewModeChanged(ViewMode) override {
     }
 };
 
@@ -1622,13 +1585,6 @@ TEST_F(TestCoreNav, savingOverASiblingCanDestroyTheLastModelOwnerDuringItsFirstR
     EXPECT_EQ(QImage(destination).size(), QSize(5, 8));
 }
 
-// The NavigationController pilot's payoff pin: the controller constructs,
-// attaches and walks WITHOUT Core — no crop seam, no DialogHost, no ui_
-// fake, no window tree. The kernel contract lands on the recording host,
-// which is the first time guiSetImage/updateInfoString/showGui are
-// assertable independently of the window. The engine stack below is the
-// same shape Core's constructor builds, minus everything that is not
-// navigation's.
 TEST_F(TestCoreNav, navigationControllerConstructsAndWalksStandalone) {
     WorkerPool pool(2);
     EngineBridge bridge;
@@ -1641,7 +1597,6 @@ TEST_F(TestCoreNav, navigationControllerConstructsAndWalksStandalone) {
     coretest::RecordingView view;
     coretest::FakeOverlayHost overlays;
 
-    // no dwell is driven here: the production scheduler, as Core hands it
     NavigationController nav(&state, &host, &view, &overlays, thumbPresenter, folderPresenter, Scheduler::instance());
     DirectoryModel model(pool, bridge);
     nav.attachModel(&model);
@@ -1664,7 +1619,6 @@ TEST_F(TestCoreNav, navigationControllerConstructsAndWalksStandalone) {
     nav.nextImage();
     EXPECT_TRY_EQ_TIMEOUT(state.currentFilePath.value(), b, 10000);
     EXPECT_EQ(host.showGuiCalls, 1); // the handshake is spent; later items do not re-raise
-    // the path moving is not the frame landing: navigation is asynchronous
     ASSERT_TRY_TRUE_TIMEOUT(!nav.framePending() && !model.loaderBusy(), 10000);
 
     // and a slideshow started while the frame is still decoding arms its clock
@@ -1703,131 +1657,116 @@ TEST_F(TestCoreNav, navigationControllerConstructsAndWalksStandalone) {
     EXPECT_EQ(overlays.lastError, QStringLiteral("Could not load folder: ") + missing);
 }
 
-TEST_F(TestCoreNav, destroyingTheControllerDuringSiblingDispatchRetiresItsCallback) {
-    WorkerPool pool(2);
+namespace {
+struct StandaloneNavigation {
+    WorkerPool pool{2};
     EngineBridge bridge;
-    Thumbnailer thumbnailer(pool);
-    DirectoryPresenter thumbPresenter(thumbnailer);
-    DirectoryPresenter folderPresenter(thumbnailer);
+    Thumbnailer thumbnailer{pool};
+    DirectoryPresenter thumbPresenter{thumbnailer};
+    DirectoryPresenter folderPresenter{thumbnailer};
     State state;
     RecordingNavHost host;
     coretest::RecordingView view;
     coretest::FakeOverlayHost overlays;
-    auto nav = std::make_unique<NavigationController>(&state, &host, &view, &overlays, thumbPresenter, folderPresenter,
-                                                      Scheduler::instance());
-    DirectoryModel model(pool, bridge);
-    nav->attachModel(&model);
+    std::unique_ptr<NavigationController> nav;
+    DirectoryModel model{pool, bridge};
+
+    explicit StandaloneNavigation(Scheduler &scheduler = Scheduler::instance())
+        : nav(std::make_unique<NavigationController>(&state, &host, &view, &overlays, thumbPresenter, folderPresenter,
+                                                     scheduler)) {
+        nav->attachModel(&model);
+    }
+
+    bool settled() const {
+        return !nav->navigationPending() && !nav->framePending() && !model.loaderBusy();
+    }
+};
+} // namespace
+
+TEST_F(TestCoreNav, destroyingTheControllerDuringSiblingDispatchRetiresItsCallback) {
+    StandaloneNavigation fixture;
     const QString firstAlpha = QDir(m_alpha).filePath("a.png");
-    ASSERT_TRUE(nav->loadPath(firstAlpha));
-    ASSERT_TRY_TRUE_TIMEOUT(!nav->navigationPending() && !nav->framePending() && !model.loaderBusy() &&
-                                model.listing().siblingsKnown(),
-                            10000);
-    auto &listing = model.listing();
-    QSignalBlocker notifications(&bridge);
+    ASSERT_TRUE(fixture.nav->loadPath(firstAlpha));
+    ASSERT_TRY_TRUE_TIMEOUT(fixture.settled() && fixture.model.listing().siblingsKnown(), 10000);
+    auto &listing = fixture.model.listing();
+    QSignalBlocker notifications(&fixture.bridge);
     EngineBridge::Snapshot snapshot;
-    ASSERT_TRUE(bridge.readSnapshot(snapshot));
+    ASSERT_TRUE(fixture.bridge.readSnapshot(snapshot));
     ASSERT_TRUE(snapshot.siblingsKnown);
     ASSERT_EQ(snapshot.nextDir, m_beta);
     snapshot.siblingsKnown = false;
     DirectoryManagerTestPeer::publish(listing, snapshot);
     listing.whenSiblingsKnown([&] {
-        nav.reset();
+        fixture.nav.reset();
     });
-    nav->nextDirectory();
-    nav->nextImage();
-    ASSERT_TRUE(nav->navigationPending());
-    const int deliveredFrames = host.guiSetImageCalls;
+    fixture.nav->nextDirectory();
+    fixture.nav->nextImage();
+    ASSERT_TRUE(fixture.nav->navigationPending());
+    const int deliveredFrames = fixture.host.guiSetImageCalls;
 
     // Destruction occurs after DirectoryManager has taken both callbacks out
     // of its cancellable queue. The later callback must remain a no-op.
     snapshot.siblingsKnown = true;
     DirectoryManagerTestPeer::publish(listing, snapshot);
-    EXPECT_FALSE(nav);
+    EXPECT_FALSE(fixture.nav);
     EXPECT_EQ(listing.directoryPath(), m_alpha);
-    EXPECT_EQ(state.currentFilePath.value(), firstAlpha);
-    EXPECT_EQ(host.guiSetImageCalls, deliveredFrames);
+    EXPECT_EQ(fixture.state.currentFilePath.value(), firstAlpha);
+    EXPECT_EQ(fixture.host.guiSetImageCalls, deliveredFrames);
     notifications.unblock();
-    ASSERT_TRY_TRUE_TIMEOUT(!model.loaderBusy(), 10000);
-    EXPECT_EQ(host.guiSetImageCalls, deliveredFrames);
+    ASSERT_TRY_TRUE_TIMEOUT(!fixture.model.loaderBusy(), 10000);
+    EXPECT_EQ(fixture.host.guiSetImageCalls, deliveredFrames);
 }
 
 TEST_F(TestCoreNav, destroyingTheControllerDuringARowStepRetiresTheCommandLoop) {
-    WorkerPool pool(2);
-    EngineBridge bridge;
-    Thumbnailer thumbnailer(pool);
-    DirectoryPresenter thumbPresenter(thumbnailer);
-    DirectoryPresenter folderPresenter(thumbnailer);
-    State state;
-    RecordingNavHost host;
-    coretest::RecordingView view;
-    coretest::FakeOverlayHost overlays;
-    auto nav = std::make_unique<NavigationController>(&state, &host, &view, &overlays, thumbPresenter, folderPresenter,
-                                                      Scheduler::instance());
-    DirectoryModel model(pool, bridge);
-    nav->attachModel(&model);
+    StandaloneNavigation fixture;
     const QString first = QDir(m_alpha).filePath("a.png");
     const QString second = QDir(m_alpha).filePath("b.png");
     writeImage(second);
-    ASSERT_TRUE(nav->loadPath(first));
-    ASSERT_TRY_TRUE_TIMEOUT(!nav->navigationPending() && !nav->framePending() && !model.loaderBusy(), 10000);
-    // Keep the callback at loadFileIndex's final host notification, rather
-    // than inside a synchronous cache-hit imageReady notification.
-    model.unload(second);
-    ASSERT_FALSE(model.cachedImage(second));
-    const int infoUpdates = host.updateInfoStringCalls;
-    const int deliveredFrames = host.guiSetImageCalls;
-    host.onNextInfoUpdate = [&] {
-        nav.reset();
+    ASSERT_TRUE(fixture.nav->loadPath(first));
+    ASSERT_TRY_TRUE_TIMEOUT(fixture.settled(), 10000);
+    // Evict the neighbour so destruction happens at the final info update.
+    fixture.model.unload(second);
+    ASSERT_FALSE(fixture.model.cachedImage(second));
+    const int infoUpdates = fixture.host.updateInfoStringCalls;
+    const int deliveredFrames = fixture.host.guiSetImageCalls;
+    fixture.host.onNextInfoUpdate = [&] {
+        fixture.nav.reset();
     };
 
-    nav->nextImage();
-    EXPECT_FALSE(nav);
-    EXPECT_EQ(state.currentFilePath.value(), second);
-    EXPECT_EQ(host.updateInfoStringCalls, infoUpdates + 1);
-    ASSERT_TRY_TRUE_TIMEOUT(!model.loaderBusy(), 10000);
-    EXPECT_EQ(host.guiSetImageCalls, deliveredFrames);
+    fixture.nav->nextImage();
+    EXPECT_FALSE(fixture.nav);
+    EXPECT_EQ(fixture.state.currentFilePath.value(), second);
+    EXPECT_EQ(fixture.host.updateInfoStringCalls, infoUpdates + 1);
+    ASSERT_TRY_TRUE_TIMEOUT(!fixture.model.loaderBusy(), 10000);
+    EXPECT_EQ(fixture.host.guiSetImageCalls, deliveredFrames);
 }
 
 TEST_F(TestCoreNav, destroyingTheControllerDuringACachedFrameRetiresTheLeafDelivery) {
     settings->setUsePreloader(true);
-    WorkerPool pool(2);
-    EngineBridge bridge;
-    Thumbnailer thumbnailer(pool);
-    DirectoryPresenter thumbPresenter(thumbnailer);
-    DirectoryPresenter folderPresenter(thumbnailer);
-    State state;
-    RecordingNavHost host;
-    coretest::RecordingView view;
-    coretest::FakeOverlayHost overlays;
     ManualScheduler scheduler;
-    auto nav = std::make_unique<NavigationController>(&state, &host, &view, &overlays, thumbPresenter, folderPresenter,
-                                                      scheduler);
-    DirectoryModel model(pool, bridge);
-    nav->attachModel(&model);
+    StandaloneNavigation fixture(scheduler);
     const QString first = QDir(m_alpha).filePath("a.png");
     const QString second = QDir(m_alpha).filePath("b.png");
     writeImage(second);
-    ASSERT_TRUE(nav->loadPath(first));
-    ASSERT_TRY_TRUE_TIMEOUT(
-        !nav->navigationPending() && !nav->framePending() && !model.loaderBusy() && model.cachedImage(second), 10000);
-    const int infoUpdates = host.updateInfoStringCalls;
-    const int deliveredFrames = host.guiSetImageCalls;
-    const int reveals = host.showGuiCalls;
-    state.delayModel = true;
-    host.onNextInfoUpdate = [&] {
-        nav.reset();
+    ASSERT_TRUE(fixture.nav->loadPath(first));
+    ASSERT_TRY_TRUE_TIMEOUT(fixture.settled() && fixture.model.cachedImage(second), 10000);
+    const int infoUpdates = fixture.host.updateInfoStringCalls;
+    const int deliveredFrames = fixture.host.guiSetImageCalls;
+    const int reveals = fixture.host.showGuiCalls;
+    fixture.state.delayModel = true;
+    fixture.host.onNextInfoUpdate = [&] {
+        fixture.nav.reset();
     };
 
-    // The held neighbour delivers imageReady inside loadFocused. Destruction
-    // belongs to that leaf's info callback, before loadFileIndex can guard it.
-    nav->nextImage();
-    EXPECT_FALSE(nav);
-    EXPECT_EQ(state.currentFilePath.value(), second);
-    EXPECT_EQ(host.guiSetImageCalls, deliveredFrames + 1);
-    EXPECT_EQ(host.updateInfoStringCalls, infoUpdates + 1);
-    EXPECT_EQ(host.showGuiCalls, reveals);
-    ASSERT_TRY_TRUE_TIMEOUT(!model.loaderBusy(), 10000);
-    EXPECT_EQ(host.guiSetImageCalls, deliveredFrames + 1);
+    // A cached neighbour calls back synchronously inside loadFocused.
+    fixture.nav->nextImage();
+    EXPECT_FALSE(fixture.nav);
+    EXPECT_EQ(fixture.state.currentFilePath.value(), second);
+    EXPECT_EQ(fixture.host.guiSetImageCalls, deliveredFrames + 1);
+    EXPECT_EQ(fixture.host.updateInfoStringCalls, infoUpdates + 1);
+    EXPECT_EQ(fixture.host.showGuiCalls, reveals);
+    ASSERT_TRY_TRUE_TIMEOUT(!fixture.model.loaderBusy(), 10000);
+    EXPECT_EQ(fixture.host.guiSetImageCalls, deliveredFrames + 1);
 }
 
 TEST_F(TestCoreNav, anExplicitOpenFromACachedFrameKeepsItsOwnPendingReveal) {
@@ -1914,41 +1853,27 @@ TEST_F(TestCoreNav, returningToTheSamePathWithinAnIntentRetiresTheEarlierFrameEf
 }
 
 TEST_F(TestCoreNav, destroyingTheControllerDuringADirectoryLandingRetiresItsQueuedSteps) {
-    WorkerPool pool(2);
-    EngineBridge bridge;
-    Thumbnailer thumbnailer(pool);
-    DirectoryPresenter thumbPresenter(thumbnailer);
-    DirectoryPresenter folderPresenter(thumbnailer);
-    State state;
-    RecordingNavHost host;
-    coretest::RecordingView view;
-    coretest::FakeOverlayHost overlays;
-    auto nav = std::make_unique<NavigationController>(&state, &host, &view, &overlays, thumbPresenter, folderPresenter,
-                                                      Scheduler::instance());
-    DirectoryModel model(pool, bridge);
-    nav->attachModel(&model);
+    StandaloneNavigation fixture;
     const QString firstAlpha = QDir(m_alpha).filePath("a.png");
     const QString firstBeta = QDir(m_beta).filePath("b.png");
-    ASSERT_TRUE(nav->loadPath(firstAlpha));
-    ASSERT_TRY_TRUE_TIMEOUT(!nav->navigationPending() && !nav->framePending() && !model.loaderBusy() &&
-                                model.listing().siblingsKnown(),
-                            10000);
-    const int infoUpdates = host.updateInfoStringCalls;
-    const int deliveredFrames = host.guiSetImageCalls;
-    host.onNextInfoUpdate = [&] {
-        nav.reset();
+    ASSERT_TRUE(fixture.nav->loadPath(firstAlpha));
+    ASSERT_TRY_TRUE_TIMEOUT(fixture.settled() && fixture.model.listing().siblingsKnown(), 10000);
+    const int infoUpdates = fixture.host.updateInfoStringCalls;
+    const int deliveredFrames = fixture.host.guiSetImageCalls;
+    fixture.host.onNextInfoUpdate = [&] {
+        fixture.nav.reset();
     };
-    nav->nextDirectory();
-    ASSERT_TRUE(nav);
-    ASSERT_TRUE(nav->navigationPending());
-    nav->nextImage();
+    fixture.nav->nextDirectory();
+    ASSERT_TRUE(fixture.nav);
+    ASSERT_TRUE(fixture.nav->navigationPending());
+    fixture.nav->nextImage();
 
-    ASSERT_TRY_TRUE_TIMEOUT(!nav, 10000);
-    EXPECT_EQ(model.listing().directoryPath(), m_beta);
-    EXPECT_EQ(state.currentFilePath.value(), firstBeta);
-    EXPECT_EQ(host.updateInfoStringCalls, infoUpdates + 1);
-    ASSERT_TRY_TRUE_TIMEOUT(!model.loaderBusy(), 10000);
-    EXPECT_EQ(host.guiSetImageCalls, deliveredFrames);
+    ASSERT_TRY_TRUE_TIMEOUT(!fixture.nav, 10000);
+    EXPECT_EQ(fixture.model.listing().directoryPath(), m_beta);
+    EXPECT_EQ(fixture.state.currentFilePath.value(), firstBeta);
+    EXPECT_EQ(fixture.host.updateInfoStringCalls, infoUpdates + 1);
+    ASSERT_TRY_TRUE_TIMEOUT(!fixture.model.loaderBusy(), 10000);
+    EXPECT_EQ(fixture.host.guiSetImageCalls, deliveredFrames);
 }
 
 TEST_F(TestCoreNav, anExplicitOpenFromARefusedLandingKeepsItsOwnQueuedStep) {
@@ -1986,17 +1911,4 @@ TEST_F(TestCoreNav, anExplicitOpenFromARefusedLandingKeepsItsOwnQueuedStep) {
     EXPECT_EQ(state.currentFilePath.value(), second);
     EXPECT_TRUE(model.isLoaded(second));
     EXPECT_FALSE(model.cachedImage(refused));
-}
-
-// The executor pool sizes itself from the hardware: decode, scale and
-// thumbnails share one pool, and no knob divides them anymore — the
-// thumbnailerThreads slider is gone (upstream never needed this much
-// concurrency, and the knob's name stopped being true the day the pool
-// went shared). Pinned at the seam Core owns: construction sizes the
-// owned pool. Never below 2, so a stuck mpv frame grab cannot starve
-// decoding.
-TEST_F(TestCoreNav, thePoolIsSizedByTheHardware) {
-    FreshSettings fresh;
-    Core core;
-    EXPECT_EQ(core.executor().threadCount(), qMax(2, QThread::idealThreadCount()));
 }

@@ -131,12 +131,6 @@ class PoolJob {
 class WorkerPool {
   public:
     explicit WorkerPool(int threadCount);
-    // Configured ordinary-worker capacity, not the number of threads Qt has
-    // lazily created. Fixed for this pool's lifetime; jobs may retain thread
-    // identities. The independent serial lane is not included.
-    int threadCount() const {
-        return m_threadCount;
-    }
     // Callers stop submitting before destruction, including from running jobs.
     ~WorkerPool();
     WorkerPool(const WorkerPool &) = delete;
@@ -253,7 +247,6 @@ class WorkerPool {
     bool ownerIdle(PoolOwner owner) const POOL_REQUIRES(m_mutex); // mutex held
     bool allIdle() const POOL_REQUIRES(m_mutex);                  // mutex held
 
-    int m_threadCount = 1; // as constructed; see threadCount()
     QThreadPool m_workers;
     QThreadPool m_serialWorker;
     mutable PoolMutex m_mutex;

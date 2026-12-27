@@ -10,8 +10,7 @@
 #include <qt_windows.h> // MoveFileExW: mingw's rename() has no atomic replace
 #endif
 
-// the bridge event pump, DirectoryManager's async open, the deferred-listing
-// primitive and the single-writer rule
+// DirectoryManager's async open, deferred listing actions and single-writer rule.
 class TestListing : public ::testing::Test, protected EngineStackFixture {
   protected:
     TestListing() : EngineStackFixture("listing") {
@@ -29,26 +28,6 @@ class TestListing : public ::testing::Test, protected EngineStackFixture {
         return entry.id == movingId && entry.size == size;
     }
 };
-
-TEST_F(TestListing, engineBridgePumpDeliversListed) {
-    resetFixture();
-    auto &bridge = m_bridge;
-    QSignalSpy listed(&bridge, &EngineBridge::dirListed);
-    EXPECT_TRUE(listed.isValid());
-
-    EXPECT_TRUE(bridge.openDir(m_fixtureDir, 0 /*QIMGV_SORT_NAME*/, false));
-    ASSERT_TRY_EQ_TIMEOUT(listed.count(), 1, 10000);
-    // the event, not a count, is what says this listing is ours
-    EXPECT_EQ(bridge.listedDirectory(), m_fixtureDir);
-
-    EXPECT_EQ(bridge.fileCount(), 3); // txt filtered
-    EXPECT_EQ(bridge.dirCount(), 1);
-    EngineBridge::EngineEntry e;
-    EXPECT_TRUE(bridge.entryAt(0, false, e));
-    EXPECT_EQ(e.name, QStringLiteral("img1.jpg")); // natural order: 1 < 2 < 10
-    EXPECT_TRUE(bridge.entryAt(2, false, e));
-    EXPECT_EQ(e.name, QStringLiteral("img10.jpg"));
-}
 
 TEST_F(TestListing, navigationMeasuresOnSortWithoutReportingContentChanges) {
     resetFixture();
@@ -87,12 +66,17 @@ TEST_F(TestListing, directoryManagerOpenIsAsynchronous) {
     QSignalSpy loaded(&dm, &DirectoryManager::loaded);
     QSignalSpy failed(&dm, &DirectoryManager::loadingFailed);
 
-    EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
-    // THE async assertion: listing must NOT be there yet (old code was sync)
+    ASSERT_TRUE(dm.setDirectory(m_fixtureDir));
+    int callbacks = 0;
+    dm.whenListed(m_fixtureDir, [&callbacks] {
+        ++callbacks;
+    });
     EXPECT_EQ(dm.fileCount(), 0UL);
     EXPECT_EQ(loaded.count(), 0);
+    EXPECT_EQ(callbacks, 0);
 
     ASSERT_TRY_EQ_TIMEOUT(loaded.count(), 1, 10000);
+    EXPECT_EQ(callbacks, 1);
     EXPECT_EQ(dm.fileCount(), 3UL);
     EXPECT_EQ(dm.dirCount(), 1UL);
     EXPECT_EQ(dm.filePathAt(0), m_fixtureDir + "/img1.jpg");
@@ -368,22 +352,6 @@ TEST_F(TestListing, overwriteRenameReplacesTheListedRow) {
     assertMirrorMatchesEngineExport(m_bridge, dm);
 }
 
-// "Decide when the listing lands" used to be a hand-rolled flag in Core
-// with three clear/consume sites; whenListed() centralizes the lifecycle,
-// and these tests pin it.
-
-TEST_F(TestListing, whenListedFiresWhenTheListingLands) {
-    resetFixture();
-    DirectoryManager dm{m_bridge};
-    EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
-    bool fired = false;
-    dm.whenListed(m_fixtureDir, [&fired] {
-        fired = true;
-    });
-    EXPECT_TRUE(!fired); // armed, the listing is still in flight
-    ASSERT_TRY_TRUE_TIMEOUT(fired, 10000);
-}
-
 TEST_F(TestListing, whenListedIsSupersededByANewerOpen) {
     resetFixture();
     EXPECT_TRUE(QDir(m_fixtureDir).mkdir("second"));
@@ -447,10 +415,7 @@ TEST_F(TestListing, whenListedSurvivesAReopenOfTheSameDirectory) {
         fired = true;
     });
     EXPECT_TRUE(dm.setDirectory(m_fixtureDir));
-    // isSettled cannot stand in here: a same-directory reopen reads as settled
-    // the instant the call returns (the old listing already satisfies every
-    // POSITION and OWED WORK term), while the new listing is still in flight.
-    // The action firing is the thing being pinned — wait on it directly.
+    // A settled listing alone cannot prove the armed action survived the reopen.
     ASSERT_TRY_TRUE_TIMEOUT(fired, 10000);
 }
 

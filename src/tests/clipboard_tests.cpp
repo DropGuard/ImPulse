@@ -1,4 +1,5 @@
 #include <algorithm>
+#include "animation_fixture.h"
 #include "gtest_qt.h"
 #include <utility>
 #include <QSignalSpy>
@@ -14,9 +15,8 @@
 #include "pool_hold.h"
 #include "sourcecontainers/imagestatic.h"
 
-#include "core_test_helpers.h"
+#include "headless_core_fixture.h"
 #include "testhelpers.h"
-#include "core.h"
 #include "navigationcontroller.h"
 #include "settings.h"
 #include "components/actionmanager/actionmanager.h"
@@ -72,24 +72,11 @@ class ClipboardDirectoryView final : public QObject, public IDirectoryView {
     QList<int> m_selection;
 };
 
-class TestClipboard : public ::testing::Test {
+class TestClipboard : public ::testing::Test, protected HeadlessCore {
   protected:
     IsolatedHome m_home;
     coretest::AppSingletons m_singletons;
     QString m_base, m_alpha, m_beta;
-    coretest::FakeInteractions m_ui;
-    coretest::FakeOverlayHost m_overlays;
-    coretest::RecordingView m_view;
-
-    Core::Deps headlessDeps(WorkerPool &pool) {
-        Core::Deps deps;
-        deps.headless = true;
-        deps.pool = &pool;
-        deps.ui = &m_ui;
-        deps.overlays = &m_overlays;
-        deps.view = &m_view;
-        return deps;
-    }
 
     void writeImage(const QString &path) {
         EXPECT_TRUE(makeImageFile(path, QSize(8, 8)));
@@ -110,10 +97,6 @@ class TestClipboard : public ::testing::Test {
         EXPECT_TRUE(QDir().mkpath(m_beta));
     }
 
-    // the QTRY_* vocabulary's gtest form: pump events until the condition
-    // holds or the deadline expires. QTRY_VERIFY_WITH_TIMEOUT wraps QVERIFY,
-    // whose failure path is a bare return that reports nothing outside a
-    // QTest::qExec run — measured in this migration.
     static bool waitLoaded(Core &core) {
         const bool loaded = QTest::qWaitFor(
             [&core] {
@@ -182,12 +165,7 @@ TEST_F(TestClipboard, dropIntoTheAppOpensTheDroppedFileAndIgnoresItself) {
     EXPECT_EQ(core.currentFilePath(), before);
 
     core.transfer().onDropIn(&mime, nullptr);
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.currentFilePath() == target;
-        },
-        10000));
-    EXPECT_EQ(core.currentFilePath(), target);
+    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), target, 10000);
 }
 
 // A local URL opens its file. If the clipboard also advertises pixels, a
@@ -230,11 +208,7 @@ TEST_F(TestClipboard, clipboardUrlOpensThatFileAndOtherFormsAreRefused) {
     // 1. the same local file URL opens when the panel is dismissed
     core.transfer().openFromClipboard();
     cancel.stop();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.currentFilePath() == target;
-        },
-        10000));
+    EXPECT_TRY_TRUE_TIMEOUT(core.currentFilePath() == target, 10000);
     // the path moving is not the frame landing: navigation is asynchronous,
     // and isSettled() includes the frame for the file on screen
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
@@ -334,7 +308,7 @@ TEST_F(TestClipboard, clipboardFileCopyAdvertisesTheFileInEveryFormat) {
 
 TEST_F(TestClipboard, copyingFullPixelsRunsOffThreadAndKeepsTheOriginalTarget) {
     WorkerPool pool(1);
-    Core core(headlessDeps(pool));
+    Core core(headlessDeps(&pool));
     const QString dir = uniqueDir("full-copy");
     const QString a = QDir(dir).filePath("a.png");
     const QString b = QDir(dir).filePath("b.png");
@@ -387,7 +361,7 @@ TEST_F(TestClipboard, copyingFullPixelsRunsOffThreadAndKeepsTheOriginalTarget) {
 
 TEST_F(TestClipboard, anEditedFileCopyEncodesOnTheWorkerAndStaysPendingUntilPublished) {
     WorkerPool pool(1);
-    Core core(headlessDeps(pool));
+    Core core(headlessDeps(&pool));
     const QString file = QDir(m_alpha).filePath("a.png");
     ASSERT_TRUE(core.loadPath(file));
     ASSERT_TRUE(waitLoaded(core));
@@ -426,7 +400,7 @@ TEST_F(TestClipboard, anEditedFileCopyEncodesOnTheWorkerAndStaysPendingUntilPubl
 
 TEST_F(TestClipboard, aSupersededPngExportDiscardsItsArtifactWithoutPublishing) {
     WorkerPool pool(1);
-    Core core(headlessDeps(pool));
+    Core core(headlessDeps(&pool));
     const QString file = QDir(m_alpha).filePath("a.png");
     ASSERT_TRUE(core.loadPath(file));
     ASSERT_TRUE(waitLoaded(core));
@@ -456,7 +430,7 @@ TEST_F(TestClipboard, aSupersededPngExportDiscardsItsArtifactWithoutPublishing) 
 
 TEST_F(TestClipboard, aFailedEditedExportKeepsTheClipboardAndOffersNoDragFallback) {
     WorkerPool pool(1);
-    Core core(headlessDeps(pool));
+    Core core(headlessDeps(&pool));
     const QString file = QDir(m_alpha).filePath("a.png");
     ASSERT_TRUE(core.loadPath(file));
     ASSERT_TRUE(waitLoaded(core));
@@ -487,7 +461,7 @@ TEST_F(TestClipboard, aFailedEditedExportKeepsTheClipboardAndOffersNoDragFallbac
 
 TEST_F(TestClipboard, aNewerImageCopySupersedesAnOlderPixelRequest) {
     WorkerPool pool(1);
-    Core core(headlessDeps(pool));
+    Core core(headlessDeps(&pool));
     const QString dir = uniqueDir("copy-newest");
     const QString a = QDir(dir).filePath("a.png");
     const QString b = QDir(dir).filePath("b.png");
@@ -514,7 +488,7 @@ TEST_F(TestClipboard, aNewerImageCopySupersedesAnOlderPixelRequest) {
 
 TEST_F(TestClipboard, aCopySupersededDuringClipboardInstallationDoesNotAnnounceOldSuccess) {
     WorkerPool pool(1);
-    Core core(headlessDeps(pool));
+    Core core(headlessDeps(&pool));
     const QString file = QDir(m_alpha).filePath("a.png");
     ASSERT_TRUE(core.loadPath(file));
     ASSERT_TRUE(waitLoaded(core));
@@ -538,7 +512,7 @@ TEST_F(TestClipboard, aCopySupersededDuringClipboardInstallationDoesNotAnnounceO
 TEST_F(TestClipboard, destroyingCoreDuringClipboardInstallationDoesNotUseTheOldReceiver) {
     WorkerPool pool(1);
     EngineBridge bridge;
-    auto deps = headlessDeps(pool);
+    auto deps = headlessDeps(&pool);
     deps.bridge = &bridge;
     auto core = std::make_unique<Core>(deps);
     const QString file = QDir(m_alpha).filePath("a.png");
@@ -562,7 +536,7 @@ TEST_F(TestClipboard, destroyingCoreDuringClipboardInstallationDoesNotUseTheOldR
 
 TEST_F(TestClipboard, destroyingCoreDuringPathCopyDoesNotAnnounceSuccess) {
     WorkerPool pool(1);
-    auto core = std::make_unique<Core>(headlessDeps(pool));
+    auto core = std::make_unique<Core>(headlessDeps(&pool));
     const QString file = QDir(m_alpha).filePath("a.png");
     ASSERT_TRUE(core->loadPath(file));
     ASSERT_TRUE(waitLoaded(*core));
@@ -582,7 +556,7 @@ TEST_F(TestClipboard, destroyingCoreDuringPathCopyDoesNotAnnounceSuccess) {
 
 TEST_F(TestClipboard, copyingAPathRetiresAPendingImageCopy) {
     WorkerPool pool(1);
-    Core core(headlessDeps(pool));
+    Core core(headlessDeps(&pool));
     const QString file = QDir(m_alpha).filePath("a.png");
     ASSERT_TRUE(core.loadPath(file));
     ASSERT_TRUE(waitLoaded(core));
@@ -600,7 +574,7 @@ TEST_F(TestClipboard, copyingAPathRetiresAPendingImageCopy) {
 
 TEST_F(TestClipboard, aCopyQueuedBehindAnEditUsesTheDraftWithoutWaitingOnTheUi) {
     WorkerPool pool(1);
-    Core core(headlessDeps(pool));
+    Core core(headlessDeps(&pool));
     const QString file = QDir(m_alpha).filePath("a.png");
     QImage split(8, 4, QImage::Format_RGB32);
     split.fill(Qt::red);
@@ -636,7 +610,7 @@ TEST_F(TestClipboard, aCopyQueuedBehindAnEditUsesTheDraftWithoutWaitingOnTheUi) 
 
 TEST_F(TestClipboard, multipleEditsSavedBeforeCopyKeepOrderedPixelsAndOriginalUrl) {
     WorkerPool pool(1);
-    Core core(headlessDeps(pool));
+    Core core(headlessDeps(&pool));
     const QString file = QDir(uniqueDir("copy-after-edits")).filePath("ordered.png");
     coretest::writeRectImage(file);
     ASSERT_TRUE(core.loadPath(file));
@@ -690,7 +664,7 @@ TEST_F(TestClipboard, multipleEditsSavedBeforeCopyKeepOrderedPixelsAndOriginalUr
 TEST_F(TestClipboard, copyAfterSaveUsesLaterDraftAndCapturedFileAfterFolderSelectionChanges) {
     WorkerPool pool(1);
     ClipboardDirectoryView folderView;
-    Core core(headlessDeps(pool));
+    Core core(headlessDeps(&pool));
     core.folderPresenter().setView(&folderView);
     const QString dir = uniqueDir("copy-after-save-edit");
     const QString a = QDir(dir).filePath("a.png");
@@ -771,14 +745,11 @@ TEST_F(TestClipboard, copyingAnimationsAndVideosDoesNotReadPixelsOnTheUi) {
     FreshSettings fresh;
     settings->setVideoPlayback(true);
     WorkerPool pool(1);
-    Core core(headlessDeps(pool));
+    Core core(headlessDeps(&pool));
     const QString dir = uniqueDir("copy-types");
     const QString animation = QDir(dir).filePath("anim.gif");
     const QString video = QDir(dir).filePath("clip.mp4");
-    writeTestFile(animation,
-                  QByteArray::fromBase64("R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACw"
-                                         "AAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQ"
-                                         "QEAA7"));
+    writeTestFile(animation, testimage::twoFrameGif());
     writeTestFile(video, "video classified by its suffix; no frame needed for a file URL");
     for(const auto &file : {animation, video}) {
         SCOPED_TRACE(file.toStdString());
@@ -811,7 +782,7 @@ TEST_F(TestClipboard, copyingAnimationsAndVideosDoesNotReadPixelsOnTheUi) {
 
 TEST_F(TestClipboard, failedCopiesKeepTheClipboardAndReportFailure) {
     WorkerPool pool(1);
-    Core core(headlessDeps(pool));
+    Core core(headlessDeps(&pool));
     const QString file = QDir(m_alpha).filePath("a.png");
     ASSERT_TRUE(core.loadPath(file));
     ASSERT_TRUE(waitLoaded(core));
@@ -832,7 +803,7 @@ TEST_F(TestClipboard, changingDirectoryOrClosingRetiresPendingClipboardResults) 
     for(const bool close : {false, true}) {
         SCOPED_TRACE(close ? "close" : "directory change");
         WorkerPool pool(1);
-        Core core(headlessDeps(pool));
+        Core core(headlessDeps(&pool));
         ASSERT_TRUE(core.loadPath(file));
         ASSERT_TRUE(waitLoaded(core));
         testpool::PoolHold hold(pool);
@@ -864,7 +835,7 @@ TEST_F(TestClipboard, changingDirectoryOrClosingRetiresPendingClipboardResults) 
 TEST_F(TestClipboard, destroyingTheCopyReceiverDiscardsAnAlreadyPostedPixelResult) {
     WorkerPool pool(1);
     EngineBridge bridge;
-    auto deps = headlessDeps(pool);
+    auto deps = headlessDeps(&pool);
     deps.bridge = &bridge;
     auto core = std::make_unique<Core>(deps);
     const QString file = QDir(m_alpha).filePath("a.png");
@@ -908,7 +879,7 @@ TEST_F(TestClipboard, draggingAnUndecodedEntryStillOffersTheFile) {
 // the platform's eventual QDrag deletion releases exactly its temporary PNG.
 TEST_F(TestClipboard, destroyingTheDragSourceKeepsItsMimeUntilQtDeletesTheDrag) {
     WorkerPool pool(1);
-    auto core = std::make_unique<Core>(headlessDeps(pool));
+    auto core = std::make_unique<Core>(headlessDeps(&pool));
     const QString file = QDir(m_alpha).filePath("a.png");
     ASSERT_TRUE(core->loadPath(file));
     ASSERT_TRUE(waitLoaded(*core));
@@ -950,7 +921,7 @@ TEST_F(TestClipboard, destroyingTheDragSourceCancelsItsNestedEventLoop) {
         GTEST_SKIP() << "requires -platform minimal and this test's exact --gtest_filter";
 
     WorkerPool pool(1);
-    auto core = std::make_unique<Core>(headlessDeps(pool));
+    auto core = std::make_unique<Core>(headlessDeps(&pool));
     const QString file = QDir(m_alpha).filePath("a.png");
     ASSERT_TRUE(core->loadPath(file));
     ASSERT_TRUE(waitLoaded(*core));
@@ -1019,11 +990,7 @@ TEST_F(TestClipboard, pastingFileUrlsPlacesThemInTheBrowsingDirectory) {
     core.transfer().pasteFilesToCurrentDirectory();
 
     const QString pasted = dest + QStringLiteral("/copied.png");
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return QFileInfo::exists(pasted);
-        },
-        10000));
+    EXPECT_TRY_TRUE_TIMEOUT(QFileInfo::exists(pasted), 10000);
     EXPECT_TRUE(QFileInfo::exists(srcFile)) << "paste removed the source — that is a move";
     auto *remote = new QMimeData();
     remote->setUrls({QUrl(QStringLiteral("https://example.com/nope.png"))});

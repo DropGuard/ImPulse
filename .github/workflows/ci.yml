@@ -69,7 +69,7 @@ jobs:
           sudo apt-get install -y \
             build-essential ninja-build cmake file python3-venv \
             qt6-base-dev qt6-tools-dev libqt6svg6-dev libgl1-mesa-dev libxkbcommon-dev \
-            libexiv2-dev libmpv-dev libgtest-dev libgmock-dev \
+            libexiv2-dev libmpv-dev libgtest-dev \
             clang-format-21 clang-tidy-21 clazy cppcheck ccache
           sudo apt-get install -y --no-install-recommends clang-21 libclang-rt-21-dev llvm-21
           # the tree calls them by their unversioned names
@@ -136,10 +136,11 @@ jobs:
           sudo apt-get install -y \
             build-essential ninja-build cmake file python3-venv \
             qt6-base-dev qt6-tools-dev libqt6svg6-dev libgl1-mesa-dev libxkbcommon-dev \
-            libexiv2-dev libmpv-dev libgtest-dev libgmock-dev \
-            clang-format-21
+            libexiv2-dev libmpv-dev libgtest-dev \
+            clang-format-21 clang-tidy-21
           sudo apt-get install -y --no-install-recommends clang-21 libclang-rt-21-dev llvm-21
           sudo ln -sf /usr/bin/clang-format-21 /usr/local/bin/clang-format
+          sudo ln -sf /usr/bin/clang-tidy-21 /usr/local/bin/clang-tidy
       - name: record distro compiler and runtime evidence
         run: |
           bash scripts/record-linux-toolchain.sh > llvm-toolchain-evidence.txt
@@ -181,7 +182,7 @@ jobs:
           sudo apt-get install -y \
             build-essential ninja-build cmake file python3-venv \
             qt6-base-dev qt6-tools-dev libqt6svg6-dev libgl1-mesa-dev libxkbcommon-dev \
-            libexiv2-dev libmpv-dev libgtest-dev libgmock-dev \
+            libexiv2-dev libmpv-dev libgtest-dev \
             clang-format-21
           sudo apt-get install -y --no-install-recommends clang-21 libclang-rt-21-dev llvm-21
           sudo ln -sf /usr/bin/clang-format-21 /usr/local/bin/clang-format
@@ -234,7 +235,7 @@ jobs:
             libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 libxcb1-dev \
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
             libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
-            libexiv2-dev libmpv-dev mpv g++-12 libgtest-dev libgmock-dev
+            libexiv2-dev libmpv-dev mpv g++-12 libgtest-dev
           # Keep Jammy's libstdc++ and glibc. Use the Linux preset's frontend
           # and matching clang-scan-deps from LLVM's Jammy repository.
           key=/usr/share/keyrings/llvm.asc

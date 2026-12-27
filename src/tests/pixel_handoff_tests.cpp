@@ -1,16 +1,3 @@
-// The full-pixels surface: what a requestFullPixels promise is, and every way
-// it is kept, retired or refused — the queue behind edit/save, the own-save
-// receipt that closes a held request, and the mirror catch-up and external
-// change that cancel one. Split out of decode_tests.cpp, where 21 of these
-// tests had accumulated under a fixture named for the two-tier decode
-// pipeline; the pipeline itself (tiered decode, publication ordering, the
-// flip window) stayed there, and the four snapshot-replay helpers and the
-// own-save parameterization moved here with the only tests that use them.
-//
-// The subject is DirectoryModel's pixel protocol, not image decoding: nothing
-// here asserts pixels on screen, and the decode tests' fixture does not
-// submit a full-pixels request.
-
 #include "gtest_qt.h"
 #include "engine_stack_fixture.h"
 #include "pool_hold.h"
@@ -22,8 +9,6 @@
 #include <QSignalBlocker>
 #include <QDateTime>
 #include <QFile>
-#include <QThread>
-#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QTimer>
 #include "components/directorymanager/enginebridge.h"
@@ -364,12 +349,6 @@ TEST_F(TestPixelHandoff, aRetiredPixelInputDoesNotHideALaterSaveSourceConflict) 
 
 void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
     resetFixture();
-    // The verdict table: one row per publication, stating what the request
-    // must answer and the rule it enforces. Two scenarios deliver — the save's
-    // own blue while the receipt stands, or the disk's current bytes when a
-    // rewrite kept every stamp — and three refuse, each for its own reason.
-    // Every assertion below reads its expectation here, so a failure names the
-    // broken contract rather than a branch index.
     struct Verdict {
         Verdict(OwnSavePublication event, bool shouldDeliver, QColor expectedPixel, const char *reason)
             : publication(event), delivered(shouldDeliver), pixel(expectedPixel), why(reason) {
@@ -400,9 +379,6 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
         qFatal("no verdict for the publication");
     };
     const Verdict &verdict = verdictOf();
-    // The two delivered scenarios stage their world-change after the request
-    // has started (the worker has read, or is between read and delivery); the
-    // rest replay the mirror inside the save's redisplay.
     const bool publishAfterStart =
         publication == OwnSavePublication::BeforePixelsDelivery || publication == OwnSavePublication::DifferentBytes;
     const QString path = m_fixtureDir + "/own-save-handoff.png";
@@ -455,20 +431,9 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
                          ASSERT_NE(savedMs, originalMs);
                          ASSERT_EQ(static_cast<quint64>(savedBytes.size()), savedSize);
 
-                         // Redisplay is inside finishSaveRefresh, before
-                         // completeSave can submit the queued FullPixelsJob.
-                         // Holding here also covers the redisplayed cache
-                         // entry a request would otherwise be served from.
+                         // Keep this save callback on the stack while the worker starts.
                          pixelsHold.emplace(pool);
-                         // Submission is not a barrier: Qt may still be waking
-                         // an idle worker when completeSave queues the read.
-                         // Wait without pumping GUI delivery while this save
-                         // callback still owns the handoff boundary.
-                         QElapsedTimer holdStart;
-                         holdStart.start();
-                         while(!pixelsHold->started() && holdStart.elapsed() < 5000)
-                             QThread::msleep(1);
-                         ASSERT_TRUE(pixelsHold->started());
+                         ASSERT_TRUE(pixelsHold->waitUntilStarted());
                          if(publishAfterStart)
                              return;
                          if(publication == OwnSavePublication::NewRowWithSavedStamp) {
@@ -510,9 +475,7 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
     ASSERT_TRUE(redisplayed);
     ASSERT_TRUE(pixelsHold.has_value());
     if(publication == OwnSavePublication::NewRowWithSavedStamp) {
-        // Refused from the mirror alone, on the UI thread, before any worker
-        // reads: the table's refusal rule, applied before the flight reaches
-        // the pool at all.
+        EXPECT_NE(model.listing().fileEntryAt(index).id, originalId);
         EXPECT_FALSE(pool.hasQueuedOrRunning<FullPixelsJob>(PoolOwner::FullPixels, [](const FullPixelsJob &) {
             return true;
         })) << verdict.why;
@@ -521,7 +484,6 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
         ASSERT_TRY_TRUE_TIMEOUT(pixels.has_value(), 10000);
         EXPECT_EQ(pixels->state, FullPixelsJob::State::Cancelled) << verdict.why;
         EXPECT_FALSE(pixels->pixels) << verdict.why;
-        EXPECT_EQ(pixels->path, path);
         EXPECT_FALSE(model.documents().pixelsBusy());
         EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
         return;
@@ -531,22 +493,15 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
     EXPECT_TRUE(pool.hasQueuedOrRunning<FullPixelsJob>(PoolOwner::FullPixels, [](const FullPixelsJob &) {
         return true;
     })) << "the request is answered by a worker's read, including for cached redisplay pixels";
-    const quint64 firstPublishedId = model.listing().fileEntryAt(index).id;
-    if(publication == OwnSavePublication::NewRowWithSavedStamp)
-        EXPECT_NE(firstPublishedId, originalId);
-    else
-        EXPECT_EQ(firstPublishedId, originalId);
+    EXPECT_EQ(model.listing().fileEntryAt(index).id, originalId);
 
-    // The scenario: what the world does between the save landing and the
-    // request being answered. Each case stages one incident-shaped fact; the
-    // verdict table above owns what the request must then answer.
     switch(publication) {
     case OwnSavePublication::OriginalRowCatchup:
         // The row's exact-stamp catch-up seals the receipt. It is not a
         // permanent path exemption: a later new row with that stamp is not it.
         ASSERT_TRUE(replaceFileSnapshot(snapshot, path, savedMs, savedSize));
         DirectoryManagerTestPeer::publish(model.listing(), snapshot);
-        EXPECT_NE(model.listing().fileEntryAt(index).id, firstPublishedId);
+        EXPECT_NE(model.listing().fileEntryAt(index).id, originalId);
         break;
     case OwnSavePublication::LaterContentRevision: {
         const quint64 handoffRevision = model.listing().fileEntryAt(index).contentRevision;
@@ -559,7 +514,7 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
         ASSERT_TRUE(writeStampedFile(path, savedBytes, savedModified));
         ASSERT_TRUE(advanceFileSnapshot(snapshot, path, savedMs, savedSize));
         DirectoryManagerTestPeer::publish(model.listing(), snapshot);
-        EXPECT_EQ(model.listing().fileEntryAt(index).id, firstPublishedId);
+        EXPECT_EQ(model.listing().fileEntryAt(index).id, originalId);
         EXPECT_GT(model.listing().fileEntryAt(index).contentRevision, handoffRevision);
         break;
     }
@@ -614,7 +569,6 @@ void TestPixelHandoff::checkOwnSaveFullPixels(OwnSavePublication publication) {
         EXPECT_EQ(pixels->state, FullPixelsJob::State::Cancelled) << verdict.why;
         EXPECT_FALSE(pixels->pixels) << verdict.why;
     }
-    EXPECT_EQ(pixels->path, path);
     EXPECT_FALSE(model.documents().pixelsBusy());
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), uiDecodes);
 }

@@ -74,8 +74,8 @@ class WorkerPool::Task final : public QRunnable {
     WorkerPool &m_pool;
 };
 
-WorkerPool::WorkerPool(int threadCount) : m_threadCount(std::max(1, threadCount)) {
-    m_workers.setMaxThreadCount(m_threadCount);
+WorkerPool::WorkerPool(int threadCount) {
+    m_workers.setMaxThreadCount(std::max(1, threadCount));
     m_serialWorker.setMaxThreadCount(1);
     // waitForOwner/All use our job barrier, leaving Qt's workers alive between
     // waves. Only destruction calls waitForDone() and joins the Qt pools.

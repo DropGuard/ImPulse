@@ -296,72 +296,25 @@ TEST_F(TestShortcutRegistry, pagingKeysHaveNamesAndDefaults) {
     EXPECT_TRUE(actionManager->invokeAction(actionManager->actionForKeySequence(QKeySequence(Qt::Key_PageUp))));
 }
 
-// The global table is the WIDE scope, and wide means "standard or absent".
-// Every key here is either a mass-standard chord or a gesture with no
-// conflicting meaning. Three things were removed because they failed that
-// test and each has a reason worth pinning:
-//   MiddleButton->exit   a mis-tap quits and loses the session
-//   Alt+X->exit          a second exit chord nobody expects
-//   C/M->copyFile/moveFile  file ops that need a visible subject, now
-//                        document-scope (and everywhere reachable at all)
-TEST_F(TestShortcutRegistry, theGlobalTableKeepsOnlyStandardOrSubjectlessKeys) {
-    const QMap<QString, QString> global = actionManager->tableForPublic(Scope::Global);
+TEST_F(TestShortcutRegistry, globalAndDocumentDefaultsRespectTheirScopes) {
+    const auto &global = actionManager->tableForPublic(Scope::Global);
+    const auto &doc = actionManager->tableForPublic(Scope::Document);
 
-    // the removals — one forward walk instead of QMap::keys(value), which
-    // allocates a temporary list per call and tripped clazy
-    QSet<QString> exitKeys;
-    QSet<QString> copyClipboardKeys;
-    QSet<QString> openKeys;
-    for(auto it = global.constBegin(); it != global.constEnd(); ++it) {
-        if(it.value() == QLatin1String("exit"))
-            exitKeys.insert(it.key());
-        else if(it.value() == QLatin1String("copyFileClipboard"))
-            copyClipboardKeys.insert(it.key());
-        else if(it.value() == QLatin1String("open"))
-            openKeys.insert(it.key());
-    }
-    EXPECT_TRUE(!exitKeys.contains(QStringLiteral("MiddleButton"))) << "MiddleButton still exits the application";
-    EXPECT_TRUE(!exitKeys.contains(QStringLiteral("Alt+X"))) << "the non-standard Alt+X exit chord came back";
-    EXPECT_TRUE(!global.contains(QStringLiteral("C"))) << "C belongs to the document scope now";
-    EXPECT_TRUE(!global.contains(QStringLiteral("M"))) << "M belongs to the document scope now";
+    EXPECT_NE(global.value("MiddleButton"), "exit");
+    EXPECT_NE(global.value("Alt+X"), "exit");
+    EXPECT_EQ(global.value("Ctrl+Q"), "exit");
+    EXPECT_EQ(global.value("Ctrl+C"), "copyFileClipboard");
+    EXPECT_EQ(global.value("Ctrl+O"), "open");
+    EXPECT_EQ(global.value("Menu"), "contextMenu");
 
-    // the standard chords that must stay
-    EXPECT_TRUE(exitKeys.contains(QStringLiteral("Ctrl+Q")));
-    EXPECT_TRUE(copyClipboardKeys.contains(QStringLiteral("Ctrl+C")));
-    EXPECT_TRUE(openKeys.contains(QStringLiteral("Ctrl+O")));
-
-    // C/M are reachable in the document view, where their overlays have a
-    // subject to act on
-    const QMap<QString, QString> doc = actionManager->tableForPublic(Scope::Document);
-    EXPECT_EQ(doc.value(QStringLiteral("C")), QStringLiteral("copyFile"));
-    EXPECT_EQ(doc.value(QStringLiteral("M")), QStringLiteral("moveFile"));
-    EXPECT_EQ(doc.value(QStringLiteral("L")), QStringLiteral("quickCopy"));
-}
-
-// The same correction, for the two bindings whose ACTION only exists in
-// the document view — both were global claims reaching a surface the
-// folder view does not have:
-//   RMB -> contextMenu   ContextMenu is constructed and shown by
-//                        ViewerWidget and refuses when it is not visible.
-//                        The grid's right-click is an unwritten TODO and
-//                        its options popup is a toolbar button.
-//   Ctrl+V -> pasteFile  openFromClipboard's whole effect is loadPath():
-//                        "the file on screen is now that one". No document
-//                        view, no subject.
-// The global table keeps Menu -> contextMenu: a menu key is meaningful
-// wherever a menu exists, and it is a different token, not a collision.
-TEST_F(TestShortcutRegistry, documentOnlyActionsLeaveTheGlobalTable) {
-    const QMap<QString, QString> global = actionManager->tableForPublic(Scope::Global);
-    const QMap<QString, QString> doc = actionManager->tableForPublic(Scope::Document);
-
-    EXPECT_TRUE(!global.contains(QStringLiteral("RMB"))) << "RMB claims a global context menu the grid cannot show";
-    EXPECT_TRUE(!global.contains(QStringLiteral("Ctrl+V"))) << "Ctrl+V reaches a document-only action from everywhere";
-
-    EXPECT_EQ(doc.value(QStringLiteral("RMB")), QStringLiteral("contextMenu"));
-    EXPECT_EQ(doc.value(QStringLiteral("Ctrl+V")), QStringLiteral("pasteFile"));
-    // Menu still works everywhere it used to: a menu key is meaningful
-    // wherever a menu exists, and it is a different token, not a collision
-    EXPECT_EQ(global.value(QStringLiteral("Menu")), QStringLiteral("contextMenu"));
+    // Leave these document commands free for other views to handle locally.
+    for(const auto *key : {"C", "M", "RMB", "Ctrl+V"})
+        EXPECT_FALSE(global.contains(key)) << key;
+    EXPECT_EQ(doc.value("C"), "copyFile");
+    EXPECT_EQ(doc.value("M"), "moveFile");
+    EXPECT_EQ(doc.value("L"), "quickCopy");
+    EXPECT_EQ(doc.value("RMB"), "contextMenu");
+    EXPECT_EQ(doc.value("Ctrl+V"), "pasteFile");
 }
 
 // The context menu prints a binding hint per item, and it reads the

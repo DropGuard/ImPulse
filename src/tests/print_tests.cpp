@@ -1,3 +1,4 @@
+#include "animation_fixture.h"
 #include "gtest_qt.h"
 #include <functional>
 #include <memory>
@@ -13,15 +14,14 @@
 #include <QThread>
 #include <QTimer>
 
-#include "core.h"
-#include "core_test_helpers.h"
+#include "headless_core_fixture.h"
 #include "pool_hold.h"
 #include "testhelpers.h"
 
 import impulse.images;
 import impulse.selection;
 
-class TestPrint : public ::testing::Test {
+class TestPrint : public ::testing::Test, protected HeadlessCore {
   protected:
     struct ShownPrint {
         std::shared_ptr<const QImage> pixels;
@@ -33,9 +33,6 @@ class TestPrint : public ::testing::Test {
     coretest::AppSingletons m_singletons;
     FreshSettings m_freshSettings;
     EngineBridge m_bridge;
-    coretest::FakeInteractions m_ui;
-    coretest::FakeOverlayHost m_overlays;
-    coretest::RecordingView m_view;
     QString m_dir;
     QList<ShownPrint> m_shown;
     std::function<void()> m_onShow;
@@ -46,14 +43,9 @@ class TestPrint : public ::testing::Test {
         settings->setUsePreloader(false);
     }
 
-    Core::Deps headlessDeps(WorkerPool &pool) {
-        Core::Deps deps;
-        deps.headless = true;
-        deps.pool = &pool;
+    Core::Deps printDeps(WorkerPool &pool) {
+        auto deps = headlessDeps(&pool);
         deps.bridge = &m_bridge;
-        deps.ui = &m_ui;
-        deps.overlays = &m_overlays;
-        deps.view = &m_view;
         deps.showPrint = [this](std::shared_ptr<const QImage> pixels, const QString &outputPath) {
             m_shown.append({std::move(pixels), outputPath, QThread::currentThread()});
             if(m_onShow)
@@ -99,7 +91,7 @@ class TestPrint : public ::testing::Test {
 
 TEST_F(TestPrint, originalTargetAndPdfPathSurviveNavigationAndReentrantPrintsCollapse) {
     WorkerPool pool(1);
-    Core core(headlessDeps(pool));
+    Core core(printDeps(pool));
     const QString a = QDir(m_dir).filePath("a.original.png");
     const QString b = QDir(m_dir).filePath("b.png");
     ASSERT_TRUE(makeImageFile(a, QSize(64, 32), "PNG", Qt::red));
@@ -172,7 +164,7 @@ TEST_F(TestPrint, printingAFolderDoesNotBlockPrintingTheNextImage) {
     ASSERT_TRUE(makeImageFile(file, QSize(16, 8), "PNG", Qt::green));
     WorkerPool pool(1);
     FolderGridView grid;
-    Core core(headlessDeps(pool));
+    Core core(printDeps(pool));
     core.folderPresenter().setView(&grid);
     ASSERT_TRUE(openImage(core, file));
     core.enableFolderView();
@@ -200,7 +192,7 @@ TEST_F(TestPrint, tierOneJpegCacheIsNeverPrintedAsFullQuality) {
     const QString file = QDir(m_dir).filePath("large.jpg");
     ASSERT_TRUE(makeImageFile(file, fullSize, "JPG", Qt::red));
     WorkerPool pool(1);
-    Core core(headlessDeps(pool));
+    Core core(printDeps(pool));
     const auto model = core.directoryModel();
     ASSERT_TRUE(model->setDirectory(m_dir));
     ASSERT_TRY_TRUE_TIMEOUT(model->listing().containsFile(file) && model->listing().isSettled(), 10000);
@@ -241,7 +233,7 @@ TEST_F(TestPrint, tierOneJpegCacheIsNeverPrintedAsFullQuality) {
 
 TEST_F(TestPrint, printWaitsForEarlierEditAndSaveAndUsesTheirFullPixels) {
     WorkerPool pool(1);
-    Core core(headlessDeps(pool));
+    Core core(printDeps(pool));
     const QString file = coretest::writeRectImage(QDir(m_dir).filePath("split.png"));
     ASSERT_TRUE(openFullImage(core, file));
     const auto model = core.directoryModel();
@@ -283,7 +275,7 @@ TEST_F(TestPrint, printWaitsForEarlierEditAndSaveAndUsesTheirFullPixels) {
 
 TEST_F(TestPrint, failedPrintReportsOnceAndReleasesBusyForRetry) {
     WorkerPool pool(1);
-    Core core(headlessDeps(pool));
+    Core core(printDeps(pool));
     const QString file = writeTestFile(QDir(m_dir).filePath("broken.png"), "not an image");
     ASSERT_TRUE(openImage(core, file));
     const int errorBaseline = m_overlays.errorCalls;
@@ -311,12 +303,8 @@ TEST_F(TestPrint, failedPrintReportsOnceAndReleasesBusyForRetry) {
 TEST_F(TestPrint, animationsAndVideosAreRejectedWithoutShowingPrint) {
     settings->setVideoPlayback(true);
     WorkerPool pool(1);
-    Core core(headlessDeps(pool));
-    const QString animation =
-        writeTestFile(QDir(m_dir).filePath("anim.gif"),
-                      QByteArray::fromBase64("R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACw"
-                                             "AAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQ"
-                                             "QEAA7"));
+    Core core(printDeps(pool));
+    const QString animation = writeTestFile(QDir(m_dir).filePath("anim.gif"), testimage::twoFrameGif());
     const QString video = writeTestFile(QDir(m_dir).filePath("clip.mp4"), "video classified by suffix");
     for(const auto &file : {animation, video}) {
         SCOPED_TRACE(file.toStdString());
@@ -338,7 +326,7 @@ TEST_F(TestPrint, animationsAndVideosAreRejectedWithoutShowingPrint) {
 
 TEST_F(TestPrint, directoryChangeCancelsSilentlyAndReleasesBusyForAnotherPrint) {
     WorkerPool pool(1);
-    Core core(headlessDeps(pool));
+    Core core(printDeps(pool));
     const QString original = QDir(m_dir).filePath("original.png");
     const QString otherDir = QDir(m_dir).filePath("other");
     ASSERT_TRUE(QDir().mkpath(otherDir));
@@ -370,7 +358,7 @@ TEST_F(TestPrint, closingOrDestroyingCoreSuppressesPendingPrintDelivery) {
     for(const bool destroy : {false, true}) {
         SCOPED_TRACE(destroy ? "destroy Core" : "close headless Core");
         WorkerPool pool(1);
-        auto core = std::make_unique<Core>(headlessDeps(pool));
+        auto core = std::make_unique<Core>(printDeps(pool));
         ASSERT_TRUE(openFullImage(*core, file));
         // Retain the model so its posted result can arrive after Core dies;
         // cancelling only from DirectoryModel's destructor cannot pass this.
@@ -406,7 +394,7 @@ TEST_F(TestPrint, showPrintCanSynchronouslyDestroyCoreAndRetirePixelRequest) {
     bool callbackReturned = false;
     auto callableState = std::make_shared<int>(0);
     const std::weak_ptr<int> callableLifetime(callableState);
-    auto deps = headlessDeps(pool);
+    auto deps = printDeps(pool);
     deps.showPrint = [this, &core, &callbackReturned, keepAlive = std::move(callableState)](
                          std::shared_ptr<const QImage> pixels, const QString &outputPath) {
         // Preserve everything used after reset on this stack or in the fixture:

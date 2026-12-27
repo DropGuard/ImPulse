@@ -1,35 +1,11 @@
 #include "gtest_qt.h"
-#include "components/animationsession.h"
+#include "animation_session_fixture.h"
 #include "components/workerpool/workerpool.h"
 #include <QSignalSpy>
 #include <memory>
 #include <utility>
 
 namespace {
-
-std::shared_ptr<const AnimationSource> twoFrameSource() {
-    auto source = std::make_shared<AnimationSource>();
-    source->bytes = QByteArray::fromBase64(
-        "R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAgACAAAIBgABCAQQEAAh"
-        "+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQQEAA7");
-    source->format = "gif";
-    auto firstFrame = std::make_shared<QImage>(2, 2, QImage::Format_ARGB32);
-    firstFrame->fill(Qt::red);
-    source->firstFrame = std::move(firstFrame);
-    source->firstDelayMs = 100;
-    source->frameCount = 2;
-    return source;
-}
-
-void expectBudgetBound(const AnimationSession::BufferStats &stats) {
-    EXPECT_GE(stats.liveBytes, 0);
-    EXPECT_GE(stats.queuedBytes, 0);
-    EXPECT_GE(stats.displayBytes, 0);
-    EXPECT_GE(stats.reservedBytes, 0);
-    EXPECT_LE(stats.queuedBytes, stats.liveBytes);
-    EXPECT_LE(stats.displayBytes, stats.liveBytes);
-    EXPECT_LE(stats.liveBytes + stats.reservedBytes, stats.byteLimit);
-}
 
 void expectSolidImage(const QImage &image, Qt::GlobalColor color) {
     EXPECT_EQ(image.size(), QSize(2, 2));
@@ -51,7 +27,7 @@ class GuiCheckpointJob final : public PoolJob {
 
 TEST(AnimationSessionRegression, takingQueuedFrameWakesPreviouslyRequestedSuccessor) {
     WorkerPool pool(1);
-    const auto source = twoFrameSource();
+    const auto source = testimage::twoFrameSource();
 
     // No public API acknowledges entry into the mailbox condition wait.
     // Repeat the event-driven handoff to cover both request/take races.
@@ -94,7 +70,7 @@ TEST(AnimationSessionRegression, takingQueuedFrameWakesPreviouslyRequestedSucces
         EXPECT_EQ(second->revision, session.revision());
         EXPECT_TRUE(second->terminal);
         EXPECT_TRUE(session.error().isEmpty());
-        expectBudgetBound(session.bufferStats());
+        testimage::expectBudgetBound(session.bufferStats());
 
         // Retain both outputs only for this handoff, not across rounds.
         first.reset();
@@ -107,7 +83,7 @@ TEST(AnimationSessionRegression, takingQueuedFrameWakesPreviouslyRequestedSucces
 
 TEST(AnimationSessionRegression, deliveryGuardAdmitsDisplayBeforePendingSuccessorReservation) {
     WorkerPool pool(1);
-    const auto source = twoFrameSource();
+    const auto source = testimage::twoFrameSource();
     const qsizetype frameBytes = source->firstFrame->sizeInBytes();
     constexpr qsizetype byteLimit = 96;
     AnimationSession session(pool, source, byteLimit);
@@ -146,7 +122,7 @@ TEST(AnimationSessionRegression, deliveryGuardAdmitsDisplayBeforePendingSuccesso
     EXPECT_EQ(stats.queuedFrames, 0);
     EXPECT_FALSE(stats.decoding);
     EXPECT_FALSE(stats.waitingForCapacity);
-    expectBudgetBound(stats);
+    testimage::expectBudgetBound(stats);
 
     // Even when the 64-byte decode would fit, copies of the delivery guard
     // keep the pending request paused until display conversion has finished.
@@ -162,7 +138,7 @@ TEST(AnimationSessionRegression, deliveryGuardAdmitsDisplayBeforePendingSuccesso
     EXPECT_FALSE(stats.decoding);
     EXPECT_FALSE(stats.waitingForCapacity);
     EXPECT_EQ(available.count(), 1);
-    expectBudgetBound(stats);
+    testimage::expectBudgetBound(stats);
 
     // No new request is issued: releasing the final hold must wake the
     // successor already requested while the mailbox contained frame zero.
@@ -176,7 +152,7 @@ TEST(AnimationSessionRegression, deliveryGuardAdmitsDisplayBeforePendingSuccesso
     EXPECT_TRUE(second->terminal);
     expectSolidImage(*second->image, Qt::blue);
     EXPECT_TRUE(session.error().isEmpty());
-    expectBudgetBound(session.bufferStats());
+    testimage::expectBudgetBound(session.bufferStats());
     second.reset();
     previousDisplay.reset();
     nextDisplay.reset();
@@ -187,7 +163,7 @@ TEST(AnimationSessionRegression, deliveryGuardAdmitsDisplayBeforePendingSuccesso
 
 TEST(AnimationSessionRegression, deliveryGuardCanOutliveStopAndSessionDestruction) {
     WorkerPool pool(1);
-    const auto source = twoFrameSource();
+    const auto source = testimage::twoFrameSource();
     for(bool destroyBeforeRelease : {false, true}) {
         SCOPED_TRACE(destroyBeforeRelease);
         auto session = std::make_unique<AnimationSession>(pool, source, 96);
@@ -218,7 +194,7 @@ TEST(AnimationSessionRegression, deliveryGuardCanOutliveStopAndSessionDestructio
 
 TEST(AnimationSessionRegression, retainedImageCopiesHoldCapacityUntilFinalRelease) {
     WorkerPool pool(1);
-    const auto source = twoFrameSource();
+    const auto source = testimage::twoFrameSource();
     const qsizetype frameBytes = source->firstFrame->sizeInBytes();
     constexpr qsizetype byteLimit = 64; // Pre-read GIF bound; actual output is 16 bytes.
     AnimationSession session(pool, source, byteLimit);
@@ -235,7 +211,7 @@ TEST(AnimationSessionRegression, retainedImageCopiesHoldCapacityUntilFinalReleas
     EXPECT_EQ(stats.reservedBytes, 0);
     EXPECT_FALSE(stats.waitingForCapacity);
     EXPECT_GT(stats.inputBytes + stats.firstFrameBytes, stats.byteLimit);
-    expectBudgetBound(stats);
+    testimage::expectBudgetBound(stats);
 
     ASSERT_TRUE(session.seek(0));
     ASSERT_TRY_EQ(session.bufferStats().queuedFrames, 1);
@@ -243,7 +219,7 @@ TEST(AnimationSessionRegression, retainedImageCopiesHoldCapacityUntilFinalReleas
     stats = session.bufferStats();
     EXPECT_EQ(stats.liveBytes, frameBytes);
     EXPECT_EQ(stats.queuedBytes, frameBytes);
-    expectBudgetBound(stats);
+    testimage::expectBudgetBound(stats);
 
     auto held = session.takeFrame();
     ASSERT_TRUE(held.has_value());
@@ -264,7 +240,7 @@ TEST(AnimationSessionRegression, retainedImageCopiesHoldCapacityUntilFinalReleas
     EXPECT_EQ(stats.reservedBytes, 0);
     EXPECT_EQ(available.count(), 1);
     EXPECT_TRUE(session.error().isEmpty());
-    expectBudgetBound(stats);
+    testimage::expectBudgetBound(stats);
 
     held.reset();
     EXPECT_FALSE(heldImage.expired());
@@ -285,7 +261,7 @@ TEST(AnimationSessionRegression, retainedImageCopiesHoldCapacityUntilFinalReleas
     EXPECT_TRUE(stats.waitingForCapacity);
     EXPECT_EQ(available.count(), 1);
     expectSolidImage(shallowCopy, Qt::red);
-    expectBudgetBound(stats);
+    testimage::expectBudgetBound(stats);
 
     // Releasing the final implicit-share is the capacity wake: no new seek or
     // requestNext is allowed to rescue a lost notification here.
@@ -297,7 +273,7 @@ TEST(AnimationSessionRegression, retainedImageCopiesHoldCapacityUntilFinalReleas
     EXPECT_EQ(stats.queuedBytes, frameBytes);
     EXPECT_EQ(stats.reservedBytes, 0);
     EXPECT_FALSE(stats.waitingForCapacity);
-    expectBudgetBound(stats);
+    testimage::expectBudgetBound(stats);
 
     auto next = session.takeFrame();
     ASSERT_TRUE(next.has_value());
@@ -317,7 +293,7 @@ TEST(AnimationSessionRegression, retainedImageCopiesHoldCapacityUntilFinalReleas
 
 TEST(AnimationSessionRegression, seekWhileWaitingForCapacityPublishesOnlyLatestRequest) {
     WorkerPool pool(1);
-    const auto source = twoFrameSource();
+    const auto source = testimage::twoFrameSource();
     const qsizetype frameBytes = source->firstFrame->sizeInBytes();
     AnimationSession session(pool, source, 64);
     QSignalSpy available(&session, &AnimationSession::framesAvailable);
@@ -345,7 +321,7 @@ TEST(AnimationSessionRegression, seekWhileWaitingForCapacityPublishesOnlyLatestR
     // Cancellation may briefly leave the old wait before the latest seek
     // enters its own wait; neither command may allocate or publish yet.
     EXPECT_EQ(available.count(), 1);
-    expectBudgetBound(stats);
+    testimage::expectBudgetBound(stats);
 
     held.reset();
     ASSERT_TRY_EQ(session.bufferStats().queuedFrames, 1);
@@ -364,7 +340,7 @@ TEST(AnimationSessionRegression, seekWhileWaitingForCapacityPublishesOnlyLatestR
     EXPECT_EQ(stats.queuedFrames, 0);
     EXPECT_EQ(stats.reservedBytes, 0);
     EXPECT_FALSE(stats.waitingForCapacity);
-    expectBudgetBound(stats);
+    testimage::expectBudgetBound(stats);
 
     latest.reset();
     EXPECT_EQ(session.bufferStats().liveBytes, 0);
@@ -375,7 +351,7 @@ TEST(AnimationSessionRegression, seekWhileWaitingForCapacityPublishesOnlyLatestR
 
 TEST(AnimationSessionRegression, stopWhileWaitingForCapacityRetainsImagesBeyondSessionDestruction) {
     WorkerPool pool(1);
-    auto source = twoFrameSource();
+    auto source = testimage::twoFrameSource();
     const qsizetype frameBytes = source->firstFrame->sizeInBytes();
     auto session = std::make_unique<AnimationSession>(pool, source, 64);
     QSignalSpy available(session.get(), &AnimationSession::framesAvailable);
@@ -397,7 +373,7 @@ TEST(AnimationSessionRegression, stopWhileWaitingForCapacityRetainsImagesBeyondS
     EXPECT_EQ(stats.liveBytes, frameBytes);
     EXPECT_EQ(stats.queuedFrames, 0);
     EXPECT_EQ(stats.reservedBytes, 0);
-    expectBudgetBound(stats);
+    testimage::expectBudgetBound(stats);
 
     session->stop();
     // First use the event-pumping bounded wait. The pool barrier is then safe
@@ -414,7 +390,7 @@ TEST(AnimationSessionRegression, stopWhileWaitingForCapacityRetainsImagesBeyondS
     EXPECT_FALSE(session->takeFrame().has_value());
     EXPECT_FALSE(session->seek(0));
     EXPECT_EQ(available.count(), 1);
-    expectBudgetBound(stats);
+    testimage::expectBudgetBound(stats);
     expectSolidImage(*sharedCopy, Qt::red);
     expectSolidImage(shallowCopy, Qt::red);
 

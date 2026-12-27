@@ -1,14 +1,6 @@
-// Core's file operations: copy, move, rename, permanent delete and trash, and
-// the scripted dialogs they run through. Split out of core_nav_tests.cpp, where
-// 21 of these tests sat among navigation, editing and slideshow — and split
-// again when the delivery/convergence/reload tests drifted back in: those are
-// core_delivery_tests.cpp, and the disclaimer below is true again.
-//
-// The boundary is what a test needs: these drive Core with a FakeInteractions
-// answering the overwrite and confirm questions, and read the filesystem back.
-// None of them reads an engine listing.
 #include <QtTest/qtestcase.h>
 #include "gtest_qt.h"
+#include "animation_fixture.h"
 #include <QApplication>
 #include <QDir>
 #include <QFile>
@@ -231,9 +223,6 @@ class TestCoreFileOps : public ::testing::Test, protected EngineStackFixture, pr
     TestCoreFileOps() : EngineStackFixture("core-fileops") {
     }
 
-    // The tree the operations run against: one folder of images, addressed the
-    // way these tests read it. Named here rather than inherited because this
-    // suite does not share core_nav's fixture any more.
     QString m_base, m_alpha;
 
     static void writeImage(const QString &path) {
@@ -241,10 +230,7 @@ class TestCoreFileOps : public ::testing::Test, protected EngineStackFixture, pr
     }
 
     static void writeAnimation(const QString &path) {
-        const QByteArray gif =
-            QByteArray::fromBase64("R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACw"
-                                   "AAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQ"
-                                   "QEAA7");
+        const QByteArray gif = testimage::twoFrameGif();
         QFile file(path);
         ASSERT_TRUE(file.open(QIODevice::WriteOnly));
         ASSERT_EQ(file.write(gif), gif.size());
@@ -1044,12 +1030,6 @@ TEST_F(TestCoreFileOps, removingAnUndecodableFileOnScreenRemovesIt) {
     EXPECT_FALSE(QFileInfo::exists(broken)) << "the confirmed removal never reached the disk";
     EXPECT_EQ(m_ui.confirmCalls, 1);
 }
-// The dialog and overlay seams are replaceable after construction
-// (Core::setUserInteractions / setOverlayHost), and the file operations now
-// live in a controller Core builds in its constructor. A controller that
-// copied the two pointers once would keep asking the provider the caller
-// just replaced: the confirmation would go to the old fake and the message
-// to the old host. This pins that a replacement reaches the file operations.
 TEST_F(TestCoreFileOps, aSeamReplacedAfterConstructionReachesTheFileOperations) {
     EXPECT_TRUE(core().loadPath(QDir(m_alpha).filePath("a.png")));
     EXPECT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
@@ -1163,25 +1143,22 @@ TEST_F(TestCoreFileOps, saveRequestTravelingTheInjectedHostWritesTheEdit) {
     EXPECT_TRUE(core().loadPath(img));
     EXPECT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
 
-    // an in-memory crop: the disk still carries the full-size file (a
-    // uniform-color fixture would make flipH byte-identical, so the edit
-    // must be one a file diff can see)
     core().editing().crop(QRect(0, 0, 6, 8));
-    // the crop lands from the pool; its landing is what lights the prompt,
-    // so the reset below must come after it
-    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->documents().hasEdit(img) && core().isSettled(), 10000);
-    EXPECT_EQ(QImage(img).size(), QSize(8, 8));
-    // the edit itself lit the prompt (the edited-state nudge); the leg
-    // under test is measured from a clean slate
-    m_overlays.saveOverlayShows = 0;
-    m_overlays.saveOverlayHides = 0;
+    const auto &documents = core().directoryModel()->documents();
+    ASSERT_TRY_TRUE_TIMEOUT(documents.hasEdit(img) && core().isSettled(), 10000);
 
+    // A headless Core can save the draft but cannot open a file picker.
+    core().editing().requestSavePath();
+    ASSERT_TRUE(core().isSettled());
+    EXPECT_TRUE(documents.hasEdit(img));
+    EXPECT_EQ(QImage(img).size(), QSize(8, 8));
+    const int prompts = m_overlays.saveOverlayShows;
     emit m_overlays.saveRequested();
     // Opening the destination while saving can block its replacement on Windows.
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
     EXPECT_EQ(QImage(img).size(), QSize(6, 8));
-    EXPECT_EQ(m_overlays.saveOverlayShows, 0); // the request leg saves; it never opens the prompt
+    EXPECT_EQ(m_overlays.saveOverlayShows, prompts);
 }
 
 TEST_F(TestCoreFileOps, headlessCoreConstructsWithoutAnyWidget) {

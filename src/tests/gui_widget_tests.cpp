@@ -309,12 +309,7 @@ TEST_F(TestGuiWidgets, pendingRegistryHoldsOnlyTypedButUnsubmittedInput) {
     QApplication::sendEvent(copyOverlay, &esc);
     // the gtest vocabulary's wait, not QTest::Internal::defaultTryTimeout: the
     // latter is private QTest API and does not exist in every 6.x
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return !copyOverlay->isVisible();
-        },
-        5000))
-        << "the copy overlay stayed visible past the deadline";
+    EXPECT_TRY_TRUE_TIMEOUT(!copyOverlay->isVisible(), 5000) << "the copy overlay stayed visible past the deadline";
     EXPECT_TRUE(!overlays->hasPendingSurface());
 
     // the rename field: same class, same answer
@@ -324,12 +319,7 @@ TEST_F(TestGuiWidgets, pendingRegistryHoldsOnlyTypedButUnsubmittedInput) {
     EXPECT_TRUE(overlays->hasPendingSurface()) << "the rename field did not register: a half-typed name "
                                                   "would be dropped by a walk";
     QApplication::sendEvent(renameOverlay, &esc);
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return !renameOverlay->isVisible();
-        },
-        5000))
-        << "the rename overlay stayed visible past the deadline";
+    EXPECT_TRY_TRUE_TIMEOUT(!renameOverlay->isVisible(), 5000) << "the rename overlay stayed visible past the deadline";
     EXPECT_TRUE(!overlays->hasPendingSurface());
 
     // the crop surface: pending only once the crop is APPLIED, and then
@@ -1099,11 +1089,7 @@ TEST_F(TestGuiWidgets, aViewerSmoothScrollFrameRunsNoQueuedWorkInsideItself) {
         inFrame = false;
     });
 
-    ASSERT_TRUE(QTest::qWaitFor(
-        [&] {
-            return timeline->state() == QTimeLine::NotRunning;
-        },
-        5000));
+    ASSERT_TRY_TRUE_TIMEOUT(timeline->state() == QTimeLine::NotRunning, 5000);
     QCoreApplication::processEvents(); // drain the last frame's post
     ASSERT_GT(posted, 0) << "no frame moved the scrollbar - this pin would pass vacuously";
     EXPECT_EQ(ran, posted);
@@ -1174,11 +1160,7 @@ TEST_F(TestGuiWidgets, aSlidePanelHideFrameRunsNoQueuedWorkInsideItself) {
     animating = true;
     panel.hideAnimated();
     ASSERT_EQ(panel.timeline().state(), QTimeLine::Running) << "hideAnimated started no animation";
-    ASSERT_TRUE(QTest::qWaitFor(
-        [&] {
-            return panel.timeline().state() == QTimeLine::NotRunning;
-        },
-        5000));
+    ASSERT_TRY_TRUE_TIMEOUT(panel.timeline().state() == QTimeLine::NotRunning, 5000);
     animating = false;
     QCoreApplication::processEvents(); // drain the last frame's post
     ASSERT_GT(posted, 0) << "no frame moved the panel - this pin would pass vacuously";
@@ -1376,11 +1358,7 @@ TEST_F(TestGuiWidgets, aStripAnimatesWheelNotchesAndFollowsTouchpadDeltasAtOnce)
         const int start = bar->value();
         sendWheel(strip.viewport(), QPoint(0, -120), pixels);
         EXPECT_EQ(bar->value(), start) << "a wheel notch jumped instead of animating";
-        EXPECT_TRUE(QTest::qWaitFor(
-            [&] {
-                return bar->value() == start + 300;
-            },
-            2000))
+        EXPECT_TRY_TRUE_TIMEOUT(bar->value() == start + 300, 2000)
             << "the notch's animation did not land; value " << bar->value();
     }
 
@@ -1418,10 +1396,5 @@ TEST_F(TestGuiWidgets, theViewerPansATouchpadDeltaAndAnimatesTheNotchAfterIt) {
     ASSERT_EQ(bar->value(), before + 70) << "a fractional angle was not panned at once (0.7 x 100)";
     sendWheel(viewer->viewport(), QPoint(0, -120));
     EXPECT_EQ(bar->value(), before + 70) << "a notch right after a touchpad delta was panned as the touchpad";
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return bar->value() > before + 70;
-        },
-        2000))
-        << "the notch's animation never moved the viewer";
+    EXPECT_TRY_TRUE_TIMEOUT(bar->value() > before + 70, 2000) << "the notch's animation never moved the viewer";
 }

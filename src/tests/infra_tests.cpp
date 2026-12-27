@@ -18,9 +18,8 @@ TEST_F(TestInfra, bridgeInstancesAreIsolated) {
     // target and one session epoch — the per-slot fixture dirs exist only
     // because of that. Two plain instances now get independent engines:
     resetFixture();
-    EXPECT_TRUE(QDir(m_fixtureDir).mkdir("other"));
-    QFile other(m_fixtureDir + "/other/z.jpg");
-    EXPECT_TRUE(other.open(QIODevice::WriteOnly));
+    const QString subdir = m_fixtureDir + "/subdir";
+    makeFile("subdir/z.jpg");
 
     EngineBridge bridgeA;
     EngineBridge bridgeB;
@@ -30,18 +29,24 @@ TEST_F(TestInfra, bridgeInstancesAreIsolated) {
     EXPECT_TRUE(listedB.isValid());
 
     EXPECT_TRUE(bridgeA.openDir(m_fixtureDir, 0, false));
-    EXPECT_TRUE(bridgeB.openDir(m_fixtureDir + "/other", 0, false));
+    EXPECT_TRUE(bridgeB.openDir(subdir, 0, false));
 
     ASSERT_TRY_EQ_TIMEOUT(listedA.count(), 1, 10000);
     ASSERT_TRY_EQ_TIMEOUT(listedB.count(), 1, 10000);
     EXPECT_EQ(listedA.at(0).at(0).toString(), m_fixtureDir);
-    EXPECT_EQ(listedB.at(0).at(0).toString(), m_fixtureDir + "/other");
+    EXPECT_EQ(listedB.at(0).at(0).toString(), subdir);
     // and the listings do not cross: each instance reports its own engine,
     // including which directory its reads describe
     EXPECT_EQ(bridgeA.listedDirectory(), m_fixtureDir);
-    EXPECT_EQ(bridgeB.listedDirectory(), m_fixtureDir + "/other");
+    EXPECT_EQ(bridgeB.listedDirectory(), subdir);
     EXPECT_EQ(bridgeA.fileCount(), 3);
     EXPECT_EQ(bridgeB.fileCount(), 1);
+    EXPECT_EQ(bridgeA.dirCount(), 1);
+    EngineBridge::EngineEntry entry;
+    ASSERT_TRUE(bridgeA.entryAt(0, false, entry));
+    EXPECT_EQ(entry.name, QStringLiteral("img1.jpg"));
+    ASSERT_TRUE(bridgeA.entryAt(2, false, entry));
+    EXPECT_EQ(entry.name, QStringLiteral("img10.jpg"));
 }
 
 TEST_F(TestInfra, aBridgeCanBeDestroyedWhileItsEngineIsBusy) {

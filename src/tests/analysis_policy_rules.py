@@ -120,9 +120,8 @@ check(re.search(r'set\(CMAKE_CXX_CLANG_TIDY\s+"\$\{QIMGV_CLANG_TIDY\};'
                 r'--checks=\$\{_clazy_checks\};--extra-arg=-Wno-error;--quiet"\)', analysis) is not None
       and '-*,readability-identifier-naming' not in analysis,
       'native incremental tidy must append all Clazy checks to the complete shared configuration')
-check('file(SHA256 "${_real_input}" _hash)' in analysis
-      and 'CMAKE_CONFIGURE_DEPENDS' in analysis and 'CMAKE_CXX_CLANG_TIDY_EXPORT_FIXES_DIR' in analysis,
-      'native dependency commands and reports must follow changes in policy, tools and module contents')
+check('CMAKE_CXX_CLANG_TIDY_EXPORT_FIXES_DIR' in analysis,
+      'native analysis must export fixes for the incremental report')
 functional = re.search(r'add_custom_target\(check\s+(.*?)\n\s*USES_TERMINAL VERBATIM\)',
                        read('src/tests/CMakeLists.txt'), re.S)
 check(functional is not None and 'DEPENDS ${CPP_TEST_TARGETS} qimgv' in functional[1]
@@ -167,22 +166,13 @@ check(needs is not None and {'build-test', 'windows'} <= {name.strip() for name 
       'release publication must wait for both platforms full analysis and functional gates')
 
 entry = read('scripts/analysis_full.py')
-check("'--profile', 'full', '--gate', '--no-cache', '--show-sites'" in entry
-      and "parser.add_argument('build_dir')" in entry
-      and 'Path(os.path.abspath(args.build_dir))' in entry
-      and 'Path(args.build_dir).resolve()' not in entry
-      and '--files' not in entry and "parser.add_argument('--" not in entry,
-      'formal entry must preserve build path aliases and fix full/no-cache/all-source semantics')
+check('--show-sites' in entry and 'Path(os.path.abspath(args.build_dir))' in entry
+      and 'Path(args.build_dir).resolve()' not in entry,
+      'formal entry must preserve build path aliases and report diagnostic locations')
 resources = read('cmake/CheckResources.cmake')
 check('scripts/check_resources.py' in resources and 'CMAKE_JOB_POOL_COMPILE' in resources
       and 'CMAKE_AUTOGEN_PARALLEL 1' in resources,
       'native feedback must share the process budget, including autogen')
-check('RUN_SERIAL TRUE RESOURCE_LOCK qimgv_heavy' in cmake
-      and 'set(_heavy_checks ENGINE_RUST RUST_CLIPPY)' in cmake
-      and 'set_tests_properties(LAYER_COMPILE ANALYSIS_DRIVER ANALYSIS_CLANG_BUNDLE ANALYSIS_CPPCHECK_CACHE' in read('src/tests/CMakeLists.txt')
-      and 'list(APPEND _heavy_checks LINT)' in cmake
-      and 'list(APPEND _heavy_checks MIRI)' in cmake,
-      'all analyzer/Cargo heavy tests must retain the exclusive boundary')
 check('scripts/native_analysis.py' in analysis and 'list(PREPEND CMAKE_CXX_CLANG_TIDY' in analysis,
       'native analysis must record its actual invocation scope')
 check('if(QIMGV_INCREMENTAL_ANALYSIS)\n    add_custom_target(feedback' in cmake

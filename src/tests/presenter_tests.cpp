@@ -222,12 +222,7 @@ TEST_F(TestPresenter, presenterSetViewTwiceKeepsTheFirstBinding) {
     WorkerPool pool(2);
     auto model = std::make_shared<DirectoryModel>(pool, m_bridge);
     EXPECT_TRUE(model->setDirectory(m_alpha));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return model->listing().fileCount() == 1;
-        },
-        10000));
-    EXPECT_EQ(model->listing().fileCount(), 1);
+    EXPECT_TRY_EQ_TIMEOUT(model->listing().fileCount(), 1, 10000);
     ThumbnailStrip first, second;
     Thumbnailer thumbnailer(pool);
     DirectoryPresenter presenter(thumbnailer);
@@ -244,12 +239,7 @@ TEST_F(TestPresenter, presenterDisconnectViewStopsForwardingAndAllowsRebinding) 
     WorkerPool pool(2);
     auto model = std::make_shared<DirectoryModel>(pool, m_bridge);
     EXPECT_TRUE(model->setDirectory(m_alpha));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return model->listing().fileCount() == 1;
-        },
-        10000));
-    EXPECT_EQ(model->listing().fileCount(), 1);
+    EXPECT_TRY_EQ_TIMEOUT(model->listing().fileCount(), 1, 10000);
     ThumbnailStrip first, second;
     Thumbnailer thumbnailer(pool);
     DirectoryPresenter presenter(thumbnailer);
@@ -276,12 +266,7 @@ TEST_F(TestPresenter, presenterUnsetModelKeepsTheViewBinding) {
     WorkerPool pool(2);
     auto model = std::make_shared<DirectoryModel>(pool, m_bridge);
     EXPECT_TRUE(model->setDirectory(m_alpha));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return model->listing().fileCount() == 1;
-        },
-        10000));
-    EXPECT_EQ(model->listing().fileCount(), 1);
+    EXPECT_TRY_EQ_TIMEOUT(model->listing().fileCount(), 1, 10000);
     ThumbnailStrip proxy;
     Thumbnailer thumbnailer(pool);
     DirectoryPresenter presenter(thumbnailer);
@@ -294,12 +279,7 @@ TEST_F(TestPresenter, presenterUnsetModelKeepsTheViewBinding) {
     EXPECT_EQ(proxy.itemCount(), 1); // the binding survived the model swap
     auto model2 = std::make_shared<DirectoryModel>(pool, m_bridge);
     EXPECT_TRUE(model2->setDirectory(m_beta));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return model2->listing().fileCount() == 1;
-        },
-        10000));
-    EXPECT_EQ(model2->listing().fileCount(), 1);
+    EXPECT_TRY_EQ_TIMEOUT(model2->listing().fileCount(), 1, 10000);
     presenter.setModel(model2);
     EXPECT_EQ(proxy.itemCount(), 1) << "re-setting a model on a live binding must repopulate";
     QSignalSpy activated(&presenter, &DirectoryPresenter::fileActivated);
@@ -308,29 +288,12 @@ TEST_F(TestPresenter, presenterUnsetModelKeepsTheViewBinding) {
     EXPECT_EQ(activated.first().first().toString(), QDir(m_beta).filePath("b.png"));
 }
 
-// The presenter's five view connections are compiled against the concrete
-// proxy type (setView is a template: see directorypresenter.h), so a signal
-// or slot that changed shape fails the build instead of silently disconnect
-// at runtime — which is what the SIGNAL()/SLOT() strings this replaced used
-// to allow. What a compiler cannot check is delivery: whether a signal the
-// view really emits reaches the handler and produces the effect. The tests
-// in this cluster pin delivery per endpoint — itemActivated both ways,
-// draggedOut and droppedInto below.
-// The presenter's two remaining string-based view connections. Neither has
-// a signal at the far end — thumbnailsRequested drives the thumbnailer and
-// the result comes back as a view *method call*, draggedOver reaches the
-// view only while directories are listed — so both are pinned by following
-// the call back into the view rather than by spying on a signal.
+// Verify that view signals reach the presenter and update the view.
 TEST_F(TestPresenter, presenterRoutesThumbnailsAndDragHoverToTheView) {
     WorkerPool pool(2);
     auto model = std::make_shared<DirectoryModel>(pool, m_bridge);
     EXPECT_TRUE(model->setDirectory(m_alpha));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return model->listing().fileCount() == 1;
-        },
-        10000));
-    EXPECT_EQ(model->listing().fileCount(), 1);
+    EXPECT_TRY_EQ_TIMEOUT(model->listing().fileCount(), 1, 10000);
     coretest::CountingStripProxy view;
     Thumbnailer thumbnailer(pool);
     DirectoryPresenter presenter(thumbnailer);
@@ -361,12 +324,7 @@ TEST_F(TestPresenter, presenterRoutesThumbnailsAndDragHoverToTheView) {
 
     QMetaObject::invokeMethod(&view, "thumbnailsRequested", Q_ARG(QList<int>, {0}), Q_ARG(int, 128), Q_ARG(bool, true),
                               Q_ARG(bool, false));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return view.thumbnailCalls == 1;
-        },
-        10000));
-    EXPECT_EQ(view.thumbnailCalls, 1);
+    EXPECT_TRY_EQ_TIMEOUT(view.thumbnailCalls, 1, 10000);
     EXPECT_EQ(view.lastThumbnailPos, 0);
 
     // the draggedOver branch needs a directory index while dirs are shown,
@@ -378,12 +336,7 @@ TEST_F(TestPresenter, presenterRoutesThumbnailsAndDragHoverToTheView) {
     // the two new folders arrive through the engine's own watch; the
     // presenter syncs on the publication, so there is nothing to re-populate
     // by hand
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return model->listing().dirCount() == 2;
-        },
-        10000));
-    EXPECT_EQ(model->listing().dirCount(), 2);
+    EXPECT_TRY_EQ_TIMEOUT(model->listing().dirCount(), 2, 10000);
     // onDraggedOver has three guards (model, selection, dirs-visible) and
     // a hover index that must name a directory: each is asserted right
     // before the invoke so a lost delivery names the guard it hit instead
@@ -408,12 +361,7 @@ TEST_F(TestPresenter, presenterForwardsDragFromTheView) {
     WorkerPool pool(2);
     auto model = std::make_shared<DirectoryModel>(pool, m_bridge);
     EXPECT_TRUE(model->setDirectory(m_alpha));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return model->listing().fileCount() == 1;
-        },
-        10000));
-    EXPECT_EQ(model->listing().fileCount(), 1);
+    EXPECT_TRY_EQ_TIMEOUT(model->listing().fileCount(), 1, 10000);
     ThumbnailStrip proxy;
     Thumbnailer thumbnailer(pool);
     DirectoryPresenter presenter(thumbnailer);
@@ -438,13 +386,7 @@ TEST_F(TestPresenter, presenterForwardsDragFromTheView) {
     EXPECT_EQ(into.count(), 1);
 }
 
-// The presenter is the only place that turns an engine-side index — files
-// and directories counted in separate lists, dirs first — into the view's
-// single flat grid index. Nothing else checks that arithmetic, and a wrong
-// offset is silent: the grid still splices, just one row away from the
-// entry the event named. The events are emitted by hand because the
-// contract under test is the translation, not the arrival — arrival and
-// index provenance are pinned by the mirror-contract test.
+// A file move must account for the directory rows at the start of the grid.
 TEST_F(TestPresenter, aSizeDrivenMoveKeepsSelectionAndActivationOnTheSameFile) {
     WorkerPool pool(2);
     auto model = std::make_shared<DirectoryModel>(pool, m_bridge);
@@ -521,12 +463,7 @@ TEST_F(TestPresenter, disconnectViewAfterTheViewDiedIsSafe) {
     presenter.setView(&second);
     auto model = std::make_shared<DirectoryModel>(pool, m_bridge);
     EXPECT_TRUE(model->setDirectory(m_alpha));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return model->listing().fileCount() == 1;
-        },
-        10000));
-    EXPECT_EQ(model->listing().fileCount(), 1);
+    EXPECT_TRY_EQ_TIMEOUT(model->listing().fileCount(), 1, 10000);
     presenter.setModel(model);
     QSignalSpy activated(&presenter, &DirectoryPresenter::fileActivated);
     EXPECT_TRUE(activated.isValid());

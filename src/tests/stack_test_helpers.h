@@ -1,12 +1,4 @@
-// The model-level half of the shared test helpers: what a suite needs that
-// links the layers up to the model and no widget. engine_stack_tests is one;
-// core_test_helpers.h includes this header and adds the widget-facing half.
-//
-// Split out when each layer became its own include root: engine_stack_fixture.h
-// included core_test_helpers.h for AppSingletons, drainEvents and the
-// capability probes, and with it the widget tree's headers, which a suite that
-// links no widget code cannot see any more. Same rule as there: a helper used
-// by one suite stays in that suite.
+// Shared model fixtures must compile without the widget layer.
 #pragma once
 
 #include <QImageReader>
@@ -36,31 +28,7 @@
 
 namespace coretest {
 
-// The process-wide singletons a GUI suite needs, initialized by construction.
-//
-// Why a member and not an initTestCase line:
-//
-// The list used to be copied into every suite's initTestCase, and the copies had
-// already diverged in spirit: core_nav and gui_widgets listed all six,
-// engine_stack_fixture listed only `settings`. They agreed by luck, not by
-// construction. The cost of the luck running out is a segfault inside whatever
-// constructor dereferenced the missing one — when this suite was first split and
-// scriptManager was left out, SettingsDialog::readScripts() crashed twelve tests.
-//
-// The first fix was an explicit initAppSingletons() call plus a verify pass that
-// asserted the pointers were non-null. Both were wrong. getInstance() allocates
-// on first call and never returns null, so those six asserts were tautologies
-// that could not fail for any reason this codebase can produce; the seventh,
-// checking the application identity, was tautological too — IsolatedHome, a
-// member a few lines above, sets it. A check that cannot fail is a comment with
-// the cost of a test.
-//
-// A constructor cannot be forgotten the way a call can: omitting the member
-// leaves the singletons null and the very first use crashes at its own line,
-// which is the honest failure. Suites declare `AppSingletons singletons;` once.
-//
-// The order mirrors main.cpp, the only place the production sequence is written
-// down, so a singleton added to the app is added here once.
+// Declare after IsolatedHome so startup reads isolated settings. Mirror main.cpp order.
 class AppSingletons {
   public:
     AppSingletons() {
@@ -73,10 +41,7 @@ class AppSingletons {
         actionManager = ActionManager::getInstance();
     }
 
-    // Deliberately not a destructor that nuls the globals: the suites are
-    // process-lifetime objects and the singletons are the app's, not the test's.
-    // Putting them back would be a claim that a suite can hand a working
-    // process to the next one, and nothing here does.
+    // The application owns these singletons for the lifetime of the process.
     AppSingletons(const AppSingletons &) = delete;
     AppSingletons &operator=(const AppSingletons &) = delete;
 };

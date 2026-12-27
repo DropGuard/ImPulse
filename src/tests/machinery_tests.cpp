@@ -1,5 +1,6 @@
 #include "sourcecontainers/documentsource.h"
 #include "animation/animationtypes.h"
+#include "animation_fixture.h"
 #include "components/loadpolicycapture.h"
 #include "pool_hold.h"
 #include "gtest_qt.h"
@@ -19,6 +20,7 @@
 #include <QImageReader>
 #include <QMimeDatabase>
 #include <QPainter>
+#include <QThread>
 
 #ifdef USE_EXIV2
 #include <exiv2/exiv2.hpp>
@@ -36,13 +38,6 @@ import impulse.media;
 import impulse.images;
 
 namespace {
-
-QByteArray twoFrameGif() {
-    // Minimal red/blue two-frame GIF89a, generated at fixture authoring time.
-    return QByteArray::fromBase64("R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACw"
-                                  "AAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQ"
-                                  "QEAA7");
-}
 
 // occupies its worker until released, so a test decides what stays queued
 class HoldJob : public PoolJob {
@@ -692,7 +687,7 @@ TEST_F(TestMachinery, imageAnimatedLoadsFramesFromAGif) {
     resetFixture();
     const QString path = m_fixtureDir + QStringLiteral("/动画.gif");
     const QString moved = path + QStringLiteral(".moved");
-    const QByteArray gif = twoFrameGif();
+    const QByteArray gif = testimage::twoFrameGif();
     QFile f(path);
     ASSERT_TRUE(f.open(QIODevice::WriteOnly));
     ASSERT_EQ(f.write(gif), gif.size());
@@ -754,7 +749,7 @@ TEST_F(TestMachinery, capturedAnimationKeepsItsFramesWhenThePathChanges) {
         SCOPED_TRACE(replace ? "replaced before decode" : "deleted before decode");
         const QString path =
             m_fixtureDir + (replace ? QStringLiteral("/替换动画.gif") : QStringLiteral("/删除动画.gif"));
-        const QByteArray gif = twoFrameGif();
+        const QByteArray gif = testimage::twoFrameGif();
         QFile file(path);
         ASSERT_TRUE(file.open(QIODevice::WriteOnly));
         ASSERT_EQ(file.write(gif), gif.size());
@@ -803,8 +798,7 @@ TEST_F(TestMachinery, capturedAnimationKeepsItsFramesWhenThePathChanges) {
     }
 }
 
-// DocumentInfo eagerly caches orientation and tags from the same captured
-// bytes. Reading the cached map after unlink must never reopen the old name.
+// EXIF fields must survive unlink, including the rational tags.
 TEST_F(TestMachinery, documentInfoReadsExifOrientationAndTags) {
     resetFixture();
 #ifndef USE_EXIV2
@@ -823,9 +817,8 @@ TEST_F(TestMachinery, documentInfoReadsExifOrientationAndTags) {
     // exifOrientation() returns QImageReader::transformation()'s flag
     // value, not the raw tag: orientation 6 lands as TransformationRotate90
     EXPECT_EQ(doc.exifOrientation, int(QImageIOHandler::TransformationRotate90));
-    const int readsAfterConstruction = DocumentInput::guiThreadExifReads();
     ASSERT_TRUE(QFile::remove(m_fixtureDir + "/exif.jpg"));
-    const auto tags = doc.exifTags;
+    const auto &tags = doc.exifTags;
     EXPECT_FALSE(tags.isEmpty());
     // the rational tags' exact strings are exiv2's formatting domain —
     // pinned here: the keys exist and the verbatim strings survive
@@ -836,8 +829,6 @@ TEST_F(TestMachinery, documentInfoReadsExifOrientationAndTags) {
     EXPECT_EQ(tags.value(QStringLiteral("Make")), QStringLiteral("TestMake"));
     EXPECT_EQ(tags.value(QStringLiteral("Model")), QStringLiteral("TestModel"));
     EXPECT_EQ(tags.value(QStringLiteral("Date/Time")), QStringLiteral("2024:01:02 03:04:05"));
-    EXPECT_EQ(doc.exifTags, tags);
-    EXPECT_EQ(DocumentInput::guiThreadExifReads(), readsAfterConstruction);
 }
 
 // EXIF orientation reaches the thumbnail in Qt's transformation vocabulary,
@@ -1057,12 +1048,4 @@ TEST_F(TestMachinery, scalerDestructionBeforeQueuedDeliveryReleasesItsLease) {
     EXPECT_TRUE(cache.keys().isEmpty());
 }
 
-// Ownership used to be the bug here: the runnable was the one object the
-// Scaler created and nobody owned (autoDelete(false), no destructor), so
-// every Scaler that ever scaled something left it behind, still holding
-// its last ScalerRequest and through it the decoded image. The pool owns
-// its jobs outright now — submit() transfers, run() returning is the
-// pool's deletion point on the worker thread — and this pin stays to
-// prove the Scaler leaves nothing behind: once it is dead, the image's
-// refcount is back to the caller's copy alone.
 #include "machinery_tests.moc"

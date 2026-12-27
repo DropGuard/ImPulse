@@ -1,13 +1,13 @@
+#include "animation_fixture.h"
 #include "gtest_qt.h"
 #include <utility>
 #include <QSignalSpy>
 #include <QApplication>
 #include <QGraphicsPixmapItem>
 
-#include "core_test_helpers.h"
+#include "headless_core_fixture.h"
 #include "manual_scheduler.h"
 #include "testhelpers.h"
-#include "core.h"
 #include "settings.h"
 #include "components/actionmanager/actionmanager.h"
 #include "components/animationsession.h"
@@ -20,12 +20,6 @@
 import impulse.images;
 
 namespace {
-QByteArray twoFrameGif() {
-    return QByteArray::fromBase64("R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACw"
-                                  "AAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQ"
-                                  "QEAA7");
-}
-
 QByteArray singleFrameGif() {
     return QByteArray::fromBase64("R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACw"
                                   "AAAAAAgACAAAIBgABCAQQEAA7");
@@ -43,7 +37,7 @@ QColor displayedColor(ImageViewerV2 &viewer) {
 }
 } // namespace
 
-class TestSlideshow : public ::testing::Test {
+class TestSlideshow : public ::testing::Test, protected HeadlessCore {
   protected:
     IsolatedHome m_home;
     coretest::AppSingletons m_singletons;
@@ -58,27 +52,6 @@ class TestSlideshow : public ::testing::Test {
         return dir;
     }
 
-    // A headless Core over the three fakes, built on first use.
-    Core &core() {
-        if(!m_core)
-            m_core = std::make_unique<Core>(headlessDeps());
-        return *m_core;
-    }
-
-    Core::Deps headlessDeps() {
-        Core::Deps deps;
-        deps.headless = true;
-        deps.ui = &m_ui;
-        deps.overlays = &m_overlays;
-        deps.view = &m_view;
-        return deps;
-    }
-
-    coretest::FakeInteractions m_ui;
-    coretest::FakeOverlayHost m_overlays;
-    coretest::RecordingView m_view;
-    std::unique_ptr<Core> m_core;
-
     void SetUp() override {
         EXPECT_TRUE(m_home.path() != nullptr);
         m_base = QDir(m_home.path()).filePath("slideshow");
@@ -87,8 +60,6 @@ class TestSlideshow : public ::testing::Test {
 
     QStringList slideshowFiles(const QString &tag) {
         const QString dir = QDir(m_base).filePath(tag);
-        // not an immediate return: this helper has a value to hand back — the
-        // same reason dropPosOverThumbnail reports through a non-fatal failure
         if(!QDir().mkpath(dir))
             ADD_FAILURE_AT(__FILE__, __LINE__) << "cannot create the slideshow fixture directory";
         QStringList files;
@@ -119,7 +90,7 @@ class TestSlideshow : public ::testing::Test {
 TEST_F(TestSlideshow, spacePausesAnimationButTogglesFitOnStillImages) {
     const auto animation = QDir(m_base).filePath("a.gif");
     const auto still = QDir(m_base).filePath("b.png");
-    writeTestFile(animation, twoFrameGif());
+    writeTestFile(animation, testimage::twoFrameGif());
     writeImage(still);
     Core c;
     ASSERT_TRUE(c.loadPath(animation));
@@ -156,28 +127,29 @@ TEST_F(TestSlideshow, spacePausesAnimationButTogglesFitOnStillImages) {
 
 TEST_F(TestSlideshow, slideshowLifecycleRequestsLoopPlaybackOffThenOn) {
     const QStringList files = slideshowFiles("show1");
-    EXPECT_TRUE(core().loadPath(files.at(0)));
-    EXPECT_TRUE(waitSettled(core()));
+    Core core(headlessDeps());
+    EXPECT_TRUE(core.loadPath(files.at(0)));
+    EXPECT_TRUE(waitSettled(core));
     // the loop request lands on the view seam; RecordingView keeps every value
 
-    core().toggleSlideshow();
-    EXPECT_TRUE(core().viewState().slideshow);
-    EXPECT_TRUE(core().slideshowTickArmed());
+    core.toggleSlideshow();
+    EXPECT_TRUE(core.viewState().slideshow);
+    EXPECT_TRUE(core.slideshowTickArmed());
     EXPECT_EQ(m_view.loopPlaybackRequests, 1);
     EXPECT_EQ(m_view.loopPlaybackValues.at(0), false);
 
     // a second start with the flag already set is the no-op it must be:
     // re-arming would emit a second request and re-enter enableDocumentView
-    core().startSlideshow();
+    core.startSlideshow();
     EXPECT_EQ(m_view.loopPlaybackRequests, 1);
 
-    core().toggleSlideshow();
-    EXPECT_TRUE(!core().viewState().slideshow);
-    EXPECT_FALSE(core().slideshowTickArmed());
+    core.toggleSlideshow();
+    EXPECT_TRUE(!core.viewState().slideshow);
+    EXPECT_FALSE(core.slideshowTickArmed());
     EXPECT_EQ(m_view.loopPlaybackRequests, 2);
     EXPECT_EQ(m_view.loopPlaybackValues.at(1), true);
 
-    core().stopSlideshow();
+    core.stopSlideshow();
     EXPECT_EQ(m_view.loopPlaybackRequests, 2);
 }
 
@@ -187,7 +159,7 @@ TEST_F(TestSlideshow, animatedSlideshowWaitsForPlaybackFinishedAndThenLoadsTheNe
     const QString nextPath = dir + "/02.png";
     QFile file(animationPath);
     ASSERT_TRUE(file.open(QIODevice::WriteOnly));
-    const QByteArray bytes = twoFrameGif();
+    const QByteArray bytes = testimage::twoFrameGif();
     ASSERT_EQ(file.write(bytes), bytes.size());
     file.close();
     ASSERT_TRUE(makeImageFile(nextPath, QSize(8, 8)));
@@ -225,11 +197,7 @@ TEST_F(TestSlideshow, animatedSlideshowWaitsForPlaybackFinishedAndThenLoadsTheNe
     EXPECT_FALSE(c.slideshowTickArmed());
     EXPECT_EQ(scheduler.fireAll(), 0);
     EXPECT_EQ(c.currentFilePath(), animationPath);
-    ASSERT_TRUE(QTest::qWaitFor(
-        [&] {
-            return frames.count() == 2;
-        },
-        10000));
+    ASSERT_TRY_TRUE_TIMEOUT(frames.count() == 2, 10000);
     EXPECT_EQ(frames.at(0).at(0).toInt(), 0);
     EXPECT_EQ(frames.at(1).at(0).toInt(), 1);
     EXPECT_EQ(displayedColor(*viewer), QColor(Qt::blue));
@@ -243,11 +211,7 @@ TEST_F(TestSlideshow, animatedSlideshowWaitsForPlaybackFinishedAndThenLoadsTheNe
     // This signal originates in ImageViewerV2 and crosses ViewerWidget, MW and
     // Core's connection to NavigationController before the next file is loaded.
     viewer->startAnimation();
-    ASSERT_TRUE(QTest::qWaitFor(
-        [&] {
-            return forwarded.count() == 1;
-        },
-        10000));
+    ASSERT_TRY_TRUE_TIMEOUT(forwarded.count() == 1, 10000);
     EXPECT_EQ(finished.count(), 1);
     EXPECT_EQ(c.currentFilePath(), nextPath);
     ASSERT_TRUE(waitSettled(c));
@@ -301,11 +265,7 @@ TEST_F(TestSlideshow, singleFrameAnimationKeepsTheSlideshowIntervalAfterViewerCo
     ASSERT_EQ(scheduler.pending().size(), 1u);
     EXPECT_EQ(scheduler.pending().front().ms, intervalMs);
     const quint64 tick = scheduler.pending().front().id;
-    ASSERT_TRUE(QTest::qWaitFor(
-        [&] {
-            return forwarded.count() == 1;
-        },
-        10000));
+    ASSERT_TRY_TRUE_TIMEOUT(forwarded.count() == 1, 10000);
     EXPECT_EQ(finished.count(), 1);
     EXPECT_EQ(c.currentFilePath(), animationPath);
     EXPECT_EQ(displayedColor(*viewer), QColor(Qt::red));
@@ -363,7 +323,7 @@ TEST_F(TestSlideshow, animationDecodeFailureAdvancesTheSlideshowExactlyOnce) {
     const QString laterPath = dir + "/03.png";
     QFile file(animationPath);
     ASSERT_TRUE(file.open(QIODevice::WriteOnly));
-    const QByteArray bytes = twoFrameGif();
+    const QByteArray bytes = testimage::twoFrameGif();
     ASSERT_EQ(file.write(bytes), bytes.size());
     file.close();
     ASSERT_TRUE(makeImageFile(nextPath, QSize(8, 8)));
@@ -400,16 +360,8 @@ TEST_F(TestSlideshow, animationDecodeFailureAdvancesTheSlideshowExactlyOnce) {
     QSignalSpy forwarded(c.mainWindow(), &MW::playbackFinished);
     c.mainWindow()->showAnimation(session);
     EXPECT_EQ(displayedColor(*viewer), QColor(Qt::red));
-    ASSERT_TRUE(QTest::qWaitFor(
-        [&] {
-            return !session->error().isEmpty();
-        },
-        10000));
-    ASSERT_TRUE(QTest::qWaitFor(
-        [&] {
-            return forwarded.count() == 1;
-        },
-        10000));
+    ASSERT_TRY_TRUE_TIMEOUT(!session->error().isEmpty(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(forwarded.count() == 1, 10000);
     EXPECT_EQ(finished.count(), 1);
     EXPECT_EQ(c.currentFilePath(), nextPath);
     ASSERT_TRUE(waitSettled(c));
@@ -432,99 +384,95 @@ TEST_F(TestSlideshow, animationDecodeFailureAdvancesTheSlideshowExactlyOnce) {
 
 TEST_F(TestSlideshow, slideshowAdvanceIsSequentialAndArmsTheTimer) {
     const QStringList files = slideshowFiles("show2");
-    EXPECT_TRUE(core().loadPath(files.at(0)));
-    EXPECT_TRUE(waitSettled(core()));
+    Core core(headlessDeps());
+    EXPECT_TRUE(core.loadPath(files.at(0)));
+    EXPECT_TRUE(waitSettled(core));
 
-    core().startSlideshow();
-    // startSlideshow arms the timer itself, through startSlideshowTimer,
-    // for a static image — measured, this assertion's first draft claimed
-    // the opposite and failed
-    EXPECT_TRUE(core().slideshowTickArmed());
+    core.startSlideshow();
+    EXPECT_TRUE(core.slideshowTickArmed());
 
-    core().nextImageSlideshow();
-    EXPECT_EQ(core().currentFilePath(), files.at(1));
-    EXPECT_TRUE(core().slideshowTickArmed()) << "a static image under slideshow must keep the timer armed";
+    core.nextImageSlideshow();
+    EXPECT_EQ(core.currentFilePath(), files.at(1));
+    EXPECT_TRUE(core.slideshowTickArmed()) << "a static image under slideshow must keep the timer armed";
 
-    core().nextImageSlideshow();
-    EXPECT_EQ(core().currentFilePath(), files.at(2));
+    core.nextImageSlideshow();
+    EXPECT_EQ(core.currentFilePath(), files.at(2));
 }
 
 TEST_F(TestSlideshow, nonLoopingSlideshowStopsAtTheEndOfTheListing) {
     const QStringList files = slideshowFiles("show3");
-    EXPECT_TRUE(core().loadPath(files.at(0)));
-    EXPECT_TRUE(waitSettled(core()));
-    EXPECT_TRUE(!core().slideshowLoops());
+    Core core(headlessDeps());
+    EXPECT_TRUE(core.loadPath(files.at(0)));
+    EXPECT_TRUE(waitSettled(core));
+    EXPECT_TRUE(!core.slideshowLoops());
 
-    core().jumpToLast();
-    EXPECT_EQ(core().currentFilePath(), files.at(3));
+    core.jumpToLast();
+    EXPECT_EQ(core.currentFilePath(), files.at(3));
     // jumpToLast stops the show, so the state below is a fresh arm
-    EXPECT_TRUE(!core().viewState().slideshow);
+    EXPECT_TRUE(!core.viewState().slideshow);
 
-    core().jumpToFirst();
-    EXPECT_EQ(core().currentFilePath(), files.at(0));
+    core.jumpToFirst();
+    EXPECT_EQ(core.currentFilePath(), files.at(0));
 
-    core().startSlideshow();
-    core().jumpToLast();
-    core().startSlideshow();
-    EXPECT_TRUE(core().viewState().slideshow);
-    const QString atEnd = core().currentFilePath();
+    core.startSlideshow();
+    core.jumpToLast();
+    core.startSlideshow();
+    EXPECT_TRUE(core.viewState().slideshow);
+    const QString atEnd = core.currentFilePath();
 
-    core().nextImageSlideshow();
-    EXPECT_EQ(core().currentFilePath(), atEnd);
-    EXPECT_TRUE(!core().viewState().slideshow)
-        << "a non-looping slideshow must stop itself at the end of the directory";
-    EXPECT_TRUE(!core().slideshowTickArmed());
+    core.nextImageSlideshow();
+    EXPECT_EQ(core.currentFilePath(), atEnd);
+    EXPECT_TRUE(!core.viewState().slideshow) << "a non-looping slideshow must stop itself at the end of the directory";
+    EXPECT_TRUE(!core.slideshowTickArmed());
 }
 
 TEST_F(TestSlideshow, shuffleKeepsTheSlideshowCyclingPastTheEnd) {
     const QStringList files = slideshowFiles("show4");
-    EXPECT_TRUE(core().loadPath(files.at(0)));
-    EXPECT_TRUE(waitSettled(core()));
-    EXPECT_TRUE(!core().viewState().shuffle);
+    Core core(headlessDeps());
+    EXPECT_TRUE(core.loadPath(files.at(0)));
+    EXPECT_TRUE(waitSettled(core));
+    EXPECT_TRUE(!core.viewState().shuffle);
 
-    core().toggleShuffle();
-    EXPECT_TRUE(core().viewState().shuffle); // this is what syncRandomizer sized for
+    core.toggleShuffle();
+    EXPECT_TRUE(core.viewState().shuffle); // this is what syncRandomizer sized for
 
-    core().startSlideshow();
-    core().jumpToLast();
-    core().startSlideshow();
-    EXPECT_TRUE(core().viewState().slideshow);
+    core.startSlideshow();
+    core.jumpToLast();
+    core.startSlideshow();
+    EXPECT_TRUE(core.viewState().slideshow);
 
     // the sequential branch would have stopped here (pinned above with the
     // same setup); the randomizer branch starts a new cycle instead
-    core().nextImageSlideshow();
-    EXPECT_TRUE(core().viewState().slideshow) << "shuffle mode stopped at the end of the listing";
-    EXPECT_TRUE(files.contains(core().currentFilePath()));
+    core.nextImageSlideshow();
+    EXPECT_TRUE(core.viewState().slideshow) << "shuffle mode stopped at the end of the listing";
+    EXPECT_TRUE(files.contains(core.currentFilePath()));
 }
 
-// The slideshow and editing are mutually exclusive states. startSlideshow
-// already refuses to start over an uncommitted edit (allowNavigation's
-// state leg); this is the closing half — a running clock refuses the edit,
-// because the next tick's unloadExcept would discard it. The refusal
-// speaks: the clock's owner is the party that would destroy the work.
+// Refuse edits while a tick could navigate away from them.
 TEST_F(TestSlideshow, editingIsRefusedWhileTheSlideshowRuns) {
     const QStringList files = slideshowFiles("show6");
-    ASSERT_TRUE(core().loadPath(files.at(0)));
-    ASSERT_TRUE(waitSettled(core()));
-    auto img = core().directoryModel()->cachedImage(core().currentFilePath());
+    Core core(headlessDeps());
+    ASSERT_TRUE(core.loadPath(files.at(0)));
+    ASSERT_TRUE(waitSettled(core));
+    auto img = core.directoryModel()->cachedImage(core.currentFilePath());
     ASSERT_TRUE(img); // every observation below dereferences the image
     EXPECT_TRUE(!img->isEdited());
 
     settings->setSlideshowInterval(60000);
-    core().startSlideshow();
-    ASSERT_TRUE(core().viewState().slideshow);
+    core.startSlideshow();
+    ASSERT_TRUE(core.viewState().slideshow);
     const int messagesBefore = m_overlays.messageCalls;
 
     // Surface callbacks can reach the controller without an action.
-    core().editing().flipH();
+    core.editing().flipH();
     EXPECT_TRUE(!img->isEdited()) << "the edit landed while the slideshow was running";
-    EXPECT_FALSE(core().directoryModel()->documents().editPending(core().currentFilePath()))
+    EXPECT_FALSE(core.directoryModel()->documents().editPending(core.currentFilePath()))
         << "the refused edit was queued on the pool anyway";
-    EXPECT_FALSE(core().directoryModel()->documents().hasEdit(core().currentFilePath()));
+    EXPECT_FALSE(core.directoryModel()->documents().hasEdit(core.currentFilePath()));
     EXPECT_EQ(m_overlays.messageCalls, messagesBefore + 1);
     EXPECT_EQ(m_overlays.lastMessage, QStringLiteral("Stop the slideshow before editing."));
-    EXPECT_TRUE(core().viewState().slideshow);        // the clock is untouched
-    EXPECT_EQ(core().currentFilePath(), files.at(0)); // and nothing moved
+    EXPECT_TRUE(core.viewState().slideshow);        // the clock is untouched
+    EXPECT_EQ(core.currentFilePath(), files.at(0)); // and nothing moved
 
     // The registry pins all six edit requirements. One verb here checks
     // Core's guard and refusal delivery through both registered entries.
@@ -537,20 +485,20 @@ TEST_F(TestSlideshow, editingIsRefusedWhileTheSlideshowRuns) {
     EXPECT_EQ(refused.count(), 2);
     EXPECT_EQ(m_overlays.messageCalls, messagesBefore + 3);
     EXPECT_EQ(m_overlays.lastMessage, QStringLiteral("Stop the slideshow before editing."));
-    EXPECT_FALSE(core().directoryModel()->documents().editPending(files.at(0)));
-    EXPECT_FALSE(core().directoryModel()->documents().hasEdit(files.at(0)));
-    EXPECT_TRUE(core().viewState().slideshow);
-    EXPECT_EQ(core().currentFilePath(), files.at(0));
+    EXPECT_FALSE(core.directoryModel()->documents().editPending(files.at(0)));
+    EXPECT_FALSE(core.directoryModel()->documents().hasEdit(files.at(0)));
+    EXPECT_TRUE(core.viewState().slideshow);
+    EXPECT_EQ(core.currentFilePath(), files.at(0));
 
     // stopping the slideshow is the whole resolution — nothing else
-    core().stopSlideshow();
+    core.stopSlideshow();
     ASSERT_TRUE(actionManager->invokeAction(QStringLiteral("flipH")));
-    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->documents().hasEdit(files.at(0)) && core().isSettled(), 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core.directoryModel()->documents().hasEdit(files.at(0)) && core.isSettled(), 10000);
     EXPECT_EQ(refused.count(), 2);
     // Re-read: an edit is a draft the model holds against the path, and
     // cachedImage() returns it. The pointer captured at the top is the
     // ORIGINAL, which an edit does not mutate in place.
-    const auto afterEdit = core().directoryModel()->cachedImage(core().currentFilePath());
+    const auto afterEdit = core.directoryModel()->cachedImage(core.currentFilePath());
     ASSERT_TRUE(afterEdit);
     EXPECT_TRUE(afterEdit->isEdited()) << "the edit stayed refused after the clock stopped";
 }
@@ -567,18 +515,19 @@ TEST_F(TestSlideshow, anUndecodableFileDoesNotStopTheSlideshow) {
         ASSERT_TRUE(broken.open(QIODevice::WriteOnly | QIODevice::Truncate));
         ASSERT_GT(broken.write("this is not a png"), 0);
     }
-    EXPECT_TRUE(core().loadPath(files.at(0)));
-    EXPECT_TRUE(waitSettled(core()));
-    core().startSlideshow();
-    ASSERT_TRUE(core().slideshowTickArmed());
+    Core core(headlessDeps());
+    EXPECT_TRUE(core.loadPath(files.at(0)));
+    EXPECT_TRUE(waitSettled(core));
+    core.startSlideshow();
+    ASSERT_TRUE(core.slideshowTickArmed());
 
     const int decodesBefore = UiDecodePermit::unpermittedDecodes();
-    core().nextImageSlideshow();
-    EXPECT_EQ(core().currentFilePath(), files.at(1));
+    core.nextImageSlideshow();
+    EXPECT_EQ(core.currentFilePath(), files.at(1));
     EXPECT_EQ(UiDecodePermit::unpermittedDecodes(), decodesBefore) << "arming the clock decoded the broken file again";
-    EXPECT_TRUE(core().viewState().slideshow);
-    EXPECT_TRUE(core().slideshowTickArmed()) << "the broken file stopped the clock";
+    EXPECT_TRUE(core.viewState().slideshow);
+    EXPECT_TRUE(core.slideshowTickArmed()) << "the broken file stopped the clock";
 
-    core().nextImageSlideshow();
-    EXPECT_EQ(core().currentFilePath(), files.at(2)) << "the show did not move past the broken file";
+    core.nextImageSlideshow();
+    EXPECT_EQ(core.currentFilePath(), files.at(2)) << "the show did not move past the broken file";
 }

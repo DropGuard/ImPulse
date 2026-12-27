@@ -253,11 +253,7 @@ TEST_F(TestOverlayKeys, overlayEscDismissesTheSurface) {
     writeImage(QDir(m_base).filePath("esc.png"));
     Core core;
     EXPECT_TRUE(core.loadPath(QDir(m_base).filePath("esc.png")));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.currentFilePath() == QDir(m_base).filePath("esc.png");
-        },
-        10000));
+    EXPECT_TRY_TRUE_TIMEOUT(core.currentFilePath() == QDir(m_base).filePath("esc.png"), 10000);
     EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("esc.png"));
     // the path moving is not the frame landing: navigation is asynchronous,
     // and isSettled() includes the frame for the file on screen
@@ -294,11 +290,7 @@ TEST_F(TestOverlayKeys, overlayEscDismissesTheSurface) {
     auto *cropOverlay = core.mainWindow()->findChild<CropOverlay *>();
     EXPECT_TRUE(cropOverlay);
     QApplication::sendEvent(cropOverlay, &esc);
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return !core.mainWindow()->crop()->isActive();
-        },
-        5000));
+    EXPECT_TRY_TRUE_TIMEOUT(!core.mainWindow()->crop()->isActive(), 5000);
 }
 
 TEST_F(TestOverlayKeys, saveChordsBelongOnlyToTheInteractiveDraftPrompt) {
@@ -551,11 +543,7 @@ TEST_F(TestOverlayKeys, surfacesConsumeTheWalkButStillYieldDisplayKeys) {
     writeImage(b);
     Core core;
     EXPECT_TRUE(core.loadPath(a));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.isSettled();
-        },
-        10000));
+    EXPECT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
     EXPECT_EQ(core.currentFilePath(), a);
 
     auto press = [](QWidget *w, Qt::Key key, const char *keyName, Qt::KeyboardModifiers mods = Qt::NoModifier) {
@@ -640,11 +628,7 @@ TEST_F(TestOverlayKeys, loadFailureOfUnviewedFileStaysSilent) {
     deps.overlays = &overlayFake;
     Core core(deps);
     EXPECT_TRUE(core.loadPath(QDir(m_base).filePath("keep.png")));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.currentFilePath() == QDir(m_base).filePath("keep.png");
-        },
-        10000));
+    EXPECT_TRY_TRUE_TIMEOUT(core.currentFilePath() == QDir(m_base).filePath("keep.png"), 10000);
     // the path moving is not the frame landing: navigation is asynchronous,
     // and isSettled() includes the frame for the file on screen
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
@@ -681,19 +665,8 @@ TEST_F(TestOverlayKeys, anEngineReportedLoadFailureReachesTheErrorSurface) {
     EXPECT_EQ(overlayFake.lastError, QStringLiteral("Could not load folder: ") + dir);
 }
 
-// A cold open of a file the listing does not hold arms whenListed and reports
-// the miss when the listing lands. The fallback names the reason the path is
-// gone. The landing is UI-thread work queued behind this test body, so the
-// mutation between the open and the spin decides what the fallback sees — no
-// sleep, no race.
-//
-// The third branch, "No longer exists", is NOT staged here: deleting the
-// target before the landing lets the engine's own open stat see it missing
-// first, and the engine then fails the whole open — surfacing as the
-// loadingFailed path above, not as a cold-open miss. The branch needs the
-// file removed after the engine admitted it and before the mirror installs
-// the listing; nothing in the harness can hold that interleaving, and a
-// sleep-based attempt would be a flake by construction.
+// Mutate the path before the GUI processes the queued listing. Deletion would
+// race the engine open and could exercise loadingFailed instead of whenListed.
 TEST_F(TestOverlayKeys, coldOpenMissesReportTheReasonThePathIsGone) {
     coretest::FakeOverlayHost overlayFake;
     Core::Deps deps;

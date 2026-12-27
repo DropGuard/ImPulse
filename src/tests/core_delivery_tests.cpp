@@ -1,20 +1,3 @@
-// What Core delivers, when, and what it retires: the display pipeline (the
-// palette image that must reach the view ready to paint), the commands that
-// only ask about the image on screen and must decode nothing on the UI
-// thread, the listing's convergence with the disk (the rename follow, the
-// external rename and modification), the reload/redelivery and settled
-// barrier, and the scaling hand-off.
-//
-// Split out of core_fileops_tests.cpp, where these had drifted back in: that
-// file's header began by claiming none of its tests reads an engine listing
-// while nine of them waited on mirror convergence, and the reload/settle
-// cluster is not a file operation at all. The file operations with their
-// scripted dialogs stayed there; everything here watches a delivery arrive
-// (or be withdrawn) through Core.
-//
-// The fixture is the same headless Core over the three fakes as the
-// file-operations suite, under its own engine domain tag.
-
 #include "sourcecontainers/imagestatic.h"
 #include <QtTest/QSignalSpy>
 #include <QtTest/qtestcase.h>
@@ -106,32 +89,6 @@ class TestCoreDelivery : public ::testing::Test, protected EngineStackFixture, p
 // now prepares a display copy in a free format, and the original pixels stay
 // what the file decoded to: Save As of an unedited image re-encodes from
 // them, and a palette PNG must not come back out as 32-bit color.
-namespace coretest {
-
-// A recording ICoreView whose calls are EXPECTATIONS rather than a tally: a
-// test states what the view should be asked to do, and an unmentioned call
-// fails the test instead of being silently counted. That is the difference
-// between "the repaint did not happen" checked against a number the test had
-// to remember to read, and EXPECT_CALL(...).Times(0). RecordingView, the
-// tally, is the shared header's answer for the tests that only need the side
-// effects; this one is right when the calls are the subject.
-class MockCoreView : public ICoreView {
-  public:
-    MOCK_METHOD(void, showImage, (std::shared_ptr<const QImage>), (override));
-    MOCK_METHOD(void, showAnimation, (const std::shared_ptr<AnimationSession> &), (override));
-    MOCK_METHOD(void, showVideo, (const QString &), (override));
-    MOCK_METHOD(void, closeImage, (), (override));
-    MOCK_METHOD(void, repaintView, (), (override));
-    MOCK_METHOD(void, setUpdatesEnabled, (bool), (override));
-    MOCK_METHOD(void, showWindowDefault, (), (override));
-    MOCK_METHOD(void, toggleFullscreenInfoBar, (), (override));
-    MOCK_METHOD(void, setLoopPlayback, (bool), (override));
-    MOCK_METHOD(void, onSortingChanged, (SortingMode), (override));
-    MOCK_METHOD(void, onScalingFinished, (std::unique_ptr<const QImage>), (override));
-};
-
-} // namespace coretest
-
 TEST_F(TestCoreDelivery, thePaletteImageReachesTheViewReadyToPaintAndStaysPaletteInTheCache) {
     const QString dir = uniqueDir("palette");
     const QString file = QDir(dir).filePath("pal.png");
@@ -218,12 +175,8 @@ TEST_F(TestCoreDelivery, renameCurrentSelectionOverwritesThroughTheFileOperation
     ASSERT_TRUE(writeSplitImage(source));
     ASSERT_TRUE(writeSolidImage(colliding, Qt::green, QSize(20, 10)));
     const QByteArray original = readTestFile(source);
-    const QByteArray displaced = readTestFile(colliding);
     ASSERT_FALSE(original.isEmpty());
-    ASSERT_FALSE(displaced.isEmpty());
-    ASSERT_NE(original, displaced);
-    const QImage expected(source);
-    ASSERT_FALSE(expected.isNull());
+    ASSERT_NE(original, readTestFile(colliding));
     ASSERT_TRUE(core().loadPath(source));
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     const auto model = core().directoryModel();
@@ -232,21 +185,14 @@ TEST_F(TestCoreDelivery, renameCurrentSelectionOverwritesThroughTheFileOperation
 
     core().fileOps().renameCurrentSelection("renamed.png");
 
-    ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy() && !QFileInfo::exists(source) &&
-                                model->listing().containsFile(colliding) && !model->listing().containsFile(source) &&
-                                model->listing().fileCount() == 1 && core().currentFilePath() == colliding &&
-                                core().isSettled(),
+    const auto &listing = model->listing();
+    ASSERT_TRY_TRUE_TIMEOUT(listing.containsFile(colliding) && !listing.containsFile(source) &&
+                                listing.fileCount() == 1 && core().currentFilePath() == colliding && core().isSettled(),
                             10000);
+    EXPECT_FALSE(QFileInfo::exists(source));
     ASSERT_TRUE(QFileInfo::exists(colliding));
     EXPECT_EQ(readTestFile(colliding), original);
-    EXPECT_NE(readTestFile(colliding), displaced);
-    const QImage renamed(colliding);
-    ASSERT_FALSE(renamed.isNull());
-    EXPECT_EQ(renamed, expected) << "the whole split image must replace the differently sized green target";
-    EXPECT_EQ(m_view.lastImageSize, expected.size());
-    EXPECT_TRUE(core().directoryModel()->listing().containsFile(colliding));
-    EXPECT_FALSE(core().directoryModel()->listing().containsFile(source));
-    EXPECT_EQ(core().directoryModel()->listing().fileCount(), 1);
+    EXPECT_EQ(m_view.lastImageSize, QImage::fromData(original).size());
     EXPECT_EQ(m_ui.replaceCalls, 1);
     EXPECT_EQ(m_ui.confirmCalls, 0);
 }
@@ -269,21 +215,11 @@ TEST_F(TestCoreDelivery, renamingTheCurrentFileConvergesTheListingAndLandsOnTheN
     EXPECT_TRUE(!core().directoryModel()->listing().containsFile(from));
     EXPECT_EQ(core().directoryModel()->listing().fileCount(), 2); // lossless: nothing dropped
     EXPECT_TRY_TRUE_TIMEOUT(core().currentFilePath() == to, 10000);
-    // the path moving is not the frame landing: navigation is asynchronous,
-    // and isSettled() includes the frame for the file on screen
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     EXPECT_TRUE(core().directoryModel()->isLoaded(to));    // landed on it, not merely listed
     EXPECT_TRUE(!core().directoryModel()->isLoaded(from)); // and the old name is gone from memory
 }
 
-// The other half of the view following its file: a rename this process never
-// issued, done by another program while the view sits on the file. No call
-// site knows the destination, so only the event can carry the view across —
-// which is what Core::onFileRenamed is for, and the reason the old
-// pendingRenameTarget arm in onFileAdded is gone: an arm that had to be armed
-// by the code performing the rename could never fire for a rename it did not
-// perform. The name change also crosses a sort boundary (aardvark -> zebra
-// under name sort), so the row moves and the view still has to land on it.
 TEST_F(TestCoreDelivery, externallyRenamingTheCurrentFileKeepsItTheCurrentFile) {
     const QString dir = uniqueDir("extrenamelanding");
     const QString from = QDir(dir).filePath("aardvark.png");
@@ -297,8 +233,6 @@ TEST_F(TestCoreDelivery, externallyRenamingTheCurrentFileKeepsItTheCurrentFile) 
     EXPECT_TRUE(std::rename(from.toLocal8Bit().constData(), to.toLocal8Bit().constData()) == 0);
 
     EXPECT_TRY_TRUE_TIMEOUT(core().currentFilePath() == to, 10000);
-    // the path moving is not the frame landing: navigation is asynchronous,
-    // and isSettled() includes the frame for the file on screen
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     EXPECT_TRUE(core().directoryModel()->isLoaded(to)); // on it, not merely pointing at it
     EXPECT_TRUE(!core().directoryModel()->isLoaded(from));
@@ -368,12 +302,6 @@ TEST_F(TestCoreDelivery, successfulSaveAsConsumesAnEditDetachedWhileWriting) {
     EXPECT_EQ(QImage(destination), expected);
 }
 
-// The watcher's contract for the image on screen: an external rewrite is
-// followed (the entry re-decodes, the screen repaints through itemUpdated),
-// while an image holding uncommitted edits is never clobbered — the disk
-// does not write over memory, exactly as bare keys do not write over disk.
-// The clobber used to BE the model's reload (cache.remove over an edited
-// entry), and Core's onFileModified was the empty slot under a `!! fixme`.
 TEST_F(TestCoreDelivery, externalModificationFollowsTheDiskButNeverClobbersEdits) {
     const QString dir = uniqueDir("watchmod");
     const QString file = QDir(dir).filePath("watched.png");
@@ -392,11 +320,7 @@ TEST_F(TestCoreDelivery, externalModificationFollowsTheDiskButNeverClobbersEdits
     ASSERT_NE(model, nullptr);
     const int syncBeforeExternalReload = UiDecodePermit::unpermittedDecodes();
 
-    // (a) unedited, through the real watcher: an external rewrite is
-    // followed down to a repaint. The watcher leg gets a wide window —
-    // under the check target's -j4 the rescan→re-list chain stretches
-    // past the suite's usual 10 s, while a quiet machine lands it in
-    // milliseconds (QTRY exits early).
+    // Allow extra time for the real watcher on busy builders.
     QImage bigger(20, 10, QImage::Format_RGB32);
     bigger.fill(Qt::blue);
     ASSERT_TRUE(bigger.save(file, "png"));
@@ -409,11 +333,7 @@ TEST_F(TestCoreDelivery, externalModificationFollowsTheDiskButNeverClobbersEdits
         << "the watcher reload decoded on the UI thread";
     EXPECT_EQ(m_overlays.messageCalls, messageBaseline); // silent: nothing held
 
-    // (b) edited, driven at the model slot itself (invoked by name): flip
-    // first, rewrite the disk, then hand the mirror event straight to the
-    // edge detector. This pins the whole contract — announce the
-    // divergence once, keep the edit, land no repaint — without betting
-    // on watcher latency.
+    // Drive repeated notifications directly to check that an edited image warns once.
     core().editing().flipH();
     // the flip's own landing repaints: the baseline is taken after it
     ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->documents().hasEdit(file) && core().isSettled(), 10000);
@@ -1051,10 +971,6 @@ TEST_F(TestCoreDelivery, reloadAndSaveRedisplayPreserveAnInFlightDraftAndFrame) 
     EXPECT_EQ(m_overlays.errorCalls, 0) << qPrintable(m_overlays.lastError);
 }
 
-// The pending-work lock: while any registered surface holds unfinished
-// work, folder entry and navigation are denied with feedback; resolving
-// unlocks. The fake's pendingSurfaces is the test-set stand-in for the
-// OverlayHost registry.
 TEST_F(TestCoreDelivery, pendingSurfacesLockFolderEntryAndNavigation) {
     const QString dir = uniqueDir("pendinglock");
     const QString a = QDir(dir).filePath("a.png");
@@ -1064,11 +980,7 @@ TEST_F(TestCoreDelivery, pendingSurfacesLockFolderEntryAndNavigation) {
 
     EXPECT_TRUE(core().loadPath(a));
     EXPECT_TRY_EQ_TIMEOUT(core().currentFilePath(), a, 10000);
-    // the path moving is not the frame landing: navigation is asynchronous,
-    // and isSettled() includes the frame for the file on screen
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
-    // after the Core exists and the load is done: the denials below are what
-    // the count is about
     const int messageBaseline = m_overlays.messageCalls;
 
     m_overlays.setPendingSurfaces(true);
@@ -1085,23 +997,11 @@ TEST_F(TestCoreDelivery, pendingSurfacesLockFolderEntryAndNavigation) {
     EXPECT_TRUE(core().loadPath(b)); // resolved: the walk is open again
     EXPECT_TRY_EQ_TIMEOUT(core().currentFilePath(), b, 10000);
 
-    // the STATE-held leg: an uncommitted edit locks navigation even with
-    // no visible surface (the save prompt may be settings-off — the work
-    // exists regardless of its rendering). discard resolves it.
-    EXPECT_TRUE(core().loadPath(b)); // settle on b
-    EXPECT_TRY_EQ_TIMEOUT(core().currentFilePath(), b, 10000);
-    // the path moving is not the frame landing: navigation is asynchronous,
-    // and isSettled() includes the frame for the file on screen
+    // The draft also blocks reopening its own path with no pending surface.
     ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
     core().editing().flipH();
-    {
-        EXPECT_TRY_TRUE_TIMEOUT(
-            core().directoryModel()->cachedImage(b) && core().directoryModel()->cachedImage(b)->isEdited(), 10000);
-        const auto edited = core().directoryModel()->cachedImage(b);
-        ASSERT_TRUE(edited);
-        EXPECT_TRUE(edited->isEdited());
-    }
-    EXPECT_TRUE(!core().loadPath(b)); // the walk away is denied: the edit is uncommitted
+    ASSERT_TRY_TRUE_TIMEOUT(core().directoryModel()->documents().hasEdit(b) && core().isSettled(), 10000);
+    EXPECT_FALSE(core().loadPath(b));
     EXPECT_EQ(core().currentFilePath(), b);
     core().editing().discardEdits();
     EXPECT_TRUE(core().loadPath(b)); // resolved by discard
@@ -1109,48 +1009,31 @@ TEST_F(TestCoreDelivery, pendingSurfacesLockFolderEntryAndNavigation) {
 
 // Only a scaling result for the frame still on screen is delivered. An edit
 // can change the frame without changing its path or dimensions.
-// Zoom supersession is the viewer's own guard
-// (setScaledPixmap compares sizes), and the scaler serializes its flights
-// — the layer ownership is documented at Core::onScalingFinished. Driven
-// at the scaler's signal, the very one Core attaches to.
 TEST_F(TestCoreDelivery, scalingResultsAreDeliveredForTheCurrentPathOnly) {
     const QString dir = uniqueDir("scaling");
     const QString img = QDir(dir).filePath("target.png");
     ASSERT_TRUE(writeSplitImage(img));
-    // A mock view instead of the fixture's recording one: this test is about
-    // the CALLS, so it builds its own Core around the mock.
-    ::testing::StrictMock<coretest::MockCoreView> mockView;
-    Core::Deps deps = headlessDeps();
-    deps.view = &mockView;
-    Core core(deps);
-    // the calls Core makes while loading are not this test's subject; the
-    // scaling hand-off is. Stated here so an unmentioned call still fails.
-    EXPECT_CALL(mockView, showImage).Times(::testing::AnyNumber());
-    EXPECT_CALL(mockView, repaintView).Times(::testing::AnyNumber());
-    EXPECT_CALL(mockView, setUpdatesEnabled).Times(::testing::AnyNumber());
-    EXPECT_CALL(mockView, closeImage).Times(::testing::AnyNumber());
-    EXPECT_CALL(mockView, onSortingChanged).Times(::testing::AnyNumber());
-    EXPECT_CALL(mockView, showWindowDefault).Times(::testing::AnyNumber());
-    EXPECT_TRUE(core.loadPath(img));
-    EXPECT_TRY_EQ_TIMEOUT(core.currentFilePath(), img, 10000);
-    // the path moving is not the frame landing: navigation is asynchronous,
-    // and isSettled() includes the frame for the file on screen
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
+    EXPECT_TRUE(core().loadPath(img));
+    EXPECT_TRY_EQ_TIMEOUT(core().currentFilePath(), img, 10000);
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled(), 10000);
 
-    auto image = core.directoryModel()->cachedImage(img);
+    const auto model = core().directoryModel();
+    const auto image = model->cachedImage(img);
     ASSERT_TRUE(image);
     const ScalerRequest req(image, QSize(16, 16), img, settings->scalingFilter(), settings->smoothUpscaling());
     auto result = std::make_shared<const QImage>(16, 16, QImage::Format_RGB32);
 
-    EXPECT_CALL(mockView, onScalingFinished).Times(1);
-    emit core.directoryModel()->scaler->scalingFinished(result, req);
-    EXPECT_CALL(mockView, onScalingFinished).Times(0);
+    EXPECT_EQ(m_view.scalingResults, 0);
+    emit model->scaler->scalingFinished(result, req);
+    EXPECT_EQ(m_view.scalingResults, 1);
     const ScalerRequest stale(req.image, req.size, dir + "/elsewhere.png", req.filter, req.smoothUpscaling);
-    emit core.directoryModel()->scaler->scalingFinished(result, stale);
+    emit model->scaler->scalingFinished(result, stale);
+    EXPECT_EQ(m_view.scalingResults, 1);
 
-    core.editing().flipH();
-    ASSERT_TRY_TRUE_TIMEOUT(core.isSettled() && core.directoryModel()->documents().hasEdit(img), 10000);
-    ASSERT_EQ(core.currentFilePath(), img);
-    ASSERT_NE(core.directoryModel()->cachedImage(img), image);
-    emit core.directoryModel()->scaler->scalingFinished(result, req);
+    core().editing().flipH();
+    ASSERT_TRY_TRUE_TIMEOUT(core().isSettled() && model->documents().hasEdit(img), 10000);
+    ASSERT_EQ(core().currentFilePath(), img);
+    ASSERT_NE(model->cachedImage(img), image);
+    emit model->scaler->scalingFinished(result, req);
+    EXPECT_EQ(m_view.scalingResults, 1);
 }

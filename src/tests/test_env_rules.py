@@ -1,19 +1,9 @@
 #!/usr/bin/env python3
-"""Every registered test receives the whole shared test environment.
+"""Check the configured CTest inventory for environment, selectors, timeouts and locks.
 
-Explicit Qt registrations carry TEST_ENV in their ENVIRONMENT property.
-GoogleTest discovery and cases use the same cmake -E env launcher, since test
-properties cannot reach discovery. Compare against the explicit architecture
-registration, removing its Python-only prefix.
-
-TEST_ENV's last element is QIMGV_TEST_ENV=1. A property whose NAME contains "="
-is the old flattening's signature and fails on its own. Read CTest's own command
-and properties for every case, rather than trusting a single registration path.
-The same inventory checks suite labels and case timeouts so check-<binary>
-cannot silently omit cases.
-
-usage: test_env_rules.py <ctest> <case-seconds> <targets...> [--config=...]
-Run from the build directory.
+Explicit registrations carry TEST_ENV in ENVIRONMENT. GoogleTest discovery
+requires the same variables in its launcher. ARCH_RULES supplies the reference
+without its Python-only entries. Run from the build directory.
 """
 import argparse
 import json
@@ -26,22 +16,23 @@ SENTINEL = 'QIMGV_TEST_ENV=1'
 # Root-level tool checks do not launch the Qt suites: Rust checks select their
 # own toolchain environment, Miri selects nightly, and LINT reads compile commands.
 EXEMPT = {'ENGINE_RUST', 'RUST_CLIPPY', 'RUST_FORMAT', 'MIRI', 'LINT'}
+HEAVY = {'ENGINE_RUST', 'RUST_CLIPPY', 'LAYER_COMPILE', 'ANALYSIS_DRIVER',
+         'ANALYSIS_CLANG_BUNDLE', 'ANALYSIS_CPPCHECK_CACHE', 'CHECK_INFRASTRUCTURE', 'BOUNDARY_COMPILE'}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('ctest')
-    parser.add_argument('case_timeout', type=int, nargs='?')
-    parser.add_argument('targets', nargs='*')
+    parser.add_argument('case_timeout', type=int)
+    parser.add_argument('targets', nargs='+')
     parser.add_argument('--config', default='')
     args = parser.parse_args()
-    if args.case_timeout is None or not args.targets:
-        parser.error('the full inventory requires case_timeout and targets')
     out = subprocess.run([args.ctest, '--show-only=json-v1', '-C', args.config],
                          capture_output=True, check=True).stdout
     record = json.loads(out.decode('utf-8'))
     tests = record['tests']
-    failures = []
+    names = {t['name'] for t in tests}
+    failures = [f'{name}: missing required test' for name in sorted(HEAVY - names)]
     reference = next(t for t in tests if t['name'] == 'ARCH_RULES')
     reference_props = {p['name']: p['value'] for p in reference.get('properties', [])}
     reference_env = [entry for entry in reference_props.get('ENVIRONMENT', [])
@@ -61,6 +52,11 @@ def main():
         if stray:
             failures.append(f'{name}: environment elements became property names: {stray}')
         values = {p['name']: p['value'] for p in props}
+        if name in HEAVY or name in ('LINT', 'MIRI'):
+            if values.get('RUN_SERIAL') is not True or 'qimgv_heavy' not in values.get('RESOURCE_LOCK', []):
+                failures.append(f'{name}: requires RUN_SERIAL and the qimgv_heavy lock')
+        if name == 'LINT' and (len(command) != 3 or Path(command[1]).name != 'analysis_full.py'):
+            failures.append('LINT: expected the full analysis entry with only the build directory')
         timeout = values.get('TIMEOUT', 0)
         if not isinstance(timeout, (int, float)) or timeout <= 0:
             failures.append(f'{name}: missing a positive wall-clock timeout')
@@ -113,7 +109,7 @@ def main():
             failures.append(f'{name}: TEST_ENV did not arrive whole (ENVIRONMENT={env})')
         if 'QT_FORCE_STDERR_LOGGING=1' not in env:
             failures.append(f'{name}: Qt logs are not routed to stderr')
-    exempt = EXEMPT & {t['name'] for t in tests}
+    exempt = EXEMPT & names
     checked = len(tests) - len(exempt)
     # Check the discovered cases as well as the explicit registrations. A fixed
     # historical count rejects valid test retirement and still misses partial loss.

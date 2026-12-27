@@ -5,7 +5,7 @@
 #include "gtest_qt.h"
 #include "stack_test_helpers.h"
 #include "testhelpers.h"
-#include "components/animationsession.h"
+#include "animation_session_fixture.h"
 #include "components/workerpool/workerpool.h"
 #include "gui/overlays/videocontrols.h"
 #include "gui/viewers/imageviewerv2.h"
@@ -25,34 +25,6 @@
 #include <mutex>
 
 namespace {
-QByteArray twoFrameGif() {
-    return QByteArray::fromBase64("R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACw"
-                                  "AAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQ"
-                                  "QEAA7");
-}
-
-std::shared_ptr<const AnimationSource> source(int count = 2, int firstDelay = 100) {
-    auto value = std::make_shared<AnimationSource>();
-    value->bytes = twoFrameGif();
-    value->format = "gif";
-    auto first = std::make_shared<QImage>(2, 2, QImage::Format_ARGB32);
-    first->fill(Qt::red);
-    value->firstFrame = std::move(first);
-    value->firstDelayMs = firstDelay;
-    value->frameCount = count;
-    return value;
-}
-
-void expectBudgetBound(const AnimationSession::BufferStats &stats) {
-    EXPECT_GE(stats.liveBytes, 0);
-    EXPECT_GE(stats.queuedBytes, 0);
-    EXPECT_GE(stats.displayBytes, 0);
-    EXPECT_GE(stats.reservedBytes, 0);
-    EXPECT_LE(stats.queuedBytes, stats.liveBytes);
-    EXPECT_LE(stats.displayBytes, stats.liveBytes);
-    EXPECT_LE(stats.liveBytes + stats.reservedBytes, stats.byteLimit);
-}
-
 QColor displayedColor(ImageViewerV2 &viewer) {
     const auto items = viewer.scene()->items();
     for(auto *item : items) {
@@ -163,7 +135,7 @@ class AnimationViewerTests : public ::testing::Test {
 
 TEST_F(AnimationViewerTests, CachedFirstFrameDisplayCreditFollowsTheFinalSharedPixmap) {
     WorkerPool pool(1);
-    const auto value = source(1, 60000);
+    const auto value = testimage::twoFrameSource(1, 60000);
     const qsizetype frameBytes = value->firstFrame->sizeInBytes();
     auto session = std::make_shared<AnimationSession>(pool, value);
     ImageViewerV2 viewer;
@@ -171,7 +143,7 @@ TEST_F(AnimationViewerTests, CachedFirstFrameDisplayCreditFollowsTheFinalSharedP
     ASSERT_TRUE(viewer.isDisplaying());
     EXPECT_EQ(displayedColor(viewer), QColor(Qt::red));
     auto stats = session->bufferStats();
-    expectBudgetBound(stats);
+    testimage::expectBudgetBound(stats);
     EXPECT_EQ(stats.displayBytes, frameBytes);
     EXPECT_EQ(stats.liveBytes, frameBytes);
     EXPECT_EQ(stats.queuedFrames, 0);
@@ -189,7 +161,7 @@ TEST_F(AnimationViewerTests, CachedFirstFrameDisplayCreditFollowsTheFinalSharedP
     EXPECT_FALSE(viewer.currentPixmap());
     EXPECT_EQ(lastHandle->toImage().pixelColor(0, 0), QColor(Qt::red));
     stats = session->bufferStats();
-    expectBudgetBound(stats);
+    testimage::expectBudgetBound(stats);
     EXPECT_EQ(stats.displayBytes, frameBytes);
     EXPECT_EQ(stats.liveBytes, frameBytes);
 
@@ -198,12 +170,12 @@ TEST_F(AnimationViewerTests, CachedFirstFrameDisplayCreditFollowsTheFinalSharedP
         const auto released = session->bufferStats();
         return released.displayBytes == 0 && released.liveBytes == 0 && released.reservedBytes == 0;
     }));
-    expectBudgetBound(session->bufferStats());
+    testimage::expectBudgetBound(session->bufferStats());
 }
 
 TEST_F(AnimationViewerTests, FrameReplacementReleasesEachDisplayCreditAfterItsFinalSharedPixmap) {
     WorkerPool pool(1);
-    const auto value = source(2, 60000);
+    const auto value = testimage::twoFrameSource(2, 60000);
     const qsizetype frameBytes = value->firstFrame->sizeInBytes();
     auto session = std::make_shared<AnimationSession>(pool, value);
     ImageViewerV2 viewer;
@@ -226,7 +198,7 @@ TEST_F(AnimationViewerTests, FrameReplacementReleasesEachDisplayCreditAfterItsFi
     ASSERT_TRUE(current);
     EXPECT_NE(previous.get(), current.get());
     auto stats = session->bufferStats();
-    expectBudgetBound(stats);
+    testimage::expectBudgetBound(stats);
     EXPECT_EQ(stats.displayBytes, 2 * frameBytes);
     EXPECT_EQ(stats.queuedFrames, 0);
 
@@ -234,7 +206,7 @@ TEST_F(AnimationViewerTests, FrameReplacementReleasesEachDisplayCreditAfterItsFi
     EXPECT_EQ(session->bufferStats().displayBytes, 2 * frameBytes);
     previousAlias.reset();
     stats = session->bufferStats();
-    expectBudgetBound(stats);
+    testimage::expectBudgetBound(stats);
     EXPECT_EQ(stats.displayBytes, frameBytes);
     // The scene and viewer still display the new pixels after API handles drop.
     current.reset();
@@ -243,7 +215,7 @@ TEST_F(AnimationViewerTests, FrameReplacementReleasesEachDisplayCreditAfterItsFi
     current = viewer.currentPixmap();
     viewer.closeImage();
     stats = session->bufferStats();
-    expectBudgetBound(stats);
+    testimage::expectBudgetBound(stats);
     EXPECT_EQ(stats.displayBytes, frameBytes);
     EXPECT_EQ(current->toImage().pixelColor(0, 0), QColor(Qt::blue));
     current.reset();
@@ -251,12 +223,12 @@ TEST_F(AnimationViewerTests, FrameReplacementReleasesEachDisplayCreditAfterItsFi
         const auto released = session->bufferStats();
         return released.displayBytes == 0 && released.liveBytes == 0 && released.reservedBytes == 0;
     }));
-    expectBudgetBound(session->bufferStats());
+    testimage::expectBudgetBound(session->bufferStats());
 }
 
 TEST_F(AnimationViewerTests, ReentrantFrameChangedResetKeepsOnlyAnExplicitPixmapHandleAlive) {
     WorkerPool pool(1);
-    const auto value = source(2, 60000);
+    const auto value = testimage::twoFrameSource(2, 60000);
     const qsizetype frameBytes = value->firstFrame->sizeInBytes();
     auto session = std::make_shared<AnimationSession>(pool, value);
     ImageViewerV2 viewer;
@@ -282,7 +254,7 @@ TEST_F(AnimationViewerTests, ReentrantFrameChangedResetKeepsOnlyAnExplicitPixmap
     EXPECT_FALSE(viewer.hasAnimation());
     EXPECT_FALSE(viewer.currentPixmap());
     auto stats = session->bufferStats();
-    expectBudgetBound(stats);
+    testimage::expectBudgetBound(stats);
     EXPECT_EQ(stats.displayBytes, frameBytes);
 
     retained.reset();
@@ -290,13 +262,13 @@ TEST_F(AnimationViewerTests, ReentrantFrameChangedResetKeepsOnlyAnExplicitPixmap
         const auto released = session->bufferStats();
         return released.displayBytes == 0 && released.liveBytes == 0;
     }));
-    expectBudgetBound(session->bufferStats());
+    testimage::expectBudgetBound(session->bufferStats());
 }
 
 TEST_F(AnimationViewerTests, ReentrantFrameChangedReplacementRemainsTheDisplayedAnimation) {
     WorkerPool pool(1);
-    auto original = std::make_shared<AnimationSession>(pool, source(2, 60000));
-    auto replacementSource = std::make_shared<AnimationSource>(*source(1, 60000));
+    auto original = std::make_shared<AnimationSession>(pool, testimage::twoFrameSource(2, 60000));
+    auto replacementSource = testimage::twoFrameSource(1, 60000);
     auto green = std::make_shared<QImage>(2, 2, QImage::Format_ARGB32);
     green->fill(Qt::green);
     replacementSource->firstFrame = std::move(green);
@@ -325,11 +297,11 @@ TEST_F(AnimationViewerTests, ReentrantFrameChangedReplacementRemainsTheDisplayed
     EXPECT_EQ(current->toImage().pixelColor(0, 0), QColor(Qt::green));
     EXPECT_EQ(current->devicePixelRatio(), viewer.devicePixelRatioF());
     auto originalStats = original->bufferStats();
-    expectBudgetBound(originalStats);
+    testimage::expectBudgetBound(originalStats);
     EXPECT_EQ(originalStats.displayBytes, 16);
     EXPECT_EQ(originalStats.liveBytes, 16);
     auto replacementStats = replacement->bufferStats();
-    expectBudgetBound(replacementStats);
+    testimage::expectBudgetBound(replacementStats);
     EXPECT_EQ(replacementStats.displayBytes, 16);
     EXPECT_EQ(replacementStats.liveBytes, 16);
 
@@ -338,14 +310,14 @@ TEST_F(AnimationViewerTests, ReentrantFrameChangedReplacementRemainsTheDisplayed
         const auto released = original->bufferStats();
         return released.displayBytes == 0 && released.liveBytes == 0;
     }));
-    expectBudgetBound(original->bufferStats());
+    testimage::expectBudgetBound(original->bufferStats());
     viewer.closeImage();
     current.reset();
     ASSERT_TRUE(QTest::qWaitFor([&] {
         const auto released = replacement->bufferStats();
         return released.displayBytes == 0 && released.liveBytes == 0;
     }));
-    expectBudgetBound(replacement->bufferStats());
+    testimage::expectBudgetBound(replacement->bufferStats());
 }
 
 TEST_F(AnimationViewerTests, ReentrantFitNotificationsCannotResumeTheReplacementAnimation) {
@@ -369,12 +341,12 @@ TEST_F(AnimationViewerTests, ReentrantFitNotificationsCannotResumeTheReplacement
         const QSize frameSize = viewer.viewport()->size() * (4.0 * viewer.devicePixelRatioF());
         ASSERT_GT(frameSize.width(), viewer.viewport()->width() * viewer.devicePixelRatioF());
         ASSERT_GT(frameSize.height(), viewer.viewport()->height() * viewer.devicePixelRatioF());
-        auto originalSource = std::make_shared<AnimationSource>(*source(2, 60000));
+        auto originalSource = testimage::twoFrameSource(2, 60000);
         auto red = std::make_shared<QImage>(frameSize, QImage::Format_ARGB32);
         red->fill(Qt::red);
         originalSource->firstFrame = std::move(red);
         auto original = std::make_shared<AnimationSession>(pool, originalSource);
-        auto replacementSource = std::make_shared<AnimationSource>(*source(1, 60000));
+        auto replacementSource = testimage::twoFrameSource(1, 60000);
         auto green = std::make_shared<QImage>(frameSize, QImage::Format_ARGB32);
         green->fill(Qt::green);
         replacementSource->firstFrame = std::move(green);
@@ -436,7 +408,7 @@ TEST_F(AnimationViewerTests, ScaleChangedCanDestroyTheViewerDuringInitialPresent
             notified = true;
             delete viewer;
         });
-        auto session = std::make_shared<AnimationSession>(pool, source(1, 60000));
+        auto session = std::make_shared<AnimationSession>(pool, testimage::twoFrameSource(1, 60000));
 
         if(animated) {
             viewer->showAnimation(session);
@@ -454,7 +426,7 @@ TEST_F(AnimationViewerTests, ScaleChangedCanDestroyTheViewerDuringInitialPresent
 
 TEST_F(AnimationViewerTests, SingleFrameLoopDoesNotSeekDecodeOrRepublishTheCachedFrame) {
     WorkerPool pool(1);
-    auto value = std::make_shared<AnimationSource>(*source(1, 1));
+    auto value = testimage::twoFrameSource(1, 1);
     // Cached single-frame playback must never need to open the encoded stream.
     value->bytes = QByteArray("single cached frame has no decodable stream");
     auto session = std::make_shared<AnimationSession>(pool, value);
@@ -479,7 +451,7 @@ TEST_F(AnimationViewerTests, SingleFrameLoopDoesNotSeekDecodeOrRepublishTheCache
     EXPECT_EQ(finished.size(), 1);
     EXPECT_EQ(displayedColor(viewer), QColor(Qt::red));
     const auto stats = session->bufferStats();
-    expectBudgetBound(stats);
+    testimage::expectBudgetBound(stats);
     EXPECT_EQ(stats.notifications, 0);
     EXPECT_EQ(stats.queuedFrames, 0);
     EXPECT_EQ(stats.reservedBytes, 0);
@@ -490,7 +462,7 @@ TEST_F(AnimationViewerTests, UnknownEofAfterPausePreservesTheLateFramesFullActiv
     WorkerPool pool(1);
     auto gate = std::make_shared<Gate>();
     pool.submitSerial(PoolOwner::Maintenance, std::make_unique<GateJob>(gate));
-    auto value = std::make_shared<AnimationSource>(*source(0, 1));
+    auto value = testimage::twoFrameSource(0, 1);
     value->format = "qimgv-test-unknown-count";
     auto session = std::make_shared<AnimationSession>(pool, value);
     ImageViewerV2 viewer;
@@ -534,7 +506,7 @@ TEST_F(AnimationViewerTests, UnknownEofAfterPausePreservesTheLateFramesFullActiv
 
 TEST_F(AnimationViewerTests, SourceFirstFrameAndReadyNextFrameObeyTheDeadline) {
     WorkerPool pool(1);
-    auto session = std::make_shared<AnimationSession>(pool, source(2, 60000));
+    auto session = std::make_shared<AnimationSession>(pool, testimage::twoFrameSource(2, 60000));
     ImageViewerV2 viewer;
     QSignalSpy frames(&viewer, &ImageViewerV2::frameChanged);
     viewer.showAnimation(session);
@@ -558,7 +530,7 @@ TEST_F(AnimationViewerTests, SourceFirstFrameAndReadyNextFrameObeyTheDeadline) {
 
 TEST_F(AnimationViewerTests, LoopToggleAndManualSeekPreserveUserPause) {
     WorkerPool pool(1);
-    auto session = std::make_shared<AnimationSession>(pool, source(2, 60000));
+    auto session = std::make_shared<AnimationSession>(pool, testimage::twoFrameSource(2, 60000));
     ImageViewerV2 viewer;
     QSignalSpy paused(&viewer, &ImageViewerV2::animationPaused);
     QSignalSpy frames(&viewer, &ImageViewerV2::frameChanged);
@@ -582,7 +554,7 @@ TEST_F(AnimationViewerTests, LoopToggleAndManualSeekPreserveUserPause) {
 
 TEST_F(AnimationViewerTests, AutomaticLoopDisplaysTerminalThenFirstWithoutFinishing) {
     WorkerPool pool(1);
-    auto session = std::make_shared<AnimationSession>(pool, source(2, 1));
+    auto session = std::make_shared<AnimationSession>(pool, testimage::twoFrameSource(2, 1));
     ImageViewerV2 viewer;
     viewer.setLoopPlayback(true);
     QSignalSpy frames(&viewer, &ImageViewerV2::frameChanged);
@@ -605,7 +577,7 @@ TEST_F(AnimationViewerTests, AutomaticLoopDisplaysTerminalThenFirstWithoutFinish
 
 TEST_F(AnimationViewerTests, ReplacedSessionCannotDeliverItsQueuedSeekResult) {
     WorkerPool pool(1);
-    auto previous = std::make_shared<AnimationSession>(pool, source(2, 60000));
+    auto previous = std::make_shared<AnimationSession>(pool, testimage::twoFrameSource(2, 60000));
     ImageViewerV2 viewer;
     QSignalSpy frames(&viewer, &ImageViewerV2::frameChanged);
     viewer.showAnimation(previous);
@@ -616,7 +588,7 @@ TEST_F(AnimationViewerTests, ReplacedSessionCannotDeliverItsQueuedSeekResult) {
     while(previous->bufferStats().queuedFrames != 1 && !readyDeadline.hasExpired())
         QThread::yieldCurrentThread();
     ASSERT_EQ(previous->bufferStats().queuedFrames, 1u);
-    auto replacementSource = std::make_shared<AnimationSource>(*source(2, 60000));
+    auto replacementSource = testimage::twoFrameSource(2, 60000);
     auto green = std::make_shared<QImage>(2, 2, QImage::Format_ARGB32);
     green->fill(Qt::green);
     replacementSource->firstFrame = std::move(green);
@@ -636,7 +608,7 @@ TEST_F(AnimationViewerTests, ReplacedSessionCannotDeliverItsQueuedSeekResult) {
 
 TEST_F(AnimationViewerTests, ResumePreservesAnExpiredDeadlineInsteadOfRestartingTheFrame) {
     WorkerPool pool(1);
-    const auto value = source(2, 1000);
+    const auto value = testimage::twoFrameSource(2, 1000);
     auto session = std::make_shared<AnimationSession>(pool, value);
     ImageViewerV2 viewer;
     QSignalSpy frames(&viewer, &ImageViewerV2::frameChanged);
@@ -661,7 +633,7 @@ TEST_F(AnimationViewerTests, ResumePreservesAnExpiredDeadlineInsteadOfRestarting
 
 TEST_F(AnimationViewerTests, ResumeWithTimeRemainingDoesNotDisplayThePrefetchedFrameImmediately) {
     WorkerPool pool(1);
-    auto session = std::make_shared<AnimationSession>(pool, source(2, 60000));
+    auto session = std::make_shared<AnimationSession>(pool, testimage::twoFrameSource(2, 60000));
     ImageViewerV2 viewer;
     QSignalSpy frames(&viewer, &ImageViewerV2::frameChanged);
     QSignalSpy paused(&viewer, &ImageViewerV2::animationPaused);
@@ -685,7 +657,7 @@ TEST_F(AnimationViewerTests, ResumeWithTimeRemainingDoesNotDisplayThePrefetchedF
 
 TEST_F(AnimationViewerTests, ResumeRestoresTheDeadlineBeforeNotifyingPlayback) {
     WorkerPool pool(1);
-    const auto value = source(2, 250);
+    const auto value = testimage::twoFrameSource(2, 250);
     auto session = std::make_shared<AnimationSession>(pool, value);
     ImageViewerV2 viewer;
     QSignalSpy frames(&viewer, &ImageViewerV2::frameChanged);
@@ -718,7 +690,7 @@ TEST_F(AnimationViewerTests, PauseWhileWaitingForDecodeDoesNotAccidentallyResume
     WorkerPool pool(1);
     auto gate = std::make_shared<Gate>();
     pool.submitSerial(PoolOwner::Maintenance, std::make_unique<GateJob>(gate));
-    auto session = std::make_shared<AnimationSession>(pool, source(2, 1));
+    auto session = std::make_shared<AnimationSession>(pool, testimage::twoFrameSource(2, 1));
     ImageViewerV2 viewer;
     QSignalSpy paused(&viewer, &ImageViewerV2::animationPaused);
     QSignalSpy frames(&viewer, &ImageViewerV2::frameChanged);
@@ -741,7 +713,7 @@ TEST_F(AnimationViewerTests, SlowLatestSeekDoesNotReportUndisplayedIndexOrCount)
     WorkerPool pool(1);
     auto gate = std::make_shared<Gate>();
     pool.submitSerial(PoolOwner::Maintenance, std::make_unique<GateJob>(gate));
-    auto session = std::make_shared<AnimationSession>(pool, source(0, 60000));
+    auto session = std::make_shared<AnimationSession>(pool, testimage::twoFrameSource(0, 60000));
     ImageViewerV2 viewer;
     QSignalSpy frames(&viewer, &ImageViewerV2::frameChanged);
     QSignalSpy durations(&viewer, &ImageViewerV2::durationChanged);
@@ -764,7 +736,7 @@ TEST_F(AnimationViewerTests, SlowLatestSeekDoesNotReportUndisplayedIndexOrCount)
 
 TEST_F(AnimationViewerTests, FailedAcceptedSeekKeepsPixelsAndFrameNotification) {
     WorkerPool pool(1);
-    auto session = std::make_shared<AnimationSession>(pool, source(0, 60000));
+    auto session = std::make_shared<AnimationSession>(pool, testimage::twoFrameSource(0, 60000));
     ImageViewerV2 viewer;
     QSignalSpy frames(&viewer, &ImageViewerV2::frameChanged);
     viewer.showAnimation(session);
@@ -786,7 +758,7 @@ TEST_F(AnimationViewerTests, FailedAcceptedSeekKeepsPixelsAndFrameNotification) 
 
 TEST_F(AnimationViewerTests, ActiveDecodeFailureCompletesPlaybackExactlyOnce) {
     WorkerPool pool(1);
-    auto invalid = std::make_shared<AnimationSource>(*source());
+    auto invalid = testimage::twoFrameSource();
     invalid->bytes = QByteArray("not an animation");
     auto session = std::make_shared<AnimationSession>(pool, invalid);
     ImageViewerV2 viewer;
@@ -805,7 +777,7 @@ TEST_F(AnimationViewerTests, ActiveDecodeFailureCompletesPlaybackExactlyOnce) {
 
 TEST_F(AnimationViewerTests, TimerObservesDecodeFailureBeforeTheQueuedNotification) {
     WorkerPool pool(1);
-    auto invalid = std::make_shared<AnimationSource>(*source(2, 1));
+    auto invalid = testimage::twoFrameSource(2, 1);
     invalid->bytes = QByteArray("not an animation");
     auto session = std::make_shared<AnimationSession>(pool, invalid);
     ImageViewerV2 viewer;
@@ -830,7 +802,7 @@ TEST_F(AnimationViewerTests, TimerObservesDecodeFailureBeforeTheQueuedNotificati
 
 TEST_F(AnimationViewerTests, PausedSeekDecodeFailureDoesNotCompletePlayback) {
     WorkerPool pool(1);
-    auto invalid = std::make_shared<AnimationSource>(*source());
+    auto invalid = testimage::twoFrameSource();
     invalid->bytes = QByteArray("not an animation");
     auto session = std::make_shared<AnimationSession>(pool, invalid);
     ImageViewerV2 viewer;
@@ -850,7 +822,7 @@ TEST_F(AnimationViewerTests, PausedSeekDecodeFailureDoesNotCompletePlayback) {
 
 TEST_F(AnimationViewerTests, TerminalFrameGetsItsFullDelayAndFinishesExactlyOnce) {
     WorkerPool pool(1);
-    auto session = std::make_shared<AnimationSession>(pool, source(2, 1));
+    auto session = std::make_shared<AnimationSession>(pool, testimage::twoFrameSource(2, 1));
     ImageViewerV2 viewer;
     viewer.setLoopPlayback(false);
     QSignalSpy frames(&viewer, &ImageViewerV2::frameChanged);
@@ -892,7 +864,7 @@ TEST_F(AnimationViewerTests, OffscreenViewerForwardsOnePlaybackFinishedForSlides
     ViewerWidget viewer;
     viewer.setLoopPlayback(false);
     QSignalSpy finished(&viewer, &ViewerWidget::playbackFinished);
-    ASSERT_TRUE(viewer.showAnimation(std::make_shared<AnimationSession>(pool, source(2, 1))));
+    ASSERT_TRUE(viewer.showAnimation(std::make_shared<AnimationSession>(pool, testimage::twoFrameSource(2, 1))));
     ASSERT_TRUE(QTest::qWaitFor([&] {
         return finished.size() == 1;
     }));

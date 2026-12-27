@@ -1,6 +1,7 @@
 #include "components/fileopsservice.h"
 #include "components/workerpool/workerpool.h"
 #include "gtest_qt.h"
+#include "pool_hold.h"
 #include "stack_test_helpers.h"
 #include "testhelpers.h"
 
@@ -132,16 +133,8 @@ class TestFileOpsService : public ::testing::Test {
 };
 
 TEST_F(TestFileOpsService, DefersFilesystemWorkToPoolAndDeliversOnServiceThread) {
-    QSemaphore entered, release;
-    m_pool.submit(PoolOwner::Maintenance, 2, std::make_unique<FunctionJob>([&] {
-                      entered.release();
-                      release.acquire();
-                  }));
-    const auto unblock = qScopeGuard([&] {
-        release.release();
-        m_pool.waitForOwner(PoolOwner::Maintenance);
-    });
-    ASSERT_TRUE(entered.tryAcquire(1, 5000));
+    testpool::PoolHold hold(m_pool);
+    ASSERT_TRUE(hold.waitUntilStarted());
     FileOpsService::Options options;
     options.createDestination = true;
     const auto id =
@@ -151,7 +144,7 @@ TEST_F(TestFileOpsService, DefersFilesystemWorkToPoolAndDeliversOnServiceThread)
     EXPECT_EQ(m_service.start({path("other")}, path("other-destination"), FileOpsService::Mode::Copy), 0U);
     EXPECT_FALSE(QFileInfo::exists(path("destination")));
     makeFile("not-created-yet.txt", "created after start");
-    release.release();
+    hold.release();
     ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
     EXPECT_EQ(m_finished.front(), id);
     EXPECT_EQ(contents(path("destination/not-created-yet.txt")), QByteArray("created after start"));
@@ -160,16 +153,8 @@ TEST_F(TestFileOpsService, DefersFilesystemWorkToPoolAndDeliversOnServiceThread)
 }
 
 TEST_F(TestFileOpsService, CancelDrainsQueuedJobWithoutWaitingForBlockedPool) {
-    QSemaphore entered, release;
-    m_pool.submit(PoolOwner::Maintenance, 2, std::make_unique<FunctionJob>([&] {
-                      entered.release();
-                      release.acquire();
-                  }));
-    const auto unblock = qScopeGuard([&] {
-        release.release();
-        m_pool.waitForOwner(PoolOwner::Maintenance);
-    });
-    ASSERT_TRUE(entered.tryAcquire(1, 5000));
+    testpool::PoolHold hold(m_pool);
+    ASSERT_TRUE(hold.waitUntilStarted());
     const QString source = makeFile("source.txt");
     FileOpsService::Options options;
     options.createDestination = true;
@@ -1303,16 +1288,8 @@ TEST_F(TestFileOpsService, DestructionBeforeItemDeliveryLogsTheCompletedOutcome)
 }
 
 TEST_F(TestFileOpsService, RemovalDefersFilesystemWorkToPoolAndSharesBusyState) {
-    QSemaphore entered, release;
-    m_pool.submit(PoolOwner::Maintenance, 2, std::make_unique<FunctionJob>([&] {
-                      entered.release();
-                      release.acquire();
-                  }));
-    const auto unblock = qScopeGuard([&] {
-        release.release();
-        m_pool.waitForOwner(PoolOwner::Maintenance);
-    });
-    ASSERT_TRUE(entered.tryAcquire(1, 5000));
+    testpool::PoolHold hold(m_pool);
+    ASSERT_TRUE(hold.waitUntilStarted());
     EXPECT_EQ(m_service.startRemoval({}, FileOpsService::RemovalMode::Permanent), 0U);
     const QString source = path("not-created-yet.txt");
     const auto id = m_service.startRemoval({source}, FileOpsService::RemovalMode::Permanent);
@@ -1323,7 +1300,7 @@ TEST_F(TestFileOpsService, RemovalDefersFilesystemWorkToPoolAndSharesBusyState) 
     EXPECT_TRUE(m_finished.empty());
     EXPECT_TRUE(m_items.empty());
     makeFile("not-created-yet.txt", "created after start");
-    release.release();
+    hold.release();
     ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
     EXPECT_EQ(m_finished.front(), id);
     EXPECT_EQ(m_summary.completed, 1U);
@@ -1335,16 +1312,8 @@ TEST_F(TestFileOpsService, RemovalDefersFilesystemWorkToPoolAndSharesBusyState) 
 }
 
 TEST_F(TestFileOpsService, RemovalCancelDrainsQueuedJobsWithoutWaitingForBlockedPool) {
-    QSemaphore entered, release;
-    m_pool.submit(PoolOwner::Maintenance, 2, std::make_unique<FunctionJob>([&] {
-                      entered.release();
-                      release.acquire();
-                  }));
-    const auto unblock = qScopeGuard([&] {
-        release.release();
-        m_pool.waitForOwner(PoolOwner::Maintenance);
-    });
-    ASSERT_TRUE(entered.tryAcquire(1, 5000));
+    testpool::PoolHold hold(m_pool);
+    ASSERT_TRUE(hold.waitUntilStarted());
     const QString source = makeFile("source.txt", "untouched");
     for(const auto mode : {FileOpsService::RemovalMode::Permanent, FileOpsService::RemovalMode::Trash}) {
         SCOPED_TRACE(static_cast<int>(mode));
@@ -1778,16 +1747,8 @@ TEST_F(TestFileOpsService, TrashRemovalCancelAfterAnItemKeepsUnprocessedRoots) {
 }
 
 TEST_F(TestFileOpsService, RemovalDestructionDrainsQueuedJobWithoutWaitingForBlockedPool) {
-    QSemaphore entered, release;
-    m_pool.submit(PoolOwner::Maintenance, 2, std::make_unique<FunctionJob>([&] {
-                      entered.release();
-                      release.acquire();
-                  }));
-    const auto unblock = qScopeGuard([&] {
-        release.release();
-        m_pool.waitForOwner(PoolOwner::Maintenance);
-    });
-    ASSERT_TRUE(entered.tryAcquire(1, 5000));
+    testpool::PoolHold hold(m_pool);
+    ASSERT_TRUE(hold.waitUntilStarted());
     const QString source = makeFile("source.txt", "untouched");
     auto service = std::make_unique<FileOpsService>(m_pool);
     bool delivered = false;
@@ -1799,7 +1760,7 @@ TEST_F(TestFileOpsService, RemovalDestructionDrainsQueuedJobWithoutWaitingForBlo
     EXPECT_TRUE(service->busy());
     service.reset();
     EXPECT_EQ(contents(source), QByteArray("untouched"));
-    release.release();
+    hold.release();
     m_pool.waitForOwner(PoolOwner::Maintenance);
     m_pool.waitForOwner(PoolOwner::FileOps);
     QCoreApplication::processEvents();
@@ -1829,16 +1790,8 @@ TEST_F(TestFileOpsService, PermanentRemovalDestructionAfterAnItemKeepsRemainingT
 }
 
 TEST_F(TestFileOpsService, RenameDefersSourceLookupAndSharesTheBusyGate) {
-    QSemaphore entered, release;
-    m_pool.submit(PoolOwner::Maintenance, 2, std::make_unique<FunctionJob>([&] {
-                      entered.release();
-                      release.acquire();
-                  }));
-    const auto unblock = qScopeGuard([&] {
-        release.release();
-        m_pool.waitForOwner(PoolOwner::Maintenance);
-    });
-    ASSERT_TRUE(entered.tryAcquire(1, 5000));
+    testpool::PoolHold hold(m_pool);
+    ASSERT_TRUE(hold.waitUntilStarted());
     const QString source = path("created-after-start.txt");
     const QString destination = path("renamed.txt");
     const auto id = m_service.startRename(source, "renamed.txt");
@@ -1850,7 +1803,7 @@ TEST_F(TestFileOpsService, RenameDefersSourceLookupAndSharesTheBusyGate) {
     EXPECT_TRUE(m_finished.empty());
     EXPECT_FALSE(QFileInfo::exists(destination));
     makeFile("created-after-start.txt", "late source");
-    release.release();
+    hold.release();
     ASSERT_TRY_EQ_TIMEOUT(m_finished.size(), 1U, 5000);
     ASSERT_EQ(m_items.size(), 1U);
     EXPECT_EQ(m_finished.front(), id);

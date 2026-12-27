@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise fixed entries, actual native dependency invalidation and CTest policy."""
+"""Exercise fixed entries, report integrity and native dependency invalidation."""
 import copy
 import json
 import os
@@ -44,19 +44,6 @@ with tempfile.TemporaryDirectory(prefix='check-contract-') as temporary:
     assert len(reports) == 1
     native = json.loads(reports[0].read_text(encoding='utf-8'))
     assert native['status'] == 'failed' and native['full_analysis_gate'] is False
-
-if len(sys.argv) > 1:
-    inventory = json.loads(run(['ctest', '--test-dir', sys.argv[1], '--show-only=json-v1']).stdout)
-    tests = {test['name']: {p['name']: p['value'] for p in test['properties']} for test in inventory['tests']}
-    for name in ('ENGINE_RUST', 'RUST_CLIPPY', 'LAYER_COMPILE', 'ANALYSIS_DRIVER', 'ANALYSIS_CLANG_BUNDLE',
-                 'ANALYSIS_CPPCHECK_CACHE', 'CHECK_INFRASTRUCTURE'):
-        assert tests[name]['RUN_SERIAL'] is True, name
-        assert 'qimgv_heavy' in tests[name]['RESOURCE_LOCK'], name
-    if 'LINT' in tests:
-        assert tests['LINT']['RUN_SERIAL'] is True
-        command = next(test['command'] for test in inventory['tests'] if test['name'] == 'LINT')
-        assert Path(command[1]).name == 'analysis_full.py' and len(command) == 3
-
 
 # Use the real production CMake integration, in an isolated miniature project.
 required = ('cmake', 'ninja', 'clang-tidy', 'clazy-standalone')

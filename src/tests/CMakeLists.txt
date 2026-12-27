@@ -40,30 +40,14 @@ set_source_files_properties(
 
 find_package(Qt6 REQUIRED COMPONENTS Test Widgets)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-# GoogleTest is a build dependency like Qt Test and Python3 above: the suites
-# on it get discovery and per-case processes from the framework instead of from
-# a hand-written harness. CONFIG mode, because Debian/Ubuntu ship
-# GTestConfig.cmake and no FindGTest module paths this CMake resolves.
 find_package(GTest CONFIG REQUIRED)
 include(GoogleTest)
 
-# The shared gtest entry point sets up the offscreen application and GoogleTest.
-#
-# OBJECT, not STATIC: every gtest binary links this object whether or not it
-# needs a main, so a second `int main` anywhere in a suite is a duplicate
-# symbol at link time ("multiple definition of `main'", measured). The linker
-# owns the one-main rule; a static archive would only pull main in when the
-# binary lacked one, silently letting a second main win.
+# Link the offscreen entry point as an object so a second main fails to link.
 add_library(qimgv_gtest_main OBJECT qt_gtest_main.cpp)
 # Propagate instrumentation to every suite, including tests that only link
 # this entry point and Qt rather than a production library.
 target_link_libraries(qimgv_gtest_main PUBLIC GTest::gtest Qt6::Widgets qimgv_sanitizers)
-
-# gtest and gmock ship as separate packages (libgtest-dev / libgmock-dev) and
-# separate CMake targets. Every suite links both through this one name so a
-# new suite cannot silently end up without the mock library, or without the
-# shared main.
-set(QIMGV_GTEST_TARGETS qimgv_gtest_main GTest::gtest GTest::gmock)
 
 include_directories(${CMAKE_SOURCE_DIR})
 
@@ -172,7 +156,7 @@ add_executable(engine_stack_tests
 # to "is Exiv2 available" for every target, instead of each restating it.
 # qimgv_engine_access by name: the model links it PRIVATE (src/CMakeLists.txt),
 # and these suites drive EngineBridge and DirectoryManager directly
-target_link_libraries(engine_stack_tests PRIVATE trashprobe ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_model qimgv_engine_access qimgv_engine_adapters)
+target_link_libraries(engine_stack_tests PRIVATE trashprobe qimgv_gtest_main Qt6::Test qimgv_model qimgv_engine_access qimgv_engine_adapters)
 # engine_stack_fixture.h audits the C ABI directly, so these suites name the
 # FFI include directory themselves: no layer hands it out any more.
 target_include_directories(engine_stack_tests PRIVATE ${CMAKE_SOURCE_DIR}/engine/qimgv-engine-ffi/include)
@@ -188,7 +172,7 @@ qimgv_gtest_discover(engine_stack_tests)
 # and driven under the offscreen platform. OBJECT libraries do not re-export each
 # other's objects, so both are listed — the same pair the executable links.
 add_executable(core_nav_tests core_nav_tests.cpp core_test_helpers.h)
-target_link_libraries(core_nav_tests PRIVATE trashprobe ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
+target_link_libraries(core_nav_tests PRIVATE trashprobe qimgv_gtest_main Qt6::Test qimgv_app qimgv_resources)
 qimgv_gtest_discover(core_nav_tests TEST_FILTER "-TestCoreNav.theFullResUpgradeWaitsForTheDwell")
 
 # Verify that the shared main enables scheduling logs in a real navigation case.
@@ -262,7 +246,7 @@ add_custom_target(analysis-suite-objects DEPENDS ${_suite_objects} trashprobe)
 foreach(suite grid_tests slideshow_tests clipboard_tests print_tests overlay_keys_tests crop_tests presenter_tests edit_save_tests
               shortcut_resolver_tests shortcut_delivery_tests shortcut_persistence_tests shortcut_registry_tests shortcut_dialog_tests)
     add_executable(${suite} ${suite}.cpp core_test_helpers.h)
-    target_link_libraries(${suite} PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
+    target_link_libraries(${suite} PRIVATE qimgv_gtest_main Qt6::Test qimgv_app qimgv_resources)
     if(suite STREQUAL "clipboard_tests")
         # QSimpleDrag's nested event loop needs the minimal platform; keep this
         # case in the normal suite without having a test launch its own binary.
@@ -277,19 +261,19 @@ endforeach()
 # Playback's codec contract is checked independently of the model/widget
 # archives. The API include root remains private to its direct consumers.
 add_executable(animation_decode_tests animation_decode_tests.cpp)
-target_link_libraries(animation_decode_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_animation_decode qimgv_base)
+target_link_libraries(animation_decode_tests PRIVATE qimgv_gtest_main Qt6::Test qimgv_animation_decode qimgv_base)
 qimgv_gtest_discover(animation_decode_tests)
 
 add_executable(animation_tests animation_tests.cpp)
-target_link_libraries(animation_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_model)
+target_link_libraries(animation_tests PRIVATE qimgv_gtest_main Qt6::Test qimgv_model)
 qimgv_gtest_discover(animation_tests)
 
 add_executable(animationsession_tests animationsession_tests.cpp)
-target_link_libraries(animationsession_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_model)
+target_link_libraries(animationsession_tests PRIVATE qimgv_gtest_main Qt6::Test qimgv_model)
 qimgv_gtest_discover(animationsession_tests)
 
 add_executable(animation_viewer_tests animation_viewer_tests.cpp)
-target_link_libraries(animation_viewer_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_widgets qimgv_resources)
+target_link_libraries(animation_viewer_tests PRIVATE qimgv_gtest_main Qt6::Test qimgv_widgets qimgv_resources)
 qimgv_gtest_discover(animation_viewer_tests)
 
 # Core's file operations: copy, move, rename, delete and trash driven through
@@ -297,14 +281,14 @@ qimgv_gtest_discover(animation_viewer_tests)
 # split the boundary its header claims holds: no engine listing is read, so it
 # runs as its own binary with its own fixture domain.
 add_executable(core_fileops_tests core_fileops_tests.cpp core_test_helpers.h)
-target_link_libraries(core_fileops_tests PRIVATE trashprobe ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
+target_link_libraries(core_fileops_tests PRIVATE trashprobe qimgv_gtest_main Qt6::Test qimgv_app qimgv_resources)
 target_include_directories(core_fileops_tests PRIVATE ${CMAKE_SOURCE_DIR}/engine/qimgv-engine-ffi/include)
 qimgv_gtest_discover(core_fileops_tests)
 
 # The asynchronous file-operation plan/executor: model-layer tests keep pool,
 # scan, conflict parking and cancellation independent of the widget tree.
 add_executable(fileops_service_tests fileops_service_tests.cpp)
-target_link_libraries(fileops_service_tests PRIVATE trashprobe ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_model)
+target_link_libraries(fileops_service_tests PRIVATE trashprobe qimgv_gtest_main Qt6::Test qimgv_model)
 qimgv_gtest_discover(fileops_service_tests)
 
 # What Core delivers, when, and what it retires: the display pipeline, the
@@ -312,7 +296,7 @@ qimgv_gtest_discover(fileops_service_tests)
 # the reload/redelivery and settled barrier, and the scaling hand-off. The
 # same object libraries and a fixture domain of its own.
 add_executable(core_delivery_tests core_delivery_tests.cpp core_test_helpers.h)
-target_link_libraries(core_delivery_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
+target_link_libraries(core_delivery_tests PRIVATE qimgv_gtest_main Qt6::Test qimgv_app qimgv_resources)
 target_include_directories(core_delivery_tests PRIVATE ${CMAKE_SOURCE_DIR}/engine/qimgv-engine-ffi/include)
 qimgv_gtest_discover(core_delivery_tests)
 
@@ -321,7 +305,7 @@ qimgv_gtest_discover(core_delivery_tests)
 # as CORE_NAV and a fixture domain of its own - the cluster reads straight-line
 # after the open, where what already happened is provable without waiting.
 add_executable(cold_open_tests cold_open_tests.cpp core_test_helpers.h)
-target_link_libraries(cold_open_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
+target_link_libraries(cold_open_tests PRIVATE qimgv_gtest_main Qt6::Test qimgv_app qimgv_resources)
 qimgv_gtest_discover(cold_open_tests)
 
 # The widget surfaces: overlays, panels, the grid's keyboard and drag, the
@@ -329,7 +313,7 @@ qimgv_gtest_discover(cold_open_tests)
 # suite exists so the checks that only need a widget do not pay for an engine,
 # a watcher and an async listing, and so a failure names the surface.
 add_executable(gui_widget_tests gui_widget_tests.cpp core_test_helpers.h)
-target_link_libraries(gui_widget_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_app qimgv_resources)
+target_link_libraries(gui_widget_tests PRIVATE qimgv_gtest_main Qt6::Test qimgv_app qimgv_resources)
 qimgv_gtest_discover(gui_widget_tests)
 
 # Every Python test runs under PEP 597: an I/O call that falls back to the
@@ -387,7 +371,7 @@ set_tests_properties(LAYER_COMPILE PROPERTIES ENVIRONMENT "${PY_TEST_ENV}" TIMEO
 # this, a migration that turned every asynchronous assertion into a silent
 # no-op would look exactly like a green suite.
 add_executable(harness_sanity_tests harness_sanity_tests.cpp)
-target_link_libraries(harness_sanity_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test Qt6::Widgets)
+target_link_libraries(harness_sanity_tests PRIVATE qimgv_gtest_main Qt6::Test Qt6::Widgets)
 qimgv_gtest_discover(harness_sanity_tests)
 
 # the tree's style, as a test rather than only as a pre-commit stage: a
@@ -474,7 +458,7 @@ if(EXIV2)
 endif()
 
 add_executable(boundary_tests boundary_tests.cpp)
-target_link_libraries(boundary_tests PRIVATE ${QIMGV_GTEST_TARGETS} Qt6::Test qimgv_model qimgv_engine_adapters qimgv_engine_seam)
+target_link_libraries(boundary_tests PRIVATE qimgv_gtest_main Qt6::Test qimgv_model qimgv_engine_adapters qimgv_engine_seam)
 qimgv_gtest_discover(boundary_tests)
 add_test(NAME BOUNDARY_COMPILE COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_SOURCE_DIR}/src/tests/boundary_compile.py ${CMAKE_BINARY_DIR})

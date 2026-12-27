@@ -1,6 +1,7 @@
 #define QT_STATICPLUGIN
 #include <gtest/gtest.h>
 
+#include "animation_fixture.h"
 #include "animationdecoder.h"
 #include <QBuffer>
 #include <QColor>
@@ -136,12 +137,6 @@ class ControlledAnimationPlugin final : public QImageIOPlugin {
 Q_IMPORT_PLUGIN(ControlledAnimationPlugin)
 
 namespace {
-QByteArray twoFrameGif() {
-    // Two opaque 2x2 canvases, red then blue, with 100 ms frame delays.
-    return QByteArray::fromBase64(
-        "R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQQEAA7");
-}
-
 QByteArray compositedGif() {
     // Six 4x3 canvases exercise transparent deltas and disposal modes 1/2/3.
     // GIF's 0 and 10 ms delays are normalized by Qt to 100 ms.
@@ -149,7 +144,7 @@ QByteArray compositedGif() {
         "R0lGODlhBAADAIIAAAAAAP8AAAD/AAAA////AP8A/wD//wAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQFAAAAACwAAAAABAADAAAICAADCBxIUGBAACH5BAkBAAAALAAAAAAEAAMAggAAAP8AAAD/AAAA////AP8A/wD//wAAAAgLAAEIFChgIICCAQEAIfkEDQIAAAAsAgAAAAIAAwCCAAAA/wAAAP8AAAD///8A/wD/AP//AAAACAgAAQwAIBBAQAAh+QQFAwAAACwAAAAABAADAIIAAAD/AAAA/wAAAP///wD/AP8A//8AAAAICwABCCRAQKBBgQEBACH5BAkHAAAALAAAAAAEAAMAggAAAP8AAAD/AAAA////AP8A/wD//wAAAAgLAAEIBFBgIEGBAQEAIfkEBQwAAAAsAQAAAAIAAwCCAAAA/wAAAP8AAAD///8A/wD/AP//AAAACAgAARgAIBBAQAA7");
 }
 
-AnimationSource captured(QByteArray bytes = twoFrameGif(), QByteArray format = "gif") {
+AnimationSource captured(QByteArray bytes = testimage::twoFrameGif(), QByteArray format = "gif") {
     AnimationSource source;
     source.bytes = std::move(bytes);
     source.format = std::move(format);
@@ -373,7 +368,7 @@ TEST(AnimationDecode, missingFramesAndInvalidSeekNeverReportSuccess) {
     EXPECT_EQ(valid.frame->image->pixelColor(0, 0), QColor(Qt::blue));
     expectEof(decoder.readNext());
 
-    QByteArray truncated = twoFrameGif();
+    QByteArray truncated = testimage::twoFrameGif();
     truncated.chop(10); // imageCount still advertises two; only one is readable.
     AnimationDecoder broken(captured(truncated));
     ASSERT_EQ(broken.frameCount(), 2);
@@ -387,7 +382,7 @@ TEST(AnimationDecode, missingFramesAndInvalidSeekNeverReportSuccess) {
 }
 
 TEST(AnimationDecode, emptyUnrecognizedAndTruncatedFirstFramesAreErrors) {
-    QByteArray truncated = twoFrameGif();
+    QByteArray truncated = testimage::twoFrameGif();
     truncated.chop(90);
     for(const auto &bytes : {QByteArray(), QByteArray("not an image"), truncated}) {
         SCOPED_TRACE(bytes.size());
@@ -478,7 +473,7 @@ TEST(AnimationDecode, gifOutputBoundIncludesTheLogicalScreenForBothSignaturesAnd
         SCOPED_TRACE(signature.toStdString());
         for(const bool wide : {false, true}) {
             SCOPED_TRACE(wide);
-            QByteArray bytes = twoFrameGif();
+            QByteArray bytes = testimage::twoFrameGif();
             bytes.replace(0, 6, signature);
             const qsizetype offset = wide ? 6 : 8;
             bytes[offset] = char(0xa0);

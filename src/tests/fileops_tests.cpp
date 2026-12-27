@@ -209,23 +209,23 @@ TEST_F(TestFileOps, copyFileToCopiesContentKeepsSourceAndRestoresTimestamps) {
     EXPECT_TRUE(!QFileInfo(src).isDir());
 }
 
-TEST_F(TestFileOps, copyFileToNamesItsRefusals) {
+TEST_F(TestFileOps, copyAndMoveNameTheirRefusals) {
     resetFixture();
-    QString src = writeTestFile(m_fixtureDir + "/a.txt", "x");
+    const QString src = writeTestFile(m_fixtureDir + "/a.txt", "x");
+    for(const auto transfer : {FileOperations::copyFileTo, FileOperations::moveFileTo}) {
+        SCOPED_TRACE(transfer == FileOperations::copyFileTo ? "copy" : "move");
+        FileOpResult result;
+        transfer(src, m_fixtureDir, false, result);
+        EXPECT_EQ(result, FileOpResult::NOTHING_TO_DO);
 
-    // the destination being the source's own directory is a no-op, not a copy
-    FileOpResult result = FileOpResult::OTHER_ERROR;
-    FileOperations::copyFileTo(src, m_fixtureDir, false, result);
-    EXPECT_EQ(result, FileOpResult::NOTHING_TO_DO);
+        result = FileOpResult::OTHER_ERROR;
+        transfer(m_fixtureDir + "/missing.txt", m_fixtureDir + "/dest", false, result);
+        EXPECT_EQ(result, FileOpResult::SOURCE_DOES_NOT_EXIST);
 
-    result = FileOpResult::OTHER_ERROR;
-    FileOperations::copyFileTo(m_fixtureDir + "/missing.txt", m_fixtureDir + "/dest", false, result);
-    EXPECT_EQ(result, FileOpResult::SOURCE_DOES_NOT_EXIST);
-
-    EXPECT_TRUE(QDir().mkpath(m_fixtureDir + "/dest"));
-    result = FileOpResult::OTHER_ERROR;
-    FileOperations::copyFileTo(src, m_fixtureDir + "/nowhere", false, result);
-    EXPECT_EQ(result, FileOpResult::DESTINATION_DOES_NOT_EXIST);
+        result = FileOpResult::OTHER_ERROR;
+        transfer(src, m_fixtureDir + "/nowhere", false, result);
+        EXPECT_EQ(result, FileOpResult::DESTINATION_DOES_NOT_EXIST);
+    }
 }
 
 TEST_F(TestFileOps, copyFileToReportsCollisionWithoutForceAndOverwritesWithForce) {
@@ -344,25 +344,6 @@ TEST_F(TestFileOps, moveFileToMovesContentAndRemovesTheSource) {
     EXPECT_TRUE(!QFileInfo::exists(src)); // the source is gone
     EXPECT_EQ(readTestFile(destDir + "/a.txt"), QByteArray("content"));
     EXPECT_EQ(QFileInfo(destDir + "/a.txt").lastModified(), srcMTime);
-}
-
-TEST_F(TestFileOps, moveFileToNamesItsRefusals) {
-    resetFixture();
-    QString src = writeTestFile(m_fixtureDir + "/a.txt", "x");
-
-    // the destination being the source's own directory is a no-op, not a move
-    FileOpResult result = FileOpResult::OTHER_ERROR;
-    FileOperations::moveFileTo(src, m_fixtureDir, false, result);
-    EXPECT_EQ(result, FileOpResult::NOTHING_TO_DO);
-
-    result = FileOpResult::OTHER_ERROR;
-    FileOperations::moveFileTo(m_fixtureDir + "/missing.txt", m_fixtureDir + "/dest", false, result);
-    EXPECT_EQ(result, FileOpResult::SOURCE_DOES_NOT_EXIST);
-
-    EXPECT_TRUE(QDir().mkpath(m_fixtureDir + "/dest"));
-    result = FileOpResult::OTHER_ERROR;
-    FileOperations::moveFileTo(src, m_fixtureDir + "/nowhere", false, result);
-    EXPECT_EQ(result, FileOpResult::DESTINATION_DOES_NOT_EXIST);
 }
 
 // A same-device move must not silently copy when rename is denied. Forced

@@ -1,5 +1,5 @@
 #include "gtest_qt.h"
-#include "components/animationsession.h"
+#include "animation_session_fixture.h"
 #include "components/workerpool/workerpool.h"
 #include <QDeadlineTimer>
 #include <QSignalSpy>
@@ -11,24 +11,6 @@
 #include <thread>
 
 namespace {
-QByteArray twoFrameGif() {
-    return QByteArray::fromBase64("R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACw"
-                                  "AAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQ"
-                                  "QEAA7");
-}
-
-std::shared_ptr<AnimationSource> source() {
-    auto input = std::make_shared<AnimationSource>();
-    input->bytes = twoFrameGif();
-    input->format = "gif";
-    auto first = std::make_shared<QImage>(2, 2, QImage::Format_ARGB32);
-    first->fill(Qt::red);
-    input->firstFrame = std::move(first);
-    input->firstDelayMs = 100;
-    input->frameCount = 2;
-    return input;
-}
-
 // Deliberately leave the GUI event queue stalled while the lane makes progress.
 // No state lock spans the sleep; a broken lane has a finite test deadline.
 template <typename Predicate> bool withoutEvents(Predicate predicate) {
@@ -146,7 +128,7 @@ TEST(Animation, PoolShutdownWakesAndJoinsItsIdleSerialLane) {
 
 TEST(Animation, StalledGuiHasOneByteBoundedSlotAndOneNotification) {
     WorkerPool pool(1);
-    const auto input = source();
+    const auto input = testimage::twoFrameSource();
     // GIF does not report its output format, so preflight reserves 128 bpp.
     AnimationSession session(pool, input, 2 * 2 * 16);
     QSignalSpy ready(&session, &AnimationSession::framesAvailable);
@@ -177,7 +159,7 @@ TEST(Animation, StalledGuiHasOneByteBoundedSlotAndOneNotification) {
 
 TEST(Animation, OversizeEncodedFrameFailsWithoutUnboundedAllocationOrBusyRetry) {
     WorkerPool pool(1);
-    auto inconsistent = std::make_shared<AnimationSource>(*source());
+    auto inconsistent = testimage::twoFrameSource();
     inconsistent->firstFrame = std::make_shared<const QImage>(1, 1, QImage::Format_ARGB32);
     AnimationSession session(pool, inconsistent, 4);
     EXPECT_EQ(session.bufferStats().firstFrameBytes, 4);
@@ -201,7 +183,7 @@ TEST(Animation, LatestSeekWinsBeforeTheLaneCanStartAndInvalidSeekChangesNothing)
     auto gate = std::make_shared<Gate>();
     pool.submitSerial(PoolOwner::Maintenance, std::make_unique<GateJob>(gate));
     ASSERT_TRUE(gate->waitStarted());
-    AnimationSession session(pool, source());
+    AnimationSession session(pool, testimage::twoFrameSource());
     for(int i = 0; i < 2000; ++i)
         ASSERT_TRUE(session.seek(i % 2));
     ASSERT_TRUE(session.seek(0));
@@ -224,7 +206,7 @@ TEST(Animation, LatestSeekWinsBeforeTheLaneCanStartAndInvalidSeekChangesNothing)
 
 TEST(Animation, SeekSupersedesAnUndeliveredFrameAndRecoversFromDecodeError) {
     WorkerPool pool(1);
-    auto input = source();
+    auto input = testimage::twoFrameSource();
     input->frameCount = 0; // metadata may be unknown independently of the codec
     AnimationSession session(pool, input);
     session.requestNext();
@@ -245,13 +227,13 @@ TEST(Animation, SeekSupersedesAnUndeliveredFrameAndRecoversFromDecodeError) {
 
 TEST(Animation, SupersededSessionAndStopCannotDeliverQueuedPixels) {
     WorkerPool pool(1);
-    AnimationSession old(pool, source());
+    AnimationSession old(pool, testimage::twoFrameSource());
     QSignalSpy oldReady(&old, &AnimationSession::framesAvailable);
     old.requestNext();
     ASSERT_TRUE(withoutEvents([&] {
         return old.bufferStats().queuedFrames == 1;
     }));
-    AnimationSession current(pool, source());
+    AnimationSession current(pool, testimage::twoFrameSource());
     EXPECT_GT(current.generation(), old.generation());
     current.requestNext();
     ASSERT_TRY_EQ(current.bufferStats().queuedFrames, 1);
@@ -274,7 +256,7 @@ TEST(Animation, ClosingIdleSessionDoesNotWaitForTheLaneOrRetainPixels) {
     std::weak_ptr<const AnimationSource> captured;
     std::weak_ptr<const QImage> pixels;
     {
-        auto input = source();
+        auto input = testimage::twoFrameSource();
         captured = input;
         pixels = input->firstFrame;
         AnimationSession session(pool, input);
@@ -293,7 +275,7 @@ TEST(Animation, ClosingIdleSessionDoesNotWaitForTheLaneOrRetainPixels) {
 
 TEST(Animation, MissingFirstFrameFailsBeforeSubmittingAJob) {
     WorkerPool pool(1);
-    auto input = source();
+    auto input = testimage::twoFrameSource();
     input->firstFrame.reset();
     AnimationSession session(pool, input);
     EXPECT_FALSE(session.error().isEmpty());

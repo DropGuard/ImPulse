@@ -40,44 +40,13 @@ class TestCrop : public ::testing::Test {
         window->viewer()->setFocus();
         ASSERT_TRUE(window->viewer()->hasFocus());
     }
-    QString uniqueDir(const QString &tag) {
-        const QString dir = QDir(m_base).filePath(tag + QStringLiteral("-%1").arg(QCoreApplication::applicationPid()));
-        QDir().mkpath(dir);
-        return dir;
-    }
-
     void SetUp() override {
         EXPECT_TRUE(m_home.path() != nullptr);
         m_base = QDir(m_home.path()).filePath("crop");
         m_alpha = QDir(m_base).filePath("alpha");
         EXPECT_TRUE(QDir().mkpath(m_alpha));
-        EXPECT_TRUE(QDir().mkpath(m_base));
     }
 };
-
-// entering crop used to force a fit window ("so CropOverlay won't go
-// crazy") — throwing away the zoom the user had framed the crop in. The
-// overlay's geometry is pushed from the viewer at entry and the zoom
-// relays are physically disconnected while cropping, so there is nothing
-// for the reset to guard: the view must be exactly where the user left it.
-namespace coretest {
-
-// A KeyPress the way ShortcutBuilder will see it: with a real native scan code,
-// because a synthesized event's default 0 yields an empty shortcut name and
-// would silently resolve to nothing.
-inline QKeyEvent keyPressFor(Qt::Key key, const QString &keyName, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
-    return QKeyEvent(QEvent::KeyPress, key, modifiers, nativeKeyNames().key(keyName), 0u, 0u, QString(), false, 0);
-}
-
-// a grid-targeted key press over keyPressFor: this suite drives its surface
-// by name+scancode, not by raw Qt::Key
-inline void pressGridKey(TestableFolderGridView &grid, const QString &keyName, Qt::Key key,
-                         Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
-    QKeyEvent press = keyPressFor(key, keyName, modifiers);
-    grid.keyPressEvent(&press);
-}
-
-} // namespace coretest
 
 TEST_F(TestCrop, cropShortcutTogglesAfterQueuedEventsAndReturnsToDocumentKeys) {
     const QString first = QDir(m_alpha).filePath("a.png");
@@ -313,11 +282,7 @@ TEST_F(TestCrop, cropEntryPreservesFramedView) {
     EXPECT_TRUE(big.save(QDir(m_base).filePath("framed.png"), "PNG"));
     Core core;
     EXPECT_TRUE(core.loadPath(QDir(m_base).filePath("framed.png")));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.currentFilePath() == QDir(m_base).filePath("framed.png");
-        },
-        10000));
+    EXPECT_TRY_TRUE_TIMEOUT(core.currentFilePath() == QDir(m_base).filePath("framed.png"), 10000);
     // the path moving is not the frame landing: navigation is asynchronous,
     // and isSettled() includes the frame for the file on screen
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
@@ -328,12 +293,7 @@ TEST_F(TestCrop, cropEntryPreservesFramedView) {
     core.mainWindow()->show();
     coretest::drainEvents();
     core.mainWindow()->fitOriginal();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return viewer->fitMode() == FIT_ORIGINAL;
-        },
-        5000));
-    EXPECT_EQ(viewer->fitMode(), FIT_ORIGINAL);
+    EXPECT_TRY_EQ_TIMEOUT(viewer->fitMode(), FIT_ORIGINAL, 5000);
     viewer->zoomIn();
     viewer->zoomIn();
     viewer->scrollLeft();
@@ -358,11 +318,7 @@ TEST_F(TestCrop, cropAllowsZoomFineTuning) {
     EXPECT_TRUE(big.save(QDir(m_base).filePath("fine.png"), "PNG"));
     Core core;
     EXPECT_TRUE(core.loadPath(QDir(m_base).filePath("fine.png")));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.currentFilePath() == QDir(m_base).filePath("fine.png");
-        },
-        10000));
+    EXPECT_TRY_TRUE_TIMEOUT(core.currentFilePath() == QDir(m_base).filePath("fine.png"), 10000);
     EXPECT_EQ(core.currentFilePath(), QDir(m_base).filePath("fine.png"));
     // the path moving is not the frame landing: navigation is asynchronous,
     // and isSettled() includes the frame for the file on screen
@@ -370,12 +326,7 @@ TEST_F(TestCrop, cropAllowsZoomFineTuning) {
     auto *viewer = core.mainWindow()->findChild<ViewerWidget *>();
     ASSERT_TRUE(viewer);
     core.mainWindow()->fitOriginal();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return viewer->fitMode() == FIT_ORIGINAL;
-        },
-        5000));
-    EXPECT_EQ(viewer->fitMode(), FIT_ORIGINAL);
+    EXPECT_TRY_EQ_TIMEOUT(viewer->fitMode(), FIT_ORIGINAL, 5000);
     const float entryScale = viewer->currentScale();
     core.mainWindow()->crop()->toggle();
     EXPECT_TRUE(core.mainWindow()->crop()->isActive());
@@ -396,11 +347,7 @@ TEST_F(TestCrop, cropAllowsZoomFineTuning) {
     QRect rectBefore = viewer->imageRect();
     viewer->scrollLeft();
     // scrollSmooth animates through a QTimeLine — poll until it moves
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return viewer->imageRect() != rectBefore;
-        },
-        2000));
+    EXPECT_TRY_TRUE_TIMEOUT(viewer->imageRect() != rectBefore, 2000);
     EXPECT_TRUE(core.mainWindow()->crop()->isActive());
 
     // fit remains blocked while framing — a fit would reset the very
@@ -420,12 +367,7 @@ TEST_F(TestCrop, cropAllowsZoomFineTuning) {
     core.mainWindow()->crop()->toggle();
     EXPECT_TRUE(!core.mainWindow()->crop()->isActive());
     viewer->fitWindow();
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return viewer->fitMode() == FIT_WINDOW;
-        },
-        5000));
-    EXPECT_EQ(viewer->fitMode(), FIT_WINDOW);
+    EXPECT_TRY_EQ_TIMEOUT(viewer->fitMode(), FIT_WINDOW, 5000);
 }
 
 // Enter is the crop's own key: with no selection it is consumed — it
@@ -437,11 +379,7 @@ TEST_F(TestCrop, cropOwnsEnterEvenWithoutSelection) {
     EXPECT_TRUE(img.save(QDir(m_base).filePath("enter.png"), "PNG"));
     Core core;
     EXPECT_TRUE(core.loadPath(QDir(m_base).filePath("enter.png")));
-    EXPECT_TRUE(QTest::qWaitFor(
-        [&] {
-            return core.currentFilePath() == QDir(m_base).filePath("enter.png");
-        },
-        10000));
+    EXPECT_TRY_TRUE_TIMEOUT(core.currentFilePath() == QDir(m_base).filePath("enter.png"), 10000);
     // the path moving is not the frame landing: navigation is asynchronous,
     // and isSettled() includes the frame for the file on screen
     ASSERT_TRY_TRUE_TIMEOUT(core.isSettled(), 10000);
@@ -561,15 +499,7 @@ INSTANTIATE_TEST_SUITE_P(Inputs, CropPanelConnections,
                              return caseInfo.param.name;
                          });
 
-// The AR resize, characterized case by case before its "split this up"
-// refactor: with the aspect locked to 16:9 and the selection at the full
-// image, a press on each of the overlay's eight handles and a drag inward
-// must keep the ratio through the KeepAspectRatio + toSize() rounding, move
-// the dragged edge, and leave the anchor corner exactly where it was (the
-// cases without an anchor move keep the top-left). The press points come
-// from the selection rect the signal reports — the corner/edge/center of the
-// rect, which is where the handles sit by construction; which case a press
-// selects stays production's decision, asserted here through the outcomes.
+// Drag each handle inward. Rounding must preserve the locked ratio and opposite anchor.
 namespace {
 struct ArScenario {
     ArScenario(const char *description, int handleIndex, QPoint drag, int anchorCorner)
@@ -660,23 +590,7 @@ INSTANTIATE_TEST_SUITE_P(
         return scenarioInfo.param.what;
     });
 
-// ---- FolderGridView's navigation cluster: the selection math (columns,
-// shifted columns on irregular last rows, page jumps) and the zoom clamps,
-// driven on a real sized+shown grid. Column counts are self-calibrated
-// from the observed selectBelow jump instead of hardcoding layout
-// arithmetic, so the tests survive spacing/margin changes.
-
-// The cutover half of #365: a key event into the grid's keyPressEvent
-// resolves through the grid's OWN scope table, whose defaults are the
-// literal translation of the hardcoded switch this replaced — so each
-// default binding is driven as a physical key and the grid must behave
-// exactly as the hardcoded era did. The actions' receivers live in the
-// Core window (proxy → view → grid, pinned by
-// gridActionsDriveTheGridThroughTheFullChain); this pin is the key half,
-// so the movement methods are connected locally. Scan codes are
-// self-calibrated from the platform's own table — a synthesized event
-// with scan code 0 yields an empty shortcut name and resolves to
-// nothing, which is exactly the trap the sweep must not sit on.
+// Connect locally to isolate grid key resolution from Core window wiring.
 TEST_F(TestCrop, gridKeysResolveThroughTheScopeTable) {
     coretest::TestableFolderGridView grid;
     grid.resize(500, 600);
@@ -742,16 +656,14 @@ TEST_F(TestCrop, gridKeysResolveThroughTheScopeTable) {
     ASSERT_TRUE(coretest::deliverWindowKey(&grid, Qt::Key_Escape));
     EXPECT_EQ(grid.currentRow(), 5); // an unscoped key never moves the grid
 
-    // activation on an empty selection is guarded, not emitted blind.
-    // This grid is never attached or shown, so it has no QShortcut
-    // surface: the pin is that an UNCLAIMED Return still cannot activate,
-    // which is the grid's own guard rather than the map's.
+    // Direct delivery bypasses the shortcut map. An empty selection cannot activate.
     coretest::TestableFolderGridView emptyGrid;
     emptyGrid.resize(300, 300);
     emptyGrid.populate(2);
     emptyGrid.show();
     QSignalSpy emptyActivation(&emptyGrid, &FolderGridView::itemActivated);
-    coretest::pressGridKey(emptyGrid, "Enter", Qt::Key_Return);
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, nativeKeyNames().key("Enter"), 0u, 0u);
+    emptyGrid.keyPressEvent(&enter);
     EXPECT_EQ(emptyActivation.count(), 0);
 
     actionManager->attachGridSurface(nullptr);
