@@ -115,6 +115,30 @@ fn apply_created_adds_directories_even_though_the_filter_rejects_their_names() {
 }
 
 #[test]
+fn a_modification_can_reveal_a_directory_link_after_creation() {
+    // On Windows the first stat can see only the link. A later change
+    // reveals its target after the name was filtered or listed as a file.
+    let (mut st, dir, file) = state_with_file();
+    let filter = NameFilter::from_extensions(["jpg"]);
+    let mut modify = |name| {
+        let ev = raw_event(dir.path(), Some(name), RawWatchKind::Modified);
+        apply_event(&mut st, &filter, &Default::default(), false, &ev)
+    };
+    std::fs::create_dir(dir.path().join("alias")).unwrap();
+    assert!(matches!(
+        modify("alias"),
+        WatchAction::Changed {
+            kind: Applied::Added,
+            is_dir: true,
+            ..
+        }
+    ));
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(matches!(modify("a.jpg"), WatchAction::Reconcile { .. }));
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn a_directory_symlink_keeps_its_group_across_moves() {
     // inotify describes the link itself. The target decides admission while

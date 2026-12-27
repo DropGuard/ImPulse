@@ -219,6 +219,13 @@ impl<'a> PreparedEvent<'a> {
                 arrive(state, self.event, subject, show_hidden)
             }
             (K::Deleted | K::MovedFrom, Some(subject)) => remove_listed(state, subject),
+            // Windows can report a directory link before its target is visible.
+            // A subsequent modification can be the first directory observation.
+            (K::Modified, Some(subject))
+                if subject.metadata.as_ref().is_some_and(fs::Metadata::is_dir) =>
+            {
+                arrive(state, self.event, subject, show_hidden)
+            }
             (K::Modified, Some(subject)) => restat(state, subject),
         }
     }
