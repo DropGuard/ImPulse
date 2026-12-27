@@ -2,6 +2,7 @@
 #include "gtest_qt.h"
 #include "animation_fixture.h"
 #include <QApplication>
+#include <QClipboard>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -356,6 +357,42 @@ TEST_F(TestCoreFileOps, quickCopyLandsInTheConfiguredFolder) {
     ASSERT_TRY_TRUE_TIMEOUT(!core().fileOps().fileOperationBusy(), 10000);
     EXPECT_EQ(QDir(dest).entryList(QDir::Files).size(), 1);
     EXPECT_EQ(m_overlays.lastMessage, QStringLiteral("Already in the quick copy folder"));
+}
+
+TEST_F(TestCoreFileOps, renameAndCopyPathFollowTheSelectedFolderEvenWithoutFiles) {
+    FolderGridView grid;
+    Core subject(headlessDeps());
+    subject.folderPresenter().setView(&grid);
+    ASSERT_TRUE(subject.loadPath(m_alpha));
+    ASSERT_TRY_TRUE_TIMEOUT(subject.isSettled(), 10000);
+    ASSERT_EQ(subject.directoryModel()->listing().fileCount(), 1u);
+    const QString image = QDir(m_alpha).filePath("a.png");
+    subject.folderPresenter().selectAndFocus(image);
+    ASSERT_TRUE(actionManager->invokeActionForShortcut(QStringLiteral("Ctrl+Shift+C")));
+    EXPECT_EQ(QApplication::clipboard()->text(), image);
+    grid.clearSelection();
+    ASSERT_EQ(grid.currentRow(), 0);
+    ASSERT_TRUE(Selection::path(subject.selection()).isEmpty());
+    ASSERT_TRUE(actionManager->invokeActionForShortcut(QStringLiteral("Ctrl+Shift+C")));
+    ASSERT_TRUE(actionManager->invokeActionForShortcut(QStringLiteral("F2")));
+    EXPECT_EQ(QApplication::clipboard()->text(), image);
+    EXPECT_EQ(m_overlays.renameRequests, 0);
+
+    ASSERT_TRUE(subject.loadPath(m_base));
+    ASSERT_TRY_TRUE_TIMEOUT(subject.isSettled(), 10000);
+    ASSERT_EQ(subject.directoryModel()->listing().fileCount(), 0u);
+    subject.folderPresenter().setShowDirs(true);
+    subject.folderPresenter().selectAndFocus(m_alpha);
+    ASSERT_EQ(Selection::path(subject.selection()), m_alpha);
+    ASSERT_TRUE(actionManager->invokeActionForShortcut(QStringLiteral("Ctrl+Shift+C")));
+    EXPECT_EQ(QApplication::clipboard()->text(), m_alpha);
+    ASSERT_TRUE(actionManager->invokeActionForShortcut(QStringLiteral("F2")));
+    ASSERT_EQ(m_overlays.renameRequests, 1);
+    EXPECT_EQ(m_overlays.lastRenameCurrent, QStringLiteral("alpha"));
+    emit m_overlays.renameRequested(QStringLiteral("renamed"));
+    ASSERT_TRY_TRUE_TIMEOUT(!subject.fileOps().fileOperationBusy(), 10000);
+    EXPECT_FALSE(QFileInfo::exists(m_alpha));
+    EXPECT_TRUE(QFileInfo::exists(QDir(m_base).filePath("renamed/a.png")));
 }
 
 TEST_F(TestCoreFileOps, moveCurrentFileRelandsOnDiskAndCopyKeepsTheOriginal) {

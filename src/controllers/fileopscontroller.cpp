@@ -126,8 +126,8 @@ void FileOpsController::reloadImage(const QString &filePath) {
 }
 
 void FileOpsController::renameCurrentSelection(const QString &newName) {
-    const QString oldPath = Selection::path(m_selection);
-    if(!m_model->listing().fileCount() || newName.isEmpty() || oldPath.isEmpty())
+    const QString oldPath = Selection::entryPath(m_selection, m_model->listing());
+    if(newName.isEmpty() || oldPath.isEmpty())
         return;
     // The watcher follows successful renames just as it follows external moves.
     const auto image = samePath(oldPath, m_state.currentFilePath) ? m_model->cachedImage(oldPath) : nullptr;
@@ -487,8 +487,7 @@ void FileOpsController::showRenameDialog() {
         m_overlays->showMessage(tr("Another file operation is already running."));
         return;
     }
-    if(m_model->listing().isEmpty())
-        return;
-    QFileInfo fi(Selection::path(m_selection));
-    m_overlays->toggleRenameOverlay(fi.fileName());
+    const QString path = Selection::entryPath(m_selection, m_model->listing());
+    if(!path.isEmpty())
+        m_overlays->toggleRenameOverlay(QFileInfo(path).fileName());
 }

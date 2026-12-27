@@ -128,11 +128,12 @@ void TransferController::copyPathClipboard() {
     if(m_clipboardStopped)
         return;
     cancelPendingCopy();
-    if(m_model->listing().isEmpty())
+    const QString path = Selection::entryPath(m_selection, m_model->listing());
+    if(path.isEmpty())
         return;
     const quint64 ticket = m_copyTicket;
     const QPointer<TransferController> guard(this);
-    QApplication::clipboard()->setText(Selection::path(m_selection));
+    QApplication::clipboard()->setText(path);
     if(guard && ticket == guard->m_copyTicket)
         guard->m_overlays->showMessage(tr("Path copied"));
 }

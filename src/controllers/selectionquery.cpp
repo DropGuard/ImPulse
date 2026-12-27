@@ -16,6 +16,12 @@ QString Selection::path(const SelectionContext &context) {
     return context.state.currentFilePath;
 }
 
+QString Selection::entryPath(const SelectionContext &context, const DirectoryManager &listing) {
+    if(context.state.viewMode.value() != MODE_FOLDERVIEW && listing.isEmpty())
+        return {};
+    return path(context);
+}
+
 QList<QString> Selection::paths(const SelectionContext &context) {
     if(!context.folder)
         return {};
