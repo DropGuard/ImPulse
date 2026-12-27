@@ -6,22 +6,15 @@
 #include <utility>
 #include "videoplayerinitproxy.h"
 
-#ifdef _QIMGV_PLAYER_PLUGIN
-#define QIMGV_PLAYER_PLUGIN _QIMGV_PLAYER_PLUGIN
-#else
+#ifndef QIMGV_PLAYER_PLUGIN
 #define QIMGV_PLAYER_PLUGIN ""
 #endif
 
 namespace {
 QStringList pluginDirectories(const QString &applicationDir) {
     QStringList directories;
-    // The app-relative plugins dir serves both platforms: the AppImage packs
-    // the player at usr/bin/plugins, and the Windows install tree uses the
-    // same layout next to the exe. The search then fans out to the Linux
-    // install layouts — the plugin layout follows the app's name; the
-    // lib/qimgv variants stay as fallbacks so installs that predate the
-    // rename keep playing video. The Unix-ish entries are dead weight on
-    // Windows and cost one failed stat each.
+    // Build trees, AppImages and Windows installations put the player beside
+    // the executable in plugins/. Native Linux installs still use lib/qimgv.
     directories << applicationDir + "/plugins";
     QDir impulseLib(applicationDir + "/../lib/impulse");
     QDir legacyLib(applicationDir + "/../lib/qimgv");

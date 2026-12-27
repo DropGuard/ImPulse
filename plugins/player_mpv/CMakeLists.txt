@@ -35,6 +35,7 @@ target_link_libraries(player_mpv PRIVATE Qt6::OpenGLWidgets)
 
 set_target_properties(player_mpv PROPERTIES
     CXX_EXTENSIONS OFF
+    LIBRARY_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:qimgv>/plugins"
     PREFIX "")
 
 target_include_directories(player_mpv PRIVATE src)

@@ -267,7 +267,7 @@ jobs:
           cp src/distrib/hicolor/256x256/apps/impulse.png "$APPDIR/"
           ln -s impulse.png "$APPDIR/.DirIcon"
           cp build/appimage/src/impulse /usr/bin/mpv "$APPDIR/usr/bin/"
-          cp build/appimage/plugins/player_mpv/player_mpv.so "$APPDIR/usr/bin/plugins/"
+          cp build/appimage/src/plugins/player_mpv.so "$APPDIR/usr/bin/plugins/"
           cp src/distrib/impulse.desktop "$APPDIR/usr/share/applications/"
           cp src/distrib/impulse.appdata.xml "$APPDIR/usr/share/metainfo/"
           cp src/distrib/hicolor/scalable/apps/impulse.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/"
